@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 22] = [
+pub(crate) const WORLD_KEYS: [&str; 23] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -34,6 +34,7 @@ pub(crate) const WORLD_KEYS: [&str; 22] = [
     "environment",
     "view",
     "sound",
+    "network",
     "vars",
     "objectives",
     "triggers",
@@ -268,6 +269,11 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // world became a project (the Hollow Bell example's caves went silent).
     if let Some(sound) = &world.sound {
         map.insert("sound".into(), to(serde_json::to_value(sound))?);
+    }
+    // How the world is shared (`network`: the absent rule, `docs/design/networking.md`) is
+    // written only where the world says it, so a world without keeps its file.
+    if let Some(network) = &world.network {
+        map.insert("network".into(), to(serde_json::to_value(network))?);
     }
     // The ruts a kept run left in soft ground (`docs/design/vehicle-dynamics.md`, *Step 4*):
     // state of a world that becomes a project, written only where it has any, so a world

@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
-| M9 Many players | the model decided; steps 1 to 4 and 6 to 9 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, and the spatial grid (2026-12-09, `design/networking.md`) | the window's and the browser's link (step 5's rest), then step 10 of the design: the networked example |
+| M9 Many players | the model decided; steps 1 to 4 and 6 to 10 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, the spatial grid, and the networked example Hearthward played to its end headless, in one process and over sockets (2026-12-09, `design/networking.md`) | the window's and the browser's link (step 5's rest), then Hearthward in two pages and a window, with the stills of its bundle |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
@@ -1846,8 +1846,19 @@ Ten steps:
   stays within its 1200-byte budget, and the work of a packet tick is counted; the bytes of
   the earlier measurement did not move. Per-entity radii, the far ring, dormancy and
   WebTransport are left for when a game needs them.
-- **Steps 5 (the rest) and 10**: the window's and the page's link (and WebTransport); the
-  networked example.
+- **Step 10, the networked example**: built headless 2026-12-09 (`examples/hearthward`,
+  `gamecraft-net`'s `plan`, `network.set`). Hearthward (planned as Relay): a warden sets an
+  ember down, one keeper takes it with `body.pick_up` and puts it down at the handing stone,
+  the other carries it into the hearth, whose trigger ends the round; played to the end in one
+  process over lossy links and over sockets (`serve --net`, the warden on standard input, two
+  `join --plan` clients). The scenario's variables and objectives travel with the document; a
+  player's right for `body.pick_up` is checked on its `by` character and for `body.put_down`
+  and `body.throw` on the holder; the absent rule is the world's (`network.set`); a server
+  without `--epoch-dir` says it drops epochs and counts them (`design/networking.md`, *As
+  built: step 10*). Open: the same round by two pages and a window (step 5's rest), the stills
+  of its exported bundle, messages over the network.
+- **Step 5 (the rest)**: the window's and the page's link (and WebTransport); then the
+  networked example in two pages and a window.
 
 ## M10: Interface
 
@@ -2372,7 +2383,11 @@ condition.
    `tools/drive.py` (95.0 s dry, 115.5 s in the rain) replay to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
-   carrying a token between them. Tests M9.
+   carrying a token between them. Tests M9. **Built headless 2026-12-09** as **Hearthward**
+   (`examples/hearthward`): a warden sets an ember down on a heath at dusk and two keepers
+   bring it to the hearth before it goes cold, handing it on at least once; played to the end
+   by plans over lossy links and over sockets. Open: two pages and a window (M9 step 5's rest)
+   and the three stills of its exported bundle.
 
 Later examples, each for what the first five do not test (the order follows the engine):
 

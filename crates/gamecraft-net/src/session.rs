@@ -545,6 +545,9 @@ pub struct NetServer {
     /// Shots asked for by inputs that said which tick their client showed: seat, entity, the
     /// tick the input is for, the tick shown.
     fires: Vec<(u32, EntityId, u64, u64)>,
+    /// The absent rule and keep followed now: the world's `network` rules where it gives
+    /// them, else the configuration's ([`NetServer::follow`]).
+    absent: (AbsentRule, u64),
     stats: SessionStats,
 }
 
@@ -560,6 +563,7 @@ impl NetServer {
         config.validate()?;
         let rng = Rng::new(config.seed);
         Ok(NetServer {
+            absent: (config.absent, config.absent_keep_ticks),
             config,
             replication: Server::new(replication)?,
             seats: BTreeMap::new(),
@@ -1294,6 +1298,23 @@ impl NetServer {
         }
     }
 
+    /// Takes the absent rule and keep of `world`'s `network` rules (`network.set`), each one
+    /// it gives; one it leaves out, or one this build does not know, is the configuration's.
+    /// A game master changes them while the world is played.
+    pub fn follow(&mut self, world: &World) {
+        let network = world.network.as_ref();
+        let rule = network
+            .and_then(|n| n.absent.as_deref())
+            .and_then(|name| AbsentRule::parse(name).ok())
+            .unwrap_or(self.config.absent);
+        let keep = network
+            .and_then(|n| n.absent_keep_s)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| (s / gamecraft_sim::DT).round().clamp(1.0, 2_160_000.0) as u64)
+            .unwrap_or(self.config.absent_keep_ticks);
+        self.absent = (rule, keep);
+    }
+
     /// Called after every tick with the running world and its replicas
     /// ([`capture`](crate::capture)): the packets to send, each with its connection. Seats
     /// not heard from for `timeout_ticks` go absent first. On the replication's ticks (every
@@ -1317,7 +1338,8 @@ impl NetServer {
         for seat in silent {
             self.make_absent(seat);
         }
-        let keep = self.config.absent_keep_ticks;
+        self.follow(world);
+        let keep = self.absent.1;
         let given_up: Vec<u32> = self
             .seats
             .iter()
@@ -1459,7 +1481,8 @@ impl NetServer {
                 Event::Absent { seat, owned } => {
                     // The absent rule, as the server's own commands: journaled like a
                     // master's, so the clients see their result.
-                    for (method, params) in self.config.absent.commands(&owned) {
+                    self.follow(session.current_world());
+                    for (method, params) in self.absent.0.commands(&owned) {
                         if session.run(method, &params).is_ok() {
                             count(&mut self.stats.absent_commands, 1);
                             let journal = total_journal(session);
@@ -1863,8 +1886,8 @@ impl NetServer {
             "connections": self.conns.len(),
             "journal": self.journal,
             "document_edits": self.stats.doc_edits,
-            "absent_rule": self.config.absent.name(),
-            "absent_keep_ticks": self.config.absent_keep_ticks,
+            "absent_rule": self.absent.0.name(),
+            "absent_keep_ticks": self.absent.1,
             "seats_given_up": self.stats.seats_given_up,
             "absent_commands": self.stats.absent_commands,
             "check_ticks": self.config.check_ticks,

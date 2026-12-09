@@ -216,6 +216,7 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::network_cmds::SPECS,
     crate::effect_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,

@@ -400,3 +400,56 @@ fn a_keeper_may_not_take_for_the_other_nor_put_down_what_the_other_holds() {
     let holder = host.session.live().unwrap().holder_of(ember);
     assert!(holder == first || holder.is_none(), "{holder:?}");
 }
+
+/// The absent rule is the world's: the warden sets it with `network.set` while the round is
+/// played, and the server follows it. A keeper who drops is taken out of the world (`remove`)
+/// and its seat given up after the world's two seconds, not the server's five minutes.
+#[test]
+fn a_dropped_keeper_follows_the_absent_rule_the_warden_set_in_the_world() {
+    let world = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    let stand = json!([{"wait": 100_000}]);
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("bo", Role::Player),
+        ("warden", Role::GameMaster),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let mut peer = peer(conn, name, role, "warden", &world);
+        peer.plan = Plan::from_json(&stand).unwrap();
+        peers.push(peer);
+    }
+    peers[2].plan = Plan::from_json(&json!([
+        {"wait": 30},
+        {"request": "network.set", "params": {"absent": "remove", "absent_keep_s": 2}},
+        {"wait": 100_000},
+    ]))
+    .unwrap();
+    for now in 1..=300 {
+        tick(&mut host, &mut peers, now, |_, _| {});
+    }
+    assert_eq!(peers[2].plan.at(), 2, "{}", peers[2].plan.state_json());
+    let state = host.net.state_json(300);
+    assert_eq!(state["absent_rule"], "remove", "{state}");
+    assert_eq!(state["absent_keep_ticks"], 120, "{state}");
+    // The second keeper's client falls silent: whatever the server sends it is lost.
+    let gone = own(&peers[1]).unwrap();
+    let seat = peers[1].client.welcome().unwrap().seat;
+    peers.remove(1);
+    for now in 301..=1200 {
+        tick(&mut host, &mut peers, now, |_, _| {});
+    }
+    assert!(
+        host.session.current_world().entity(gone).is_none(),
+        "the remove rule took the dropped keeper's character out"
+    );
+    assert!(
+        host.net.seats().iter().all(|s| s.0 != seat),
+        "the seat was given up after the world's keep"
+    );
+}

@@ -169,6 +169,13 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .collect();
         out.insert("surfaces".into(), Value::Object(surfaces));
     }
+    // How the world is shared, where it says so (`network.set`).
+    if world.network.is_some() {
+        out.insert(
+            "network".into(),
+            crate::network_cmds::network_json(world.network.as_ref()),
+        );
+    }
     // The ruts the document keeps (a run a session kept): how many cells, and the deepest.
     if let Some(deformation) = &world.deformation {
         let deepest_m = deformation

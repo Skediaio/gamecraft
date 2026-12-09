@@ -85,6 +85,7 @@ pub mod mixer;
 mod mount_cmds;
 mod music_cmds;
 mod nav_cmds;
+mod network_cmds;
 mod params;
 mod parts_cmds;
 mod physics_cmds;

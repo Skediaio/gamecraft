@@ -20,6 +20,7 @@ use crate::model::{
     ModelClips, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodePart,
     Nodes,
 };
+use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
@@ -112,6 +113,10 @@ pub struct World {
     /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
     /// `sound_range_m` and nothing else sounds, as every world did before.
     pub sound: Option<Sound>,
+    /// How a shared world treats its players (`network`, `docs/design/networking.md`): what
+    /// becomes of a dropped player's characters and how long its seat waits. `None`: a
+    /// network server keeps its own configuration.
+    pub network: Option<Network>,
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
@@ -292,6 +297,10 @@ pub struct Document {
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<Sound>,
+    /// Absent when the world says nothing of how it is shared, so it writes the text it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
     /// Absent when the world says nothing about where sound is heard, so it writes the text
     /// it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +532,7 @@ impl World {
             triggers: Vec::new(),
             scripts: Vec::new(),
             sound: None,
+            network: None,
             audio_environment: None,
             audio: None,
             physics: None,
@@ -2560,6 +2570,9 @@ impl World {
         if let Some(sound) = &self.sound {
             sound.validate()?;
         }
+        if let Some(network) = &self.network {
+            network.validate()?;
+        }
         if let Some(audio) = &self.audio_environment {
             audio.validate(Ctx::WORLD)?;
         }
@@ -3346,6 +3359,7 @@ impl World {
             deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
             sound: self.sound.clone(),
+            network: self.network.clone(),
             audio_environment: self.audio_environment.clone(),
             // An entry with nothing in it is not written, as one with lists left empty.
             audio: self.audio.clone().filter(|a| !a.is_empty()),
@@ -3546,6 +3560,7 @@ impl World {
             deformation: document.deformation,
             sheets: document.sheets,
             sound: document.sound,
+            network: document.network,
             audio_environment: document.audio_environment,
             audio: document.audio,
             physics: document.physics,

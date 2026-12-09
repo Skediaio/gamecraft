@@ -287,7 +287,8 @@ returns a player to its seat and its character.
 **A player who drops.** No packet for `timeout_s` (10) makes the seat `absent`, and its
 character follows the document's `absent` rule: `neutral` (the default: a neutral input once,
 standing where it stood), `hold` (the input stays), `release` (its behaviour takes it) or
-`remove`. The seat is kept for `absent_keep_s` (300).
+`remove`. The seat is kept for `absent_keep_s` (300). Both are the world's (`network.set`,
+since step 10), the server's configuration where the world says nothing.
 
 **How a player gets a character**: the `network` rule of the server's document, `join`:
 `claim` (the first character tagged `player` nobody plays) or `spawn` (a prefab at named
@@ -738,6 +739,54 @@ a proxy in front.
 | `loopback` `the_bytes_of_128_players_are_measured` | the bytes pinned before the grid, unchanged with it |
 | `grid` unit | every entity within reach of a view point is found, fewer than a tenth of the world beyond; hostile numbers fall back to every cell |
 
+## As built: step 10, the networked example (2026-12-09)
+
+- **Hearthward** (`examples/hearthward`, the roadmap's fifth example; it was planned as
+  *Relay*): two keepers and a warden on a heath at dusk. The warden (a game master) sets an
+  ember down; one keeper takes it (`body.pick_up`), carries it to the handing stone and puts it
+  down, the other takes it on and carries it into the hearth, whose `enter` trigger wins the
+  round; the hearth takes it only from a keeper who was handed it (a script on `picked_up`
+  counts the hand-offs), and two minutes after it was set down it goes cold. The rules are
+  the world's (five variables, two timers, a script and six triggers), run by the server;
+  a warden who places nothing is stood in for after fifteen seconds.
+- **A seat's plan** (`gamecraft_net::plan`, `Plan`): what an agent playing over the network
+  does, as data: `walk_to` a point or an entity, `take` a body (walk up, face it, ask
+  `body.pick_up` until the server says yes), `put_down`, `wait_near`, `wait`, `request` any
+  command. It is carried out against what its client shows (its own character at the render
+  tick, the others where the server had them) and learns what ran from the replies, so the
+  same plan drives a client in one process and `gamecraft-cli join --plan FILE` over a
+  socket. A game master's plan sends commands and waits.
+- **The scenario travels with the document**: an edit of the document carries the
+  scenario's variables and objectives, whole, whenever one changed (`ScenarioState`; the join
+  edit too), so a client's HUD and menus see a score and a round's end. Messages
+  (`message.show`) are still the session's presentation and do not travel yet.
+- **Rights, corrected**: `body.pick_up` names the body in `entity` and the character in
+  `by`, so its right is checked on `by`; `body.put_down` and `body.throw` name only the body,
+  so a player may send them for a body one of its own characters holds
+  (`gamecraft_engine::own_target`, `Acts`). Before, the body was checked as if it were the
+  character, and no player could pick anything up.
+- **The absent rule is the world's** (`network` in the document, `network.set {absent,
+  absent_keep_s}`): the server follows the world's rules from its next tick (`NetServer::follow`),
+  so a game master changes them while the world is played; what the world leaves out is the
+  server's configuration (`SessionConfig::absent`, `absent_keep_ticks`).
+- **A server without `--epoch-dir`** says at its start that a run long enough to fill the
+  journal drops its oldest epoch, warns each time it does, and counts the drops in
+  `net.state`'s `epochs: {dir, dropped}`.
+- Measured: over lossy links (latency 3 ticks, jitter 2, 10 % loss, 5 % duplicates) the
+  round ends at tick 1559 (26 s); over sockets on one machine both keepers' plans finish in
+  about 19 s of wall time, the second keeper takes the ember at its first request.
+- Left for a host with a GPU and Chromium: the round played by two pages and a window
+  (step 5's rest: `net.host`, `net.join`, `?net=`), the stills of the exported bundle, and
+  messages over the network.
+
+| Test | Oracle |
+|---|---|
+| `hearthward` `hearthward_is_played_to_its_end_by_a_warden_and_two_keepers_over_lossy_links` | each seat's plan finishes; the objective is done, `phase` 3 and one hand-off on the server and on every client; the second keeper holds the ember; the journal has the warden's `entity.add`, then `body.pick_up`, `body.put_down`, `body.pick_up`; every replica a client holds is the server's of its tick; the journal replays to its hash; the second keeper's commands for the first's character were refused |
+| `hearthward` `a_keeper_may_not_take_for_the_other_nor_put_down_what_the_other_holds` | the refusals name the command, the seat and why, and the ember stays where it was |
+| `hearthward` `a_dropped_keeper_follows_the_absent_rule_the_warden_set_in_the_world` | after the warden's `network.set {absent: remove, absent_keep_s: 2}` the server reports the world's rule, a silent keeper's character is removed and its seat given up after 120 ticks |
+| `gamecraft-cli` `net_hearthward` | the same round over sockets: `serve --net`, the warden on standard input, two `join --plan` clients whose reports show the round won; `net.state` has `epochs` |
+| `gamecraft-cli` `hearthward` | the world is what `build.json` builds; alone, the stand-in sets the ember down and starts the clock |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -792,8 +841,10 @@ nothing of a step keeps its file text and its hash.
    WebTransport link. **Done when** the server's relevancy tests per tick are a tenth of the
    all-pairs count, the bytes a client stay within the budget, and the tick's work is in the
    report.
-10. **The networked example.** Relay (the roadmap's fifth example) played by two pages and a
-    game master to the end over a local server. **Done when** M9's *Done when* holds.
+10. **The networked example.** Built headless 2026-12-09, above: Hearthward (planned as
+    Relay, the roadmap's fifth example), played to the end by a warden and two keepers, in one
+    process over lossy links and over sockets. **Done when** M9's *Done when* holds: the same
+    round by two pages and a game master over a local server, which needs step 5's rest.
 
 ## Risks
 

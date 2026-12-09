@@ -152,6 +152,7 @@ mod material;
 pub mod mixer;
 mod model;
 pub mod nav_link;
+pub mod network;
 mod placement;
 mod prefab;
 pub mod prism;
@@ -310,6 +311,7 @@ pub use model::{
     NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
+pub use network::{ABSENT_KEEP_MAX_S, ABSENT_RULES, Network};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use ring_mount::RingMount;
 pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverCourse, RiverPlace, flow_profile};
