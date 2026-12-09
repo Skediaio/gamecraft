@@ -11907,14 +11907,21 @@ pub fn decomp_diag_floor(hashes: &mut Hashes) -> Result<(), String> {
     )
 }
 
-/// The deep diagnostic plays (temporary, 2026-12-09): two ticks under the deep [`loupe`],
-/// which names what the physics holds before what it moved. Each says its parts, whether the
-/// crate is a body of 500 kg, and whether the fixed crate, the turned crate, the ball and the
-/// walker are there ([`diag_play`] names them all).
+// The deep diagnostic plays (temporary, 2026-12-09): two ticks under the deep `loupe`, which
+// names what the physics holds before what it moved. Each says its parts, whether the crate is a
+// body of 500 kg, and whether the fixed crate, the turned crate, the ball and the walker are
+// there (`diag_play` names them all). They are:
+//
+// - `decomp-diag-deep`: the world of `decomposed-crate` (the parts the simulation makes, the
+//   turned crate, the ball and the walker);
+// - `decomp-diag-made`: the parts the simulation makes, the crate a body of 500 kg, alone;
+// - `decomp-diag-boxes-full`: the world of `decomposed-crate` with five exact boxes instead of
+//   the parts the simulation makes;
+// - `decomp-diag-part0` to `decomp-diag-part7`: the simulation's part of that number alone, a
+//   body of 500 kg.
 macro_rules! deep_plays {
-    ($($doc:literal $name:ident: $kind:expr, $body:literal, $fixed:literal, $turned:literal, $ball:literal, $walker:literal;)*) => {
+    ($($name:ident: $kind:expr, $body:literal, $fixed:literal, $turned:literal, $ball:literal, $walker:literal;)*) => {
         $(
-            #[doc = $doc]
             pub fn $name(hashes: &mut Hashes) -> Result<(), String> {
                 diag_play(
                     hashes, $kind, $body.then_some(500), $fixed, $turned, $ball, $walker, 2, true,
@@ -11925,38 +11932,16 @@ macro_rules! deep_plays {
 }
 
 deep_plays! {
-    /// `decomp-diag-deep`: the world of `decomposed-crate` (the parts the simulation makes,
-    /// the turned crate, the ball and the walker). Temporary (2026-12-09).
     decomp_diag_deep: Parts::Made, true, false, true, true, true;
-    /// `decomp-diag-made`: the parts the simulation makes, the crate a body of 500 kg, alone.
-    /// Temporary, like [`decomp_diag_deep`].
     decomp_diag_made: Parts::Made, true, false, false, false, false;
-    /// `decomp-diag-boxes-full`: the world of `decomposed-crate` with five exact boxes
-    /// instead of the parts the simulation makes. Temporary, like [`decomp_diag_deep`].
     decomp_diag_boxes_full: Parts::Boxes, true, false, true, true, true;
-    /// `decomp-diag-part0`: the simulation's part 0 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part0: Parts::Part(0), true, false, false, false, false;
-    /// `decomp-diag-part1`: the simulation's part 1 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part1: Parts::Part(1), true, false, false, false, false;
-    /// `decomp-diag-part2`: the simulation's part 2 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part2: Parts::Part(2), true, false, false, false, false;
-    /// `decomp-diag-part3`: the simulation's part 3 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part3: Parts::Part(3), true, false, false, false, false;
-    /// `decomp-diag-part4`: the simulation's part 4 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part4: Parts::Part(4), true, false, false, false, false;
-    /// `decomp-diag-part5`: the simulation's part 5 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part5: Parts::Part(5), true, false, false, false, false;
-    /// `decomp-diag-part6`: the simulation's part 6 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part6: Parts::Part(6), true, false, false, false, false;
-    /// `decomp-diag-part7`: the simulation's part 7 alone, a body of 500 kg. Temporary, like
-    /// [`decomp_diag_deep`].
     decomp_diag_part7: Parts::Part(7), true, false, false, false, false;
 }
 
