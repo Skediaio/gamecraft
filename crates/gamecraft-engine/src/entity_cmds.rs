@@ -326,7 +326,7 @@ fn add_spec() -> CommandSpec {
                 T::Array,
                 "Components as in the file format, at most one of each type: {\"type\": \
                  \"shape\", \"kind\": \"box\"|\"sphere\"|\"cylinder\"|\"prism\", \"size\", \"color\", \
-                 \"solid\", \"visible\", and for a prism \"outline\", \"holes\", \"height_m\"}, \
+                 \"solid\", \"visible\", and for a prism \"outline\", \"holes\", \"height_m\", \"base\"}, \
                  {\"type\": \"plant\", \"species\", \"seed\", \"growth\"}, \
                  {\"type\": \"character\", \"height_m\", ...}, {\"type\": \"water\", \
                  \"level_m\", \"outline\"} (water.add takes world points), {\"type\": \"cable\", \

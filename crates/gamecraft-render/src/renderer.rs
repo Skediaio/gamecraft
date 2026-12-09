@@ -780,7 +780,11 @@ fn placed(
         let Some(e) = world.entity(id) else { continue };
         if let Some(shape) = e.visible_shape() {
             if shape.kind == ShapeKind::Prism {
-                if let Some((mesh, size)) = prism_surface(e, shape) {
+                // A prism on the terrain is never a member of a cell ([`HlodPlan::of`]): its
+                // walls follow the ground, which a merged mesh does not.
+                if shape.base.is_flat()
+                    && let Some((mesh, size)) = prism_surface(e, shape, None)
+                {
                     vertices += mesh.positions.len();
                     out.push(Placed::Prism {
                         at: placement_of(e, [1.0; 3]),
@@ -1199,6 +1203,14 @@ impl HlodPlan {
             if e.character().is_some() {
                 continue;
             }
+            // A prism on the terrain has its walls down to the ground under its corners: what
+            // it draws follows the ground, which a cell's hash does not hold. It is never
+            // merged, and its own item draws at every distance ([`Scene::prisms`]).
+            if e.visible_shape()
+                .is_some_and(|s| s.kind == ShapeKind::Prism && !s.base.is_flat())
+            {
+                continue;
+            }
             let cell = Cell::of(e.position[0], e.position[2]);
             let work = cells.entry(cell).or_insert_with(|| CellWork {
                 content: Content::new(cell, assets_revision),
@@ -1300,9 +1312,8 @@ impl HlodPlan {
                         ShapeKind::Box => box_v,
                         ShapeKind::Sphere => sphere_v,
                         ShapeKind::Cylinder => cylinder_v,
-                        ShapeKind::Prism => {
-                            prism_surface(e, shape).map_or(0, |(mesh, _)| mesh.positions.len())
-                        }
+                        ShapeKind::Prism => prism_surface(e, shape, None)
+                            .map_or(0, |(mesh, _)| mesh.positions.len()),
                     },
                 ))
             } else {
@@ -8750,7 +8761,7 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
-        scene.prisms(world, &plan);
+        scene.prisms(world, field.as_deref(), &plan);
         if let Some(wheel) = self.wheel_meshes {
             scene.wheels(world, wheel);
         }
@@ -11296,14 +11307,16 @@ pub(crate) fn shape_size(e: &Entity, shape: &Shape) -> [f64; 3] {
 }
 
 /// The walls and roof of `e`'s prism, in metres in the entity's own frame (its rings scaled by
-/// its scale, its height by the scale along y), and how far it reaches along its own axes,
+/// its scale, its height by the scale along y; a prism on the terrain with its walls down to
+/// the ground under their corners, over `ground`: the surface the physics and the navigation
+/// read, [`gamecraft_world::Shape::surface`]), and how far it reaches along its own axes,
 /// which the far levels inset it by. `None` for rings the document should have refused.
-fn prism_surface(e: &Entity, shape: &Shape) -> Option<(MeshData, [f32; 3])> {
-    let surface = gamecraft_world::prism::PrismMesh::build_surface(
-        &shape.prism_rings(e.scale),
-        shape.height_m.unwrap_or(0.0) * e.scale.y,
-    )
-    .ok()?;
+fn prism_surface(
+    e: &Entity,
+    shape: &Shape,
+    ground: Option<&HeightField>,
+) -> Option<(MeshData, [f32; 3])> {
+    let surface = shape.surface(e, ground, false).ok()?;
     let positions: Vec<[f32; 3]> = surface
         .positions
         .iter()
@@ -11331,13 +11344,11 @@ fn prism_surface(e: &Entity, shape: &Shape) -> Option<(MeshData, [f32; 3])> {
 }
 
 /// Why `e`'s prism has no walls: the sentence of the surface that could not be made.
-fn prism_problem(e: &Entity, shape: &Shape) -> String {
-    gamecraft_world::prism::PrismMesh::build_surface(
-        &shape.prism_rings(e.scale),
-        shape.height_m.unwrap_or(0.0) * e.scale.y,
-    )
-    .err()
-    .unwrap_or_else(|| "its rings are not finite".to_owned())
+fn prism_problem(e: &Entity, shape: &Shape, ground: Option<&HeightField>) -> String {
+    shape
+        .surface(e, ground, false)
+        .err()
+        .unwrap_or_else(|| "its rings are not finite".to_owned())
 }
 
 /// What a model draws as along the entity's own axes: the model's own scale times the entity's,
@@ -11741,7 +11752,7 @@ impl Scene<'_> {
     /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
     /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
     /// so, and the prisms over it are missing.
-    fn prisms(&mut self, world: &World, plan: &HlodPlan) {
+    fn prisms(&mut self, world: &World, ground: Option<&HeightField>, plan: &HlodPlan) {
         let mut groups: BTreeMap<(hlod::Cell, [u32; 3], u64), hlod::Merged> = BTreeMap::new();
         let mut counts: BTreeMap<(hlod::Cell, [u32; 3], u64), (f64, usize)> = BTreeMap::new();
         for e in world.entities() {
@@ -11751,13 +11762,13 @@ impl Scene<'_> {
             if s.kind != ShapeKind::Prism {
                 continue;
             }
-            let Some((mesh, size)) = prism_surface(e, s) else {
+            let Some((mesh, size)) = prism_surface(e, s, ground) else {
                 self.problems.push(format!(
                     "Entity {} (\"{}\") is a prism whose walls could not be made, so it is \
                      not drawn: {}.",
                     e.id,
                     e.name,
-                    prism_problem(e, s)
+                    prism_problem(e, s, ground)
                 ));
                 continue;
             };

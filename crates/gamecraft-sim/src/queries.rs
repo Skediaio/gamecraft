@@ -426,7 +426,7 @@ impl Sim {
     /// ([`crate::is_solid`]), for a world it holds none for yet.
     fn standing(&self, id: EntityId) -> Option<Standing> {
         let entity = self.world.entity(id)?;
-        match colliders::fixed(&self.world, entity)? {
+        match colliders::fixed(&self.world, entity, self.heights.as_deref())? {
             Fixed::Shape { pose, shape, at } => Some(Standing::one(pose, shape, at)),
             Fixed::Boxes { boxes, own } => Some(Standing::boxes(&boxes, own)),
             Fixed::Hulls { hulls, mounted } => Some(Standing::hulls(&hulls, &mounted)),

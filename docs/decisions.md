@@ -49,6 +49,69 @@ Open after this: a stroke and a dive on the models, and where a diver's eye is i
 (the simulation has a diver standing in the water; a first-person camera is not in the drawn
 head while it dives).
 
+### 2026-12-08: A prism with a convex outline is a rigid body as the hull of its extrusion, and a prism on the terrain has its walls taken down to the ground
+
+Roadmap M3, item 22, the open line *a prism that is a rigid body, a prism tilted or swept
+along a slope* (the decision of 2026-12-06 left it open). An agent that gives a block, a wedge
+or a kerb a `body` expects it to fall and tumble like the box next to it, and a building
+placed on a hillside at anything but the lowest ground floats over its low corner. Decisions:
+
+- **A rigid prism is the convex hull of its extrusion, and nothing the hull would misdescribe
+  is taken.** The outline at the base and at the height, hulled by the engine's own quickhull
+  (`Shape::extrusion`), as a model's one hull is a body; the mass is the hull's volume at the
+  material's density, as every shape's is. The document refuses, naming the fault: a concave
+  outline (`shape.outline[3] is [2,2]`, the inner corner the hull would fill), holes (the hull
+  would fill the courtyard), more than 128 outline points (the hull has twice the corners; the
+  library caps a polyhedron at 256), and `base: "terrain"` (a rigid prism has a flat bottom).
+  The check builds the very hull the simulation builds and refuses one the library could not
+  meet, so the document never holds a body the simulation cannot make. Chosen over a dynamic
+  triangle mesh (the library has none: a mesh has no volume and no inside) and over keeping
+  the refusal of 2026-12-06. A decomposition of a concave outline into convex parts stays
+  open: it is derived data with a solver of its own, for outlines an agent rarely gives a body.
+- **A prism that stands still stays upright, and one with a `body` is tilted as it tumbles.**
+  The upright rule of 2026-12-06 now holds only without a `body`. Turned, a prism is what a
+  ray cuts as its hull (`ray::cut_convex`, as a model's hull), what a character is pushed out
+  of as out of a tipped box (the facets of the placed hull), what the navigation raster takes
+  as the upright prism around the turned corners, and what the spatial index boxes around the
+  corners of both caps. Upright, every cut, solid and collider is built as before, to the bit.
+- **`base: "terrain"`: the bottom follows the ground under each corner, the roof stays at
+  `height_m`, the walls stay vertical.** A sheared prism: each wall runs from its corner's
+  bottom, the ground there less the entity's base, up to the roof. Chosen over tilting the
+  whole prism to the slope (a wedge of gap under one side, the roof tilted, a courtyard's floor
+  sloped) and over the import's rule of the lowest ground (right for a building, which is
+  buried where the ground rises; wrong for a prism an agent places at the mean or the high
+  ground, which would float). A corner off the terrain stands on the entity's base; a corner
+  under ground above the roof is buried to the roof and its wall triangles are left out. A
+  wall's bottom is straight between its ends' ground, so the detail of the ground within a
+  wall's length is not followed (a corner goes where the ground turns). The world must have
+  a terrain (`shape.base` is refused, naming it), and the prism must stand still.
+- **One function gives the corners to every reader**: `Shape::bottoms_on`. The collider (the
+  triangle mesh of that surface), a ray (`ray::cut_prism_on`), a walking character's solid
+  (from the lowest corner up), the navigation raster and the renderer all ask it, so they
+  meet and draw the same walls.
+- **The collider and the solid follow the ground.** The ground changes under a running world
+  by another terrain (a whole take-over) and by a road that starts or stops levelling it (a
+  take-over kept to what the change touched). Neither makes the collider of a prism on the
+  terrain again by itself: a whole take-over keeps the collider of an entity it finds
+  unchanged, and the other renews only what was touched. So whenever the field is another
+  one, every fixed collider is made again, in id order (`Sim::sync_footing`), and the solids
+  of the prisms on it too (`Solids::set_ground`): the library holds the same colliders in the
+  same order after either, and both step to the same hash. A world without a prism on the
+  terrain makes none again.
+- **The renderer never merges a prism on the terrain into a far level.** What it draws follows
+  the ground, which a cell's content hash does not hold, so a cached level could be stale
+  after a sculpt; its own item draws at every distance, as a cable's does. A flat prism is
+  merged as before. (Chosen over hashing the ground into every cell: the far cache's keys are
+  files on disk, and a field is megabytes.)
+- **No hash moved.** `base` is written only when it is `terrain`, the kind stays last of the
+  enum, and a world without a prism, or with flat ones, serialises, hashes and steps as
+  before. The oracle across targets is `prism-body` of `gamecraft-wasmcheck`: a character and
+  a ray meet a wall down to the ground under its base, a rigid prism pushed high up tips over
+  and lies on a side face, and the ground is made steeper under them while the world plays.
+- **The import keeps flat bottoms.** `geodata.import` stands a building on the lowest ground
+  under it, which is the same picture as walls taken down to the ground there, so it leaves
+  `base` out.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
