@@ -911,7 +911,7 @@ impl Plates {
                     ));
                 }
             }
-            for (side, band) in &plate.bands {
+            for side in plate.bands.keys() {
                 let key = format!("{at}.bands.{}", side.name());
                 if *side == PlateFacing::All {
                     return Err(ctx.invalid(

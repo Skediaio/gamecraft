@@ -1249,7 +1249,10 @@ downs the character is computed where the rate changes and goes through the same
   face into the zone behind it when a round stops in it or goes through it, by the fragment
   path and never with more energy in all than the round left in the plate; a `spall` event
   and trigger, a trigger on `plate_failed`, `material.set` sets it while playing, nothing kept
-  and no pinned hash moved (*Spall*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  and no pinned hash moved (*Spall*). 2026-12-09: a plate's `width_m` (how wide it is across
+  its zone's axis, centred on each of its sides: a SAPI 24 cm wide leaves the flanks open) and
+  `bands` (a band per side: a high-cut helmet is one plate), a wasmcheck scenario
+  (`plate-width`), no pinned hash moved (*Bodies*). **Open:** a way to heal, taking a tourniquet off, a dressing for
   junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
   visible pose of a wound (M6). Closed since, 2026-12-05: *Treatment and healing*.
 - **Treatment and healing**, done 2026-12-05 (`design/ballistics.md`, *Treatment and

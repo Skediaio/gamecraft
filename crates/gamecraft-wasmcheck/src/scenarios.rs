@@ -6291,7 +6291,8 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
 
 /// A plate's width and a band per side (`docs/design/ballistics.md`, *Bodies*, 2026-12-09): a
 /// soldier 10 m from four guns wears a steel plate 24 cm wide over the front of its thorax and
-/// a high-cut helmet all around its head from 0.6 of the head's band, its sides from 0.8. A
+/// a high-cut helmet of 20 mm of steel all around its head from 0.6 of the head's band, its
+/// sides from 0.8. A
 /// round 10 cm beside the thorax's axis is stopped by the plate and one 12.5 cm beside it
 /// meets the thorax (inside the front's quadrant, outside the plate's width); a round at the
 /// brow is stopped by the helmet and one at the temple, from the side at the same height,
@@ -6354,7 +6355,8 @@ pub fn plate_width(hashes: &mut Hashes) -> Result<(), String> {
         zone: "head".to_string(),
         facing: gamecraft_world::PlateFacing::All.into(),
         material: "steel".to_string(),
-        thickness_m: 0.00635,
+        // 20 mm: at 10 m a round goes through 6.35 mm of steel at the curve of the brow.
+        thickness_m: 0.02,
         from: 0.6,
         ..gamecraft_world::Plate::default()
     };
