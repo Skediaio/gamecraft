@@ -687,19 +687,20 @@ fn a_body_without_a_pelvis_or_without_hands_breathes_with_what_it_has() {
 /// the right of the picture) and standing over them.
 fn view() -> Camera {
     Camera {
-        position: [4.0, 1.8, -0.9],
-        target: [0.0, 0.8, -0.9],
-        fov_y_deg: 60.0,
+        position: [2.6, 1.5, -0.8],
+        target: [-0.1, 0.7, -0.75],
+        fov_y_deg: 50.0,
     }
 }
 
-/// A lying body's chest, close: from above its belly side, the side that faces the sky
-/// towards the top of the picture.
+/// A lying body's chest, close: from above and to the east of it, over its right flank, the
+/// side that faces the sky. The body runs from the pelvis at the left of the picture to the
+/// head and hands at the right; the legs leave the picture at the lower left.
 fn close() -> Camera {
     Camera {
-        position: [1.5, 1.9, -0.9],
-        target: [0.0, 0.3, -1.4],
-        fov_y_deg: 50.0,
+        position: [0.85, 1.25, -0.7],
+        target: [-0.22, 0.3, -1.15],
+        fov_y_deg: 40.0,
     }
 }
 
