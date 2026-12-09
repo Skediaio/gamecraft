@@ -6,7 +6,12 @@
 //! slot boxes on the silhouette, the rows of the lists, the moves under way and the refusal
 //! line, each a rectangle in pixels. How many rows a pane's list shows and how far it scrolls
 //! are the engine's rules too (`gamecraft_project::inventory_ui::{rows_shown, scroll_max}`),
-//! so a window, a headless picture and `ui.act` keep the same scroll (2026-12-08).
+//! so a window, a headless picture and `ui.act` keep the same scroll (2026-12-08). A slot the
+//! layout draws in a box is a list of its own, with a scroll of its own: the engine says what
+//! the box shows ([`gamecraft_project::inventory_ui::SlotView::window`]) by the same rule
+//! ([`box_rows`]), and the picture draws
+//! the signs of what the box leaves out. The count entry of a split is placed on the band of
+//! the moves under way.
 //! [`paint`] draws exactly those rectangles with egui
 //! ([`crate::ui`]), and the window hit-tests the same ones ([`Placed::hit`]) to turn a drag,
 //! a double click or a key into an operation of the screen. Without a layout the panes are
@@ -18,7 +23,7 @@ use crate::ui::{Face, font_id, note_glyphs};
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use gamecraft_project::inventory_ui::{
     ItemView, Layout, PANES_Y, Pane, PaneKind, PaneView, ROW_OVER_CAPS, ScreenView, SlotTarget,
-    TITLE_ROWS, rows_shown, scroll_max,
+    TITLE_ROWS, box_rows, rows_shown, scroll_max,
 };
 use gamecraft_project::locale::Translate;
 use gamecraft_project::palette::Chrome;
@@ -122,7 +127,7 @@ impl ListWindow {
     }
 }
 
-/// A slot box of a layout, placed on its pane.
+/// A slot box of a layout, placed on its pane, with what it shows of the slot's items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotBox {
     /// Where.
@@ -131,6 +136,34 @@ pub struct SlotBox {
     pub pane: Pane,
     /// The slot.
     pub target: SlotTarget,
+    /// What the box shows of the slot's items: the first item drawn (the scroll of the box),
+    /// how many the slot holds and how many rows the box has.
+    pub window: ListWindow,
+}
+
+/// A button of the count entry of a split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitHit {
+    /// Its minus: the count goes down by one.
+    Minus,
+    /// Its plus: the count goes up by one.
+    Plus,
+    /// The button that makes the split.
+    Confirm,
+}
+
+/// The count entry of a split, placed: its line on the band of the moves under way and its
+/// three buttons at the right of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedSplit {
+    /// The whole line.
+    pub area: Area,
+    /// The minus.
+    pub minus: Area,
+    /// The plus.
+    pub plus: Area,
+    /// The button that makes the split.
+    pub confirm: Area,
 }
 
 /// The screen laid out on a picture: everything [`paint`] draws and [`Placed::hit`] finds.
@@ -152,6 +185,8 @@ pub struct Placed {
     pub moving: Vec<Area>,
     /// The refusal's line.
     pub refusal: Area,
+    /// The count entry of a split, while one is open.
+    pub split: Option<PlacedSplit>,
 }
 
 /// What lies under a point of the picture.
@@ -163,6 +198,8 @@ pub struct Hit {
     pub slot: Option<SlotTarget>,
     /// The item.
     pub item: Option<u64>,
+    /// A button of the count entry of a split.
+    pub split: Option<SplitHit>,
 }
 
 impl Placed {
@@ -192,7 +229,22 @@ impl Placed {
         {
             hit.slot = Some(b.target.clone());
         }
+        if let Some(split) = self.split {
+            hit.split = split
+                .minus
+                .contains(at)
+                .then_some(SplitHit::Minus)
+                .or_else(|| split.plus.contains(at).then_some(SplitHit::Plus))
+                .or_else(|| split.confirm.contains(at).then_some(SplitHit::Confirm));
+        }
         hit
+    }
+
+    /// The box of slot `slot` of `container`, if it is placed in one.
+    pub fn box_of(&self, container: u64, slot: &str) -> Option<&SlotBox> {
+        self.boxes
+            .iter()
+            .find(|b| b.target.container == container && b.target.slot == slot)
     }
 
     /// The area of the row of `item` (the first placed), for a test or a tool to point at.
@@ -292,12 +344,15 @@ fn area_of(size: [f32; 2], xs: [f32; 2], ys: [f32; 2]) -> Area {
 
 /// Where a pane's list starts: the scroll, kept to the list by the engine's rule, and how many
 /// rows the pane shows at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ListStart {
     /// The first row drawn, counting the list's rows from 0.
     scroll: usize,
     /// The rows the pane shows.
     fits: usize,
+    /// The layout's text size and the player's: the rows of a slot box follow the engine's
+    /// rule of them ([`box_rows`]).
+    text: [f64; 2],
 }
 
 /// Lays the screen of `view` out on a picture of `size` pixels with `layout` (plain lists
@@ -343,17 +398,56 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: 
             ListStart {
                 scroll: kept.get(pane) as usize,
                 fits: fits.min(room),
+                text: [layout.text_size, f64::from(theme.ui_scale)],
             },
         );
     }
     let band = area_of(size, [OWN_X[0], OTHER_X[1]], MOVING_Y);
-    let fits = ((band.h / row_h).floor().max(0.0)) as usize;
+    // The count entry of a split takes the last row of the band of the moves under way: the
+    // moves show in the rows above it, as many as are left (none when the band has but one).
+    let rows_in_band = (band.h / row_h).floor().max(0.0) as usize;
+    let last_row = Area {
+        x: band.x,
+        y: band.y + band.h - row_h,
+        w: band.w,
+        h: row_h,
+    };
+    let entry = view.split.is_some().then_some(last_row);
+    let fits = entry
+        .as_ref()
+        .map_or(rows_in_band, |_| rows_in_band.saturating_sub(1));
     for i in 0..view.moving.len().min(fits) {
         out.moving.push(Area {
             x: band.x,
             y: band.y + row_h * i as f32,
             w: band.w,
             h: row_h,
+        });
+    }
+    if let Some(line) = entry {
+        let side = row_h * 0.8;
+        let gap = caps * 0.3;
+        let confirm = Area {
+            x: line.x + line.w - caps * 5.0,
+            y: line.y + (row_h - side) * 0.5,
+            w: caps * 5.0,
+            h: side,
+        };
+        let plus = Area {
+            x: confirm.x - gap - side,
+            w: side,
+            ..confirm
+        };
+        let minus = Area {
+            x: plus.x - gap - side,
+            w: side,
+            ..confirm
+        };
+        out.split = Some(PlacedSplit {
+            area: line,
+            minus,
+            plus,
+            confirm,
         });
     }
     out.refusal = Area {
@@ -374,7 +468,7 @@ fn place_pane<'a>(
     row_h: f32,
     start: ListStart,
 ) {
-    let ListStart { scroll, fits } = start;
+    let ListStart { scroll, fits, text } = start;
     // The boxes of the slots of the pane's top container, on the background.
     let mut boxed: Vec<String> = Vec::new();
     let mut right = 0.0_f32;
@@ -400,17 +494,29 @@ fn place_pane<'a>(
                 container: entity,
                 slot: name.clone(),
             };
-            // Its items, one row each from the top of the box, as many as fit.
+            // What the box shows of the slot's items: as many rows as the engine's rule gives
+            // its height ([`box_rows`]), never more than its pixels hold and one at least (a
+            // box lower than a row still shows one item row), from the item the engine's scroll
+            // of the box names ([`gamecraft_project::inventory_ui::SlotView::window`]), kept
+            // as the engine keeps it. A sign above and below the box says what is left out.
             let item_h = row_h.min(area.h);
-            for (i, item) in slot.items.iter().enumerate() {
-                let y = area.y + item_h * i as f32;
-                if y + item_h > area.y + area.h + 0.5 {
-                    break;
-                }
+            let pixel_room = if item_h > 0.0 {
+                (area.h / item_h).floor().max(1.0) as usize
+            } else {
+                1
+            };
+            let fits = box_rows(*h, text[0], text[1]).min(pixel_room);
+            let total = slot.items.len();
+            let first = slot
+                .window
+                .map_or(0, |w| w.first)
+                .min(scroll_max(total, fits));
+            let end = first.saturating_add(fits).min(total);
+            for (i, item) in slot.items.iter().enumerate().take(end).skip(first) {
                 out.rows.push(Row {
                     area: Area {
                         x: area.x,
-                        y,
+                        y: area.y + item_h * (i - first) as f32,
                         w: area.w,
                         h: item_h,
                     },
@@ -422,7 +528,12 @@ fn place_pane<'a>(
                     depth: 0,
                 });
             }
-            out.boxes.push(SlotBox { area, pane, target });
+            out.boxes.push(SlotBox {
+                area,
+                pane,
+                target,
+                window: ListWindow { first, total, fits },
+            });
             boxed.push(name.clone());
         }
     }
@@ -856,14 +967,83 @@ fn holds_text(holds: u32, texts: &dyn Translate) -> String {
 /// The mark of a container that folds, at the left of its row: a small triangle that points
 /// right while it is folded and down while its slots show under it. Centre `at`, half `size`.
 fn fold_mark(painter: &egui::Painter, at: [f32; 2], size: f32, folded: bool, color: Color32) {
-    let rect = Rect::from_center_size(Pos2::new(at[0], at[1]), Vec2::splat(size * 2.0));
     // Down is the triangle's own; right is a quarter turn clockwise.
-    let rotation = if folded {
-        -std::f32::consts::TAU / 4.0
-    } else {
-        0.0
-    };
+    triangle(
+        painter,
+        at,
+        size,
+        if folded {
+            -std::f32::consts::TAU / 4.0
+        } else {
+            0.0
+        },
+        color,
+    );
+}
+
+/// A small filled triangle, its own pointing down, turned by `rotation`. Centre `at`, half
+/// `size`.
+fn triangle(painter: &egui::Painter, at: [f32; 2], size: f32, rotation: f32, color: Color32) {
+    let rect = Rect::from_center_size(Pos2::new(at[0], at[1]), Vec2::splat(size * 2.0));
     painter.add(egui::Shape::rotated_triangle(rect, rotation, color));
+}
+
+/// What a slot box leaves out of the slot's items: how many are above the first one drawn and
+/// how many below the last one, each `Some` where there are any.
+fn box_signs(window: ListWindow) -> (Option<usize>, Option<usize>) {
+    (
+        (window.first > 0).then_some(window.first),
+        window
+            .first
+            .saturating_add(window.fits)
+            .lt(&window.total)
+            .then(|| window.total - window.first - window.fits),
+    )
+}
+
+/// One sign of a slot box on its label's line, centred on `mid_y` and ending at `right`: a
+/// small triangle, up for what is above the box's list and down for what is below, with its
+/// count beside it. The width it takes.
+fn box_sign(
+    painter: &egui::Painter,
+    count: usize,
+    up: bool,
+    (right, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+) -> f32 {
+    let side = caps * 0.7;
+    let used = text_right(painter, &count.to_string(), (right, mid_y), caps, color);
+    triangle(
+        painter,
+        [right - used - caps * 0.25 - side * 0.5, mid_y],
+        side * 0.5,
+        if up { std::f32::consts::PI } else { 0.0 },
+        color,
+    );
+    used + caps * 0.25 + side
+}
+
+/// A button of the count entry of a split: a filled rounded box with its label centred.
+fn button(
+    painter: &egui::Painter,
+    area: Area,
+    label: &str,
+    caps: f32,
+    color: Color32,
+    fill: Color32,
+) {
+    painter.rect_filled(area.rect(), 3.0, fill);
+    let galley = galley_of(painter, label, caps, color);
+    let size = galley.size();
+    painter.galley(
+        Pos2::new(
+            area.x + (area.w - size.x) * 0.5,
+            area.y + (area.h - size.y) * 0.5,
+        ),
+        galley,
+        color,
+    );
 }
 
 fn find_item(view: &ScreenView, id: u64) -> Option<&ItemView> {
@@ -999,16 +1179,41 @@ pub fn paint(
             ),
             StrokeKind::Inside,
         );
-        // The slot's name just above its box, and its emptiness in it while it is empty.
+        // The slot's name just above its box, keeping clear of the signs of what the box
+        // leaves out of its list, and its emptiness in it while it is empty.
         let slot = find_slot(&frame.view, &b.target);
         let label = slot.map_or(b.target.slot.replace('_', " "), slot_label);
+        let (label_x, label_mid) = (b.area.x + caps * 0.2, b.area.y - caps * 0.75);
+        let (above, below) = box_signs(b.window);
+        let mut clear = 0.0_f32;
+        if let Some(n) = below {
+            clear += box_sign(
+                painter,
+                n,
+                false,
+                (b.area.x + b.area.w - caps * 0.2 - clear, label_mid),
+                caps * 0.75,
+                dim,
+            );
+        }
+        if let Some(n) = above {
+            clear += caps * 0.4;
+            clear += box_sign(
+                painter,
+                n,
+                true,
+                (b.area.x + b.area.w - caps * 0.2 - clear, label_mid),
+                caps * 0.75,
+                dim,
+            );
+        }
         text_at(
             painter,
             &label,
-            (b.area.x + caps * 0.2, b.area.y - caps * 0.75),
+            (label_x, label_mid),
             caps * 0.75,
             text,
-            b.area.w,
+            (b.area.w - clear).max(0.0),
         );
         if slot.is_none_or(|s| s.items.is_empty()) {
             text_at(
@@ -1198,6 +1403,40 @@ pub fn paint(
             area.w - bar_w - caps * 1.5,
         );
     }
+    // The count entry of a split: how many units it takes off which stack, and its buttons.
+    if let (Some(split), Some(entry)) = (&frame.view.split, placed.split) {
+        let stack = find_item(&frame.view, split.item)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let mid = entry.area.y + entry.area.h * 0.5;
+        painter.rect_filled(entry.area.rect(), 3.0, color32(colors.panel, 1.0));
+        text_at(
+            painter,
+            &texts.text(
+                "inventory.split_entry",
+                &[
+                    ("count", serde_json::Value::from(split.count)),
+                    ("of", serde_json::Value::from(split.of)),
+                    ("item", serde_json::Value::String(stack)),
+                ],
+            ),
+            (entry.area.x + caps * 0.5, mid),
+            caps,
+            text,
+            (entry.minus.x - caps - entry.area.x).max(0.0),
+        );
+        let fill = color32(colors.slot, 1.0);
+        button(painter, entry.minus, "-", caps * 0.9, text, fill);
+        button(painter, entry.plus, "+", caps * 0.9, text, fill);
+        button(
+            painter,
+            entry.confirm,
+            &texts.text("inventory.split", &[]),
+            caps * 0.9,
+            text,
+            color32(colors.highlight, 0.6),
+        );
+    }
     // The last refusal, cut with an ellipsis when it is wider than its band.
     if let Some(refusal) = &frame.view.refusal {
         let r = placed.refusal;
@@ -1272,7 +1511,7 @@ fn draw_icon(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
-    use gamecraft_project::inventory_ui::{Scroll, SlotView};
+    use gamecraft_project::inventory_ui::{MovingView, Scroll, SlotView};
 
     fn item(id: u64, name: &str) -> ItemView {
         ItemView {
@@ -1319,6 +1558,285 @@ mod tests {
             refusal: None,
             time_s: 0.0,
             scroll: Scroll::default(),
+            split: None,
+        }
+    }
+
+    /// The layout of the engine's test of the scroll: the own pane's `pouches` slot, half the
+    /// pane tall, in a box.
+    fn box_layout() -> Layout {
+        Layout {
+            own: gamecraft_project::inventory_ui::PaneLayout {
+                background: None,
+                slot_boxes: [("pouches".to_string(), [0.05, 0.02, 0.30, 0.50])].into(),
+            },
+            ..Layout::default()
+        }
+    }
+
+    /// A screen whose own pane holds 30 things (ids from 100) in its `pouches` slot, which the
+    /// layout draws in a box, beside two plain slots of 12 things each (ids under 100), so the
+    /// pane's own list has 26 rows and scrolls; `window` is what the engine says the box shows.
+    fn box_view(window: Option<gamecraft_project::inventory_ui::SlotWindow>) -> ScreenView {
+        let mut v = view();
+        let plain = |name: &str, first: u64| SlotView {
+            container: 1,
+            slot: name.into(),
+            depth: 0,
+            items: (0..12).map(|i| item(first + i, "Thing")).collect(),
+            ..SlotView::default()
+        };
+        v.own.slots = vec![
+            SlotView {
+                container: 1,
+                slot: "pouches".into(),
+                depth: 0,
+                items: (0..30).map(|i| item(100 + i, "Thing")).collect(),
+                window,
+                ..SlotView::default()
+            },
+            plain("left", 50),
+            plain("right", 70),
+        ];
+        v
+    }
+
+    #[test]
+    fn a_slot_in_a_box_shows_the_rows_of_its_height_and_its_own_scroll() {
+        let v = box_view(None);
+        let layout = box_layout();
+        let placed = place(&v, Some(&layout), [1280.0, 720.0], &Theme::default());
+        // Half the pane tall: 9 rows of the 30 items, from the first.
+        assert_eq!(
+            placed.box_of(1, "pouches").unwrap().window,
+            ListWindow {
+                first: 0,
+                total: 30,
+                fits: 9
+            }
+        );
+        let in_box: Vec<&Row> = placed
+            .rows
+            .iter()
+            .filter(|r| matches!(&r.kind, RowKind::Item { item, .. } if *item >= 100))
+            .collect();
+        assert_eq!(in_box.len(), 9);
+        assert!(matches!(in_box[0].kind, RowKind::Item { item: 100, .. }));
+        let b = placed.box_of(1, "pouches").unwrap().area;
+        assert!(
+            in_box
+                .iter()
+                .all(|r| r.area.y + r.area.h <= b.y + b.h + 0.5)
+        );
+        // The rest is not drawn: nothing of it lies in the pane.
+        assert!(placed.item_area(109).is_none());
+        // The engine's scroll of the box: the twelfth item is the first one drawn, and the
+        // pane's own list is not moved by it.
+        let v = box_view(Some(gamecraft_project::inventory_ui::SlotWindow {
+            first: 11,
+            total: 30,
+            fits: 9,
+        }));
+        let mut placed = place(&v, Some(&layout), [1280.0, 720.0], &Theme::default());
+        assert_eq!(
+            placed.box_of(1, "pouches").unwrap().window.first,
+            11,
+            "the engine's scroll"
+        );
+        assert!(placed.item_area(110).is_none());
+        assert!(placed.item_area(111).is_some());
+        assert_eq!(placed.list(Pane::Own).unwrap().first, 0);
+        // The pane's scroll leaves the box alone.
+        let mut v = box_view(None);
+        v.scroll.own = 3;
+        placed = place(&v, Some(&layout), [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.list(Pane::Own).unwrap().first, 3);
+        assert_eq!(placed.box_of(1, "pouches").unwrap().window.first, 0);
+        // A scroll past what the box has (its slot shrank, the text grew) is kept to the
+        // engine's rule: the last item is in its last row.
+        let v = box_view(Some(gamecraft_project::inventory_ui::SlotWindow {
+            first: 40,
+            total: 30,
+            fits: 9,
+        }));
+        placed = place(&v, Some(&layout), [1280.0, 720.0], &Theme::default());
+        assert_eq!(
+            placed.box_of(1, "pouches").unwrap().window.first,
+            21,
+            "30 items, 9 rows: the last row is the last item"
+        );
+        assert!(placed.item_area(129).is_some());
+        // The rows follow the layout's text and the player's, as the engine counts them
+        // (`box_rows`), never the picture's size: at twice the text the box has 4 rows.
+        let big = Theme {
+            ui_scale: 2.0,
+            ..Theme::default()
+        };
+        let v = box_view(None);
+        placed = place(&v, Some(&layout), [1280.0, 720.0], &big);
+        assert_eq!(placed.box_of(1, "pouches").unwrap().window.fits, 4);
+        placed = place(&v, Some(&layout), [640.0, 360.0], &Theme::default());
+        assert_eq!(placed.box_of(1, "pouches").unwrap().window.fits, 9);
+        // Never more than the box's pixels hold, and one row at least in a box lower than a
+        // row: that row is squeezed into the box.
+        let layout = Layout {
+            own: gamecraft_project::inventory_ui::PaneLayout {
+                background: None,
+                slot_boxes: [("pouches".to_string(), [0.05, 0.02, 0.30, 0.10])].into(),
+            },
+            ..Layout::default()
+        };
+        let v = box_view(None);
+        placed = place(&v, Some(&layout), [1280.0, 720.0], &big);
+        assert_eq!(placed.box_of(1, "pouches").unwrap().window.fits, 1);
+        let layout = Layout {
+            own: gamecraft_project::inventory_ui::PaneLayout {
+                background: None,
+                slot_boxes: [("pouches".to_string(), [0.05, 0.02, 0.30, 0.004])].into(),
+            },
+            ..Layout::default()
+        };
+        placed = place(&v, Some(&layout), [640.0, 360.0], &Theme::default());
+        assert_eq!(placed.box_of(1, "pouches").unwrap().window.fits, 1);
+        let b = placed.box_of(1, "pouches").unwrap().area;
+        let row = placed.item_area(100).unwrap();
+        assert!(row.h <= b.h + 0.01 && row.y >= b.y && row.y + row.h <= b.y + b.h + 0.01);
+    }
+
+    #[test]
+    fn a_box_says_how_many_of_its_items_are_above_and_below() {
+        let window = |first| gamecraft_project::inventory_ui::SlotWindow {
+            first,
+            total: 30,
+            fits: 9,
+        };
+        let paint_it = |window| {
+            let v = box_view(Some(window));
+            let frame = InventoryFrame {
+                view: Arc::new(v),
+                layout: Some(Arc::new(box_layout())),
+                pointer: None,
+                dragging: None,
+            };
+            painted_texts(&frame, [1280.0, 720.0])
+        };
+        let said = |texts: &[(String, f32, f32)], t: &str| texts.iter().any(|(s, _, _)| s == t);
+        // The start of the list: 21 below, nothing above.
+        let texts = paint_it(window(0));
+        assert!(said(&texts, "21"), "{texts:?}");
+        // The middle: 11 above, 10 below.
+        let texts = paint_it(window(11));
+        assert!(said(&texts, "11") && said(&texts, "10"), "{texts:?}");
+        // Its end: 21 above, nothing below.
+        let texts = paint_it(window(21));
+        assert!(said(&texts, "21"), "{texts:?}");
+        assert!(!said(&texts, "10"), "{texts:?}");
+        // A slot that fits its box says nothing of the kind, and keeps its name.
+        let mut v = box_view(None);
+        v.own.slots[0].items.truncate(3);
+        let frame = InventoryFrame {
+            view: Arc::new(v),
+            layout: Some(Arc::new(box_layout())),
+            pointer: None,
+            dragging: None,
+        };
+        let texts = painted_texts(&frame, [1280.0, 720.0]);
+        assert!(texts.iter().any(|(s, _, _)| s == "pouches"), "{texts:?}");
+        assert!(
+            ["21", "11", "10", "1", "2"]
+                .iter()
+                .all(|n| !said(&texts, n)),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_count_entry_of_a_split_is_on_the_band_of_the_moves_and_its_buttons_hit() {
+        let mut v = view();
+        v.own.slots[0].items[0].count = 60;
+        v.split = Some(gamecraft_project::inventory_ui::SplitView {
+            item: 10,
+            count: 30,
+            of: 60,
+        });
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        let entry = placed.split.unwrap();
+        // Minus, plus and the split itself from left to right, on one line inside the picture,
+        // under the panes.
+        assert!(entry.minus.x < entry.plus.x && entry.plus.x < entry.confirm.x);
+        assert_eq!((entry.minus.y, entry.minus.h), (entry.plus.y, entry.plus.h));
+        assert_eq!(entry.confirm.y, entry.minus.y);
+        assert_eq!(
+            entry.confirm.x + entry.confirm.w,
+            entry.area.x + entry.area.w
+        );
+        assert!(
+            entry.area.y
+                >= placed.pane_area(Pane::Own).unwrap().y + placed.pane_area(Pane::Own).unwrap().h
+        );
+        assert!(entry.area.y + entry.area.h <= 720.0 + 0.5, "{entry:?}");
+        assert_eq!(
+            placed.hit(entry.minus.centre()).split,
+            Some(SplitHit::Minus)
+        );
+        assert_eq!(placed.hit(entry.plus.centre()).split, Some(SplitHit::Plus));
+        assert_eq!(
+            placed.hit(entry.confirm.centre()).split,
+            Some(SplitHit::Confirm)
+        );
+        assert_eq!(
+            placed.hit(entry.area.centre()).split,
+            None,
+            "the line itself"
+        );
+        // The entry takes the last row of the band: one move under way shows above it, a
+        // second waits; without the entry the band shows two.
+        let move_ = |id: u64| MovingView {
+            item: item(id, "Mag"),
+            by: 1,
+            kind: "move".into(),
+            to_container: Some(1),
+            to_slot: Some("hands".into()),
+            done_at_s: 1.0,
+            progress: 0.5,
+        };
+        v.moving = vec![move_(11), move_(12), move_(13)];
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.moving.len(), 1);
+        let entry = placed.split.unwrap();
+        assert!(placed.moving[0].y + placed.moving[0].h <= entry.area.y + 0.5);
+        v.split = None;
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.moving.len(), 2);
+        assert!(placed.split.is_none());
+        // At twice the text the band has one row, and the entry has it: still on the picture.
+        let big = Theme {
+            ui_scale: 2.0,
+            ..Theme::default()
+        };
+        v.split = Some(gamecraft_project::inventory_ui::SplitView {
+            item: 10,
+            count: 30,
+            of: 60,
+        });
+        let placed = place(&v, None, [1280.0, 720.0], &big);
+        assert!(placed.moving.is_empty());
+        let entry = placed.split.unwrap();
+        assert!(entry.area.y + entry.area.h <= 720.0 + 0.5, "{entry:?}");
+        assert!(entry.minus.w > 0.0 && entry.confirm.w > 0.0);
+        // Painted: what the split takes off which stack, and the three buttons.
+        let frame = InventoryFrame {
+            view: Arc::new(v),
+            layout: None,
+            pointer: None,
+            dragging: None,
+        };
+        let texts = painted_texts(&frame, [1280.0, 720.0]);
+        for wanted in ["Split 30 of 60: Vest", "-", "+", "Split"] {
+            assert!(
+                texts.iter().any(|(t, _, _)| t == wanted),
+                "{wanted:?} is not in {texts:?}"
+            );
         }
     }
 

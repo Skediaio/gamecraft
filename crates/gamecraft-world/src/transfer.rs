@@ -334,7 +334,8 @@ pub struct TransferRequest<'a> {
     pub kind: TransferKind,
     /// The item.
     pub item: EntityId,
-    /// The slot it goes into: a move needs it; a pick up may leave it to the character's
+    /// The slot it goes into: a move needs it, unless `count` splits a stack in its own slot
+    /// ([`World::split_in_place`]); a pick up may leave it to the character's
     /// `pickup_order`; a drop has none.
     pub to: Option<(EntityId, &'a str)>,
     /// Units of a stack to move (a move only); left out, the whole item.
@@ -876,7 +877,9 @@ impl World {
                 )));
             }
         };
-        // The slot it goes into: the one given, or for a pick up the first that takes it.
+        // The slot it goes into: the one given, for a pick up the first that takes it, and
+        // for a move without `to` the stack's own slot (a split, 2026-12-08).
+        let mut split_in_place = false;
         let target: Option<(EntityId, String)> = match (request.kind, request.to) {
             (TransferKind::Drop | TransferKind::Throw, _) => None,
             (_, Some((container, slot))) => Some((container, slot.to_owned())),
@@ -885,9 +888,9 @@ impl World {
                 Some((to.container, to.slot))
             }
             (TransferKind::Move, None) => {
-                return Err(StowError::Bad(
-                    "a move needs `to`: {\"container\": id or name, \"slot\": name}".to_owned(),
-                ));
+                let (container, slot) = self.split_in_place(request.item, units)?;
+                split_in_place = true;
+                Some((container, slot))
             }
         };
         let target_slot = match &target {
@@ -902,7 +905,10 @@ impl World {
             _ => None,
         };
         self.check_rights(actor, request.item, target_slot, at)?;
-        if let Some((container, name)) = &target {
+        if let Some((container, name)) = &target
+            && !split_in_place
+        {
+            // A split in the stack's own slot was checked as the whole stack, which stays.
             self.check_stow(request.item, *container, name, units)?;
         }
         // Out of a container with endless stock a copy lands: it must be one that may be made.

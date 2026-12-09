@@ -13,6 +13,12 @@
 //! the pointer or fold it again (a container inside a container starts folded: one row with a
 //! count of what it holds).
 //!
+//! **A long slot and a stack** (2026-12-08). A slot the layout draws in a box is a list of its
+//! own: the wheel over the box scrolls it, and signs above and below it say what is left out.
+//! `inventory_split`, or the left button with Shift held, on a stack opens the count entry of a
+//! split (half the stack): its minus and plus, the wheel over it, move the count, its button,
+//! the key again or Shift on the stack again make the split, Escape closes the entry first.
+//!
 //! **The mouse.** A drag of the left button takes an item: let go on a slot (its name, its box
 //! or an item in it) it moves there, on the other pane anywhere else into the first slot that
 //! takes it, outside both panes onto the ground. A double click sends it to the other pane. The
@@ -24,7 +30,7 @@
 use super::Game;
 use gamecraft_engine::controls::Input;
 use gamecraft_project::inventory_ui::{Pane, ScreenOp};
-use gamecraft_render::inventory::{InventoryFrame, Placed, place};
+use gamecraft_render::inventory::{InventoryFrame, ListWindow, Placed, SplitHit, place};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -41,6 +47,8 @@ struct Drag {
     item: u64,
     from_px: [f64; 2],
     moved: bool,
+    /// Pressed on a stack with Shift held: let go without moving, it asks to split the stack.
+    split: bool,
 }
 
 /// The window's state of the inventory screen: where the pointer is and what it holds. Whether
@@ -95,6 +103,20 @@ impl Game {
             self.session_mut().ui_close();
         }
         self.inventory.drag = None;
+    }
+
+    /// Escape: the count entry of a split closes first; with none open, the screen does.
+    pub(super) fn inventory_escape(&mut self) {
+        if self.inventory_open()
+            && self
+                .session()
+                .ui_view()
+                .is_some_and(|view| view.split.is_some())
+        {
+            self.inventory_op(&ScreenOp::SplitCancel);
+            return;
+        }
+        self.inventory_close();
     }
 
     /// What a tick's answer means for the screen: the player's `interact` with a container
@@ -166,10 +188,21 @@ impl Game {
         };
         let hit = placed.hit([at[0] as f32, at[1] as f32]);
         if pressed {
+            // A button of the count entry of a split: its minus, its plus or the split itself.
+            if let Some(button) = hit.split {
+                self.inventory.drag = None;
+                self.inventory_split_button(button);
+                return true;
+            }
+            // A stack pressed with Shift held asks to split it when the pointer is let go
+            // where it was pressed.
+            let split = self.inventory_stack_under_pointer();
+            let split = hit.item.is_some() && split == hit.item && self.shift_held();
             self.inventory.drag = hit.item.map(|item| Drag {
                 item,
                 from_px: at,
                 moved: false,
+                split,
             });
             return true;
         }
@@ -177,6 +210,14 @@ impl Game {
             return true;
         };
         if !drag.moved {
+            if drag.split {
+                self.inventory.click = None;
+                self.inventory_op(&ScreenOp::Split {
+                    item: drag.item,
+                    count: None,
+                });
+                return true;
+            }
             // A click; the second on the same item soon after is a double click.
             let now = self.clock_s;
             match self.inventory.click {
@@ -213,14 +254,18 @@ impl Game {
         self.inventory.drag = None;
     }
 
-    /// The keys of the screen: take or drop the item under the pointer, take everything, or
-    /// unfold the container under the pointer (fold it again).
+    /// The keys of the screen: take or drop the item under the pointer, take everything,
+    /// unfold the container under the pointer (fold it again), or split the stack under it.
     pub(super) fn inventory_key(&mut self, op: InventoryKey) {
         if !self.inventory_open() {
             return;
         }
         if op == InventoryKey::Fold {
             self.inventory_fold_under_pointer();
+            return;
+        }
+        if op == InventoryKey::Split {
+            self.inventory_split();
             return;
         }
         let under = self
@@ -230,7 +275,7 @@ impl Game {
         let op = match (op, under) {
             (InventoryKey::TakeAll, _) => ScreenOp::TakeAll,
             // Handled above.
-            (InventoryKey::Fold, _) => return,
+            (InventoryKey::Fold, _) | (InventoryKey::Split, _) => return,
             (InventoryKey::Take, Some(item)) => ScreenOp::Take { item },
             (InventoryKey::Drop, Some(item)) => ScreenOp::Drop { item },
             (_, None) => return,
@@ -259,6 +304,58 @@ impl Game {
         }
     }
 
+    /// The stack under the pointer: an item the screen shows with two units or more in a
+    /// slot, else `None`.
+    fn inventory_stack_under_pointer(&self) -> Option<u64> {
+        let placed = self.inventory_placed()?;
+        let at = cursor_px(&self.inventory)?;
+        let item = placed.hit([at[0] as f32, at[1] as f32]).item?;
+        let stack = self
+            .session()
+            .ui_view()
+            .and_then(|view| view.shown_item(item).map(|(_, shown)| shown.count >= 2))?;
+        stack.then_some(item)
+    }
+
+    /// The `inventory_split` key: the stack under the pointer opens the count entry of a
+    /// split; with the entry open, for that stack or with the pointer on no other stack, the
+    /// split is made with the entry's count (the engine tells one from the other).
+    fn inventory_split(&mut self) {
+        let entry = self
+            .session()
+            .ui_view()
+            .and_then(|view| view.split.map(|split| split.item));
+        let Some(item) = self.inventory_stack_under_pointer().or(entry) else {
+            return;
+        };
+        self.inventory_op(&ScreenOp::Split { item, count: None });
+    }
+
+    /// A button of the count entry of a split was pressed: its minus or its plus moves the
+    /// count by one unit, and the split itself is made with the entry's count.
+    fn inventory_split_button(&mut self, button: SplitHit) {
+        let op = match button {
+            SplitHit::Minus => ScreenOp::SplitCount { by: -1 },
+            SplitHit::Plus => ScreenOp::SplitCount { by: 1 },
+            SplitHit::Confirm => {
+                let Some(item) = self
+                    .session()
+                    .ui_view()
+                    .and_then(|view| view.split.map(|split| split.item))
+                else {
+                    return;
+                };
+                ScreenOp::Split { item, count: None }
+            }
+        };
+        self.inventory_op(&op);
+    }
+
+    /// Whether a Shift key is held (either one).
+    fn shift_held(&self) -> bool {
+        self.key_held(Input::ShiftLeft) || self.key_held(Input::ShiftRight)
+    }
+
     /// Does `op` on the open screen: the engine sends the commands. A refusal is shown on the
     /// screen; anything else that goes wrong is told.
     pub fn inventory_op(&mut self, op: &ScreenOp) {
@@ -270,12 +367,32 @@ impl Game {
 
     /// One notch of the wheel while the screen is open: the list of the pane under the pointer
     /// moves [`WHEEL_ROWS`] rows (up: towards its top), and no further than the row that puts
-    /// its last row at the bottom of the pane. The pace's axis does not step meanwhile.
+    /// its last row at the bottom of the pane. Over the box of a slot, that box's own list
+    /// moves instead; over the count entry of a split, its count moves by one unit. The pace's
+    /// axis does not step meanwhile.
     pub(super) fn inventory_wheel(&mut self, up: bool) {
-        let Some(pane) = self.inventory_pane_under_pointer() else {
+        let Some(placed) = self.inventory_placed() else {
             return;
         };
-        let Some(window) = self.inventory_placed().and_then(|p| p.list(pane)) else {
+        let Some(at) = cursor_px(&self.inventory) else {
+            return;
+        };
+        let at = [at[0] as f32, at[1] as f32];
+        // A slot box is a list of its own.
+        if let Some(b) = placed.boxes.iter().find(|b| b.area.contains(at)) {
+            self.inventory_scroll_box(b.pane, &b.target.slot, up, b.window);
+            return;
+        }
+        if placed.split.is_some_and(|entry| entry.area.contains(at)) {
+            self.inventory_op(&ScreenOp::SplitCount {
+                by: if up { 1 } else { -1 },
+            });
+            return;
+        }
+        let Some(pane) = placed.hit(at).pane else {
+            return;
+        };
+        let Some(window) = placed.list(pane) else {
             return;
         };
         let now = window.first as i64;
@@ -286,7 +403,30 @@ impl Game {
         }
         .clamp(0, window.max_scroll() as i64);
         if to != now {
-            self.inventory_op(&ScreenOp::Scroll { pane, by: to - now });
+            self.inventory_op(&ScreenOp::Scroll {
+                pane,
+                by: to - now,
+                slot: None,
+            });
+        }
+    }
+
+    /// One notch of the wheel over the box of slot `slot` of `pane`: its list moves
+    /// [`WHEEL_ROWS`] rows from the item `window` shows first, no further than its last item.
+    fn inventory_scroll_box(&mut self, pane: Pane, slot: &str, up: bool, window: ListWindow) {
+        let now = window.first as i64;
+        let to = if up {
+            now - WHEEL_ROWS
+        } else {
+            now + WHEEL_ROWS
+        }
+        .clamp(0, window.max_scroll() as i64);
+        if to != now {
+            self.inventory_op(&ScreenOp::Scroll {
+                pane,
+                by: to - now,
+                slot: Some(slot.to_string()),
+            });
         }
     }
 
@@ -341,6 +481,7 @@ pub(super) enum InventoryKey {
     TakeAll,
     Drop,
     Fold,
+    Split,
 }
 
 /// The cursor in pixels of the picture.

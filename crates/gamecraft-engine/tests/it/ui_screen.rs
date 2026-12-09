@@ -16,6 +16,7 @@ use crate::transfer::{id_of, item_of, loot_world, pickup_order_wearing};
 use gamecraft_engine::{CommandError, Session};
 use gamecraft_project::hud::Words;
 use gamecraft_project::inventory_ui::{Layout, Pane, PaneLayout, ScreenOp, SlotTarget};
+use gamecraft_world::{EntityId, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -752,4 +753,543 @@ fn bad_parameters_are_named() {
             .iter()
             .all(|e| !e.command.starts_with("ui."))
     );
+}
+
+/// A world for a long slot and a stack (2026-12-08): Scout with a `pouch` that holds 200
+/// units and empty `hands`, a crate with one slot `bin`, and thirty bolts in the crate. The
+/// prefabs: `rounds`, a stack of 60 at most, and `bolt`, a single thing.
+fn pouch_world() -> Session {
+    let mut w = World::new("Pouch", 5);
+    w.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut s = Session::new(w);
+    for prefab in [
+        json!({"id": "rounds", "name": "Rounds", "components": [
+            {"type": "item", "mass_kg": 0.01, "volume_l": 0.001, "tags": ["ammo"],
+             "stack_max": 60}]}),
+        json!({"id": "bolt", "name": "Bolt", "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 1.0, "tags": ["thing"]}]}),
+    ] {
+        run(&mut s, "prefab.add", prefab);
+    }
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "pouch", "max_count": 200}, {"name": "hands", "max_count": 1}]}]}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Crate", "at": [1, 0], "components": [
+            {"type": "container", "lootable": "always", "slots": [{"name": "bin"}]}]}),
+    );
+    for _ in 0..30 {
+        run(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "bolt", "into": {"container": "Crate", "slot": "bin"}}),
+        );
+    }
+    s
+}
+
+/// A layout that draws the own pane's `pouch` and the other pane's `bin` in a box half the
+/// pane tall: nine item rows at the default text size (`box_rows`).
+fn tall_boxes() -> Arc<Layout> {
+    Arc::new(Layout {
+        own: PaneLayout {
+            slot_boxes: [("pouch".to_string(), [0.05, 0.02, 0.30, 0.50])].into(),
+            ..PaneLayout::default()
+        },
+        other: PaneLayout {
+            slot_boxes: [("bin".to_string(), [0.05, 0.02, 0.30, 0.50])].into(),
+            ..PaneLayout::default()
+        },
+        ..Layout::default()
+    })
+}
+
+/// The `window` of slot `slot` in the pane `pane` of a `ui.state` answer.
+fn window_of(state: &Value, pane: &str, slot: &str) -> Value {
+    state["panes"][pane]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["slot"] == slot)
+        .unwrap_or_else(|| panic!("{pane}/{slot} is not on the screen: {state}"))["window"]
+        .clone()
+}
+
+/// What the slot `slot` of the own pane holds, as `(id, count)` pairs.
+fn held(s: &mut Session, who: u64, slot: &str) -> Vec<(u64, u64)> {
+    run(s, "inventory.get", json!({"entity": who}))["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == slot)
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_u64().unwrap(), i["count"].as_u64().unwrap()))
+        .collect()
+}
+
+/// A slot the layout draws in a box is a list of its own (2026-12-08): `ui.state` says what
+/// the box shows, `ui.act scroll` with `slot` moves it, kept to the slot's items and the rows
+/// the box has, and the pane's own list is not moved by it.
+#[test]
+fn a_slot_in_a_box_scrolls_its_own_list_and_the_state_says_what_it_shows() {
+    let mut s = pouch_world();
+    let (scout, crate_id) = (id_of(&s, "Scout"), id_of(&s, "Crate"));
+    let open = |s: &mut Session| {
+        run(
+            s,
+            "ui.open",
+            json!({"screen": "inventory", "for": scout, "other": crate_id}),
+        )
+    };
+    // Without a layout no slot is in a box: nothing says a window, and `slot` is refused.
+    open(&mut s);
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(window_of(&state, "other", "bin"), Value::Null, "{state}");
+    let e = s
+        .run(
+            "ui.act",
+            &json!({"op": "scroll", "pane": "other", "slot": "bin", "by": 1}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`slot`") && e.contains("no pack layout"), "{e}");
+    run(&mut s, "ui.close", json!({}));
+    s.set_inventory_layout(Some(tall_boxes()));
+    open(&mut s);
+
+    // Nine rows of the thirty bolts, from the first; the own pane's pouch, empty, is in a box
+    // too, and the hands, not in one, say nothing.
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin"),
+        json!({"first": 0, "total": 30, "fits": 9}),
+        "{state}"
+    );
+    assert_eq!(
+        window_of(&state, "own", "pouch"),
+        json!({"first": 0, "total": 0, "fits": 9}),
+        "{state}"
+    );
+    assert_eq!(window_of(&state, "own", "hands"), Value::Null, "{state}");
+    // A picture of the screen (open or not) is laid out from the same numbers.
+    let picture = s
+        .ui_view_for(EntityId(scout), Some(EntityId(crate_id)))
+        .unwrap();
+    assert_eq!(
+        picture.pane(Pane::Other).slots[0]
+            .window
+            .map(|w| (w.first, w.total, w.fits)),
+        Some((0, 30, 9))
+    );
+    let revision = s.revision();
+    let before = hash(&mut s);
+
+    // Down by a thousand rows: the box stops where its last row is its last item; the pane's
+    // own list (nothing, with its one slot in a box) is not moved.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "slot": "bin", "by": 1000}),
+    );
+    assert_eq!(
+        acted["window"],
+        json!({"pane": "other", "slot": "bin", "first": 21, "total": 30, "fits": 9}),
+        "{acted}"
+    );
+    assert_eq!(acted["scroll"], json!({"own": 0, "other": 0}), "{acted}");
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin")["first"],
+        json!(21),
+        "{state}"
+    );
+    // Back up past its top: the first row again.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "slot": "bin", "by": -1000}),
+    );
+    assert_eq!(acted["window"]["first"], json!(0), "{acted}");
+    // The pane's list scrolls on its own, without `slot`, and leaves the box alone.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "slot": "bin", "by": 4}),
+    );
+    assert_eq!(acted["window"]["first"], json!(4), "{acted}");
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 4}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(0), "a list with no rows");
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin")["first"],
+        json!(4),
+        "{state}"
+    );
+
+    // None of the scrolls reached the world, the document or the hash.
+    assert_eq!(s.revision(), revision);
+    assert_eq!(hash(&mut s), before);
+    // A list that shrinks under its scroll is answered as it is: twenty bolts left, the box
+    // can go no further than its twelfth.
+    let bolts = run(&mut s, "inventory.get", json!({"entity": crate_id}))["slots"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_u64().unwrap())
+        .collect::<Vec<u64>>();
+    for bolt in &bolts[..10] {
+        run(&mut s, "entity.remove", json!({"id": bolt}));
+    }
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin"),
+        json!({"first": 4, "total": 20, "fits": 9}),
+        "{state}"
+    );
+    run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "slot": "bin", "by": 1000}),
+    );
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin")["first"],
+        json!(11),
+        "{state}"
+    );
+    for bolt in &bolts[10..25] {
+        run(&mut s, "entity.remove", json!({"id": bolt}));
+    }
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin"),
+        json!({"first": 0, "total": 5, "fits": 9}),
+        "five left: the box shows them all from the first"
+    );
+    // A new screen starts unscrolled.
+    run(&mut s, "ui.close", json!({}));
+    open(&mut s);
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        window_of(&state, "other", "bin")["first"],
+        json!(0),
+        "{state}"
+    );
+    // Bad parameters name the field: a slot the pane does not have, one not in a box, a `slot`
+    // that is no name, and a `by` that is missing. None of them reaches the world.
+    let (revision, before) = (s.revision(), hash(&mut s));
+    for (params, needle) in [
+        (
+            json!({"op": "scroll", "pane": "other", "slot": "nope", "by": 1}),
+            "`slot`: the other pane has no slot named \"nope\"",
+        ),
+        (
+            json!({"op": "scroll", "pane": "own", "slot": "hands", "by": 1}),
+            "slot \"hands\" of the own pane is not drawn in a box",
+        ),
+        (
+            json!({"op": "scroll", "pane": "other", "slot": 7, "by": 1}),
+            "`slot`",
+        ),
+        (
+            json!({"op": "scroll", "pane": "other", "slot": "bin"}),
+            "`by`",
+        ),
+    ] {
+        let e = s.run("ui.act", &params).unwrap_err().to_string();
+        assert!(e.contains(needle), "{params}: `{e}` lacks `{needle}`");
+    }
+    assert_eq!(s.revision(), revision);
+    assert_eq!(hash(&mut s), before);
+}
+
+/// A stack on the screen splits through the count entry (2026-12-08): a press opens it at
+/// half the stack, its plus and minus keep the count from 1 to one less than the stack, and
+/// a second press sends exactly the `inventory.move {who, item, count}` an agent would send:
+/// the same journal entries and the same state hash. On a running world it is the character's
+/// timed move, and a refusal of the command is the screen's.
+#[test]
+fn a_stack_on_the_screen_splits_through_the_count_entry_as_the_command_does() {
+    let mut screen = pouch_world();
+    let mut agent = pouch_world();
+    let (scout, crate_id) = (id_of(&screen, "Scout"), id_of(&screen, "Crate"));
+    let stack = run(
+        &mut screen,
+        "inventory.spawn",
+        json!({"prefab": "rounds", "count": 60, "into": {"container": scout, "slot": "pouch"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut agent,
+        "inventory.spawn",
+        json!({"prefab": "rounds", "count": 60, "into": {"container": scout, "slot": "pouch"}}),
+    );
+    let open = |s: &mut Session| {
+        run(
+            s,
+            "ui.open",
+            json!({"screen": "inventory", "for": scout, "other": crate_id}),
+        )
+    };
+    open(&mut screen);
+    // No entry is open: `ui.state` says nothing of it, and a plus is refused naming `by`.
+    let state = run(&mut screen, "ui.state", json!({}));
+    assert!(state["split"].is_null(), "{state}");
+    let e = s_err(&mut screen, json!({"op": "split_count", "by": 1}));
+    assert!(
+        e.contains("`by`") && e.contains("no count entry is open"),
+        "{e}"
+    );
+
+    // A press on the stack: the entry opens at half of it, and nothing is sent.
+    let acted = run(
+        &mut screen,
+        "ui.act",
+        json!({"op": "split", "item": "Rounds"}),
+    );
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    assert_eq!(
+        acted["split"],
+        json!({"item": stack, "count": 30, "of": 60}),
+        "{acted}"
+    );
+    let state = run(&mut screen, "ui.state", json!({}));
+    assert_eq!(
+        state["split"],
+        json!({"item": stack, "count": 30, "of": 60}),
+        "{state}"
+    );
+    // Its plus and minus: kept from 1 to one less than the stack, whatever is asked.
+    for (by, count) in [(5, 35), (-1000, 1), (1000, 59), (-58, 1), (1, 2)] {
+        let acted = run(
+            &mut screen,
+            "ui.act",
+            json!({"op": "split_count", "by": by}),
+        );
+        assert_eq!(acted["sent"], json!([]), "{acted}");
+        assert_eq!(acted["split"]["count"], json!(count), "{acted}");
+    }
+    // The entry closes without a split, and nothing reached the world or the document.
+    let revision = screen.revision();
+    let acted = run(&mut screen, "ui.act", json!({"op": "split_cancel"}));
+    assert_eq!(acted["split"], Value::Null, "{acted}");
+    assert_eq!(held(&mut screen, scout, "pouch"), vec![(stack, 60)]);
+    assert_eq!(screen.revision(), revision);
+
+    // A press opens it again at half, and the second press on the stack makes the split with
+    // the entry's count: what `inventory.move {who, item, count: 30}` does, entry for entry.
+    run(&mut screen, "ui.act", json!({"op": "split", "item": stack}));
+    let acted = run(&mut screen, "ui.act", json!({"op": "split", "item": stack}));
+    assert_eq!(acted["split"], Value::Null, "the entry closed: {acted}");
+    assert_eq!(acted["sent"].as_array().unwrap().len(), 1, "{acted}");
+    assert_eq!(
+        acted["sent"][0]["command"],
+        json!("inventory.move"),
+        "{acted}"
+    );
+    assert_eq!(
+        acted["sent"][0]["params"],
+        json!({"who": scout, "item": stack, "count": 30}),
+        "{acted}"
+    );
+    assert_eq!(acted["sent"][0]["ok"], json!(true), "{acted}");
+    let made = acted["sent"][0]["result"]["item"].as_u64().unwrap();
+    assert_ne!(made, stack, "the split is a new entity");
+    run(
+        &mut agent,
+        "inventory.move",
+        json!({"who": scout, "item": stack, "count": 30}),
+    );
+    let got = held(&mut screen, scout, "pouch");
+    assert_eq!(
+        got.iter().map(|&(_, c)| c).collect::<Vec<u64>>(),
+        vec![30, 30],
+        "{got:?}"
+    );
+    assert_eq!(held(&mut agent, scout, "pouch"), got);
+    let new = got[1].0;
+    assert_eq!(new, made);
+    assert_ne!(new, stack);
+    // With its count, a split is made at once.
+    let acted = run(
+        &mut screen,
+        "ui.act",
+        json!({"op": "split", "item": stack, "count": 1}),
+    );
+    assert_eq!(acted["sent"][0]["params"]["count"], json!(1), "{acted}");
+    assert_eq!(acted["sent"][0]["ok"], json!(true), "{acted}");
+    let got = held(&mut screen, scout, "pouch");
+    assert_eq!(
+        got.iter().map(|&(_, c)| c).collect::<Vec<u64>>(),
+        vec![29, 30, 1],
+        "{got:?}"
+    );
+    assert_eq!(got.iter().map(|&(id, _)| id).collect::<Vec<u64>>()[1], made);
+
+    // A refusal of the command is the screen's: the whole stack, none, more than it has.
+    for (count, needle) in [
+        (30, "takes 1 to 29 units off it"),
+        (0, "`count` is 0"),
+        (500, "from 1 to 30"),
+    ] {
+        let acted = run(
+            &mut screen,
+            "ui.act",
+            json!({"op": "split", "item": new, "count": count}),
+        );
+        assert_eq!(acted["sent"][0]["ok"], json!(false), "{acted}");
+        assert!(
+            acted["sent"][0]["error"].as_str().unwrap().contains(needle),
+            "{acted}"
+        );
+        let state = run(&mut screen, "ui.state", json!({}));
+        assert_eq!(state["refusal"]["item"], json!(new), "{state}");
+        assert!(
+            state["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(needle)
+        );
+    }
+    // What is no stack, is not on the screen, or lies on the ground is refused naming `item`.
+    for (params, needle) in [
+        (json!({"op": "split", "item": "Crate"}), "`item`: item"),
+        (json!({"op": "split"}), "`item`"),
+        (
+            json!({"op": "split", "item": stack, "count": -1}),
+            "`count`",
+        ),
+        (
+            json!({"op": "split", "item": stack, "count": 1.5}),
+            "`count`",
+        ),
+        (json!({"op": "split_count"}), "`by`"),
+    ] {
+        let e = screen.run("ui.act", &params).unwrap_err().to_string();
+        assert!(e.contains(needle), "{params}: `{e}` lacks `{needle}`");
+    }
+    run(&mut screen, "ui.close", json!({}));
+    // On the ground within reach: a single thing is no stack, and with a count the split
+    // says it takes units off a stack in a slot.
+    let ground = run(
+        &mut screen,
+        "inventory.spawn",
+        json!({"prefab": "bolt", "at": [0.5, 0.5]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut screen,
+        "ui.open",
+        json!({"screen": "inventory", "for": scout}),
+    );
+    let e = s_err(&mut screen, json!({"op": "split", "item": ground}));
+    assert!(e.contains("is one unit, not a stack"), "{e}");
+    let e = s_err(
+        &mut screen,
+        json!({"op": "split", "item": ground, "count": 1}),
+    );
+    assert!(e.contains("is on the ground"), "{e}");
+
+    // While playing, the split is the character's own move: accepted at once, landed after
+    // the slot's access time, as the command does it for an agent.
+    let mut screen = pouch_world();
+    let scout = id_of(&screen, "Scout");
+    let stack = run(
+        &mut screen,
+        "inventory.spawn",
+        json!({"prefab": "rounds", "count": 60, "into": {"container": scout, "slot": "pouch"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&mut screen, "sim.start", json!({}));
+    open(&mut screen);
+    let acted = run(&mut screen, "ui.act", json!({"op": "split", "item": stack}));
+    assert_eq!(acted["split"]["count"], json!(30), "{acted}");
+    let acted = run(&mut screen, "ui.act", json!({"op": "split", "item": stack}));
+    assert_eq!(acted["sent"][0]["ok"], json!(true), "{acted}");
+    assert_eq!(acted["sent"][0]["result"]["moving"], json!(true), "{acted}");
+    let state = run(&mut screen, "ui.state", json!({}));
+    assert_eq!(state["moving"][0]["item"]["id"], json!(stack), "{state}");
+    assert_eq!(state["moving"][0]["to_slot"], json!("pouch"), "{state}");
+    // Not landed yet: the whole stack is the character's move, out of its slot until it lands.
+    assert_eq!(held(&mut screen, scout, "pouch"), Vec::new(), "{state}");
+    let moving = run(&mut screen, "inventory.get", json!({"entity": scout}))["moving"].clone();
+    assert_eq!(
+        (
+            moving[0]["id"].as_u64(),
+            moving[0]["count"].as_u64(),
+            moving[0]["to"]["slot"].as_str(),
+        ),
+        (Some(stack), Some(60), Some("pouch"))
+    );
+    // What an agent's own `inventory.move {who, item, count: 30}` does in the same world:
+    // the same journal, entry for entry, and the same state hash once it has landed.
+    let mut agent = pouch_world();
+    run(
+        &mut agent,
+        "inventory.spawn",
+        json!({"prefab": "rounds", "count": 60, "into": {"container": scout, "slot": "pouch"}}),
+    );
+    run(&mut agent, "sim.start", json!({}));
+    // The screen's second press queued its move in the first tick of its world; so does this.
+    run(
+        &mut agent,
+        "inventory.move",
+        json!({"who": scout, "item": stack, "count": 30}),
+    );
+    let commands = |s: &Session| -> Vec<String> {
+        s.journal()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| format!("{} {}", e.command, e.params))
+            .collect()
+    };
+    assert_eq!(commands(&screen), commands(&agent), "entry for entry");
+    let landed = |s: &mut Session| {
+        step(s, 120);
+        hash(s)
+    };
+    assert_eq!(
+        landed(&mut screen),
+        landed(&mut agent),
+        "the same state hash"
+    );
+    assert_eq!(
+        held(&mut screen, scout, "pouch"),
+        held(&mut agent, scout, "pouch")
+    );
+    assert_eq!(
+        held(&mut screen, scout, "pouch")
+            .iter()
+            .map(|&(_, c)| c)
+            .collect::<Vec<u64>>(),
+        vec![30, 30]
+    );
+}
+
+/// The error of a `ui.act` that is refused.
+fn s_err(s: &mut Session, params: Value) -> String {
+    s.run("ui.act", &params).unwrap_err().to_string()
 }
