@@ -13,7 +13,9 @@
 )]
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
-use gamecraft_world::{Component, EntityDraft, River, Terrain, TerrainSource, Water, World};
+use gamecraft_world::{
+    Component, EntityDraft, River, RiverCourse, Terrain, TerrainSource, Water, World,
+};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -305,6 +307,98 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
         assert!(
             (moved_c[0] - dry_c[0]).abs() < 12.0,
             "({x}, {z}) is meadow again: {moved_c:?} vs {dry_c:?}"
+        );
+    }
+}
+
+#[test]
+fn a_river_through_a_valley_is_drawn_in_it() {
+    // The still of the design: the same brook in a meadow that lies just under its surface
+    // and rises into low hills from 5 m off its course, 64 m across at 2 m cells.
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let course = RiverCourse::new(
+        vec![[-10.0, 0.5, 4.0], [0.0, 0.3, 0.0], [6.0, 0.1, -8.0]],
+        6.0,
+        1.0,
+    );
+    let nodes = 33u32;
+    let heights: Vec<f64> = (0..nodes * nodes)
+        .map(|i| {
+            let (x, z) = (
+                -32.0 + 2.0 * f64::from(i % nodes),
+                -32.0 + 2.0 * f64::from(i / nodes),
+            );
+            // The brook's surface along its course, near enough by x; the meadow lies 0.45 m
+            // under it, and the hills (1 to 4 m) stand back from the water.
+            let surface = (0.5 - 0.02 * (x + 10.0)).clamp(0.1, 0.5);
+            let off = course.nearest(x, z).map_or(40.0, |place| place.across_m);
+            let rise = ((off - 5.0) / 12.0).clamp(0.0, 1.0);
+            surface - 0.45 + rise * rise * (2.5 + 1.5 * (x * 0.21).cos() * (z * 0.17).cos())
+        })
+        .collect();
+    let terrain = Terrain::new(
+        64.0,
+        2.0,
+        TerrainSource::Grid {
+            cols: nodes,
+            rows: nodes,
+            heights: heights.into(),
+        },
+    );
+    let hf = terrain.build().unwrap();
+    let mut world = World::new("valley", 1);
+    world.terrain = Some(terrain);
+    world.environment.time_of_day_h = 14.0;
+    let camera = Camera {
+        position: [-2.0, 22.0, 26.0],
+        target: [-2.0, 0.0, -2.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    assert!(dry.stats.water.is_empty());
+    world
+        .add_entity(EntityDraft {
+            name: "Brook".into(),
+            position: [-10.0, 0.5, 4.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(
+                    vec![[0.0, 0.0], [10.0, -4.0], [16.0, -12.0]],
+                    vec![0.0, -0.2, -0.4],
+                )
+                .with_speed(1.0),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let wet = picture(&mut r, camera);
+    save("render-water-river-valley-dry.png", &dry);
+    save("render-water-river-valley.png", &wet);
+    assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
+    // Water where the brook runs, over the meadow it lies in: at its source, the bend and its
+    // mouth, each read from the course the picture was planned from.
+    let planned = gamecraft_world::water_areas(&world);
+    let course = planned[0].river.as_ref().unwrap();
+    for (label, at) in [
+        ("the source", [-10.0, 0.5, 4.0]),
+        ("the bend", [0.0, 0.3, 0.0]),
+        ("the mouth", [6.0, 0.1, -8.0]),
+    ] {
+        assert!(course.covers(at[0], at[2]), "{label}");
+        let pixel = pixel(&camera, at, &wet).unwrap_or_else(|| panic!("{label} is out of view"));
+        let wet_c = around(&wet, pixel, 2);
+        let dry_c = around(&dry, pixel, 2);
+        println!("valley {label} dry {dry_c:?} wet {wet_c:?}");
+        assert!(
+            wet_c[2] > wet_c[0] + 15.0 && wet_c[0] < dry_c[0] - 30.0,
+            "{label} is water: {wet_c:?} over meadow {dry_c:?}"
         );
     }
 }
