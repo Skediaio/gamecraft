@@ -17,7 +17,7 @@ use common::flat_world;
 use gamecraft_sim::{DT, Event, EventKind, FALL_DAMAGE_PER_MPS, GRAVITY_MPS2, Sim};
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Health, HitZone, HitZones, Material, Plate,
-    PlateFacing, Plates, World,
+    PlateBand, PlateFacing, PlateSides, Plates, World,
 };
 use serde_json::Value;
 
@@ -79,6 +79,35 @@ fn boots() -> Plates {
         plates: vec![
             leather_over("leg_left", 0.0),
             leather_over("leg_right", 0.0),
+        ],
+    }
+}
+
+/// A plate of leather over `zone`, on the sides `facing`, from `from` of the zone up, with a
+/// band per side.
+fn leather_on(
+    zone: &str,
+    facing: &PlateSides,
+    from: f64,
+    bands: &[(PlateFacing, PlateBand)],
+) -> Plate {
+    Plate {
+        zone: zone.into(),
+        facing: facing.clone(),
+        material: "leather".into(),
+        thickness_m: 0.005,
+        from,
+        bands: bands.iter().copied().collect(),
+        ..Plate::default()
+    }
+}
+
+/// The same plate of leather over both leg zones.
+fn on_both_legs(facing: PlateSides, from: f64, bands: &[(PlateFacing, PlateBand)]) -> Plates {
+    Plates {
+        plates: vec![
+            leather_on("leg_left", &facing, from, bands),
+            leather_on("leg_right", &facing, from, bands),
         ],
     }
 }
@@ -365,6 +394,106 @@ fn boots_are_the_one_armour_a_landing_meets() {
     let (events, tick) = land(&mut sim, id);
     assert_eq!(number(&the_fall(&events, id, tick), "damage"), 100.0);
     assert_eq!(down_zone(&events, id, tick), Some(Some("head".into())));
+}
+
+#[test]
+fn a_boot_is_judged_by_the_band_of_every_side_a_landing_loads() {
+    // A 4 m drop on a body with 20 of armour: what the fall takes with none of it counted.
+    let (mut bare, bare_id) = dropped(4.0, health_of(100.0, 0.0), Some(HitZones::default()), None);
+    let (bare_events, _) = land(&mut bare, bare_id);
+    let line = number(&the_fall(&bare_events, bare_id, bare.tick()), "damage");
+    assert!((45.0..57.0).contains(&line), "{line}");
+    let lower_end = PlateBand {
+        from: Some(0.0),
+        to: None,
+    };
+    let cut_away = PlateBand {
+        from: Some(0.4),
+        to: None,
+    };
+    let front_and_back = PlateSides::new([PlateFacing::Front, PlateFacing::Back]);
+    let every_side = PlateFacing::SIDES.map(|side| (side, lower_end));
+    for (plates, boots) in [
+        // Without a band per side, as it always was: from the ankle up, and not from 0.4 of
+        // the zone up.
+        (boots(), true),
+        (on_both_legs(PlateFacing::All.into(), 0.4, &[]), false),
+        // A band that says what the plate says changes nothing.
+        (
+            on_both_legs(
+                PlateFacing::All.into(),
+                0.0,
+                &[(PlateFacing::Front, lower_end)],
+            ),
+            true,
+        ),
+        // Cut away over the lower 40 % of the zone at the front: not worn from the ankle
+        // all round the zone, though it is everywhere else.
+        (
+            on_both_legs(
+                PlateFacing::All.into(),
+                0.0,
+                &[(PlateFacing::Front, cut_away)],
+            ),
+            false,
+        ),
+        // Lower at the top on the front: worn from the ankle all the same.
+        (
+            on_both_legs(
+                PlateFacing::All.into(),
+                0.0,
+                &[(
+                    PlateFacing::Front,
+                    PlateBand {
+                        from: None,
+                        to: Some(0.8),
+                    },
+                )],
+            ),
+            true,
+        ),
+        // On the front and the back, from 0.4 of the zone up: brought down to the ankle on
+        // both sides by their bands, a boot; on the front alone, no.
+        (
+            on_both_legs(
+                front_and_back.clone(),
+                0.4,
+                &[
+                    (PlateFacing::Front, lower_end),
+                    (PlateFacing::Back, lower_end),
+                ],
+            ),
+            true,
+        ),
+        (
+            on_both_legs(front_and_back, 0.4, &[(PlateFacing::Front, lower_end)]),
+            false,
+        ),
+        // All round from 0.4 of the zone up, though every side is brought down: the sole it
+        // lands on is bare.
+        (
+            on_both_legs(PlateFacing::All.into(), 0.4, &every_side),
+            false,
+        ),
+    ] {
+        let (mut sim, id) = dropped(
+            4.0,
+            health_of(100.0, 20.0),
+            Some(HitZones::default()),
+            Some(plates),
+        );
+        let (events, tick) = land(&mut sim, id);
+        let fall = the_fall(&events, id, tick);
+        let expected = if boots { line - 20.0 } else { line };
+        assert!(
+            (number(&fall, "damage") - expected).abs() < 1e-9,
+            "boots {boots}: {fall}"
+        );
+        assert!(
+            (health(&sim, id) - (100.0 - expected)).abs() < 1e-9,
+            "boots {boots}"
+        );
+    }
 }
 
 #[test]

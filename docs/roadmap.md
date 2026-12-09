@@ -1285,7 +1285,9 @@ downs the character is computed where the rate changes and goes through the same
   and no pinned hash moved (*Spall*). 2026-12-09: a plate's `width_m` (how wide it is across
   its zone's axis, centred on each of its sides: a SAPI 24 cm wide leaves the flanks open) and
   `bands` (a band per side: a high-cut helmet is one plate), a wasmcheck scenario
-  (`plate-width`), no pinned hash moved (*Bodies*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  (`plate-width`), no pinned hash moved (*Bodies*); the fall's boot test reads a band per side
+  the same day, on every side the plate lies on (`design/falls.md`, *Hit zones*). **Open:** a
+  way to heal, taking a tourniquet off, a dressing for
   junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
   visible pose of a wound (M6). Closed since, 2026-12-05: *Treatment and healing*.
 - **Treatment and healing**, done 2026-12-05 (`design/ballistics.md`, *Treatment and
