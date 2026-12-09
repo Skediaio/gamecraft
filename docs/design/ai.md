@@ -225,8 +225,10 @@ named constants of `cover.rs`:
    45° of the ground), a metre apart along it (`source: "trunk"`, *A fallen trunk*); for at
    most 24 places behind every hedge within the radius (plants of a species the library
    grows as a hedge, each within 2 m of the next): the point behind every plant of the row
-   and, where the gap to the next one is over a metre, the middle of the gap
-   (`source: "hedge"`, *A hedge is a wall*; none with a weight of 0); and two
+   and, where the gap to the next one is over a metre, the middle of the gap (the next one:
+   a row planted tighter than a metre has no such gap, and a plant two along is not the next
+   one where one stands between them; until 2026-12-09 those gaps gave every second place
+   twice) (`source: "hedge"`, *A hedge is a wall*; none with a weight of 0); and two
    rings of 12 points at half and at all of the search radius, which find the relief of the
    terrain. A point counts when it lies within the radius, its circle overlaps no solid, and
    it stands on the terrain. A standing trunk hides nobody; the leaves hide (*Concealment*,

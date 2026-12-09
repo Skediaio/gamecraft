@@ -22,7 +22,9 @@
 //!    [`LINE_PLACE_STEP_M`] apart along it; for at most [`MAX_HEDGE_PLACES`] places behind
 //!    every hedge near it (a row of plants of a hedge kind, joined within
 //!    [`vegetation::HEDGE_GAP_M`]): behind each plant as the first threat sees it, and across
-//!    the gap to the next one; and two rings of [`RING_SAMPLES`] points at half and all of
+//!    the gap to the next one where over a metre (a plant standing over the gap makes it no
+//!    gap: a row planted tighter than the step has a place behind every plant only); and two
+//!    rings of [`RING_SAMPLES`] points at half and all of
 //!    the search radius (they find the relief of the terrain). Only points within the search
 //!    radius whose circle overlaps no solid count. A point stands on the terrain (or at the
 //!    character's height without one).
@@ -804,34 +806,56 @@ impl Picker<'_> {
                     let Some(t) = self.threats.first() else {
                         break;
                     };
+                    let own = [e.position[0], e.position[2]];
                     let mut points = Vec::new();
                     if let Some(p) = self.behind([centre[0], centre[2]], axes[0], t) {
                         points.push((p, 0usize));
                     }
-                    for n in neighbours.into_iter().filter(|&n| n > e.id) {
-                        let Some(o) = self.world.entity(n) else {
-                            continue;
-                        };
-                        let (dx, dz) =
-                            (o.position[0] - e.position[0], o.position[2] - e.position[2]);
+                    // Where the other plants of the hedge stand.
+                    let row: Vec<(EntityId, [f64; 2])> = neighbours
+                        .iter()
+                        .filter_map(|&n| {
+                            self.world
+                                .entity(n)
+                                .map(|o| (n, [o.position[0], o.position[2]]))
+                        })
+                        .collect();
+                    for &(n, at) in row.iter().filter(|(n, _)| *n > e.id) {
+                        let (dx, dz) = (at[0] - own[0], at[1] - own[1]);
                         let gap = (dx * dx + dz * dz).sqrt();
                         if !(gap.is_finite() && gap > LINE_PLACE_STEP_M) {
                             continue;
                         }
+                        let Some(other) = self.world.entity(n) else {
+                            continue;
+                        };
                         // No wider than the narrower crown of the two.
-                        let width = o
+                        let width = other
                             .plant()
                             .and_then(|p| self.plants.get(&p.species))
-                            .and_then(|s| vegetation::crown(o, s))
+                            .and_then(|s| vegetation::crown(other, s))
                             .map_or(axes[0], |(_, a)| axes[0].min(a[0]));
+                        // The gap to the next plant of the row only: a plant two along is a
+                        // neighbour too, but where one stands over the slab between the two (a
+                        // row planted tighter than the step) the middle of that "gap" is that
+                        // plant's own place, made above. Until 2026-12-09 it was made a second
+                        // time, and a long tight row spent its places on doubles.
+                        let stands_over = |between: [f64; 2]| {
+                            crate::ai::segment_distance(
+                                [own[0], 0.0, own[1]],
+                                [at[0], 0.0, at[1]],
+                                [between[0], 0.0, between[1]],
+                            ) <= width
+                        };
+                        if row.iter().any(|&(o, at_o)| o != n && stands_over(at_o)) {
+                            continue;
+                        }
                         let steps = (gap / LINE_PLACE_STEP_M).ceil();
                         for k in 1..steps as usize {
                             let share = k as f64 / steps;
-                            if let Some(p) = self.behind(
-                                [e.position[0] + dx * share, e.position[2] + dz * share],
-                                width,
-                                t,
-                            ) {
+                            if let Some(p) =
+                                self.behind([own[0] + dx * share, own[1] + dz * share], width, t)
+                            {
                                 points.push((p, 1usize));
                             }
                         }
