@@ -494,6 +494,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::water_flow,
     },
     Scenario {
+        name: "ai-hedge-trunk",
+        run: scenarios::ai_hedge_trunk,
+    },
+    Scenario {
         name: "river-carry",
         run: scenarios::river_carry,
     },

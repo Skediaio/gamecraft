@@ -48,6 +48,7 @@ fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
                         crown_base_m: *crown_base_m,
                         density_per_m: *density_per_m,
                         deciduous: *deciduous,
+                        hedge: false,
                     },
                 )
             })
