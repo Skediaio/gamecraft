@@ -617,7 +617,7 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     assert_eq!(before["ok"], true, "{before}");
     assert_eq!(
         before["result"]["stats"]["marks"],
-        json!({"holes": 0, "dust_puffs": 0})
+        json!({"holes": 0, "scuffs": 0, "dust_puffs": 0})
     );
     // A round that stops in the wall leaves a hole and dust while it lives (one through a
     // material leaves two of each: `gamecraft-automation`'s render tests).
@@ -632,7 +632,7 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     let later = s.ok("view.render", view);
     assert_eq!(
         later["stats"]["marks"],
-        json!({"holes": 1, "dust_puffs": 0}),
+        json!({"holes": 1, "scuffs": 0, "dust_puffs": 0}),
         "{later}"
     );
     assert!(s.finish());

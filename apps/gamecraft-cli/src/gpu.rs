@@ -398,6 +398,7 @@ impl GpuPictures {
                     material: m.material.clone(),
                     calibre_mm: m.calibre_mm,
                     exit: m.exit,
+                    along: m.along,
                     age_s: m.age_s(request.tick),
                 })
                 .collect(),
@@ -678,6 +679,7 @@ impl GpuPictures {
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
         let stats = gpu.renderer.far_level_cache_stats();
         let (holes, dust_puffs) = gpu.renderer.marks_drawn();
+        let scuffs = gpu.renderer.scuffs_drawn();
         // After the picture: what it showed of the shots, counted on its clock (the pose
         // forgot the plays that were over, as it drew).
         let drawn = gpu.renderer.playback().shots_drawn(request.time_s);
@@ -733,8 +735,9 @@ impl GpuPictures {
                         })
                     }).collect::<Vec<_>>(),
                     "water_areas": picture.stats.water_areas,
-                    // The holes and puffs of dust where rounds hit or went through.
-                    "marks": {"holes": holes, "dust_puffs": dust_puffs},
+                    // The holes and puffs of dust where rounds hit or went through, and the
+                    // scuffs where they glanced off.
+                    "marks": {"holes": holes, "scuffs": scuffs, "dust_puffs": dust_puffs},
                     // What the picture shows of the shots it was handed: the muzzle flashes
                     // that show at its clock, the kicks that hold what fired, and the clips of
                     // the shots that play (`gamecraft_render::Playback::shots_drawn`).

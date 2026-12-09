@@ -1,6 +1,7 @@
 //! The holes and dust a round leaves, through a session's commands (`docs/design/ballistics.md`,
 //! *Impact marks*): a shot through a wall leaves an entry and an exit mark on its two sides, a
-//! shot into the ground one, a shot at a character none; the marks start and stop with the
+//! shot into the ground one, a shot at a character none, a round that glances off the ground a
+//! scuff along its way; the marks start and stop with the
 //! simulation, and the state hash is the same with or without anybody looking at them.
 
 #![allow(
@@ -79,6 +80,11 @@ fn a_shot_through_a_wall_leaves_a_hole_on_each_side() {
     run(&mut s, "sim.fire", json!({"entity": gun}));
     run(&mut s, "sim.step", json!({"ticks": 30}));
     let marks: Vec<_> = s.impact_marks().marks().cloned().collect();
+    assert_eq!(marks.len(), 2, "{marks:?}");
+    assert!(
+        marks.iter().all(|m| !m.is_scuff()),
+        "a round that went through leaves holes, no scuff: {marks:?}"
+    );
     let entry = marks.iter().find(|m| !m.exit).expect("an entry mark");
     let exit = marks.iter().find(|m| m.exit).expect("an exit mark");
     assert_eq!(entry.material.as_deref(), Some("drywall"));
@@ -147,4 +153,82 @@ fn a_shot_into_the_ground_leaves_a_mark_of_the_default_calibre() {
     assert_eq!(marks[0].material, None);
     assert_eq!(marks[0].calibre_mm, DEFAULT_CALIBRE_MM);
     assert!(marks[0].normal[1] > 0.9, "the ground faces up: {marks:?}");
+}
+
+fn triple(v: &Value) -> [f64; 3] {
+    [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+}
+
+#[test]
+fn a_round_that_glances_off_the_ground_leaves_one_scuff_along_its_way_and_no_hole() {
+    let hash_of = |with_marks_asked: bool| {
+        let mut w = range();
+        w.materials.insert(
+            "earth".into(),
+            Material {
+                spall: None,
+                effect: None,
+                resistance_mpa: 100.0,
+                hard: false,
+                ricochet_deg: 20.0,
+                deflect_mrad_per_m: 500.0,
+                density_kg_m3: None,
+                wear: None,
+            },
+        );
+        w.terrain.as_mut().unwrap().material = Some("earth".into());
+        let mut s = Session::new(w);
+        let gun = id(run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "character"},
+                {"type": "launcher", "muzzle_velocity_mps": 922, "mass_kg": 0.00402,
+                "ballistic_coefficient": 135, "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30,
+                "damage_per_joule": 0.05, "diameter_mm": 5.7, "penetrator": 0.6}]}),
+        ));
+        run(&mut s, "sim.start", json!({}));
+        // Ten degrees down into ground that bounces a round below twenty.
+        run(
+            &mut s,
+            "sim.input",
+            json!({"entity": gun, "pitch_deg": -10}),
+        );
+        run(&mut s, "sim.fire", json!({"entity": gun}));
+        // A sixth of a second: the round has met the ground and is far from coming down again.
+        let answer = run(&mut s, "sim.step", json!({"ticks": 10}));
+        let events = answer["events"].as_array().unwrap();
+        let bounces: Vec<&Value> = events.iter().filter(|e| e["event"] == "ricochet").collect();
+        assert_eq!(bounces.len(), 1, "one bounce: {answer}");
+        assert!(
+            events.iter().all(|e| e["event"] != "hit"),
+            "it flew on: {answer}"
+        );
+        if with_marks_asked {
+            let marks: Vec<_> = s.impact_marks().marks().cloned().collect();
+            assert_eq!(marks.len(), 1, "exactly one mark, the scuff: {marks:?}");
+            let scuff = &marks[0];
+            assert!(scuff.is_scuff() && !scuff.exit, "{scuff:?}");
+            // At the point of the bounce, on the ground, of the launcher's round.
+            assert_eq!(scuff.point, triple(&bounces[0]["point"]));
+            assert_eq!(scuff.tick, bounces[0]["tick"].as_u64().unwrap());
+            assert!(scuff.normal[1] > 0.99, "the ground faces up: {scuff:?}");
+            assert_eq!(scuff.material.as_deref(), Some("earth"));
+            assert_eq!(scuff.calibre_mm, 5.7);
+            // Along the way the round flies on, as far as that lies in the ground: level, a
+            // unit vector, the same heading as the event's `direction`.
+            let along = scuff.along.unwrap();
+            let way = triple(&bounces[0]["direction"]);
+            let level = (way[0] * way[0] + way[2] * way[2]).sqrt();
+            assert!(way[1] > 0.0 && level > 0.9, "it left the ground: {way:?}");
+            assert!(along[1].abs() < 1e-12, "{along:?}");
+            assert!(
+                (along[0] - way[0] / level).abs() < 1e-9
+                    && (along[2] - way[2] / level).abs() < 1e-9,
+                "{along:?} against {way:?}"
+            );
+        }
+        answer["hash"].clone()
+    };
+    // Nobody looking at the marks changes nothing of the simulation.
+    assert_eq!(hash_of(false), hash_of(true));
 }
