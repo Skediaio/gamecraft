@@ -178,8 +178,9 @@ impl Entity {
                 "model.collider",
                 "\"trimesh\"",
                 "a model with the `trimesh` collider is a fixed collider, never a rigid body: its \
-                 triangles have no inside for a body to be; give the model the `convex` collider \
-                 (the hull of its mesh) or `box`, or take the `body` off",
+                 triangles have no inside for a body to be; give the model the `decomposed` \
+                 collider (the convex parts of its meshes), the `convex` collider (the hull of its \
+                 mesh) or `box`, or take the `body` off",
             ));
         }
         if body.mass_kg.is_none() {

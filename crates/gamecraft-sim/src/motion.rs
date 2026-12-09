@@ -960,7 +960,7 @@ impl Surroundings<'_> {
     pub(crate) fn riding(&self, position: [f64; 3], radius: f64) -> Option<EntityId> {
         let [x, y, z] = position;
         self.index.near([x, z], radius).into_iter().find(|&id| {
-            self.solids.moving(id).is_some_and(|solid| {
+            self.solids.moving(id).any(|solid| {
                 solid
                     .support_top(x, z)
                     .is_some_and(|top| (top - y).abs() <= 1e-8)
@@ -983,10 +983,14 @@ impl Surroundings<'_> {
         let (x, z) = self.clamp_horizontal(x, z);
         let mut place = [x, z];
         let height = posture.collider_height(character);
-        if let Some(solid) = riding.and_then(|id| self.solids.moving(id))
-            && let Some(top) = solid.support_top(x, z)
-            && (top - y).abs() <= STEP_HEIGHT_M
-        {
+        // The highest top of the body's parts within a step of the feet it had.
+        let top = riding
+            .into_iter()
+            .flat_map(|id| self.solids.moving(id))
+            .filter_map(|solid| solid.support_top(x, z))
+            .filter(|top| (top - y).abs() <= STEP_HEIGHT_M)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if top.is_finite() {
             y = top;
         }
         if riding.is_some() {
@@ -1000,7 +1004,7 @@ impl Surroundings<'_> {
                 .index
                 .near(place, character.radius_m)
                 .into_iter()
-                .filter_map(|id| self.solids.moving(id))
+                .flat_map(|id| self.solids.moving(id))
                 .find_map(|solid| {
                     self.count(1);
                     solid
@@ -1289,7 +1293,7 @@ impl Surroundings<'_> {
                 .near(wanted, character.radius_m)
                 .into_iter()
                 .find(|&id| {
-                    self.solids.moving(id).is_some_and(|solid| {
+                    self.solids.moving(id).any(|solid| {
                         solid
                             .push(wanted, character.radius_m, y, height)
                             .is_some_and(|out| {
