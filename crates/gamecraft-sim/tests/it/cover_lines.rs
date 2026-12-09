@@ -462,7 +462,10 @@ fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
         (gap.point[0] - 0.8).abs() < 0.05 && (gap.point[2] + 2.1).abs() < 0.1,
         "{gap:?}"
     );
-    let open = ask([0.8, 0.0, -5.0], 10.0, &threats);
+    let open = CoverAsk {
+        feet: [0.8, 0.0, -5.0],
+        ..ask
+    };
     let from_the_open = cover::evaluate_world(&w, None, &joined, &open);
     let taken = from_the_open.first().unwrap();
     assert_eq!(taken.source, CoverSource::Hedge, "{from_the_open:?}");
