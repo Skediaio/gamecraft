@@ -8258,7 +8258,7 @@ impl Sim {
             if let Some(made) = self
                 .world
                 .model_decomposition(&asset, settings)
-                .filter(&same_triangles)
+                .filter(|made| same_triangles(made))
             {
                 fresh.push((asset, made.clone()));
                 continue;
