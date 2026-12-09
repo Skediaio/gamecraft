@@ -47,7 +47,6 @@ use std::f64::consts::FRAC_PI_2;
 use gamecraft_math::{Portable, Rng, deg_to_rad};
 use gamecraft_world::{EntityId, Material};
 
-use crate::cells::Capsule;
 use crate::combat::{Cast, Field, Projectile, cone_offset, impact};
 use crate::events::EventKind;
 use crate::ray;
@@ -315,7 +314,7 @@ pub(crate) fn segment<'c>(
     p: &mut Projectile,
     end: [f64; 3],
     end_velocity: [f64; 3],
-    near: &mut Vec<&'c Capsule>,
+    near: &mut Vec<EntityId>,
     tests: &mut u64,
     events: &mut Vec<EventKind>,
     wounds: &mut Vec<Wound>,
