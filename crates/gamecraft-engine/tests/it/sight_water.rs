@@ -359,9 +359,16 @@ fn gm_sight_lists_a_diver_near_under_water_and_not_one_far_under() {
     ok(&mut s, "sim.start", &json!({}));
     ok(&mut s, "sim.step", &json!({"seconds": 1}));
     assert_eq!(seen(&mut s), vec![("Near".to_owned(), 0.7, 3.0)]);
-    // The guard's eye sees nothing of the far diver: entity.get says who it sees.
-    let guard = ok(&mut s, "entity.get", &json!({"id": "Guard"}));
-    assert_eq!(guard["sees"].as_array().unwrap().len(), 1, "{guard}");
+    // The simulation's own perception agrees: the overview says the guard sees the near
+    // diver and nobody else.
+    let near = ok(&mut s, "entity.get", &json!({"id": "Near"}))["id"].clone();
+    let o = ok(&mut s, "gm.overview", &json!({}));
+    let guard = o["characters"]
+        .as_array()
+        .and_then(|cs| cs.iter().find(|c| c["name"] == json!("Guard")))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(guard["sees"], json!([near]), "{guard}");
     // Murky water (2 m): the near one is hidden too.
     let mut s = guard_over_a_pond(Some(2.0));
     assert_eq!(seen(&mut s), vec![], "3 m under murky water: nothing seen");

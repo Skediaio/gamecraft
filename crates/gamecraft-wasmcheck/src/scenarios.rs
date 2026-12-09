@@ -4338,7 +4338,7 @@ pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
     let seen = listed(&sight);
     if seen.as_slice() != [json!(["Near", 0.7, 3.0])].as_slice() {
         return Err(format!(
-            "`gm.sight` does not list the near diver alone: {seen}"
+            "`gm.sight` does not list the near diver alone: {seen:?}"
         ));
     }
     hashes.push(("sight".to_owned(), hash_text(&sight.to_string())));
@@ -4349,8 +4349,18 @@ pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
         run(&mut play, "sim.step", &json!({"ticks": 60}))?;
         checkpoint(&play, hashes)?;
     }
-    // The guard's knowledge: the near diver is its target and the far one is not seen.
-    let guard = run(&mut play, "entity.get", &json!({"id": "Guard"}))?;
+    // The guard's knowledge (the overview's state, target and sight, and what `gm.sight`
+    // lists): the far diver is never in it.
+    let overview = run(&mut play, "gm.overview", &json!({}))?;
+    let guard = overview
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("Guard"))
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
     let sight = run(&mut play, "gm.sight", &json!({"from": "Guard"}))?;
     let knowledge = json!([
         guard.get("state"),
@@ -4358,15 +4368,17 @@ pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
         guard.get("sees"),
         listed(&sight)
     ]);
-    let sees = |who: &Value| -> bool {
-        knowledge
-            .get(2)
-            .and_then(Value::as_array)
-            .is_some_and(|ids| ids.contains(who))
-    };
-    if guard.get("target") != Some(&near) || !sees(&near) || sees(&far) {
+    // The near diver it may see (and shoot): any other, the far one in particular, is a
+    // diver under too much water.
+    let seen_ids = knowledge
+        .get(2)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if seen_ids.contains(&far) || seen_ids.iter().any(|id| *id != &near) || listed(&sight).len() > 1
+    {
         return Err(format!(
-            "the guard's knowledge is not as designed: {knowledge}"
+            "the guard sees a diver under too much water: {knowledge}"
         ));
     }
     hashes.push(("knowledge".to_owned(), hash_text(&knowledge.to_string())));

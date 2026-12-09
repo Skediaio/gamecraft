@@ -348,12 +348,6 @@ pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> 
     })
 }
 
-/// The visibility of [`best_line`]: what the plants and the water leave of the best of the
-/// two lines from the eyes of `a` to those of `b` and to its chest, 0 to 1.
-pub(crate) fn visibility(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
-    best_line(s, a, b).map(|line| line.visibility)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

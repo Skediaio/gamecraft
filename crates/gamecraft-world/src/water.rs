@@ -584,7 +584,7 @@ pub struct WaterStretch {
 /// through `visibility_m` metres of a water, whatever the range. 1 for a murk that is not a
 /// positive number.
 pub fn sight_share(murk: f64) -> f64 {
-    if !(murk > 0.0) {
+    if murk.is_nan() || murk <= 0.0 {
         return 1.0;
     }
     (1.0 - murk).clamp(0.0, 1.0)
@@ -924,7 +924,7 @@ fn river_spans(
         return;
     }
     let metres = (end - start) * way.length;
-    if !(metres > 0.0) {
+    if !metres.is_finite() || metres <= 0.0 {
         return;
     }
     let wet = |t: f64| {
