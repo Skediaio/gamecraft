@@ -138,9 +138,10 @@ lookup was added.
   elsewhere, so every hit in the air is the JSON it was), `spent` says it, and `sim.state`
   says `medium: water` of a round in flight under the surface
   (`gamecraft_sim::Sim::projectile_medium`). No trigger waits for `spent` yet.
-- **What does not change.** Rays and lines of sight pass through water unchanged: sight under
-  water is open (`water.md`). A world where no round meets water is the same to the bit: a
-  substep without a surface in it is flown by the same `advance` as before.
+- **What does not change.** Rays pass through water unchanged. Lines of sight did until
+  2026-12-09: since then the metres of a line under the surface shorten it (`water.md`, *Sight
+  under water*). A world where no round meets water is the same to the bit: a substep without a
+  surface in it is flown by the same `advance` as before.
 
 ## The round in the shot
 
@@ -569,11 +570,20 @@ it. A trunk hides nobody: it is only what a ray hits with `plants: true`.
 Along the line from the seer's eye to the target's eye, and to its chest:
 
 ```text
-visibility = exp(-sum over the crowns the line crosses of density * length inside)
+visibility = exp(-sum over the crowns the line crosses of density * length inside) * water
 seen when distance <= range * motion * visibility        (the eye line or the chest line)
 motion = 1 still;  1 + 0.5 * min(speed / walk_speed, 2) when the target moves
 range = min(view_range * light, visibility of the air)   (as above)
+water = clamp(1 - murk, 0, 1)     (the metres of the line under water: water.md, since 2026-12-09)
 ```
+
+**Water shortens the line too** (2026-12-09, `water.md`, *Sight under water*). Each metre of
+the line under the surface of a water takes `1 / visibility_m` of the range from it (the
+`water` component's clear-water distance, 10 m by default), from either side of the surface:
+the murk of the way over its waters is `sum of length / visibility_m`, and the share left is
+`clamp(1 - murk, 0, 1)`. Nothing is seen through `visibility_m` metres of a water; the eyes
+above a shallow pond meet none. `query.line_of_sight` says `under_water_m` and `water`. A world
+without water sees as it did, to the bit.
 
 - **The seer's own bush hides little of what it sees outward.** A line that starts inside a
   crown does not count its first metre (`OWN_CROWN_FREE_M`) inside *that* crown. A character
@@ -599,7 +609,8 @@ range = min(view_range * light, visibility of the air)   (as above)
 - **A shot shows the shooter.** For 2.0 s (`REVEAL_S`) after a shot of its launcher the shooter
   is seen within 300 m (`REVEAL_RANGE_M`, and no farther than the mist and the rain let one
   see) wherever the line is clear and the target is in the field of view: the flash, whatever
-  the light and the leaves. `gm.overview` and `gm.sight` say `revealed`. It is not in the state
+  the light and the leaves, and through water while it leaves anything of the line (since
+  2026-12-09). `gm.overview` and `gm.sight` say `revealed`. It is not in the state
   hash: it follows from the shots, which the journal replays.
 
 How thick the leaves are, per metre, by kind of plant (`species.list` says it of every species,

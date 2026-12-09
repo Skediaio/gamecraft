@@ -3,11 +3,12 @@
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
 carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
-(roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water). Decisions in
+(roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water); sight under water
+built 2026-12-09 (roadmap M3, water). Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
 and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
 along a course, with a level per point*, *A diver is a swimmer below the level it floats at; the
-breath is state, hashed only while it is kept*).
+breath is state, hashed only while it is kept*, *A line of sight is shorter under water*).
 
 ## The recipe
 
@@ -17,7 +18,7 @@ strip along a course, with a level at each of its points and a current that runs
 (*Rivers*). A water is one of the two, never both.
 
 ```json
-{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}
+{"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0], "visibility_m": 10}
 ```
 
 - `level_m`: the height of the surface above the entity's position, metres. Default 0, written
@@ -29,13 +30,19 @@ strip along a course, with a level at each of its points and a current that runs
   axes** (not the entity's frame: a river goes where it goes, however the entity that holds its
   outline is turned or scaled), each within ±20 (`WATER_FLOW_MAX_MPS`). Default `[0, 0]`: still
   water, which carries nothing; written only when it is not that.
+- `visibility_m`: how far the eye reaches through this water, metres, 0.1 to 1000
+  (`WATER_VISIBILITY_MIN_M`, `WATER_VISIBILITY_MAX_M`): each metre of a line of sight under its
+  surface takes `1 / visibility_m` of the range from the line (*Sight under water*). Default 10
+  (`WATER_VISIBILITY_DEFAULT_M`), a clear pond; written only when it is not that. An area's and a
+  river's alike.
 
-`water.add {name, level_m, outline, river, flow, layer}` takes the level as a world height, the
-outline in world metres and the flow as it is, and places the entity at the outline's centre on
-the surface; with a `river` it places the entity at the source of the course. `water.set {id,
-level_m?, outline?, river?, flow?}` changes any of them (the level moves the surface, the outline
-stays in the entity's frame, the flow is on the world's axes) or gives water to an entity without
-one. Both answer `flow_mps`, and `length_m` and `fall_m` of a river (`null` for an area).
+`water.add {name, level_m, outline, river, flow, visibility_m, layer}` takes the level as a world
+height, the outline in world metres and the flow as it is, and places the entity at the outline's
+centre on the surface; with a `river` it places the entity at the source of the course.
+`water.set {id, level_m?, outline?, river?, flow?, visibility_m?}` changes any of them (the level
+moves the surface, the outline stays in the entity's frame, the flow is on the world's axes) or
+gives water to an entity without one. Both answer `flow_mps` and `visibility_m`, and `length_m`
+and `fall_m` of a river (`null` for an area).
 `entity.add` and `entity.set_component` take the component as given. Water is removed with `entity.remove` or
 `entity.remove_component {type: "water"}`.
 
@@ -68,9 +75,9 @@ changes them, as the solids are) and, for each character, the depth at its feet
   or the water rose under it) may move, at the slowest share, and so gets out. Without the
   `swim` block a character keeps the ground under the water (*Swimming*).
 
-Rays and lines of sight pass through water unchanged, and projectiles did until 2026-12-08
-(*Rounds in water*). A world without water moves as before, to the bit: the wading code does
-nothing when the running world has no water.
+Rays pass through water unchanged; lines of sight did until 2026-12-09 (*Sight under water*) and
+projectiles until 2026-12-08 (*Rounds in water*). A world without water moves as before, to the
+bit: the wading code does nothing when the running world has no water.
 
 ## Swimming
 
@@ -309,6 +316,10 @@ world without a river takes none of the new path: its file and every state hash 
   (*Diving and breath*), as `entity.get` does of its body.
 - `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
   (`navigation.md`, *Swimming*).
+- `query.line_of_sight {from, to, plants?}` says of any two points `under_water_m`, the metres of
+  the line under the surface of a water, `water`, each water of the way with its metres and its
+  `visibility_m`, and the `visibility` the leaves and the water leave (*Sight under water*).
+- `gm.sight` gives each character it sees its `under_water_m` with its `visibility`.
 
 ## Splashes
 
@@ -340,7 +351,8 @@ there, found station by station along the substep), and each stretch flies in it
 
 A round counts as under water where this file's recipe says so, the same rule `query.ground`
 answers by. A round under a river leaves it where its way comes up through the sloped surface. `hit` says `medium: water` under the surface, `sim.state` says it of a round in
-flight there. Rays and lines of sight are not changed: sight under water stays open.
+flight there. Rays are not changed by water, and a line of sight is since 2026-12-09, as the next
+section says.
 
 Since 2026-12-08 a splash is something a scenario and a player can act on and hear
 (`sound.md`, *The splash*): a trigger or a script waits for it with `{"event": "splash",
@@ -349,6 +361,59 @@ landed, `target` the water area; the speed tells a landing from a round), and in
 `sound` settings it is a sound, by what went in and how fast, naming the water area's
 `material` as its surface. A pack gives its sample as the sound events `splash` and
 `splash.<material>`: the engine ships none, and the window's own made one sounds without.
+
+## Sight under water
+
+Since 2026-12-09 a line of sight no longer passes through water unchanged (`ballistics.md`,
+*Perception*). What a character sees, what a behaviour knows of an enemy and what
+`query.line_of_sight` and `gm.sight` say follow one rule: **the metres of a line under the
+surface of a water shorten it**.
+
+- **A clear-water distance on the water**: `visibility_m`, metres, 0.1 to 1000; default 10, a
+  clear pond. A murky river says less. An area's and a river's alike.
+- **Each metre under the surface takes `1 / visibility_m` of the range from the line**, from
+  either side of the surface and through several waters one after the other. The **murk** of the
+  way is the sum over its stretches under water of the length of the stretch over the visibility
+  of its water, and the share of the range left is `clamp(1 - murk, 0, 1)`
+  (`gamecraft_world::sight_share`). So, with the leaves as they were:
+
+  ```text
+  water = clamp(1 - murk, 0, 1)
+  seen when distance <= range * motion * leaves * water
+  ```
+
+  each line (eyes, chest) for itself. **Nothing is seen through `visibility_m` metres of a
+  water**, whatever the range: 10 m of a clear pond, 2 m of a murky river at `visibility_m: 2`.
+  A guard sees a diver 3 m under clear water (0.7 of its range) and not one 15 m under.
+- **The path is the same both ways**: a line from above the water to a target under it and the
+  reverse count the same metres.
+- **Where the way lies under water** is read by the rule of this file's recipe at every point of
+  it (`gamecraft_world::under_water`): under the surface that counts there, over ground that
+  lies below it. An area's surface is flat, so the way is cut exactly where it comes through the
+  level and where it crosses an edge of the outline, and each piece between two cuts is under
+  water when its middle is. A river's slopes, so its water is looked for along the way, within
+  the river's box, at 0.5 m stations (`WATER_SIGHT_STATION_M`, 4096 at the most) and the stretch
+  between the last dry station and the first wet one is halved 32 times (`WATER_SIGHT_HALVINGS`):
+  a stretch of a river shorter than a station that lies between two stations is missed. All of
+  it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only.
+- **The eyes above a shallow pond see across it**: only the metres under the surface count, and a
+  line at or above the surface meets no water.
+- **A shot reveals its shooter through the murk** as through the leaves, while the water leaves
+  anything of the line; through `visibility_m` metres of it not.
+- **Rays are not changed.** `query.raycast` passes through the surface, and the terrain, shapes
+  and plants still block a line as before: `query.line_of_sight` says `clear: true` of a line
+  under water that nothing blocks, and a `visibility` of 0 where the murk is 1 or more.
+- **Said, not hidden** (rule 4): `under_water_m` and `water` on `query.line_of_sight`,
+  `under_water_m` on each character of `gm.sight`, `Sim::sight_line` for a host.
+- **Nothing is stored, and no pinned hash moves.** The share follows from the document, and only
+  a behaviour's decisions put it in the state hash; no pinned play has a behaviour looking under
+  water. A world without water, and a line that meets none, see as they did, to the bit. The
+  oracle: `gamecraft-wasmcheck`'s `sight-water` scenario (a guard over a pond with a diver 3 m
+  and one 15 m under water: the lines, `gm.sight`, ten seconds of play and what the guard
+  knows) plays it natively and as wasm.
+
+Open still: the light under water (a lamp under the surface, the night), and a line that bends at
+the surface: a line of sight is straight.
 
 ## The picture
 
@@ -408,8 +473,6 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   when a pack needs them.
 - The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath)
   are estimates, to be measured.
-- Sight under water (rays and lines of sight pass through it unchanged; since 2026-12-08 rounds
-  do not: *Rounds in water*).
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - A sloped river in the picture (*The picture*): VisionCraft gives an item one reflection plane,

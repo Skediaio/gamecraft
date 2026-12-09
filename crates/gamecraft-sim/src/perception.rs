@@ -3,8 +3,9 @@
 //! A character `a` sees `b` when
 //!
 //! 1. the distance from `a`'s eyes to `b`'s eyes is within what `a` can see of `b`: its
-//!    **effective range**, times the visibility the plants along the line leave
-//!    ([`crate::vegetation`]) and how fast `b` moves; or, for [`REVEAL_S`] after a shot of
+//!    **effective range**, times what the plants along the line leave of it
+//!    ([`crate::vegetation`]) and what the water under its surface does (*Sight under
+//!    water*, below), and how fast `b` moves; or, for [`REVEAL_S`] after a shot of
 //!    `b`, [`REVEAL_RANGE_M`] as far as the mist and the rain let one see, whatever the light
 //!    and the leaves;
 //! 2. `b` lies within `a`'s field of view (horizontally, around where `a`'s head looks: its
@@ -45,9 +46,28 @@
 //! see) whatever the light and the leaves, where the line of 3 is clear. What is seen is
 //! computed from the world every time ([`Sight`]): nothing of it is in the state hash.
 //!
+//! # Sight under water
+//!
+//! The line is shorter where it lies under the surface of a water: each metre of it under a
+//! surface takes `1 / visibility_m` of the range from it (`visibility_m` of the `water`
+//! component, 10 by default: a clear pond), over every stretch of the line under water, from
+//! either side of the surface and through several waters one after the other
+//! ([`gamecraft_world::under_water`]; `docs/design/water.md`, *Sight under water*). So
+//!
+//! ```text
+//! water = clamp(1 - murk, 0, 1)    murk = sum over the waters of (metres in it) / visibility_m
+//! seen when distance <= range * motion * leaves * water
+//! ```
+//!
+//! each line (eye, chest) for itself, as the leaves are counted. Nothing is seen through
+//! `visibility_m` metres of a water, whatever the range, and a shot reveals its shooter
+//! through the murk as through the leaves while the water leaves anything of the line. A world
+//! without water, and a line that meets none, see as they did, to the bit. `query.line_of_sight`
+//! gives the same numbers for any two points.
+//!
 //! What a behaviour knows of the enemy it sees builds up from this ([`crate::ai`]):
-//! [`sight_of`] says with how much visibility (the share the leaves leave of the line it is
-//! seen by) an enemy is seen, which is how fast it is known.
+//! [`sight_of`] says with how much visibility (the share the leaves and the water leave of the
+//! line it is seen by) an enemy is seen, which is how fast it is known.
 
 use std::collections::BTreeMap;
 
@@ -58,6 +78,7 @@ use crate::index::SpatialIndex;
 use crate::ray;
 use crate::stance::look_yaw_deg;
 use crate::vegetation::{self, PlantSpecies};
+use crate::water::Waters;
 use crate::{Body, Posture};
 
 /// View range of a character without a behaviour, metres.
@@ -157,6 +178,8 @@ pub(crate) struct Sight<'a> {
     pub(crate) index: &'a SpatialIndex,
     pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The water areas of the running world: what a line under their surface loses.
+    pub(crate) waters: &'a Waters,
     /// The shooters a shot has revealed, each with the first tick it no longer does.
     pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
     pub(crate) tick: u64,
@@ -218,6 +241,29 @@ impl Sight<'_> {
     }
 }
 
+/// What the plants and the water leave of the line from `eye` to `to`, and the share the water
+/// leaves of it: the leaves' visibility ([`crate::vegetation::visibility`]) times
+/// [`gamecraft_world::sight_share`] of the murk of its way under water (*Sight under water*).
+/// `(1, 1)` with neither; the same as the leaves alone, to the bit, without water.
+fn along(s: &Sight, eye: [f64; 3], to: [f64; 3]) -> (f64, f64) {
+    let water = gamecraft_world::sight_share(s.waters.sight(eye, to, s.heights).murk);
+    (
+        vegetation::visibility(s.world, Some(s.index), s.plants, eye, to) * water,
+        water,
+    )
+}
+
+/// What a character's sight leaves of its best line to another one
+/// ([`crate::Sim::sight_line`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SightLine {
+    /// What the plants and the water leave of the line, 0 to 1: the share of the seer's range
+    /// within which the other is seen by it. 1 with no leaf and no water in the way.
+    pub visibility: f64,
+    /// How many metres of the line lie under the surface of a water.
+    pub under_water_m: f64,
+}
+
 /// Whether `a` sees `b` (see the module docs). False when either is not a character or they
 /// are the same.
 pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
@@ -266,23 +312,46 @@ pub(crate) fn sight_of(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
         if !s.clear(a, b, eye, to) {
             return None;
         }
-        let visibility = vegetation::visibility(s.world, Some(s.index), s.plants, eye, to);
-        (by_flash || distance <= seen_range * visibility).then_some(visibility)
+        // A shot shows through the leaves and the murk alike, as long as the water leaves
+        // something of the line.
+        let (visibility, water) = along(s, eye, to);
+        (if by_flash {
+            water > 0.0
+        } else {
+            distance <= seen_range * visibility
+        })
+        .then_some(visibility)
     })
 }
 
-/// The visibility the plants leave on the best of the two lines from `a`'s eyes to `b` (its
-/// eyes, its chest), 0 to 1: 1 with no leaf in the way ([`crate::vegetation`]). `None` when
-/// either is not a character. It says how far within `a`'s range `b` can be seen; it does
-/// not say whether the line is clear.
-pub(crate) fn visibility(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
+/// What the plants and the water leave on the best of the two lines from `a`'s eyes to `b`
+/// (its eyes, its chest), 0 to 1: 1 with no leaf and no water in the way
+/// ([`crate::vegetation`], *Sight under water*), with the metres of that line under water:
+/// of two as clear, the one under less water. `None` when either is not a character. It says
+/// how far within `a`'s range `b` can be seen; it does not say whether the line is clear.
+pub(crate) fn best_line(s: &Sight, a: &Entity, b: &Entity) -> Option<SightLine> {
     let (eye, their_eye, chest) = s.points(a, b)?;
-    Some(
-        [their_eye, chest]
-            .into_iter()
-            .map(|to| vegetation::visibility(s.world, Some(s.index), s.plants, eye, to))
-            .fold(0.0, f64::max),
-    )
+    let line = |to| SightLine {
+        visibility: along(s, eye, to).0,
+        under_water_m: s.waters.sight(eye, to, s.heights).length_m,
+    };
+    let (eye_line, chest_line) = (line(their_eye), line(chest));
+    // The visibility is the clearer of the two, as it always was; the metres are read on that
+    // line: the eye line, else the chest line when it is as clear and under less water.
+    let visibility = 0.0f64.max(eye_line.visibility).max(chest_line.visibility);
+    let clearer = chest_line.visibility == visibility
+        && (eye_line.visibility != visibility || chest_line.under_water_m < eye_line.under_water_m);
+    let best = if clearer { chest_line } else { eye_line };
+    Some(SightLine {
+        visibility,
+        under_water_m: best.under_water_m,
+    })
+}
+
+/// The visibility of [`best_line`]: what the plants and the water leave of the best of the
+/// two lines from the eyes of `a` to those of `b` and to its chest, 0 to 1.
+pub(crate) fn visibility(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
+    best_line(s, a, b).map(|line| line.visibility)
 }
 
 #[cfg(test)]

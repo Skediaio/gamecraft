@@ -5,7 +5,10 @@
 //! the level as a world height and the outline in world `[x, z]`, and keep both in the
 //! entity's frame, as `road.add` and `road.set` do for a road. A character whose feet are
 //! under the surface wades (`gamecraft_sim::water`), and water with a `flow` carries what is
-//! in it; rays, lines of sight and projectiles pass through water. Water is removed with
+//! in it. Rays pass through water; a projectile flies through it, slowed
+//! (`gamecraft_sim::ballistics`), and a line of sight is shortened by the metres of its way
+//! under the surface, each water by its `visibility_m` (`gamecraft_world::under_water`,
+//! `docs/design/water.md`, *Sight under water*). Water is removed with
 //! `entity.remove` (or its component with `entity.remove_component`); `entity.add` and
 //! `entity.set_component` take a water component as given, `level_m` above the entity's
 //! position, `outline` in its frame and `flow` on the world's axes, or `river` in its frame
@@ -21,6 +24,7 @@ use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::limits::{
     MAX_COORDINATE_M, RIVER_POINTS_MAX, WATER_FLOW_MAX_MPS, WATER_POINTS_MAX,
+    WATER_VISIBILITY_DEFAULT_M, WATER_VISIBILITY_MAX_M, WATER_VISIBILITY_MIN_M,
 };
 use gamecraft_world::{Component, Entity, EntityDraft, EntityId, River, Water, water_areas};
 use serde_json::{Value, json};
@@ -40,7 +44,12 @@ pub(crate) const SPECS: &[Registration] = &[
 /// What the wading rule says, for the summaries.
 const WADING: &str = "A character whose feet are under the surface wades: slower by the depth, \
      its full speed up to 0.5 m and 0.4 of it from 1.5 m; deeper water is refused (not stepped \
-     into). Rays, lines of sight and projectiles pass through water.";
+     into). Rays pass through water.";
+
+/// What water does to a line of sight, for the summaries.
+const SIGHT: &str = "A line of sight under the surface is shorter: each metre of its way under \
+     the water takes 1 / visibility_m of the range from it, from either side of the surface, \
+     and nothing is seen through visibility_m metres of it.";
 
 /// What a flow does, for the summaries.
 const FLOW: &str = "Water with a `flow` carries what is in it: a swimming character at the \
@@ -89,6 +98,20 @@ fn outline_param(required: bool) -> crate::spec::ParamSpec {
     if required { p.required() } else { p }
 }
 
+/// The `visibility_m` parameter of both commands: how far the eye reaches through the water.
+fn visibility_param() -> crate::spec::ParamSpec {
+    param(
+        "visibility_m",
+        T::Number,
+        &format!(
+            "How far the eye reaches through this water, metres, {WATER_VISIBILITY_MIN_M} to \
+             {WATER_VISIBILITY_MAX_M}: {WATER_VISIBILITY_DEFAULT_M} is a clear pond; a murky \
+             river says less. {SIGHT}"
+        ),
+    )
+    .unit("m")
+}
+
 /// The `river` parameter of both commands: a river's course, levels, width and speed
 /// ([`RIVER_DOC`]). `water.add` needs `points` and `levels_m`; `water.set` takes the fields
 /// it names and leaves the rest as they are.
@@ -132,7 +155,8 @@ fn add_spec() -> CommandSpec {
              entity stands at the source, the first point, and `level_m` is the height of the \
              surface there. {WADING} The renderer draws every water: the sea, each area as a \
              pond and each river as a strip along its course. {FLOW} `query.ground` says where \
-             it is water, how deep and how it flows."
+             it is water, how deep and how it flows. {SIGHT} Left out, `visibility_m` is \
+             {WATER_VISIBILITY_DEFAULT_M}."
         ),
         vec![
             param(
@@ -144,6 +168,7 @@ fn add_spec() -> CommandSpec {
             level_param(true),
             outline_param(false),
             flow_param(),
+            visibility_param().default(json!(WATER_VISIBILITY_DEFAULT_M)),
             river_param(false),
             layer_param("The layer it belongs to."),
         ],
@@ -151,7 +176,7 @@ fn add_spec() -> CommandSpec {
          (null for water everywhere), length_m and fall_m (a river's: its course over the \
          ground, and how far its surface falls from source to mouth; null for an area), \
          flow_mps: [x, z] (the water's flow; of a river, in mid-stream at its source; [0, 0] \
-         when it is still), position}",
+         when it is still), visibility_m, position}",
         json!({"name": "Pond", "level_m": 0.4, "outline": [[8, -6], [18, -6], [18, 2], [8, 2]]}),
     )
 }
@@ -167,9 +192,10 @@ fn set_spec() -> CommandSpec {
              moves the surface (and the entity's height: of a river, all of it, from its \
              source); `outline` and `river.points` are kept in the entity's frame, so the entity \
              stays where it is; `flow` is on the world's axes. Of a river, `river` changes the \
-             fields it names: its course, its levels, its width, its speed. {RIVER} Giving \
-             `outline` to a river, or `river` to an area, replaces it: what it had as the other \
-             is forgotten. {WADING} {FLOW}"
+             fields it names: its course, its levels, its width, its speed. `visibility_m` \
+             changes how far the eye reaches through the water. {RIVER} Giving `outline` to a \
+             river, or `river` to an area, replaces it: what it had as the other is forgotten. \
+             {WADING} {FLOW} {SIGHT}"
         ),
         vec![
             param(
@@ -181,9 +207,10 @@ fn set_spec() -> CommandSpec {
             level_param(false),
             outline_param(false),
             flow_param(),
+            visibility_param(),
             river_param(true),
         ],
-        "{id, level_m, area_m2, length_m, fall_m, flow_mps: [x, z], position}",
+        "{id, level_m, area_m2, length_m, fall_m, flow_mps: [x, z], visibility_m, position}",
         json!({"id": "Crate", "outline": [[-6, -12], [14, -12], [14, 6], [-6, 6]]}),
     )
 }
@@ -364,6 +391,23 @@ fn world_flow(p: Params<'_>) -> Result<Option<[f64; 2]>, CommandError> {
     Ok(Some([x, z]))
 }
 
+/// `visibility_m` as a distance the eye reaches through the water: a finite number within
+/// the component's range.
+fn visibility(p: Params<'_>) -> Result<Option<f64>, CommandError> {
+    match p.f64("visibility_m")? {
+        None => Ok(None),
+        Some(v)
+            if v.is_finite() && (WATER_VISIBILITY_MIN_M..=WATER_VISIBILITY_MAX_M).contains(&v) =>
+        {
+            Ok(Some(v))
+        }
+        Some(v) => Err(bad(format!(
+            "`visibility_m` is {v}; it must be a distance in metres from \
+             {WATER_VISIBILITY_MIN_M} to {WATER_VISIBILITY_MAX_M}"
+        ))),
+    }
+}
+
 /// World `[x, z]` points in the frame of `e`: the inverse of its position, yaw and scale, as
 /// `road.set` keeps a centre line.
 fn into_frame(e: &Entity, points: &[[f64; 2]]) -> Vec<[f64; 2]> {
@@ -445,6 +489,7 @@ fn answer(edit: &Edit<'_>, id: EntityId) -> Result<Value, CommandError> {
         "length_m": length_m,
         "fall_m": fall_m,
         "flow_mps": flow,
+        "visibility_m": area.as_ref().map_or(water.visibility_m, |a| a.visibility_m),
         "position": entity.position,
     }))
 }
@@ -457,6 +502,7 @@ fn add_river(
     args: RiverArgs,
     outline: Option<Vec<[f64; 2]>>,
     flow: Option<[f64; 2]>,
+    visibility: Option<f64>,
     level: Option<f64>,
 ) -> Result<EntityId, CommandError> {
     if outline.is_some_and(|o| !o.is_empty()) {
@@ -497,11 +543,13 @@ fn add_river(
     if let Some(speed) = args.speed {
         river = river.with_speed(speed);
     }
+    let water = Water::with_river(river)
+        .with_visibility_m(visibility.unwrap_or(WATER_VISIBILITY_DEFAULT_M));
     edit.world
         .add_entity(EntityDraft {
             name: p.str("name")?.unwrap_or("").to_string(),
             position: [sx, level.unwrap_or(0.0), sz],
-            components: vec![Component::Water(Water::with_river(river))],
+            components: vec![Component::Water(water)],
             layer: layer_of(p)?.flatten(),
             ..EntityDraft::default()
         })
@@ -551,8 +599,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let level = level(p)?;
     let outline = world_outline(p)?;
     let flow = world_flow(p)?;
+    let visibility = visibility(p)?;
     if let Some(args) = river_args(p)? {
-        let id = add_river(edit, p, args, outline, flow, level)?;
+        let id = add_river(edit, p, args, outline, flow, visibility, level)?;
         return answer(edit, id);
     }
     let level = level.unwrap_or(0.0);
@@ -574,7 +623,11 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .add_entity(EntityDraft {
             name: p.str("name")?.unwrap_or("").to_string(),
             position: [cx, level, cz],
-            components: vec![Component::Water(Water::new(0.0, offsets).with_flow(flow))],
+            components: vec![Component::Water(
+                Water::new(0.0, offsets)
+                    .with_flow(flow)
+                    .with_visibility_m(visibility.unwrap_or(WATER_VISIBILITY_DEFAULT_M)),
+            )],
             layer: layer_of(p)?.flatten(),
             ..EntityDraft::default()
         })
@@ -587,6 +640,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let level = level(p)?;
     let outline = world_outline(p)?;
     let flow = world_flow(p)?;
+    let visibility = visibility(p)?;
     let river = river_args(p)?;
     let entity = edit
         .world
@@ -598,7 +652,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "`outline` is the outline of an area and `river` a river: a water is one of the two",
         ));
     }
-    let water = if let Some(args) = river {
+    let mut water = if let Some(args) = river {
         // The river it is, with the fields given, or a new one: what it had as an area is
         // forgotten.
         if flow.is_some() {
@@ -635,6 +689,10 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         water
     };
+    // How far the eye reaches through it: said, or as it was.
+    if let Some(visibility) = visibility {
+        water.visibility_m = visibility;
+    }
     let e = edit
         .world
         .entity_mut(id)

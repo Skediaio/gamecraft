@@ -562,6 +562,7 @@ fn a_sea_and_a_river_count_the_higher_surface_at_each_point() {
         level: 1.0,
         outline: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         flow: [0.0; 2],
+        visibility_m: crate::limits::WATER_VISIBILITY_DEFAULT_M,
         river: None,
     };
     assert!(!plain.is_river() && plain.covers(0.2, 0.2) && plain.level_near(9.0, 9.0) == 1.0);

@@ -18,13 +18,20 @@
 //! more area, read through the same functions ([`surface_at`]): its level and flow are those of
 //! the nearest piece of its course at the point. Everything is `f64` with `+`, `-`, `*` and `/`
 //! only: deterministic on every platform.
+//!
+//! **A way under water** ([`under_water`]) is measured by the same rule: how many metres of a
+//! straight way from one point to another lie under the surface, and its **murk**, what that
+//! takes from a sight (each metre of a water takes `1 / visibility_m` of it). An area's surface
+//! is flat, so the way is cut exactly where it comes through the level and where it crosses an
+//! edge of the outline; a river's slopes, so its water is looked for along the way.
 
 use crate::error::Ctx;
 use crate::limits::{
     MAX_COORDINATE_M, WATER_FLOW_MAX_MPS, WATER_POINT_GAP_MIN_M, WATER_POINTS_MAX,
+    WATER_VISIBILITY_DEFAULT_M, WATER_VISIBILITY_MAX_M, WATER_VISIBILITY_MIN_M,
 };
 use crate::river::{River, RiverCourse};
-use crate::{Entity, EntityId, World, WorldError};
+use crate::{Entity, EntityId, HeightField, World, WorldError};
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +56,16 @@ pub struct Water {
     /// both axes, so no file and no hash changes for still water.
     #[serde(default, skip_serializing_if = "is_still")]
     pub flow: [f64; 2],
+    /// How far the eye reaches through this water, metres, `WATER_VISIBILITY_MIN_M` to
+    /// `WATER_VISIBILITY_MAX_M`. A line of sight loses `1 / visibility_m` of its range per
+    /// metre of it under the surface, from either side of the surface, and sees nothing through
+    /// `visibility_m` of it ([`under_water`]). A river's as an area's. Default
+    /// `WATER_VISIBILITY_DEFAULT_M` (10): a clear pond. Written only when it is not that.
+    #[serde(
+        default = "default_visibility_m",
+        skip_serializing_if = "is_default_visibility_m"
+    )]
+    pub visibility_m: f64,
     /// A river along a line instead of an area: a strip of water of one width along a course,
     /// whose surface falls from point to point and whose water runs along the course, fastest in
     /// mid-stream (`river`). A water is an area (`level_m`, `outline`, `flow`) or a river, never
@@ -65,6 +82,7 @@ impl Default for Water {
             level_m: 0.0,
             outline: Vec::new(),
             flow: [0.0; 2],
+            visibility_m: WATER_VISIBILITY_DEFAULT_M,
             river: None,
         }
     }
@@ -73,6 +91,15 @@ impl Default for Water {
 // Bit equality: only the exact default is left out, so every other value reads back the same.
 fn is_zero_level(v: &f64) -> bool {
     v.to_bits() == 0f64.to_bits()
+}
+
+fn default_visibility_m() -> f64 {
+    WATER_VISIBILITY_DEFAULT_M
+}
+
+// As the level: only the exact default is left out.
+fn is_default_visibility_m(v: &f64) -> bool {
+    v.to_bits() == WATER_VISIBILITY_DEFAULT_M.to_bits()
 }
 
 // Still water on both axes: the flow is left out, as the level is when it is 0.
@@ -88,6 +115,7 @@ impl Water {
             level_m,
             outline,
             flow: [0.0; 2],
+            visibility_m: WATER_VISIBILITY_DEFAULT_M,
             river: None,
         }
     }
@@ -103,6 +131,12 @@ impl Water {
     /// The same water flowing at `flow` metres per second on the world axes ([`Water::flow`]).
     pub fn with_flow(mut self, flow: [f64; 2]) -> Water {
         self.flow = flow;
+        self
+    }
+
+    /// The same water, seen through for `visibility_m` metres ([`Water::visibility_m`]).
+    pub fn with_visibility_m(mut self, visibility_m: f64) -> Water {
+        self.visibility_m = visibility_m;
         self
     }
 
@@ -161,6 +195,13 @@ impl Water {
                 ));
             }
         }
+        ctx.range(
+            "water.visibility_m",
+            self.visibility_m,
+            WATER_VISIBILITY_MIN_M,
+            WATER_VISIBILITY_MAX_M,
+            " metres",
+        )?;
         ctx.range(
             "water.level_m",
             self.level_m,
@@ -254,6 +295,10 @@ pub struct WaterArea {
     /// water, and for a flow that is not two finite numbers (validation refuses one). A river's
     /// water runs along its course instead ([`flow_at`]).
     pub flow: [f64; 2],
+    /// How far the eye reaches through this water, metres ([`Water::visibility_m`]): a line of
+    /// sight under its surface loses `1 / visibility_m` of its range per metre. The default
+    /// for a water that does not say a usable number.
+    pub visibility_m: f64,
     /// The river this area is, with its course in world axes; `None` for an area.
     pub river: Option<RiverCourse>,
 }
@@ -329,6 +374,26 @@ impl WaterArea {
         self.flow != [0.0; 2] || self.river.as_ref().is_some_and(|r| r.speed_mps != 0.0)
     }
 
+    /// Whether the point `position` lies under the surface of this area's water: the area
+    /// covers its (`x`, `z`), the point is at or below the surface there, and the ground there
+    /// (`heights`, where there is a terrain: without one the whole area is water) lies below
+    /// the surface. The rule of [`depth_at`] and of [`under_water`], for one area; of several
+    /// that cover a point the highest surface counts ([`surface_at`]). False for a point that
+    /// is not finite.
+    pub fn submerged_at(&self, position: [f64; 3], heights: Option<&HeightField>) -> bool {
+        if !position.iter().all(|c| c.is_finite()) {
+            return false;
+        }
+        let Some((level, _)) = self.surface_at(position[0], position[2]) else {
+            return false;
+        };
+        position[1] <= level
+            && heights.is_none_or(|h| {
+                h.height_at(position[0], position[2])
+                    .is_none_or(|ground| ground < level)
+            })
+    }
+
     /// The depth of the water over a point of the ground `feet` high at (`x`, `z`): `None`
     /// when the area does not cover the point or the ground is at or above the surface.
     pub fn depth_over(&self, x: f64, z: f64, feet: f64) -> Option<f64> {
@@ -380,6 +445,13 @@ pub fn water_area(e: &Entity) -> Option<WaterArea> {
         [0.0; 2]
     };
     let level = water.surface_y(e)?;
+    // A visibility that is not a usable number (a water made by hand: validation refuses one)
+    // is the default, as a flow that is not two numbers is still.
+    let visibility_m = if water.visibility_m.is_finite() && water.visibility_m > 0.0 {
+        water.visibility_m
+    } else {
+        WATER_VISIBILITY_DEFAULT_M
+    };
     let (outline, level, river) = match water.river.as_ref() {
         Some(river) => {
             let course = river.course_in_world(e)?;
@@ -394,6 +466,7 @@ pub fn water_area(e: &Entity) -> Option<WaterArea> {
         level,
         outline,
         flow,
+        visibility_m,
         river,
     })
 }
@@ -458,4 +531,462 @@ pub fn inside_outline(p: [f64; 2], outline: &[[f64; 2]]) -> bool {
         }
     }
     inside
+}
+
+/// Stations along a way at which a river's water is looked for when a sight passes under its
+/// sloped surface ([`under_water`]): half a metre, finer than the bank of any river, and the
+/// stretch between the last dry station and the first wet one is then halved
+/// [`WATER_SIGHT_HALVINGS`] times. A stretch of water shorter than a station that lies between
+/// two stations is missed.
+pub const WATER_SIGHT_STATION_M: f64 = 0.5;
+/// Most stations a way is looked at for a river's water: a way of more than two kilometres
+/// through a river's box (a wide river, or one that runs along the way) is looked at more
+/// coarsely.
+pub const WATER_SIGHT_STATIONS_MAX: usize = 4096;
+/// Halvings of the stretch between the last dry station and the first wet one: to a part in
+/// 4 000 million of the stretch.
+pub const WATER_SIGHT_HALVINGS: usize = 32;
+
+/// What of a straight way from one point to another lies under water ([`under_water`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnderWater {
+    /// How many metres of the way lie under the surface of a water.
+    pub length_m: f64,
+    /// The murk of the way: over every stretch of it under water, the length of the stretch
+    /// over the visibility of the water there ([`WaterArea::visibility_m`]). A metre of water
+    /// takes `1 / visibility_m` of a sight, so a sight through a murk of 1 is used up
+    /// ([`sight_share`]).
+    pub murk: f64,
+}
+
+impl UnderWater {
+    /// A way that meets no water.
+    pub const DRY: UnderWater = UnderWater {
+        length_m: 0.0,
+        murk: 0.0,
+    };
+}
+
+/// One stretch of a way under one water ([`under_water_through`]): the metres of the way under
+/// its surface, added up over the pieces the way is in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterStretch {
+    /// The water.
+    pub entity: EntityId,
+    /// How many metres of the way lie under its surface.
+    pub length_m: f64,
+    /// How far the eye reaches through it, metres ([`WaterArea::visibility_m`]).
+    pub visibility_m: f64,
+}
+
+/// The share of a sight left through a murk of `murk` ([`UnderWater::murk`], the rule of
+/// `gamecraft_sim::perception`): `1 - murk`, and 0 from a murk of 1 on, so nothing is seen
+/// through `visibility_m` metres of a water, whatever the range. 1 for a murk that is not a
+/// positive number.
+pub fn sight_share(murk: f64) -> f64 {
+    if !(murk > 0.0) {
+        return 1.0;
+    }
+    (1.0 - murk).clamp(0.0, 1.0)
+}
+
+/// What of the straight way from `from` to `to` lies under water, by the rule of [`depth_at`]
+/// at every point of it ([`WaterArea::submerged_at`]): under the surface of the water that
+/// covers the point, where the ground (`heights`, where there is a terrain: without one the
+/// whole area is water) lies below the surface; of several waters that cover a point, the
+/// highest surface counts, as everywhere. The same way from `to` to `from` is the same path
+/// (its cuts fall where they fall, to the rounding of each way). A way that meets no water, a
+/// way of no length and points that are not finite give [`UnderWater::DRY`].
+///
+/// An area's surface is flat, so the way is cut exactly where it comes through the level and
+/// where it crosses an edge of the outline, and each piece between two cuts is under water when
+/// its middle is. A river's surface slopes, so its water is looked for along the way, within
+/// the river's box, at [`WATER_SIGHT_STATION_M`] stations ([`WATER_SIGHT_STATIONS_MAX`] at the
+/// most), and the stretch between the last dry station and the first wet one is halved
+/// [`WATER_SIGHT_HALVINGS`] times; a way that never comes within half the width of a river's
+/// course, or lies above its highest surface, is in none of it by one look at every piece.
+/// Where a river crosses a lake whose level its own level
+/// crosses, each piece between two cuts goes to the water that is the higher at the middle of
+/// the piece.
+pub fn under_water(
+    areas: &[WaterArea],
+    from: [f64; 3],
+    to: [f64; 3],
+    heights: Option<&HeightField>,
+) -> UnderWater {
+    measure(areas, from, to, heights, &mut |_, _| {})
+}
+
+/// [`under_water`], and each water the way is under: one [`WaterStretch`] per water, the metres
+/// of the way under its surface added up over the pieces that follow each other, in the order
+/// the way meets them. Nothing of it when the way meets no water.
+pub fn under_water_through(
+    areas: &[WaterArea],
+    from: [f64; 3],
+    to: [f64; 3],
+    heights: Option<&HeightField>,
+) -> (UnderWater, Vec<WaterStretch>) {
+    let mut stretches: Vec<WaterStretch> = Vec::new();
+    let under = measure(
+        areas,
+        from,
+        to,
+        heights,
+        &mut |area, metres| match stretches.last_mut() {
+            Some(last) if last.entity == area.entity => last.length_m += metres,
+            _ => stretches.push(WaterStretch {
+                entity: area.entity,
+                length_m: metres,
+                visibility_m: visibility_of(area),
+            }),
+        },
+    );
+    (under, stretches)
+}
+
+/// How far the eye reaches through `area`'s water: its [`WaterArea::visibility_m`] where that
+/// is a usable number (validation refuses any other in a document), the default elsewhere, as
+/// an area read from a document takes it.
+fn visibility_of(area: &WaterArea) -> f64 {
+    if area.visibility_m.is_finite() && area.visibility_m > 0.0 {
+        area.visibility_m
+    } else {
+        WATER_VISIBILITY_DEFAULT_M
+    }
+}
+
+/// A straight way from `from` along `delta`: where the point `t` of it lies, 0 at `from` and 1
+/// at its end.
+struct Way {
+    from: [f64; 3],
+    delta: [f64; 3],
+    length: f64,
+}
+
+impl Way {
+    fn at(&self, t: f64) -> [f64; 3] {
+        [
+            self.from[0] + self.delta[0] * t,
+            self.from[1] + self.delta[1] * t,
+            self.from[2] + self.delta[2] * t,
+        ]
+    }
+}
+
+/// One stretch of a way under one water: from `from` to `to` of it (0 at the start of the way,
+/// 1 at its end), under the water of that index in `areas`.
+#[derive(Clone, Copy)]
+struct Span {
+    from: f64,
+    to: f64,
+    area: usize,
+}
+
+/// What of the way lies under water ([`under_water`]), saying each piece of it to `each` with
+/// its water and its length in metres.
+fn measure(
+    areas: &[WaterArea],
+    from: [f64; 3],
+    to: [f64; 3],
+    heights: Option<&HeightField>,
+    each: &mut impl FnMut(&WaterArea, f64),
+) -> UnderWater {
+    let mut total = UnderWater::DRY;
+    if areas.is_empty() || !from.iter().chain(&to).all(|c| c.is_finite()) {
+        return total;
+    }
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if !(length.is_finite() && length > 0.0) {
+        return total;
+    }
+    let way = Way {
+        from,
+        delta,
+        length,
+    };
+    let mut spans: Vec<Span> = Vec::new();
+    for (index, area) in areas.iter().enumerate() {
+        match &area.river {
+            Some(river) => river_spans(river, &way, heights, &mut spans, index),
+            None => area_spans(area, &way, heights, &mut spans, index),
+        }
+    }
+    if spans.is_empty() {
+        return total;
+    }
+    // The way is cut at the end of every stretch: between two cuts it lies under the same
+    // waters.
+    let mut cuts: Vec<f64> = spans.iter().flat_map(|span| [span.from, span.to]).collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    for pair in cuts.windows(2) {
+        let &[start, end] = pair else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        let middle = (start + end) * 0.5;
+        let point = way.at(middle);
+        let level_near = |area: &WaterArea| area.level_near(point[0], point[2]);
+        // Of the waters the way lies under here, the highest surface counts; of two as high,
+        // the first in id order.
+        let mut under: Option<&WaterArea> = None;
+        for span in spans
+            .iter()
+            .filter(|span| span.from <= middle && middle <= span.to)
+        {
+            let Some(area) = areas.get(span.area) else {
+                continue;
+            };
+            if under.is_none_or(|best| level_near(area) > level_near(best)) {
+                under = Some(area);
+            }
+        }
+        if let Some(area) = under {
+            let metres = (end - start) * way.length;
+            total.length_m += metres;
+            total.murk += metres / visibility_of(area);
+            each(area, metres);
+        }
+    }
+    total
+}
+
+/// Where a way from height `y0` to `y1` is at or below `level`: from `t0` to `t1` of it (0 at
+/// the start, 1 at the end); `None` when it is above the level all along.
+fn height_span(y0: f64, y1: f64, level: f64) -> Option<(f64, f64)> {
+    let (starts_under, ends_under) = (y0 <= level, y1 <= level);
+    match (starts_under, ends_under) {
+        (true, true) => Some((0.0, 1.0)),
+        (false, false) => None,
+        (true, false) => Some((0.0, ((level - y0) / (y1 - y0)).clamp(0.0, 1.0))),
+        (false, true) => Some((((level - y0) / (y1 - y0)).clamp(0.0, 1.0), 1.0)),
+    }
+}
+
+/// Where the line from `p` to `q` of the ground plane meets the edge from `a` to `b`: how far
+/// along it from `p` (0) to `q` (1), when that lies within the line and the meeting within the
+/// edge; `None` when the two are parallel or meet outside either.
+fn meeting(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Option<f64> {
+    let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+    let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+    let (wx, wz) = (a[0] - p[0], a[1] - p[1]);
+    let denominator = dx * ez - dz * ex;
+    if denominator == 0.0 || !denominator.is_finite() {
+        return None;
+    }
+    let t = (wx * ez - wz * ex) / denominator;
+    let u = (wx * dz - wz * dx) / denominator;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
+}
+
+/// Where the line from `p` to `q` of the ground plane is inside the box from `low` to `high`
+/// (each `[x, z]`): from `t0` to `t1` of it (0 at `p`, 1 at `q`); `None` when it misses the
+/// box.
+fn box_span(p: [f64; 2], q: [f64; 2], (low, high): ([f64; 2], [f64; 2])) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0, 1.0);
+    for (((p, q), low), high) in p.iter().copied().zip(q).zip(low).zip(high) {
+        let d = q - p;
+        if d == 0.0 {
+            if p < low || p > high {
+                return None;
+            }
+        } else {
+            let (a, b) = ((low - p) / d, (high - p) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    (t1 >= t0).then_some((t0, t1))
+}
+
+/// The stretches of `way` under the surface of the area `area`, one flat surface at one level:
+/// where the way is at or below the level, over the outline (the even-odd rule), over ground
+/// below the level. Exact: the way is cut where it comes through the level and where it crosses
+/// an edge of the outline, and each piece between two cuts is under water when its middle is.
+fn area_spans(
+    area: &WaterArea,
+    way: &Way,
+    heights: Option<&HeightField>,
+    spans: &mut Vec<Span>,
+    index: usize,
+) {
+    let Some((under_from, under_to)) =
+        height_span(way.from[1], way.from[1] + way.delta[1], area.level)
+    else {
+        return;
+    };
+    let mut cuts = vec![0.0, 1.0, under_from, under_to];
+    let (p, q) = (
+        [way.from[0], way.from[2]],
+        [way.from[0] + way.delta[0], way.from[2] + way.delta[2]],
+    );
+    let n = area.outline.len();
+    for i in 0..n {
+        let (Some(a), Some(b)) = (area.outline.get(i), area.outline.get((i + 1) % n)) else {
+            continue;
+        };
+        if let Some(t) = meeting(p, q, *a, *b) {
+            cuts.push(t);
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    for pair in cuts.windows(2) {
+        let &[start, end] = pair else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        if area.submerged_at(way.at((start + end) * 0.5), heights) {
+            let (from, to) = (start.max(under_from), end.min(under_to));
+            if to > from {
+                spans.push(Span {
+                    from,
+                    to,
+                    area: index,
+                });
+            }
+        }
+    }
+}
+
+/// The square of the distance between the segment from `p` to `q` and the segment from `a` to
+/// `b` of the ground plane (the closest of their points, Ericson's *Real-Time Collision
+/// Detection*, 5.1.9).
+fn segment_gap2(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (d1, d2, r) = (
+        [q[0] - p[0], q[1] - p[1]],
+        [b[0] - a[0], b[1] - a[1]],
+        [p[0] - a[0], p[1] - a[1]],
+    );
+    let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
+    let (along, across, tail) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (mut s, mut t) = (0.0, 0.0);
+    if along > 0.0 && across <= 0.0 {
+        s = (-dot(d1, r) / along).clamp(0.0, 1.0);
+    } else if along <= 0.0 && across > 0.0 {
+        t = (tail / across).clamp(0.0, 1.0);
+    } else if along > 0.0 {
+        let head = dot(d1, r);
+        let over = dot(d1, d2);
+        let denominator = along * across - over * over;
+        s = if denominator != 0.0 {
+            ((over * tail - head * across) / denominator).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        t = (over * s + tail) / across;
+        if t < 0.0 {
+            t = 0.0;
+            s = (-head / along).clamp(0.0, 1.0);
+        } else if t > 1.0 {
+            t = 1.0;
+            s = ((over - head) / along).clamp(0.0, 1.0);
+        }
+    }
+    let (ex, ez) = (
+        p[0] + d1[0] * s - (a[0] + d2[0] * t),
+        p[1] + d1[1] * s - (a[1] + d2[1] * t),
+    );
+    ex * ex + ez * ez
+}
+
+/// The stretches of `way` under the surface of the river `river`, whose surface slopes along
+/// its course: looked for along the way within the river's box ([`under_water`]).
+fn river_spans(
+    river: &RiverCourse,
+    way: &Way,
+    heights: Option<&HeightField>,
+    spans: &mut Vec<Span>,
+    index: usize,
+) {
+    let (p, q) = (
+        [way.from[0], way.from[2]],
+        [way.from[0] + way.delta[0], way.from[2] + way.delta[2]],
+    );
+    let Some((start, end)) = river.bounds().and_then(|bounds| box_span(p, q, bounds)) else {
+        return;
+    };
+    // A way that never comes within half the width of the course, or lies above the river's
+    // highest surface all along, is in none of it: said by one look at every piece, before
+    // any station is looked at.
+    let (mut gap2, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (a, b) in river.points.iter().zip(river.points.iter().skip(1)) {
+        gap2 = gap2.min(segment_gap2(p, q, [a[0], a[2]], [b[0], b[2]]));
+        top = top.max(a[1]).max(b[1]);
+    }
+    let reach = river.half_width() + 1e-9;
+    if gap2 > reach * reach || (way.from[1] > top && way.from[1] + way.delta[1] > top) {
+        return;
+    }
+    let metres = (end - start) * way.length;
+    if !(metres > 0.0) {
+        return;
+    }
+    let wet = |t: f64| {
+        let point = way.at(t);
+        river.place(point[0], point[2]).is_some_and(|place| {
+            point[1] <= place.level
+                && heights.is_none_or(|h| {
+                    h.height_at(point[0], point[2])
+                        .is_none_or(|ground| ground < place.level)
+                })
+        })
+    };
+    let stations = (metres / WATER_SIGHT_STATION_M)
+        .ceil()
+        .clamp(1.0, WATER_SIGHT_STATIONS_MAX as f64);
+    let n = stations as usize;
+    let step = (end - start) / stations;
+    let mut push = |from: f64, to: f64| {
+        if to > from {
+            spans.push(Span {
+                from,
+                to,
+                area: index,
+            });
+        }
+    };
+    // The station looked at, and whether its point is in the water; the start of the stretch
+    // of water that is open there.
+    let (mut t, mut wet_t) = (start, wet(start));
+    let mut open = wet_t.then_some(start);
+    for k in 1..=n {
+        let next = if k == n { end } else { start + step * k as f64 };
+        let wet_next = wet(next);
+        if wet_t != wet_next {
+            // The water's edge is between `t` and `next`: halve the stretch between them,
+            // keeping `t` on the side it started.
+            let (mut lo, mut hi) = (t, next);
+            for _ in 0..WATER_SIGHT_HALVINGS {
+                let mid = lo + (hi - lo) * 0.5;
+                if !(mid > lo && mid < hi) {
+                    break;
+                }
+                if wet(mid) == wet_t {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if wet_t {
+                // The last point in the water is `lo`.
+                if let Some(from) = open.take() {
+                    push(from, lo);
+                }
+            } else {
+                // The first point in the water is `hi`.
+                open = Some(hi);
+            }
+        }
+        t = next;
+        wet_t = wet_next;
+    }
+    if let Some(from) = open {
+        push(from, end);
+    }
 }

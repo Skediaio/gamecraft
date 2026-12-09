@@ -1,9 +1,18 @@
 //! Water: the even-odd rule over an outline, an area's coverage and depth, the checks of the
-//! component (its flow too), and the file format with and without water.
+//! component (its flow and its visibility too), the file format with and without water, and a
+//! way under water: how many metres of it lie under the surface and what that takes from a
+//! sight.
 
-use crate::limits::{WATER_FLOW_MAX_MPS, WATER_POINTS_MAX};
-use crate::water::{Water, WaterArea, depth_at, flow_at, inside_outline, surface_at, water_areas};
-use crate::{Component, EntityDraft, World};
+use crate::limits::{
+    WATER_FLOW_MAX_MPS, WATER_POINTS_MAX, WATER_VISIBILITY_DEFAULT_M, WATER_VISIBILITY_MAX_M,
+    WATER_VISIBILITY_MIN_M,
+};
+use crate::river::RiverCourse;
+use crate::water::{
+    UnderWater, Water, WaterArea, WaterStretch, depth_at, flow_at, inside_outline, sight_share,
+    surface_at, under_water, under_water_through, water_areas,
+};
+use crate::{Component, EntityDraft, Terrain, TerrainSource, World};
 
 fn square() -> Vec<[f64; 2]> {
     vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]
@@ -345,4 +354,475 @@ fn still_water_is_not_written_and_a_flow_round_trips() {
     assert!(serde_json::from_str::<Component>(r#"{"type":"water","flow":[1,2,3]}"#).is_err());
     assert!(serde_json::from_str::<Component>(r#"{"type":"water","flow":1}"#).is_err());
     assert!(serde_json::from_str::<Component>(r#"{"type":"water","flow":[1,"fast"]}"#).is_err());
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// A flat terrain `height_m` high, 256 m square, as the areas are read over it.
+fn ground(height_m: f64) -> crate::HeightField {
+    Terrain::new(256.0, 4.0, TerrainSource::Flat { height_m })
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn the_visibility_is_checked_written_only_where_set_and_read_into_the_areas() {
+    // The default is left out: the text of every water made before is the text it was.
+    let json = serde_json::to_string(&Component::Water(Water::default())).unwrap();
+    assert_eq!(json, r#"{"type":"water"}"#);
+    let json = serde_json::to_string(&Component::Water(
+        Water::new(1.0, square()).with_visibility_m(WATER_VISIBILITY_DEFAULT_M),
+    ))
+    .unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"water","level_m":1.0,"outline":[[-5.0,-5.0],[5.0,-5.0],[5.0,5.0],[-5.0,5.0]]}"#
+    );
+    // Said: after the flow, and it reads back the same.
+    let json = serde_json::to_string(&Component::Water(
+        Water::new(1.0, square())
+            .with_flow([1.0, 0.0])
+            .with_visibility_m(2.5),
+    ))
+    .unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"water","level_m":1.0,"outline":[[-5.0,-5.0],[5.0,-5.0],[5.0,5.0],[-5.0,5.0]],"flow":[1.0,0.0],"visibility_m":2.5}"#
+    );
+    let parsed: Component = serde_json::from_str(r#"{"type":"water","visibility_m":0.5}"#).unwrap();
+    assert_eq!(
+        parsed,
+        Component::Water(Water::default().with_visibility_m(0.5))
+    );
+    // A river says it beside its block: it is the water's, not the area's.
+    let parsed: Component = serde_json::from_str(
+        r#"{"type":"water","visibility_m":3,"river":{"points":[[0,0],[10,0]],"levels_m":[1,0.5]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Component::Water(
+            Water::with_river(crate::river::River::new(
+                vec![[0.0, 0.0], [10.0, 0.0]],
+                vec![1.0, 0.5],
+            ))
+            .with_visibility_m(3.0),
+        )
+    );
+    // The areas say it, a river's as an area's.
+    let mut w = World::new("w", 1);
+    let pool = w
+        .add_entity(EntityDraft {
+            name: "Pond".into(),
+            components: vec![Component::Water(
+                Water::new(0.0, square()).with_visibility_m(4.0),
+            )],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let brook = w
+        .add_entity(EntityDraft {
+            name: "Brook".into(),
+            components: vec![Component::Water(
+                Water::with_river(crate::river::River::new(
+                    vec![[40.0, 0.0], [50.0, 0.0]],
+                    vec![1.0, 0.5],
+                ))
+                .with_visibility_m(1.5),
+            )],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let areas = water_areas(&w);
+    assert_eq!(areas.len(), 2);
+    let said = |id| {
+        areas
+            .iter()
+            .find(|a| a.entity == id)
+            .map(|a| a.visibility_m)
+    };
+    assert_eq!(said(pool), Some(4.0));
+    assert_eq!(said(brook), Some(1.5));
+    // Out of range or not a number: refused, naming the field, with what is allowed.
+    let mut w = World::new("w", 1);
+    for bad in [0.0, -1.0, 0.09, 1000.5, f64::NAN, f64::INFINITY] {
+        let e = w
+            .add_entity(EntityDraft {
+                name: "Mud".into(),
+                components: vec![Component::Water(Water::default().with_visibility_m(bad))],
+                ..EntityDraft::default()
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("water.visibility_m")
+                && e.contains(&format!(
+                    "{WATER_VISIBILITY_MIN_M} to {WATER_VISIBILITY_MAX_M}"
+                )),
+            "{bad}: {e}"
+        );
+    }
+    assert!(
+        w.add_entity(EntityDraft {
+            name: "Clear".into(),
+            components: vec![Component::Water(
+                Water::default().with_visibility_m(WATER_VISIBILITY_MAX_M),
+            )],
+            ..EntityDraft::default()
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_share_of_a_sight_falls_with_the_murk_and_ends_at_one() {
+    assert_eq!(sight_share(0.0), 1.0);
+    assert_eq!(sight_share(0.25), 0.75);
+    assert_eq!(sight_share(1.0), 0.0);
+    assert_eq!(sight_share(2.0), 0.0);
+    assert_eq!(sight_share(f64::INFINITY), 0.0);
+    assert_eq!(sight_share(f64::NAN), 1.0, "no murk that is not a number");
+    assert_eq!(sight_share(-1.0), 1.0);
+}
+
+/// The sea everywhere at `level`, seen through for `visibility_m` metres, without a terrain.
+fn sea(level: f64, visibility_m: f64) -> WaterArea {
+    WaterArea {
+        entity: crate::EntityId(1),
+        level,
+        outline: Vec::new(),
+        flow: [0.0; 2],
+        visibility_m,
+        river: None,
+    }
+}
+
+#[test]
+fn a_way_is_under_the_sea_from_the_surface_down_and_the_same_both_ways() {
+    let areas = [sea(0.0, 10.0)];
+    let down = under_water(&areas, [0.0, 5.0, 0.0], [0.0, -5.0, 0.0], None);
+    assert_eq!(
+        down,
+        UnderWater {
+            length_m: 5.0,
+            murk: 0.5
+        }
+    );
+    // The reverse way counts the same path.
+    assert_eq!(
+        under_water(&areas, [0.0, -5.0, 0.0], [0.0, 5.0, 0.0], None),
+        down
+    );
+    // At the surface counts as under it; above it is air.
+    assert_eq!(
+        under_water(&areas, [-3.0, 0.0, 0.0], [3.0, 0.0, 0.0], None).length_m,
+        6.0
+    );
+    assert_eq!(
+        under_water(&areas, [-3.0, 0.5, 0.0], [3.0, 0.5, 0.0], None),
+        UnderWater::DRY
+    );
+    // A diagonal from the air into the sea: the half of it below the surface.
+    let way = under_water(&areas, [0.0, 3.0, 0.0], [4.0, -3.0, 0.0], None);
+    assert!(close(way.length_m, 2.5), "{way:?}");
+    // Murkier water takes more of the sight per metre, the same metres.
+    let murky = [sea(0.0, 2.0)];
+    assert_eq!(
+        under_water(&murky, [0.0, 5.0, 0.0], [0.0, -5.0, 0.0], None),
+        UnderWater {
+            length_m: 5.0,
+            murk: 2.5
+        }
+    );
+    // Nothing without water, without length or with points that are not numbers.
+    assert_eq!(
+        under_water(&[], [0.0, 5.0, 0.0], [0.0, -5.0, 0.0], None),
+        UnderWater::DRY
+    );
+    assert_eq!(
+        under_water(&areas, [0.0, -5.0, 0.0], [0.0, -5.0, 0.0], None),
+        UnderWater::DRY
+    );
+    for (from, to) in [
+        ([f64::NAN, 5.0, 0.0], [0.0, -5.0, 0.0]),
+        ([0.0, 5.0, 0.0], [0.0, f64::INFINITY, 0.0]),
+        ([1e308, 5.0, 0.0], [-1e308, -5.0, 0.0]),
+    ] {
+        assert_eq!(under_water(&areas, from, to, None), UnderWater::DRY);
+    }
+}
+
+/// A pond: `visibility_m` clear, its surface at `level` over the `outline` round the origin.
+fn pond(outline: Vec<[f64; 2]>, level: f64, visibility_m: f64) -> WaterArea {
+    WaterArea {
+        entity: crate::EntityId(2),
+        level,
+        outline,
+        flow: [0.0; 2],
+        visibility_m,
+        river: None,
+    }
+}
+
+#[test]
+fn a_way_through_a_pond_is_cut_at_its_edges_and_at_its_surface() {
+    let areas = [pond(square(), 0.0, 10.0)];
+    // Under the surface, across the pond from x = -8 to 8: the 10 m inside the outline.
+    let across = under_water(&areas, [-8.0, -1.0, 0.0], [8.0, -1.0, 0.0], None);
+    assert_eq!(
+        across,
+        UnderWater {
+            length_m: 10.0,
+            murk: 1.0
+        }
+    );
+    assert_eq!(
+        sight_share(across.murk),
+        0.0,
+        "ten metres of it: nothing seen"
+    );
+    // The same over a terrain below the surface, and none where the ground is the surface.
+    assert_eq!(
+        under_water(
+            &areas,
+            [-8.0, -1.0, 0.0],
+            [8.0, -1.0, 0.0],
+            Some(&ground(-2.0))
+        ),
+        across
+    );
+    assert_eq!(
+        under_water(
+            &areas,
+            [-8.0, -1.0, 0.0],
+            [8.0, -1.0, 0.0],
+            Some(&ground(0.0))
+        ),
+        UnderWater::DRY,
+        "the ground is the surface: no water"
+    );
+    // A diagonal from the air into the pond and out of it: under the surface from the middle
+    // (x = 0) to where it leaves the outline (x = 5), five sixteenths of the way.
+    let way = under_water(&areas, [-8.0, 3.0, 0.0], [8.0, -3.0, 0.0], None);
+    let length = (16.0f64 * 16.0 + 6.0 * 6.0).sqrt();
+    assert!(close(way.length_m, length * 5.0 / 16.0), "{way:?}");
+    assert!(close(way.murk, way.length_m / 10.0), "{way:?}");
+    let back = under_water(&areas, [8.0, -3.0, 0.0], [-8.0, 3.0, 0.0], None);
+    assert!(
+        close(back.length_m, way.length_m) && close(back.murk, way.murk),
+        "the same path both ways: {way:?} {back:?}"
+    );
+    // Out of the water: beside the pond under its level (dry land), and above it.
+    assert_eq!(
+        under_water(&areas, [-8.0, -1.0, 7.0], [8.0, -1.0, 7.0], None),
+        UnderWater::DRY
+    );
+    assert_eq!(
+        under_water(&areas, [-8.0, 0.5, 0.0], [8.0, 0.5, 0.0], None),
+        UnderWater::DRY
+    );
+    // A way under the surface that only clips a corner is in no water.
+    let corner = under_water(&areas, [-10.0, -1.0, 0.0], [0.0, -1.0, 10.0], None);
+    assert!(corner.length_m.abs() < 1e-9, "{corner:?}");
+    // A concave outline (an L): counted by the even-odd rule, piece by piece.
+    let ell = vec![
+        [-5.0, -5.0],
+        [5.0, -5.0],
+        [5.0, 0.0],
+        [0.0, 0.0],
+        [0.0, 5.0],
+        [-5.0, 5.0],
+    ];
+    let areas = [pond(ell, 0.0, 10.0)];
+    assert_eq!(
+        under_water(&areas, [-8.0, -1.0, 2.5], [8.0, -1.0, 2.5], None).length_m,
+        5.0
+    );
+    assert_eq!(
+        under_water(&areas, [-8.0, -1.0, -2.5], [8.0, -1.0, -2.5], None).length_m,
+        10.0
+    );
+    // A pond with a notch cut into it from the north: two stretches, the notch dry.
+    let notched = vec![
+        [-5.0, -5.0],
+        [5.0, -5.0],
+        [5.0, 5.0],
+        [2.0, 5.0],
+        [2.0, -2.0],
+        [-2.0, -2.0],
+        [-2.0, 5.0],
+        [-5.0, 5.0],
+    ];
+    let areas = [pond(notched, 0.0, 5.0)];
+    assert_eq!(
+        under_water(&areas, [-8.0, -1.0, 0.0], [8.0, -1.0, 0.0], None),
+        UnderWater {
+            length_m: 6.0,
+            murk: 1.2
+        }
+    );
+    // Ways along an edge and through corners never panic and never exceed their own length.
+    for (from, to) in [
+        ([-5.0, -1.0, -10.0], [-5.0, -1.0, 10.0]),
+        ([-10.0, -1.0, -10.0], [10.0, -1.0, 10.0]),
+        ([-5.0, 0.0, -5.0], [5.0, 0.0, 5.0]),
+        ([5.0, -1.0, 5.0], [-5.0, -1.0, -5.0]),
+        ([0.0, -1.0, 0.0], [0.0, -1.0, 0.0]),
+    ] {
+        let way = under_water(&areas, from, to, None);
+        let own = {
+            let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+            (dx * dx + dz * dz).sqrt()
+        };
+        assert!(
+            (0.0..=own + 1e-9).contains(&way.length_m),
+            "{from:?} {to:?}: {way:?}"
+        );
+    }
+}
+
+#[test]
+fn of_two_waters_the_highest_surface_counts_along_the_way() {
+    // The sea at 0.3, 10 m clear, and a pond at 1.0 over x and z from -5 to 5, 2 m clear.
+    let areas = [sea(0.3, 10.0), pond(square(), 1.0, 2.0)];
+    // In the pond, from above its surface to a metre under the sea's: the two metres under
+    // the pond's surface are the pond's.
+    let (under, stretches) = under_water_through(&areas, [0.0, 2.0, 0.0], [0.0, -1.0, 0.0], None);
+    assert_eq!(
+        under,
+        UnderWater {
+            length_m: 2.0,
+            murk: 1.0
+        }
+    );
+    assert_eq!(
+        stretches,
+        vec![WaterStretch {
+            entity: crate::EntityId(2),
+            length_m: 2.0,
+            visibility_m: 2.0
+        }]
+    );
+    // Outside the pond: the sea's water from 0.3 down.
+    let (under, stretches) = under_water_through(&areas, [20.0, 2.0, 0.0], [20.0, -1.0, 0.0], None);
+    assert!(
+        close(under.length_m, 1.3) && close(under.murk, 0.13),
+        "{under:?}"
+    );
+    assert_eq!(stretches.len(), 1);
+    assert_eq!(stretches[0].visibility_m, 10.0);
+    // Out of the pond into the sea along one way under both: two stretches, in the order of
+    // the way, each its own water's.
+    let (under, stretches) = under_water_through(&areas, [0.0, 0.2, 0.0], [20.0, 0.2, 20.0], None);
+    let length = 800f64.sqrt();
+    assert_eq!(stretches.len(), 2, "{stretches:?}");
+    assert_eq!(stretches[0].entity, crate::EntityId(2));
+    assert!(close(stretches[0].length_m, length / 4.0), "{stretches:?}");
+    assert_eq!(stretches[1].entity, crate::EntityId(1));
+    assert!(
+        close(stretches[1].length_m, length * 3.0 / 4.0),
+        "{stretches:?}"
+    );
+    assert!(close(under.length_m, length), "{under:?}");
+    assert!(
+        close(under.murk, length * (0.25 / 2.0 + 0.75 / 10.0)),
+        "{under:?}"
+    );
+    let back = under_water(&areas, [20.0, 0.2, 20.0], [0.0, 0.2, 0.0], None);
+    assert!(
+        close(back.length_m, under.length_m) && close(back.murk, under.murk),
+        "the same path both ways: {under:?} {back:?}"
+    );
+}
+
+/// A river from (0, 0) to (`length`, 0) along x, its surface at `levels` at its two points,
+/// `width` wide and 4 m clear.
+fn river(length: f64, levels: [f64; 2], width: f64) -> WaterArea {
+    WaterArea {
+        entity: crate::EntityId(3),
+        level: levels[0],
+        outline: Vec::new(),
+        flow: [0.0; 2],
+        visibility_m: 4.0,
+        river: Some(RiverCourse::new(
+            vec![[0.0, levels[0], 0.0], [length, levels[1], 0.0]],
+            width,
+            0.0,
+        )),
+    }
+}
+
+fn under_is(under: UnderWater, length_m: f64, murk: f64) -> bool {
+    close(under.length_m, length_m) && close(under.murk, murk)
+}
+
+#[test]
+fn a_way_under_a_river_is_looked_for_along_it() {
+    let areas = [river(100.0, [1.0, 1.0], 6.0)];
+    // Straight down through the middle: from the surface at 1 to 3 m under it.
+    let down = under_water(&areas, [50.0, 3.0, 0.0], [50.0, -3.0, 0.0], None);
+    assert!(under_is(down, 4.0, 1.0), "{down:?}");
+    assert_eq!(
+        under_water(&areas, [50.0, -3.0, 0.0], [50.0, 3.0, 0.0], None),
+        down,
+        "the same path both ways"
+    );
+    // Within half the width of the course, and not beyond it.
+    assert_eq!(
+        under_water(&areas, [50.0, 3.0, 2.9], [50.0, -3.0, 2.9], None),
+        down
+    );
+    assert_eq!(
+        under_water(&areas, [50.0, 3.0, 3.1], [50.0, -3.0, 3.1], None),
+        UnderWater::DRY
+    );
+    // A sloping way that comes into the river where it is under the surface, and leaves it
+    // through the bank: from (0, 2, -10) to (0, 0, 10), under the surface from z = 0 to 3.
+    let way = under_water(&areas, [0.0, 2.0, -10.0], [0.0, 0.0, 10.0], None);
+    let length = 404.0f64.sqrt();
+    assert!(
+        under_is(way, length * 3.0 / 20.0, length * 3.0 / 20.0 / 4.0),
+        "{way:?}"
+    );
+    // Along the river under its surface: the whole way, and nothing seen through it.
+    let along = under_water(&areas, [0.0, 0.5, 0.0], [100.0, 0.5, 0.0], None);
+    assert!(under_is(along, 100.0, 25.0), "{along:?}");
+    assert_eq!(sight_share(along.murk), 0.0);
+    // Over the ground: the river is water only where the ground lies below its surface.
+    assert_eq!(
+        under_water(
+            &areas,
+            [50.0, 3.0, 0.0],
+            [50.0, -3.0, 0.0],
+            Some(&ground(1.0))
+        ),
+        UnderWater::DRY
+    );
+    assert_eq!(
+        under_water(
+            &areas,
+            [50.0, 3.0, 0.0],
+            [50.0, -3.0, 0.0],
+            Some(&ground(0.5))
+        ),
+        down
+    );
+    // A river that falls: the surface is where the way crosses it.
+    let areas = [river(100.0, [2.0, 0.0], 6.0)];
+    let (under, stretches) = under_water_through(&areas, [50.0, 3.0, 0.0], [50.0, -3.0, 0.0], None);
+    assert!(under_is(under, 4.0, 1.0), "{under:?}");
+    assert_eq!(stretches.len(), 1);
+    assert_eq!(stretches[0].entity, crate::EntityId(3));
+    assert_eq!(stretches[0].visibility_m, 4.0);
+    let source = under_water(&areas, [0.0, 3.0, 0.0], [0.0, -3.0, 0.0], None);
+    assert!(under_is(source, 5.0, 1.25), "{source:?}");
+    let mouth = under_water(&areas, [100.0, 3.0, 0.0], [100.0, -3.0, 0.0], None);
+    assert!(under_is(mouth, 3.0, 0.75), "{mouth:?}");
+    // A way that misses the river's box is in none of it.
+    assert_eq!(
+        under_water(&areas, [200.0, 3.0, 0.0], [200.0, -3.0, 0.0], None),
+        UnderWater::DRY
+    );
 }

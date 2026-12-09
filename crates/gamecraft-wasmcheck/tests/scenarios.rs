@@ -146,8 +146,22 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "water-flow",
             "ai-hedge-trunk",
             "river-carry",
+            "sight-water",
         ]
     );
+}
+
+/// The `sight-water` scenario (`docs/design/water.md`, *Sight under water*): the two lines
+/// from the shore, what `gm.sight` says of the guard, tick 0 and every second for 10 s, and
+/// what the guard sees and knows at the end.
+#[test]
+fn the_sight_water_scenario_hashes_its_lines_its_sight_its_ticks_and_its_knowledge() {
+    let o = outcome("sight-water");
+    let mut expected: Vec<String> = ["lines", "sight"].iter().map(|s| (*s).to_owned()).collect();
+    expected.extend((0..=10).map(|i| format!("tick {}", i * 60)));
+    expected.push("knowledge".to_owned());
+    assert_eq!(labels(&o), expected);
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 /// A hedge as a wall and a fallen trunk as cover (`ai-hedge-trunk`) hashes the document's
