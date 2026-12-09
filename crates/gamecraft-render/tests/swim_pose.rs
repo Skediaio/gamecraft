@@ -306,8 +306,9 @@ fn bodies(ids: [EntityId; 5]) -> BTreeMap<EntityId, BodyMotion> {
         (ids[0], swimming()),
         (ids[1], diving()),
         (ids[2], rising()),
-        // A body that is down floats in the simulation: the host says so, and the picture
-        // draws it lying as it always did.
+        // A body that is down floats in the simulation: the host says so, with the way the
+        // water takes it (here a swimmer's pace north). The picture draws it lying as it
+        // always did, and the water carries it: no clip of walking.
         (ids[3], swimming()),
         (ids[4], BodyMotion::default()),
     ]
@@ -466,12 +467,13 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
         }
     }
     assert!(r.character_feet(drowned).is_none(), "down: no foot planted");
-    // The drowned body is posed as a body out of the water is: the water adds nothing to it
-    // (where it lies, its middle at the surface, is the simulation's, and the lying placement
-    // is as it always was).
+    // The drowned body is posed as the standing body is, though the water takes it along at a
+    // metre a second: no pose of the water goes on it, and carried as it is it plays no clip
+    // of walking. (Where it lies, its middle at the surface, is the simulation's; lying is
+    // the placement's, as it always was.)
     assert!(
         palettes_apart(&palette(drowned), &standing) < 2e-4,
-        "a body that is down takes no pose of the water"
+        "a body that is down takes no pose of the water and walks not"
     );
 
     // The same five without the water: the poses themselves, to look at.

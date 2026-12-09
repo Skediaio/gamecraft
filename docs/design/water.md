@@ -343,7 +343,9 @@ and the renderer reads the way up or down off the velocity the simulation report
 - **On the bed under water it stands**, as it always did; faster than `RISE_MPS` (0.1 m/s) up or
   down is a way, and at or under it none.
 - **A body that is down is drawn lying on its side, as it always was**, at the depth the
-  simulation rests it at: at the surface, its chest in the air (*Diving and breath*).
+  simulation rests it at: at the surface, its chest in the air (*Diving and breath*). No pose
+  of the water is put on it, and the water carries it: it plays no clip of walking, however
+  fast a flow takes it.
 
 **Clips first, a turn after.** A model whose file holds a clip named for the pose plays it,
 looped, over the idle pose with its chest kept at the level the body floats at: `swim` (or
@@ -365,7 +367,8 @@ water, and that a model with a `swim` clip plays it with its chest at that level
 the engine's mannequin, that the renderer draws the same turn (the pelvis and the leg alike,
 about the same point), that a swimmer is long and flat in a picture from the side where a
 standing body is tall and thin, and that a drowned body lies with the middle of it at the
-surface. The stills are kept as `out/render-swim-pose*.png`: `render-swim-pose-water.png` (the
+surface and, carried by the water, is posed as a body standing still. The stills are kept as
+`out/render-swim-pose*.png`: `render-swim-pose-water.png` (the
 pond: a swimmer, a diver going down, one rising, a drowned body and, for comparison, a body
 standing in the water) and `render-swim-pose-poses.png` (the same five without the water).
 

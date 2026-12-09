@@ -6031,21 +6031,28 @@ impl WorldRenderer {
             for (at, id) in group.ids.iter().enumerate() {
                 // In the water ([`crate::swim`]): a swimmer lies forward, a diver is pitched
                 // along its way, from what the host says of the body and of its velocity. A
-                // body that is down is drawn lying, as always; its pose is the placement's.
+                // body that is down is drawn lying, as always; its pose is the placement's, and
+                // the water carries it: it plays no clip of walking while a flow takes it.
                 let entity = world.and_then(|w| w.entity(*id));
                 let body = bodies.get(id).copied().unwrap_or_default();
+                let down = entity.is_some_and(Entity::is_down);
                 let water = crate::swim::WaterPose::of(
                     body.swimming,
                     body.under_water,
                     body.velocity.get(1).copied().unwrap_or(0.0) as f32,
-                    entity.is_some_and(Entity::is_down),
+                    down,
                 );
                 let played = waters.entry(*id).or_default().step(water, clips, dt);
-                let motion = crate::swim::motion_in_water(
-                    motion_of(world, *id, bodies),
-                    water,
-                    played.clip.is_some() || played.before.is_some(),
-                );
+                let host = motion_of(world, *id, bodies);
+                let motion = if body.swimming && down {
+                    crate::swim::carried(host)
+                } else {
+                    crate::swim::motion_in_water(
+                        host,
+                        water,
+                        played.clip.is_some() || played.before.is_some(),
+                    )
+                };
                 let in_water = played.draws();
                 // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
                 // do not move it, so no locomotion clip plays and no foot is put on ground.

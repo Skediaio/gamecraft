@@ -19,7 +19,8 @@
 //!   ([`RISE_TILT_DEG`]).
 //! - **A body that is down** is drawn as it always was, lying on its side at the depth the
 //!   simulation rests it at (`gamecraft_sim::DROWNED_FLOAT_DEPTH_M` under the surface: its
-//!   chest at the surface). Nothing here touches it.
+//!   chest at the surface). No pose of the water is put on it; and the water carries it, so
+//!   it plays no locomotion clip however fast a flow takes it ([`carried`]).
 //!
 //! **Clips first, a tilt after.** A model whose file holds a clip named as the pose's
 //! ([`WaterPose::clips`]: `swim`, `dive_down`, `dive_up`, and a second name each) plays it,
@@ -160,6 +161,19 @@ pub fn motion_in_water(motion: Motion, pose: WaterPose, with_clip: bool) -> Moti
         move_dir_deg: 0.0,
         turn_rate_deg: 0.0,
         head_pitch_deg,
+        ..motion
+    }
+}
+
+/// The motion of a body that is down in the water, the host says `swimming` of
+/// ([`WaterPose::of`] gives it no pose): the water carries it as it carries a swimmer, so it
+/// plays no locomotion clip however fast a flow takes it. Lying is its placement's, as
+/// always; nothing else of its pose is touched.
+pub fn carried(motion: Motion) -> Motion {
+    Motion {
+        speed_mps: 0.0,
+        move_dir_deg: 0.0,
+        turn_rate_deg: 0.0,
         ..motion
     }
 }
@@ -564,6 +578,37 @@ mod tests {
         let down = motion_in_water(swimmer, WaterPose::DiveDown, false);
         assert_eq!(down.head_pitch_deg, -10.0);
         assert_eq!(down.speed_mps, 0.0);
+    }
+
+    #[test]
+    fn a_body_that_is_down_in_the_water_is_carried_and_walks_not() {
+        // A drowned body a flow carries at two metres a second, its facing turning as the flow
+        // bends: no pose of the water, for it is down.
+        let drifting = BodyMotion {
+            swimming: true,
+            velocity: [2.0, 0.0, 0.0],
+            turn_rate_deg: 90.0,
+            head_pitch_deg: -5.0,
+            ..BodyMotion::default()
+        };
+        assert_eq!(
+            WaterPose::of(drifting.swimming, drifting.under_water, 0.0, true),
+            WaterPose::None
+        );
+        let drifting = drifting.motion(&Character::default(), 0.0);
+        assert!(drifting.speed_mps > 1.9 && drifting.turn_rate_deg == 90.0);
+        // The water carries it: it neither walks nor turns.
+        let still = carried(drifting);
+        assert_eq!(
+            (still.speed_mps, still.move_dir_deg, still.turn_rate_deg),
+            (0.0, 0.0, 0.0)
+        );
+        // Nothing else of it is touched: no swimmer's lift of the head, and its posture, its
+        // measures and whether it is on the ground as the host gave them.
+        assert_eq!(still.head_pitch_deg, -5.0);
+        assert_eq!(still.upright, drifting.upright);
+        assert_eq!(still.height_m, drifting.height_m);
+        assert_eq!(still.grounded, drifting.grounded);
     }
 
     #[test]
