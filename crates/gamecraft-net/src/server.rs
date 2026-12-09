@@ -21,6 +21,7 @@
 //! Nothing here is resent because it was lost. An entity whose state was not acknowledged has
 //! news in the next packet, and is sent as it is *then*.
 
+use crate::grid::Grid;
 use std::collections::{BTreeMap, VecDeque};
 
 use gamecraft_world::EntityId;
@@ -209,8 +210,13 @@ pub struct PeerStats {
     pub leaves_sent: u64,
     /// Records that had news and did not fit the budget of their packet.
     pub deferred: u64,
-    /// Distances computed to decide relevancy: entities times view points, every packet.
+    /// Distances computed to decide relevancy: the entities of the grid's cells near the
+    /// client times its view points, every packet.
     pub distance_tests: u64,
+    /// Distances testing every entity would have cost: entities times view points.
+    pub all_pairs: u64,
+    /// Cells of the grid looked at.
+    pub cells_looked: u64,
     /// Packets received from the client.
     pub packets_received: u64,
     /// Their bytes.
@@ -241,8 +247,30 @@ struct Limits {
     budget: usize,
     enter2: i128,
     leave2: i128,
+    /// The leave radius, millimetres: how far the grid is searched.
+    leave_mm: i64,
     near2: i128,
     max_entities: usize,
+}
+
+/// The server's work in its last packet tick ([`Server::work`]), counted, not timed
+/// (AGENTS.md rule 18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The tick.
+    pub tick: u64,
+    /// The entities replicated.
+    pub entities: u64,
+    /// The clients a packet was built for.
+    pub clients: u64,
+    /// Distances computed to decide relevancy, all clients together.
+    pub distance_tests: u64,
+    /// What testing every entity against every view point of every client would have cost.
+    pub all_pairs: u64,
+    /// Cells of the grid looked at, all clients together.
+    pub cells_looked: u64,
+    /// Bytes of the packets built.
+    pub bytes: u64,
 }
 
 /// What the server knows of one client.
@@ -336,6 +364,7 @@ impl Peer {
         limits: Limits,
         seq: u64,
         world: &BTreeMap<EntityId, Replica>,
+        grid: &Grid,
     ) -> BTreeMap<EntityId, i128> {
         let mut views: Vec<[i64; 3]> = self
             .owned
@@ -353,7 +382,20 @@ impl Peer {
         let mut distances = BTreeMap::new();
         let mut gone = Vec::new();
         let mut entering: Vec<(i128, EntityId)> = Vec::new();
-        for (id, replica) in world {
+        // Only the entities in the grid's cells within the leave radius of a view point can be
+        // relevant, besides the client's own and what is relevant now (which leaves).
+        let (mut candidates, cells) = grid.near(&views, limits.leave_mm);
+        count(&mut self.stats.cells_looked, cells);
+        count(
+            &mut self.stats.all_pairs,
+            (world.len() as u64).saturating_mul(views.len() as u64),
+        );
+        candidates.extend(self.relevant.keys().copied());
+        candidates.extend(self.owned.iter().copied());
+        for id in &candidates {
+            let Some(replica) = world.get(id) else {
+                continue;
+            };
             let owned = self.owned.contains(id);
             let nearest = nearest2(&views, &replica.position_mm);
             count(&mut self.stats.distance_tests, views.len() as u64);
@@ -391,9 +433,15 @@ impl Peer {
     }
 
     /// Builds the packet of this tick.
-    fn build(&mut self, limits: Limits, tick: u64, world: &BTreeMap<EntityId, Replica>) -> Vec<u8> {
+    fn build(
+        &mut self,
+        limits: Limits,
+        tick: u64,
+        world: &BTreeMap<EntityId, Replica>,
+        grid: &Grid,
+    ) -> Vec<u8> {
         let seq = self.next_seq;
-        let distances = self.update_relevancy(limits, seq, world);
+        let distances = self.update_relevancy(limits, seq, world, grid);
 
         // The entities with news, each having gained for this packet.
         let mut candidates: Vec<(bool, u64, EntityId)> = Vec::new();
@@ -543,6 +591,7 @@ pub struct Server {
     config: ServerConfig,
     limits: Limits,
     peers: BTreeMap<ClientId, Peer>,
+    work: Work,
 }
 
 /// The square of a radius in metres, as millimetres squared.
@@ -560,6 +609,7 @@ impl Server {
             budget: config.packet_budget_bytes,
             enter2: radius2(config.enter_m),
             leave2: radius2(config.leave_m),
+            leave_mm: quantise_mm(config.leave_m),
             near2: radius2(config.near_m),
             max_entities: config.max_entities,
         };
@@ -567,6 +617,7 @@ impl Server {
             config,
             limits,
             peers: BTreeMap::new(),
+            work: Work::default(),
         })
     }
 
@@ -711,10 +762,50 @@ impl Server {
             return Vec::new();
         }
         let limits = self.limits;
-        self.peers
+        if self.peers.is_empty() {
+            return Vec::new();
+        }
+        let grid = Grid::new(limits.leave_mm, world);
+        let mut work = Work {
+            tick,
+            entities: world.len() as u64,
+            clients: self.peers.len() as u64,
+            ..Work::default()
+        };
+        let packets = self
+            .peers
             .iter_mut()
-            .map(|(id, peer)| (*id, peer.build(limits, tick, world)))
-            .collect()
+            .map(|(id, peer)| {
+                let before = (
+                    peer.stats.distance_tests,
+                    peer.stats.all_pairs,
+                    peer.stats.cells_looked,
+                );
+                let packet = peer.build(limits, tick, world, &grid);
+                count(
+                    &mut work.distance_tests,
+                    peer.stats.distance_tests.saturating_sub(before.0),
+                );
+                count(
+                    &mut work.all_pairs,
+                    peer.stats.all_pairs.saturating_sub(before.1),
+                );
+                count(
+                    &mut work.cells_looked,
+                    peer.stats.cells_looked.saturating_sub(before.2),
+                );
+                count(&mut work.bytes, packet.len() as u64);
+                (*id, packet)
+            })
+            .collect();
+        self.work = work;
+        packets
+    }
+
+    /// The server's work in its last packet tick: entities, clients, the distances tested
+    /// against what testing every pair would cost, the grid's cells looked at, bytes.
+    pub fn work(&self) -> Work {
+        self.work
     }
 
     /// Takes a packet of a client. Its acknowledgement moves the client's baselines; its

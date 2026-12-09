@@ -200,9 +200,9 @@ entity twice as far is updated a quarter as often when the budget binds), the hi
 written until the budget is full, and what was written starts again from zero. Nothing
 starves: what waits keeps gaining. "Never fully reliable" is what allows this (Aldridge).
 
-**Later, by measurement** *(planned, step 9)*: per-entity radii (a vehicle is seen further
-than a prop), direction and size in the priority, a spatial grid instead of a test of every
-entity for every client (Epic built the Replication Graph because exactly that test saturated
+**Later, by measurement** (the grid built in step 9, *As built: step 9*; the rest
+*(planned)*): per-entity radii (a vehicle is seen further than a prop), direction and size in
+the priority, a spatial grid instead of a test of every entity for every client (Epic built the Replication Graph because exactly that test saturated
 a server at 100 players and 50,000 actors), dormancy for what sleeps, and a wider, slower ring
 for what is far.
 
@@ -711,6 +711,33 @@ a proxy in front.
 | `session` `a_shot_and_a_sound_reach_only_the_clients_within_their_reach` | a shot is heard once by the near player, not by the far one nor by the shooter; a game master's bell at 60 dB (about 32 m) reaches the two players near it and not the far one |
 | `lagcomp` unit | a round meets a walking character where it stood, not where it stands; non-finite numbers meet nobody |
 
+## As built: step 9, scale (2026-12-09)
+
+- **The spatial grid** (`grid`: `Grid`, `CELLS_PER_RADIUS`). Each packet tick the server sorts
+  the replicas into square cells on the ground plane a quarter of the leave radius wide (275 m
+  by default); a client's relevancy tests only the entities in the cells within the leave
+  radius of its view points, plus its own and what is relevant to it now. An entity outside
+  those cells is beyond the leave radius of every view point, so the decision is the same as
+  testing every entity: the pinned bytes of the 128-player measurement did not move by one
+  byte, only its distance tests (spread: 27,238,400 to 2,214,236; the crowd, all within 200 m,
+  keeps its 8,038,400, since every entity there is a candidate).
+- **The work of a packet tick** is counted (`Server::work`, `Work`: entities, clients,
+  distance tests, what all pairs would cost, cells looked at, bytes), and per client
+  (`PeerStats::{all_pairs, cells_looked}`).
+- Measured, 128 clients and 5000 walking entities over sixteen kilometres, 300 ticks: 1,395,045
+  distance tests of 64,000,000 pairs (2.2 %); the busiest packet tick 13,969 tests of 640,000,
+  7,320 cells looked at, 146,856 bytes built; the largest packet 1199 bytes (the budget is
+  1200); 15,316 bytes a client a second.
+- Not built, left for when a game needs them: per-entity radii, the far ring at a slower rate,
+  dormancy (a still entity already costs no bytes, only its test), direction and size in the
+  priority, and the WebTransport link (the browser half of the link is step 5's rest).
+
+| Test | Oracle |
+|---|---|
+| `loopback` `a_server_of_128_clients_and_5000_moving_entities_tests_a_tenth_of_the_pairs` | every packet tick tests at most a tenth of the pairs; every client's packets stay within the budget and its own entity |
+| `loopback` `the_bytes_of_128_players_are_measured` | the bytes pinned before the grid, unchanged with it |
+| `grid` unit | every entity within reach of a view point is found, fewer than a tenth of the world beyond; hostile numbers fall back to every cell |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -759,7 +786,8 @@ nothing of a step keeps its file text and its hash.
    character as a client at 100 ms sees it hits on the server, the same shot without the
    rewind misses, a shot beyond the cap is not rewound, and a sound reaches only the clients
    within its radius.
-9. **Scale.** 128 scripted clients and 5000 moving entities in one process; the spatial grid;
+9. **Scale.** Built 2026-12-09, above (the grid and the work counted; radii, the far ring,
+   dormancy and WebTransport not yet). 128 scripted clients and 5000 moving entities in one process; the spatial grid;
    per-entity radii and the far ring; dormancy; the server's work per tick counted; the
    WebTransport link. **Done when** the server's relevancy tests per tick are a tenth of the
    all-pairs count, the bytes a client stay within the budget, and the tick's work is in the
@@ -774,7 +802,8 @@ nothing of a step keeps its file text and its hash.
   purpose, and step 3 decides what joins it (stance, the held weapon) by what a picture needs.
 - **The cost of a copy** for prediction, on a client whose world holds a large static
   document: measured in step 4 before it is relied on.
-- **The server's relevancy work** grows as clients times entities until step 9's grid.
+- **The server's relevancy work** grew as clients times entities until step 9's grid; now
+  as clients times the entities near them.
 - **Stalls on TCP** until WebTransport: a stall longer than the interpolation delay freezes
   the others for its length.
 - **The server is one process**: a host that leaves stops the game; its last save is the

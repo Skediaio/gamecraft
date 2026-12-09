@@ -44,6 +44,7 @@
 pub mod client;
 pub mod control;
 mod error;
+pub mod grid;
 pub mod input;
 pub mod interest;
 pub mod lagcomp;
@@ -69,7 +70,7 @@ pub use message::{DocEdit, Message};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use predict::{Exact, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
-pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
+pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};
 pub use session::{
     AbsentRule, ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats,
     SessionConfig, SessionStats, audible_reach_m, total_journal,
