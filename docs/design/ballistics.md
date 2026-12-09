@@ -7,7 +7,7 @@ vegetation, the range a moving target is seen at and the flash of a shot were ad
 hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
 breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and can fail built
 2026-12-03 (*Plates wear*); the spall of a plate and a trigger on `plate_failed` built
-2026-12-09 (*Spall*); treatment as data (dressings, splints, heals, a tourniquet taken
+2026-12-09 (*Spall*); a plate's width and a band per side built 2026-12-09 (*Bodies*); treatment as data (dressings, splints, heals, a tourniquet taken
 off, applications that take time and are interrupted) built 2026-12-05 (*Treatment and
 healing*); what a character down and alive looks like, and getting up after a revive, built
 2026-12-09 (`animation.md`, *Down and alive, and getting up*). The rifle, its cartridge and the enemies are
@@ -887,7 +887,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   share of it it loses before it goes down. Both are written only when set, and only mean
   something on a character with hit zones: a hit volume takes damage, it does not bleed.
 - **`plates`** component, on a character: `{"type": "plates", "plates": [{zone, facing?, material,
-  thickness_m, from?, to?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
+  thickness_m, from?, to?, width_m?, bands?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
   character's zones: the defaults, or what its `hit_zones` says; a name the body does not have is
   an error that lists them), on the sides `facing` says: `front` (the way the character faces),
   `back`, `left`, `right` or `all` (a helmet), or a list of them (`["left", "right"]`: side
@@ -896,6 +896,20 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   and is `thickness_m` thick (above 0 and at most 0.2). It covers a band of the zone, `from` and
   `to`: shares of the zone's own band, from its lower end (0) to its upper end (1), `to` above
   `from`; left out, the whole zone, and `from` 0 and `to` 1 are not written (since 2026-12-01).
+  **`width_m`** (since 2026-12-09, above 0 and at most 2 metres) is how wide the plate is across
+  the zone's axis, centred on each side it lies on: a point of the zone's surface is under it
+  when it lies on that side's half of the zone and no further than half the width from the
+  plane through the zone's axis and that side's axis (a front or back plate's width is
+  measured along the body's right, a side plate's along its front). So a SAPI 24 cm wide
+  (`0.24`) on the 38 cm chest covers 12 cm either side of the axis and leaves the flanks
+  open, and a plate wider than its quadrant wraps round into the flank. Left out, each side
+  is its quadrant, as before; refused with `all`, which has no side to be centred on.
+  **`bands`** (since 2026-12-09) is a band per side: `{"left": {"from": 0.8}, "right":
+  {"from": 0.8}}`, keyed by the sides the plate lies on (with `all`, any of `front`, `back`,
+  `left`, `right`), each `from` or `to` left out being the plate's own. On a side it names
+  the plate covers that band instead of its own: one helmet, cut high over the ears. Both
+  are written only when given; a bad value names its field
+  (`components.plates[0].width_m`, `components.plates[0].bands.left.from`).
   A character with plates has hit zones. **A plate takes its thickness off the zone it covers**
   (at most half the zone's radius): the zone is its capsule shrunk by the thickest plate over it,
   whichever band that plate covers, and each plate is a shell from its own inner surface up to
@@ -935,8 +949,12 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    axis as a share of the zone's own band (a point beyond the band's ends is at that end), from
    the plate's `from` up to its `to`. A side is read from the surface's outward way at that
    point: the point is on the side its way points to most, within 45 degrees of that side's
-   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks
-   (a SAPI's width), and side plates the flanks and the temples, not the face. A way within
+   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks,
+   and side plates the flanks and the temples, not the face. A plate with a `width_m` reads
+   each of its sides as that side's half of the zone within the width instead of its
+   quadrant, and a plate with `bands` reads the band of the side the point is on (of the
+   sides it is on, the first whose band holds it; a plate `all` around reads the four
+   quadrants, and the crown and the sole, on no side, by its own band). A way within
    `PLATE_SIDE_EPSILON` (a billionth) of the plane between two sides is on both, and one that
    points straight up or down on none but `all`: a round from straight behind meets the back,
    never also a side by rounding.
@@ -1764,7 +1782,10 @@ is the source of what a helmet and a plate cover.
   silhouette; on this zone a rim at the brow leaves the upper 10 cm of a 25 cm head, 37 %,
   and the temples 6 more. **A high-cut helmet for headsets** (FAST, IHPS): the same front
   plate, the sides from 0.55 (their rim at 1.687 m, over the openings of the ears), the back
-  from 0.45: 39 % from the front, 45 % from a side.
+  from 0.45: 39 % from the front, 45 % from a side. Since 2026-12-09 a helmet is one plate
+  with a band per side: `head`, `facing: "all"`, `from` 0.6, `bands: {"left": {"from":
+  0.55}, "right": {"from": 0.55}, "back": {"from": 0.45}}`, which covers what the two or
+  three plates covered and keeps one record of wear.
 - **A visor under the helmet's rim: `head`, `facing: "front"`, `from` 0.2, `to` 0.6**: 1.598
   to 1.699 m, the eyes and the nose, with the mouth and the chin still open; with the helmet
   above it that is three plates over one zone, and the zone shrinks by the thickest.
@@ -1782,8 +1803,10 @@ is the source of what a helmet and a plate cover.
 - **Side plates: `thorax`, `facing: ["left", "right"]`**, 15 by 20 cm (ESBI), over the whole
   band: left out. A side is the quadrant of the zone's surface that faces it (45 degrees
   either way from its axis), so on the 38 cm sphere a side plate covers the middle 27 cm of
-  the flank's depth and a front plate the middle 27 cm of the chest's width, a SAPI's; the
-  width of a plate is its zone's (*Open*).
+  the flank's depth and a front plate the middle 27 cm of the chest's width. Since
+  2026-12-09 a plate says its own: `width_m` 0.241 on the front and back plates (a medium
+  SAPI; S 0.222, L 0.260) and 0.15 on the side plates (an ESBI) leave the flanks and the
+  axillae open, as they are in reality.
 - **Bones**, for a realistic pack: `bone_radius` 0.25 and `fracture_above_j` 50 on the thigh
   (`leg_left`, `leg_right`) and the upper-arm (`arm_left`, `arm_right`) zones, each row
   repeating its default. The share is anatomy (a femur 2.5 to 3 cm across in a thigh of about
@@ -1877,9 +1900,10 @@ is the source of what a helmet and a plate cover.
   material's own `spall` block, walked by the fragment mechanism from the plate's back, and
   `{"event": "plate_failed"}` as a trigger; *Spall*, *As built: spall, and a trigger on
   `plate_failed`*).
-- A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
-  in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
-  than in front): both need a plate to be more than a band of its zone.
+- ~~A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are
+  open in reality, covered here) and a band per side (a high-cut helmet covers less at the
+  sides than in front)~~ (done 2026-12-09: a plate's `width_m` and `bands`, *Bodies*; *As
+  built: a plate's width and a band per side*).
 - Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another topic; a
   mark on a body that moves would stay behind in the air). That holds for the scuff of a
   ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
@@ -2689,3 +2713,39 @@ The open item closed: `animation.md`, *Down and alive, and getting up*, has the 
   the full gate says so, natively and in wasm. One pin of a state's text did, on purpose:
   `revive-downed`'s "the revived and the dead" is the `sim.state` of the two, which lists
   `up_since_tick` (re-pinned 2026-12-09).
+
+## As built: a plate's width and a band per side (2026-12-09)
+
+- `gamecraft-world/src/body.rs`: `Plate.width_m` (`Option<f64>`) and `Plate.bands`
+  (`BTreeMap<PlateFacing, PlateBand>`, `PlateBand {from?, to?}`), both written only when
+  given; `Plate::band(side)` gives the band of a side, each value a band leaves out the
+  plate's own. `Plates::validate` refuses a width that is not finite, not above 0 or above
+  `PLATE_WIDTH_MAX_M` (2), a width on a plate `all` around, a band keyed `all` or by a side the
+  plate does not lie on, and a band out of 0 to 1 or whose `to` is not above its `from`, each
+  naming the field. `PlateFacing` is ordered (front, back, left, right, all), the order a
+  plate's `bands` are written in.
+- `gamecraft-sim/src/zones.rs`: `PlateShape::covers` takes the path it always took, by the
+  same arithmetic, for a plate without `width_m` and without `bands`; otherwise it walks the
+  plate's sides (the four quadrants for `all`): with a width a point is on a side when its
+  surface's way points to that side (`faces`) and it lies within half the width of the
+  side's axis plane (`across`), without one when it is in the side's quadrant as before; it
+  is covered when it is on a side whose band holds it (`banded`, now of a band given). A
+  plate `all` around covers the crown and the sole, on no side, by its own band.
+- No hash moved: a plate without the fields walks the code it walked; the wasmcheck
+  scenarios pinned with plates (`hit-zones`, `plate-worn`, `material-live`) are the oracle.
+- Tests, red before green (the red is the run 48338511561 of the pull request, on its first
+  commit, whose walk did
+  not read the fields): `crates/gamecraft-sim/tests/it/hit_zones.rs`
+  `a_plate_24_cm_wide_covers_10_cm_beside_the_axis_and_leaves_the_flank_open` (at the
+  thorax's centre, 1.404 m, where its sphere is 18.9 cm across and the front's quadrant ends
+  at 13.4 cm: 10 cm meets the plate, 12.5 cm meets it without a width and the zone with 24 cm,
+  15 cm is the flank; 36 cm wraps round to it), `side_plates_with_a_width_cover_the_middle_of_the_flank`
+  (15 cm side plates at 1.50 m: 5 cm before the axis the plate, 10 cm the zone, which the
+  quadrant covers), `a_high_cut_helmet_stops_a_round_at_the_brow_and_lets_one_to_the_temple_through`
+  (`all` from 0.6, the sides from 0.8: the brow at 1.72 m is 0.68 of the head's band; the
+  temple from the side at that height goes through to the head and downs; the back keeps
+  0.6), `the_same_shots_at_a_plate_with_a_width_and_a_band_per_side_give_the_same_hash`;
+  `crates/gamecraft-world/src/tests/hit_zones.rs`
+  `a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back` and
+  `a_bad_width_or_band_per_side_names_the_field`; the wasmcheck scenario `plate-width` (four
+  shots at 10 m: on the plate, beside it, on the helmet, under it).

@@ -90,7 +90,8 @@
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::{
-    Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, Plate, PlateSides, Spall,
+    Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, PLATE_SIDE_EPSILON, Plate,
+    PlateFacing, PlateSides, Spall,
 };
 
 use crate::combat::{Field, Projectile};
@@ -723,21 +724,50 @@ struct PlateShape<'p> {
 
 impl PlateShape<'_> {
     /// Whether the shell is met at `point`: on a side the plate covers, and within the band of
-    /// the zone it covers.
+    /// the zone it covers on that side. A plate without a `width_m` and without `bands` reads
+    /// the quadrant of its sides and its own band, as it always did, by the same arithmetic.
     fn covers(&self, frame: &Frame, point: [f64; 3]) -> bool {
         let v = sub(point, nearest_on(point, self.a, self.b));
         // The surface's outward way, of length 1 (its parts are what a side is read from).
         let way = ray::normalize(v).unwrap_or(v);
-        self.sides
-            .covers(dot(way, frame.front), dot(way, frame.right))
-            && self.banded(frame, point)
+        let (front, right) = (dot(way, frame.front), dot(way, frame.right));
+        let plate = self.plate;
+        if plate.width_m.is_none() && plate.bands.is_empty() {
+            return self.sides.covers(front, right)
+                && self.banded(frame, point, plate.from, plate.to);
+        }
+        let all = self.sides.sides() == [PlateFacing::All];
+        let sides: &[PlateFacing] = if all { &QUADRANTS } else { self.sides.sides() };
+        // How far the point lies from the zone's axis along the body's front and its right,
+        // metres: what a width is measured on.
+        let (ahead, beside) = (dot(v, frame.front), dot(v, frame.right));
+        let mut on_a_side = false;
+        for &side in sides {
+            let on = match plate.width_m {
+                Some(width) => {
+                    faces(side, front, right) && across(side, ahead, beside) <= 0.5 * width
+                }
+                None => side.covers(front, right),
+            };
+            if !on {
+                continue;
+            }
+            on_a_side = true;
+            let (from, to) = plate.band(side);
+            if self.banded(frame, point, from, to) {
+                return true;
+            }
+        }
+        // A plate all around covers the crown and the sole too, which face no side: there it
+        // covers its own band.
+        all && !on_a_side && self.banded(frame, point, plate.from, plate.to)
     }
 
-    /// Whether `point` on the zone's surface lies in the band the plate covers: its height
-    /// along the body's axis as a share of the zone's own band, a point beyond the band's ends
-    /// taken at that end. A plate over the whole band covers everything, as it always did.
-    fn banded(&self, frame: &Frame, point: [f64; 3]) -> bool {
-        if self.plate.from <= 0.0 && self.plate.to >= 1.0 {
+    /// Whether `point` on the zone's surface lies in the band `from` to `to`: its height along
+    /// the body's axis as a share of the zone's own band, a point beyond the band's ends taken
+    /// at that end. A band over the whole zone covers everything, as it always did.
+    fn banded(&self, frame: &Frame, point: [f64; 3], from: f64, to: f64) -> bool {
+        if from <= 0.0 && to >= 1.0 {
             return true;
         }
         let (start, span) = self.band;
@@ -746,7 +776,39 @@ impl PlateShape<'_> {
         }
         let along = dot(sub(point, frame.foot), frame.u);
         let share = ((along - start) / span).clamp(0.0, 1.0);
-        share >= self.plate.from && share <= self.plate.to
+        share >= from && share <= to
+    }
+}
+
+/// The four sides of a zone, for a plate `all` around it that gives a band per side.
+const QUADRANTS: [PlateFacing; 4] = [
+    PlateFacing::Front,
+    PlateFacing::Back,
+    PlateFacing::Left,
+    PlateFacing::Right,
+];
+
+/// Whether a point of the zone's surface whose outward way points `front` along the body's
+/// front and `right` along its right lies on `side`'s half of the zone: a plate with a width
+/// is centred on that side and reaches as far round as its width, not only its quadrant.
+fn faces(side: PlateFacing, front: f64, right: f64) -> bool {
+    let mine = match side {
+        PlateFacing::Front => front,
+        PlateFacing::Back => -front,
+        PlateFacing::Left => -right,
+        PlateFacing::Right => right,
+        PlateFacing::All => return true,
+    };
+    mine > PLATE_SIDE_EPSILON
+}
+
+/// How far a point `ahead` metres before the zone's axis and `beside` metres to its right lies
+/// from the plane through the axis and `side`'s axis: what a plate's width is measured on.
+fn across(side: PlateFacing, ahead: f64, beside: f64) -> f64 {
+    match side {
+        PlateFacing::Front | PlateFacing::Back => beside.abs(),
+        PlateFacing::Left | PlateFacing::Right => ahead.abs(),
+        PlateFacing::All => 0.0,
     }
 }
 

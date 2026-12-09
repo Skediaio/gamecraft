@@ -6454,6 +6454,169 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A plate's width and a band per side (`docs/design/ballistics.md`, *Bodies*, 2026-12-09): a
+/// soldier 10 m from four guns wears a steel plate 24 cm wide over the front of its thorax and
+/// a high-cut helmet of 20 mm of steel all around its head from 0.6 of the head's band, its
+/// sides from 0.8. A
+/// round 10 cm beside the thorax's axis is stopped by the plate and one 12.5 cm beside it
+/// meets the thorax (inside the front's quadrant, outside the plate's width); a round at the
+/// brow is stopped by the helmet and one at the temple, from the side at the same height,
+/// enters the head. The hash after each shot, then every event's text.
+pub fn plate_width(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("plate-width", 47);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    world.materials.insert(
+        "steel".to_string(),
+        gamecraft_world::Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 5400.0,
+            hard: true,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    let launcher = |muzzle_height_m: f64| Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.15),
+        muzzle_height_m,
+        ..Launcher::default()
+    };
+    // The thorax's centre on a 1.8 m body, and the brow.
+    let (chest, brow) = (1.404, 1.72);
+    for (name, at, height) in [
+        ("Plate", [0.10, 0.0, 0.0], chest),
+        ("Beside", [0.125, 0.0, 0.0], chest),
+        ("Brow", [0.0, 0.0, 0.0], brow),
+        ("Temple", [10.0, 0.0, -10.0], brow),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher(height))],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))?;
+    }
+    let mut helmet = gamecraft_world::Plate {
+        zone: "head".to_string(),
+        facing: gamecraft_world::PlateFacing::All.into(),
+        material: "steel".to_string(),
+        // 20 mm: at 10 m a round goes through 6.35 mm of steel at the curve of the brow.
+        thickness_m: 0.02,
+        from: 0.6,
+        ..gamecraft_world::Plate::default()
+    };
+    for side in [
+        gamecraft_world::PlateFacing::Left,
+        gamecraft_world::PlateFacing::Right,
+    ] {
+        helmet.bands.insert(
+            side,
+            gamecraft_world::PlateBand {
+                from: Some(0.8),
+                to: None,
+            },
+        );
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health::default()),
+                Component::HitZones(gamecraft_world::HitZones::default()),
+                Component::Plates(gamecraft_world::Plates {
+                    plates: vec![
+                        gamecraft_world::Plate {
+                            zone: "thorax".to_string(),
+                            facing: gamecraft_world::PlateFacing::Front.into(),
+                            material: "steel".to_string(),
+                            thickness_m: 0.00635,
+                            width_m: Some(0.24),
+                            ..gamecraft_world::Plate::default()
+                        },
+                        helmet,
+                    ],
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    for (gun, yaw_deg, label) in [
+        ("Plate", 0.0, "plate stopped"),
+        ("Beside", 0.0, "thorax beside the plate"),
+        ("Brow", 0.0, "helmet stopped"),
+        ("Temple", 90.0, "temple open"),
+    ] {
+        run(
+            &mut play.session,
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": yaw_deg}),
+        )?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 10, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        play.mark(label)?;
+    }
+    // The hits in order: on a plate, beside it, on the helmet, under it.
+    let hits: Vec<bool> = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"hit\""))
+        .map(|e| e.contains("\"plate\":\"steel\""))
+        .collect();
+    if hits != [true, false, true, false] {
+        return Err(format!(
+            "the shots did not go as told: plates {hits:?} in {events:?}"
+        ));
+    }
+    if !events.iter().any(|e| e.contains("\"event\":\"down\"")) {
+        return Err(format!("the temple shot did not down: {events:?}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    play.hashes
+        .push((format!("{} events", events.len()), hex(all.finish())));
+    Ok(())
+}
+
 /// Treatment as data (`docs/design/ballistics.md`, *Treatment and healing*): a round breaks
 /// a soldier's thigh and opens a wound that bleeds 200 mL/min; a medic within reach dresses
 /// the thigh with an item (nine tenths stopped, in 4 s), splints the leg (one half, in 8 s),

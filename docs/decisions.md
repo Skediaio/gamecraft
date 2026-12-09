@@ -34,6 +34,35 @@ the breath was a swimmer's only. Decisions:
   on, and the checkpoints of such a scenario move with it.
 - **Per-character wading depths stay open** (a pack's numbers).
 
+### 2026-12-09: A plate's width is `width_m` in metres across its zone's axis, and a band per side is a `bands` map that overrides the plate's own
+
+M5, the last plate item of `design/ballistics.md`, *Open*. A plate covered the quadrant of each
+of its sides over one band of its zone, so a SAPI on a 38 cm chest covered the flanks and a
+high-cut helmet needed two or three plates (one record of wear each). Decisions:
+
+- **A width in metres, not an arc in degrees.** Armour is sold and measured by its width (a
+  medium SAPI 24.1 cm, an ESBI 15 cm), so a pack copies the number from the specification and
+  the meaning does not change with the zone it lies on; an arc would have to be worked out
+  again for every zone and every body. It is measured square to the side's axis and the
+  zone's axis, the plate's silhouette seen from its side: a round so many centimetres beside
+  the axis meets it or not, a closed form a test can check. With a width a side is that side's
+  half of the zone within the width, not its quadrant, so a plate wider than its quadrant
+  wraps round into the flank; a plate `all` around has no side to be centred on and is
+  refused one.
+- **A band per side is a map of overrides, not a new type for `from` and `to`.** `bands:
+  {"left": {"from": 0.8}}` names only the sides that differ, and a value left out is the
+  plate's own, so a high-cut helmet is the helmet with one line more. Making `from` and `to`
+  a number or a map would have changed the type of two fields every reader of a plate uses
+  (the fall's boots among them); a separate map leaves them as they were. The keys are the
+  sides the plate lies on, and `all` is refused as a key: the plate's own band is that.
+- **Absence is the old path, not an equal one.** A plate without `width_m` and without `bands`
+  goes through the code it went through, so no hash can move by a rounding of a new formula.
+  The written text of such a plate is unchanged too (both are left out when not given).
+
+Why: data names the thing as its maker measures it (AGENTS.md rule 8, units are not assumed),
+the document keeps a stable, diffable text (rule 2), and the state hash of every world without
+the new fields stands (rule 3).
+
 ### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
 
 M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one
