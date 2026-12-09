@@ -566,6 +566,16 @@ range = min(view_range * light, visibility of the air)   (as above)
   half a metre inside a bush sees out as if it stood in the open, and is seen from outside only
   within the share of the seer's range the half metre of leaves leaves. A line that starts
   outside every crown counts every leaf: a hedge between two characters hides both ways.
+- **A hedge is a wall of leaves** (2026-12-08). Plants of a species the library grows as a
+  hedge (`PlantSpecies::hedge`) that stand within `HEDGE_GAP_M` (2 m) of the next are one
+  hedge: for each of them, a line takes the slab from the ground to the top of its crown, as
+  thick as the crown is wide, from the plant half way to the next, and not its ellipsoid,
+  which thins towards its ends. So a chest behind the gap between two segments a metre and a
+  half apart is behind 0.6 m of leaves at 6 per metre (`exp(-3.6)`, 8 m of sight at 300 m),
+  where the two crowns alone left it in the open; a line along the top of the row too. At a
+  joint, where two slabs lie over each other, it is one plant's leaves, not both. A plant of
+  a hedge kind on its own, and two three metres apart, are crowns as before; a table of
+  species without a hedge kind sees what it always saw.
 - **Movement shows.** A target faster than 0.05 m/s (`MOVING_SPEED_MPS`) is seen farther: 1.5
   times as far at its walking speed and twice from its running speed on, linear in between
   (`MOTION_RANGE_FACTOR`), the same shares by which it shoots worse when it moves.
@@ -587,7 +597,7 @@ How thick the leaves are, per metre, by kind of plant (`species.list` says it of
 | conifer | 1.5 | 0.46 m | a dense canopy; the mountain pine a cover 1.5 m high |
 | palm | 0.5 | 1.39 m | little: open fronds, high up |
 | shrub | 4 | 0.17 m | a character inside it or behind it |
-| hedge | 6 | 0.12 m | everyone behind it, both ways |
+| hedge | 6 | 0.12 m | everyone behind the row, both ways, across the gaps between its segments too |
 | grass | 2 | 0.35 m | what lies in it: a prone character |
 | perennial | 1.5 | 0.46 m | a crouched or lying character in a border |
 | fern | 2 | 0.35 m | the same |

@@ -2609,13 +2609,16 @@ impl Mind<'_> {
     /// alert (`docs/design/ai.md`, *A stance from alertness*): the stance is its mode's
     /// (`patrol::PatrolMode`), from the alertness after this tick's knowledge, in whatever
     /// state it is. A behaviour in any other mode, a calm patrol and one without the flag
-    /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`).
+    /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`); so
+    /// does a body a cover asked to crouch or lie ([`Mind::hide_stance`], behind a fallen
+    /// trunk): the crouch of wariness would stand it up over the wood.
     fn in_its_stance(&self, brain: &Brain, mut input: Input) -> Input {
         let Some(ai) = brain.ai.as_ref() else {
             return input;
         };
         if !self.behaviour.crouch_when_wary
             || !patrol::of_a_route(true, self.behaviour.mode)
+            || input.stance != Stance::Stand
             || ordered_stance(self.me).is_some_and(|s| s != Stance::Crouch)
         {
             return input;

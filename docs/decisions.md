@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
+
+Roadmap M7, *Cover that knows a hedge as a wall and a fallen trunk* (`design/ai.md`, *A
+hedge is a wall* and *A fallen trunk*). Decisions:
+
+- **A hedge is a kind of plant, not a placement.** `PlantSpecies` has `hedge` (off by
+  default; the engine sets it from the plant library's `hedge` category), and plants of such
+  a kind within `HEDGE_GAP_M` (2 m) of the next are one hedge. Why: the library sells hedges
+  as 1 m segments that tile end to end, and a hedge is what one plants; a pack that wants its
+  own species read as a wall of leaves says so in its table.
+- **To a line of sight a hedge is a slab, from the ground to the top of the crown and as
+  thick as the crown is wide, from each plant half way to the next.** Why: the crown's
+  ellipsoid thins towards its ends, so between two segments a chest was in the open and along
+  the top of the row a line skimmed over the leaves; a hedge planted a little loose is still
+  a hedge. The crown sum keeps its order (the hedge leaves are added after it, in id order),
+  so a world without a hedge kind hashes as it did.
+- **A fallen trunk is a solid cylinder shape tipped within 45° of the ground.** Why: a world
+  has no "fallen plant" state, and the log shape kind was not wanted in this item; an upright
+  cylinder stays a post. Its places behind it are weighed with the body that fits under the
+  wood (`CoverPoint.stance`, `CoverAsk.upright`): standing where the trunk is taller than a
+  character, else the better of crouching close behind it and lying with the feet as far back
+  as the head end is long. A behaviour goes down into that stance to hide and rises at the
+  peek to fire; an order to stay lower wins.
+- **`ai.inspect` says `source` and `stance` of a cover only where they are not the old
+  defaults** (`hedge` or `trunk`, a stance other than standing), appended to the object; every
+  pinned hash of the scenarios and the examples stays. `query.cover`, which nothing pinned,
+  says `stance` of every candidate.
+- **A low wall is still no cover for a standing soldier.** Its places are weighed with a
+  standing body; crouching behind a wall stays an open item (`ai.md`, *What is not here
+  yet*), to be taken with a lean.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
