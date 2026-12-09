@@ -2839,16 +2839,20 @@ fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
 /// TEMPORARY: prints the native hashes of the handbrake-turn scene to pin, then fails.
 #[test]
 fn probe_handbrake_turn_pins() {
-    let o = outcome("handbrake-turn");
+    let scenario = SCENARIOS
+        .iter()
+        .find(|s| s.name == "handbrake-turn")
+        .unwrap_or_else(|| panic!("no scenario handbrake-turn"));
+    let o = run_scenario(scenario);
     let pins: Vec<String> = o
         .hashes
         .iter()
         .map(|(label, hash)| format!("{label}: \"{hash}\","))
         .collect();
     panic!(
-        "PROBE {} hashes
-{}",
+        "PROBE {} hashes, error {:?}\n{}",
         o.hashes.len(),
+        o.error,
         pins.join("\n")
     );
 }
