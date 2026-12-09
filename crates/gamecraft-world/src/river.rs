@@ -237,7 +237,8 @@ impl River {
                 "water.river.widths_m",
                 format!("{widths} widths"),
                 format!(
-                    "one per point of the course: {n} (null for a point that takes the river's                      width_m), or none for a river of one width"
+                    "one per point of the course: {n} (null for a point that takes the river's \
+                     width_m), or none for a river of one width"
                 ),
             ));
         }
@@ -260,7 +261,10 @@ impl River {
                     || format!("water.river.widths_m[{i}]"),
                     width,
                     format!(
-                        "the river keeps its discharge, so its water would run at {speed} m/s                          there (speed_mps {} times width_m {} over this width), and at most                          {WATER_FLOW_MAX_MPS} m/s is allowed: a width of at least {least} m                          here, or a lower speed_mps",
+                        "the river keeps its discharge, so its water would run at {speed} m/s \
+                         there (speed_mps {} times width_m {} over this width), and at most \
+                         {WATER_FLOW_MAX_MPS} m/s is allowed: a width of at least {least} m \
+                         here, or a lower speed_mps",
                         self.speed_mps, self.width_m
                     ),
                 ));
