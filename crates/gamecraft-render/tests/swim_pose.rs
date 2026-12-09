@@ -426,15 +426,23 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
             palettes_apart(&[of_hips], &[of_leg]) < 2e-4,
             "one turn for the whole body ({tilt} degrees)"
         );
-        // ...about the level it floats at: the turn leaves that point where it was, and
-        // points the body's up the way a turn of that angle forward does.
-        let (_, turn, _) = of_hips.to_scale_rotation_translation();
-        let fixed = of_hips.transform_point3(PIVOT);
+        // ...about the level it floats at: the point the one turn leaves where it was (its
+        // fixed point, found from the turn itself: whatever the fit did to the model, the
+        // point of the character's under the pivot is the one that stays), and it points the
+        // body's up the way a turn of that angle forward does.
+        let (_, turn, at) = of_hips.to_scale_rotation_translation();
+        let up = turn * Vec3::Y;
+        let (c, s) = (up.y, -up.z);
+        let det = (1.0 - c) * (1.0 - c) + s * s;
+        let fixed = Vec3::new(
+            0.0,
+            ((1.0 - c) * at.y + s * at.z) / det,
+            (-s * at.y + (1.0 - c) * at.z) / det,
+        );
         assert!(
             (fixed - PIVOT).length() < 2e-3,
             "{tilt} degrees: the level it floats at went to {fixed:?}"
         );
-        let up = turn * Vec3::Y;
         assert!(
             (up - up_after(tilt)).length() < 2e-3,
             "{tilt} degrees: up {up:?}, wanted {:?}",

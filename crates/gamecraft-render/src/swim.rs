@@ -177,7 +177,9 @@ pub fn tilted(fit: Mat4, pivot: Vec3, tilt_deg: f32) -> Mat4 {
     // About -X by the tilt: the body's up (0, 1, 0) goes to (0, cos, -sin).
     let half = (tilt_deg.clamp(0.0, 180.0) * std::f32::consts::PI / 180.0 * 0.5).psin_cos();
     let turn = Quat::from_xyzw(-half.0, 0.0, 0.0, half.1);
-    let moved = pivot - turn * pivot + at;
+    // The fit maps a model's point to the character's; the turn is about a point of the
+    // character's, so what the fit shifted the model by turns with it.
+    let moved = pivot + turn * (at - pivot);
     let fit = Mat4::from_scale_rotation_translation(scale, turn * rotation, moved);
     if fit.is_finite() {
         fit
