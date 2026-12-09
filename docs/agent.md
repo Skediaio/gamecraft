@@ -530,6 +530,12 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   by drag. `query.ground`'s `water_flow_mps`, and a character's own `water_flow_mps` in
   `sim.state` while it stands in flowing water, say how the water moves there
   (`design/water.md`, *Flow*).
+- A river is a water with a course: `water.add {name, level_m, river: {points: [[x, z], ...] in
+  world metres from the source to the mouth, levels_m: [y above `level_m`, ...], width_m?,
+  speed_mps?}}` is a strip `width_m` wide along the line whose surface falls from point to
+  point; its water runs along the course, fastest in mid-stream and a quarter of that at the
+  banks, and carries a swimmer round every bend without a stroke. Every ground query,
+  `sim.state`, `nav.path` and the picture read it as any water (`design/water.md`, *Rivers*).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
   touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
   the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.
@@ -836,10 +842,12 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   enemy, and knows none any more for ten seconds: once each; `$who` the member, `$target` the
   enemy), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
-  the slots' names) and `splash` (something met the surface of water: `max_speed_mps` 50 waits
-  for a body that falls in and not for a round; the splash is a sound too in a world with
-  `sound` settings: `design/sound.md`, *The splash*); `who` and `target` filter by
-  entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
+  the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
+  in water deep enough to swim in: `$who` is the character, and the event says the speed and
+  the damage; `design/falls.md`) and `splash` (something met the surface of water:
+  `max_speed_mps` 50 waits for a body that falls in and not for a round; the splash is a sound
+  too in a world with `sound` settings: `design/sound.md`, *The splash*); `who` and `target`
+  filter by entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.
 

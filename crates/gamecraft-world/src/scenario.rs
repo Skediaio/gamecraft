@@ -440,6 +440,15 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A landing after a fall cost a character health (`docs/design/falls.md`), on the
+    /// ground or in deep water: every landing that hurts, and no other (one nobody feels
+    /// changes nothing a scenario reacts to). The event says the speed and the damage. `who`
+    /// is the character that landed; the event is about it alone.
+    Fall {
+        /// Only this character, or characters with this tag (`tag:player`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
     /// A character heard a shot. `who` is the character that heard it, `target` the shooter.
     Heard {
         /// Only this listener, or listeners with this tag.
@@ -798,6 +807,7 @@ impl When {
             When::Start => "start",
             When::Hit { .. } => "hit",
             When::Down { .. } => "down",
+            When::Fall { .. } => "fall",
             When::Heard { .. } => "heard",
             When::NavHeld { .. } => "nav.held",
             When::Contact { .. } => "contact",
@@ -849,6 +859,7 @@ impl When {
                 | When::TaskDone { .. }
                 | When::Hit { .. }
                 | When::Down { .. }
+                | When::Fall { .. }
                 | When::Heard { .. }
                 | When::Penetrate { .. }
                 | When::Ricochet { .. }
@@ -883,13 +894,15 @@ impl When {
     }
 
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
-    /// An `action`, a `weapon` or a `clip_ended` event is about its character alone, like a
-    /// fall.
+    /// An `action`, a `weapon`, a `clip_ended` or a `fall` event is about its character alone.
     pub fn has_target(&self) -> bool {
         self.has_who()
             && !matches!(
                 self,
-                When::Action { .. } | When::Weapon { .. } | When::ClipEnded { .. }
+                When::Action { .. }
+                    | When::Weapon { .. }
+                    | When::ClipEnded { .. }
+                    | When::Fall { .. }
             )
     }
 
@@ -937,6 +950,11 @@ impl When {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::Fall { who } => {
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;
                 }

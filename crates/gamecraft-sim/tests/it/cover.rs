@@ -178,6 +178,7 @@ fn a_wall_hides_the_point_behind_it_and_where_it_stands_is_seen() {
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     };
     let sim = Sim::new(world).unwrap();
     let found = sim.cover(&ask);
@@ -225,6 +226,7 @@ fn the_query_on_the_document_and_in_the_running_world_agree() {
         friends: &[[0.5, 0.5]],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     };
     let sim = Sim::new(w.clone()).unwrap();
     let running = sim.cover(&ask);
@@ -254,6 +256,7 @@ fn the_query_is_on_a_budget_and_the_best_come_first() {
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     };
     let sim = Sim::new(w).unwrap();
     let found = sim.cover(&ask);
@@ -285,6 +288,7 @@ fn without_threats_or_with_numbers_that_are_not_there_nothing() {
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     };
     let sim = Sim::new(w).unwrap();
     assert!(sim.cover(&ask).is_empty());
@@ -1012,6 +1016,7 @@ fn a_cover_a_new_threat_sees_into_is_changed_for_one_neither_sees() {
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     };
     let found = sim.cover(&ask);
     let near = |p: [f64; 3]| {

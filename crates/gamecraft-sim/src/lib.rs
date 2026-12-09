@@ -181,7 +181,9 @@
 //!    top is at most [`STEP_HEIGHT_M`] above the feet (so a low box is a step to stand on). A
 //!    falling character whose feet reach the ground lands (`vy = 0`, grounded), at the speed
 //!    it had at the end of that tick; faster than [`FALL_SAFE_MPS`] the landing costs a
-//!    character with a `health` some of it ([`falls`]). A grounded
+//!    character with a `health` some of it ([`falls`]). A fall into water deep enough to swim
+//!    in is by the speed the feet crossed the surface with, and costs nothing up to
+//!    [`falls::WATER_SAFE_ENTRY_MPS`]. A grounded
 //!    character follows the ground up, and down by at most [`STEP_HEIGHT_M`] per tick; a
 //!    larger drop makes it fall from the next tick on. It is not lowered off the top its
 //!    circle still rests on (a box's or a cylinder's top at its feet) when a solid would push
@@ -341,7 +343,10 @@ pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
 pub use events::{Cause, Event, EventKind, ItemPlace, VehicleOutcome};
-pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use falls::{
+    FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS, WATER_FATAL_ENTRY_MPS,
+    WATER_SAFE_ENTRY_MPS,
+};
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
     MAX_CHAIN_BLOCKERS, SIDESTEP_M, Stall, after_ticks,
@@ -523,6 +528,10 @@ const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
 /// ([`Sim::hash_swim`]): only while the document has a `swim` block, so every world without
 /// one keeps its hash.
 const HASH_MARK_SWIM: u64 = 0x5D1B_5D1B_5A1B_5A1B;
+/// What the state hash writes before the characters that are falling under the surface of
+/// deep water, with the speed each entered it at ([`Sim::hash_water_entries`]): only while
+/// anybody is, so every world where nobody falls into water keeps its hash.
+const HASH_MARK_WATER_ENTRY: u64 = 0xFA11_1A7E_5E17_0A7A;
 /// Marks the pace of characters whose input is not at the default pace in the state hash.
 const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
@@ -1395,6 +1404,11 @@ pub struct Sim {
     /// ([`dive`]): only the characters with any, so every world where nobody goes under
     /// hashes as it did.
     divers: BTreeMap<EntityId, dive::Diver>,
+    /// The speed a character that is falling under the surface of deep water entered it
+    /// with, metres per second, by character ([`falls`]): from the tick its feet crossed the
+    /// surface going down to the tick it lands. Only the characters in such a fall, and in the
+    /// state hash only while there is any, so every other world hashes as it did.
+    water_entries: BTreeMap<EntityId, f64>,
     /// The kick the shots of a launcher with `recoil` gave a character's aim
     /// ([`weapon::Kick`]): only the characters with any left.
     kicks: BTreeMap<EntityId, Kick>,
@@ -1883,6 +1897,7 @@ impl Sim {
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
             divers: BTreeMap::new(),
+            water_entries: BTreeMap::new(),
             kicks: BTreeMap::new(),
             wind: BTreeMap::new(),
             loads: BTreeMap::new(),
@@ -3752,6 +3767,14 @@ impl Sim {
             .then(|| self.bodies.get(&id).is_some_and(|b| b.swimming))
     }
 
+    /// The speed the character `id` entered deep water with in the fall it is in, metres per
+    /// second downwards: from the tick its feet crossed the surface going down to the tick it
+    /// lands, and what that landing costs by ([`falls`]). `None` for every other character,
+    /// and from the landing on.
+    pub fn water_entry(&self, id: EntityId) -> Option<f64> {
+        self.water_entries.get(&id).copied()
+    }
+
     /// The sounds of the last [`sound::AUDIBLE_TICKS`] that a listener at `at` would notice
     /// now, in the order they started, within `radius_m` of `at` when it is given: where
     /// each comes from (distance and direction, degrees counter-clockwise from north),
@@ -4943,7 +4966,9 @@ impl Sim {
         let cast = match self.character_lookup {
             CharacterLookup::Walk => combat::Cast::Walk,
             // The characters moved before this, and nothing moves them again until the next
-            // tick: their cells are made once, for every substep of every projectile.
+            // tick; what a round can still change is a body's posture (a broken leg drops
+            // it where it stands), which the list holds a capsule for too: the cells are
+            // made once, for every substep of every projectile.
             CharacterLookup::Cells => {
                 self.character_cells
                     .rebuild(&self.world, &self.characters, &self.bodies);
@@ -5332,7 +5357,7 @@ impl Sim {
             // The presses of `raise_held`, spent after the loop: a weapon lowered or raised.
             let mut lower_asks: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
-            let mut landings: Vec<(EntityId, f64)> = Vec::new();
+            let mut landings: Vec<(EntityId, falls::Landing)> = Vec::new();
             // The landings in water, that splash ([`water`], *Splashes*).
             let mut splashes: Vec<EventKind> = Vec::new();
             let mut pushes = Vec::new();
@@ -5622,13 +5647,52 @@ impl Sim {
                 {
                     throws.push(kind);
                 }
-                // A landing in deep water (the body floats from this tick on) hurts nobody:
-                // the water carried it, not the ground ([`water`], *Swimming*).
-                landings.extend(
+                // The tick the feet of a body cross the surface of a water area going down, in
+                // a fall or by landing in it: the speed it enters the water with is kept
+                // until it lands, and is what a landing in water deep enough to swim in costs
+                // by ([`falls`]).
+                let under = self
+                    .water
+                    .landing(next.position[0], next.position[2], next.position[1])
+                    .is_some();
+                let crossing = under && self.water.landing(stood[0], stood[2], stood[1]).is_none();
+                let entry_mps = if next.body.grounded {
                     landing_mps
-                        .filter(|_| !next.body.swimming)
-                        .map(|speed_mps| (id, speed_mps)),
-                );
+                } else if next.body.velocity[1] < 0.0 {
+                    Some(-next.body.velocity[1])
+                } else {
+                    None
+                };
+                if crossing && let Some(entry_mps) = entry_mps {
+                    self.water_entries.insert(id, entry_mps);
+                }
+                // What a landing costs by ([`falls`]): the speed of the fall when the feet
+                // reach the ground, or the bed under water too shallow to swim in; in water
+                // deep enough to swim in, where a swimmer lands on the surface and anybody
+                // else on the bed under it, the speed the body entered the water with.
+                if let Some(speed_mps) = landing_mps {
+                    let deep = next.body.swimming
+                        || self
+                            .water
+                            .depth_at(next.position[0], next.position[2], next.position[1])
+                            .is_some_and(|depth| depth > water::WADE_MAX_DEPTH_M);
+                    landings.push((
+                        id,
+                        falls::Landing {
+                            speed_mps,
+                            entry_mps: if deep {
+                                self.water_entries.get(&id).copied()
+                            } else {
+                                None
+                            },
+                        },
+                    ));
+                }
+                // The entry is spent by the landing, and kept no longer than the body is under
+                // a surface, falling.
+                if self.water_entries.contains_key(&id) && (next.body.grounded || !under) {
+                    self.water_entries.remove(&id);
+                }
                 // A landing in water splashes where the feet went in, swimmer or wader alike.
                 if let Some(speed_mps) = landing_mps.filter(|s| *s > water::SPLASH_MIN_MPS)
                     && let Some((area, level)) =
@@ -5706,8 +5770,8 @@ impl Sim {
             let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
-            for (id, speed_mps) in landings {
-                falls.extend(self.landed(id, speed_mps));
+            for (id, landing) in landings {
+                falls.extend(self.landed(id, landing));
             }
             // The sounds of the tick: the shots, then each impact where it hit, then the steps
             // taken this tick (gathered first, started last, so the cap counts the shots and
@@ -6176,20 +6240,56 @@ impl Sim {
         }
     }
 
-    /// The character `id` landed after a fall, at `speed_mps` downwards: what it costs its
-    /// health and the events of it ([`falls`]). Nothing for a character without a `health`,
-    /// one that is down already, or a landing nobody feels: no event either. A landing that
-    /// downs it drops the clock a wound had started for it.
-    fn landed(&mut self, id: EntityId, speed_mps: f64) -> Vec<EventKind> {
+    /// The character `id` landed after a fall ([`falls::Landing`]): what it costs its health
+    /// and the events of it ([`falls`]). The one place a landing hurts. Nothing for a
+    /// character without a `health`, one that is down already, or a landing nobody feels: no
+    /// event either. A landing that downs it drops the clock a wound had started for it.
+    fn landed(&mut self, id: EntityId, landing: falls::Landing) -> Vec<EventKind> {
         let mut events = Vec::new();
         let down = {
-            let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
+            let Some(entity) = self.world.entity_mut(id) else {
+                return events;
+            };
+            // What the body wears and where a landing goes on it, read before the health is
+            // taken to change: a body with hit zones takes the loss on its legs, and a leg
+            // with a boot is armour a landing meets ([`falls`]).
+            let zones = entity.has_zones().then(|| entity.zones());
+            let legs = zones.as_deref().and_then(falls::legs);
+            let boots = match (entity.plates(), legs.as_ref()) {
+                (Some(worn), Some(legs)) => {
+                    worn.plates.iter().any(|plate| falls::is_boot(plate, legs))
+                }
+                _ => false,
+            };
+            let head = zones
+                .as_ref()
+                .is_some_and(|zones| zones.iter().any(|zone| zone.name == "head"));
+            let Some(health) = entity.health_mut() else {
                 return events;
             };
             if health.is_down() {
                 return events;
             }
-            let lost = falls::lost(health.current, speed_mps);
+            // In deep water the rule is by the speed the body entered it with and all of it
+            // goes from the water's fatal speed; on the ground, and in water too shallow to
+            // soften the fall, by the speed of the landing.
+            let (speed_mps, fatal_mps, line) = match landing.entry_mps {
+                Some(entry_mps) => (
+                    entry_mps,
+                    falls::WATER_FATAL_ENTRY_MPS,
+                    falls::lost_in_water(health.current, entry_mps),
+                ),
+                None => (
+                    landing.speed_mps,
+                    FALL_FATAL_MPS,
+                    falls::lost(health.current, landing.speed_mps),
+                ),
+            };
+            // The `armor` of the health comes off once, as off a round, when a leg wears a
+            // boot; for no other landing, and from the fatal speed on for none.
+            let at_once = speed_mps >= fatal_mps;
+            let armor = if boots && !at_once { health.armor } else { 0.0 };
+            let lost = (line - armor).max(0.0);
             if lost <= 0.0 {
                 return events;
             }
@@ -6199,14 +6299,35 @@ impl Sim {
                 speed_mps,
                 damage: lost,
             });
-            health.is_down()
+            // Each leg loses, of its function, what its zones took over the health's maximum.
+            if let (Some(legs), Some(body)) = (&legs, self.bodies.get_mut(&id)) {
+                let over = if health.max.is_finite() && health.max > 0.0 {
+                    lost / health.max
+                } else {
+                    0.0
+                };
+                for (_, limb, share) in &legs.zones {
+                    body.limbs.wound(*limb, *share * over);
+                }
+            }
+            // The `down` of a fall from the fatal speed is the head's, on a body that has a
+            // zone saying so; one through the health is the leg's that took most.
+            let zone = legs.map(|legs| {
+                if at_once && head {
+                    "head".to_owned()
+                } else {
+                    legs.most
+                }
+            });
+            (zone, health.is_down())
         };
+        let (zone, down) = down;
         if down {
-            self.goes_down(id, id, None, self.tick.saturating_add(1));
+            self.goes_down(id, id, zone.clone(), self.tick.saturating_add(1));
             events.push(EventKind::Down {
                 who: id,
                 target: id,
-                zone: None,
+                zone,
                 delayed: false,
                 cause: None,
             });
@@ -7121,6 +7242,12 @@ impl Sim {
         // ([`dive`]).
         self.divers
             .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
+        // The speed of an entry into deep water belongs to the fall a body is in: a character
+        // the change wrote on its own starts another ([`falls`]).
+        let written = changes.as_ref().map(|c| c.changed.clone());
+        self.water_entries.retain(|id, _| {
+            self.bodies.contains_key(id) && written.as_ref().is_none_or(|ids| !ids.contains(id))
+        });
         self.wind.retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
@@ -8817,6 +8944,7 @@ impl Sim {
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
         self.hash_divers(&mut hasher);
+        self.hash_water_entries(&mut hasher);
         self.hash_doors(&mut hasher);
         self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);
@@ -9186,6 +9314,21 @@ impl Sim {
         for id in &self.swimmers {
             hasher.write_u64(id.0);
             hasher.write_bool(self.bodies.get(id).is_some_and(|b| b.swimming));
+        }
+    }
+
+    /// The speed each character falling under the surface of deep water entered it with
+    /// ([`falls`]), in id order, written only while anybody is in such a fall: what the
+    /// landing will be by, and otherwise the same state as a body that fell through air.
+    fn hash_water_entries(&self, hasher: &mut StateHasher) {
+        if self.water_entries.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_WATER_ENTRY);
+        hasher.write_u64(self.water_entries.len() as u64);
+        for (id, speed_mps) in &self.water_entries {
+            hasher.write_u64(id.0);
+            hasher.write_f64(*speed_mps);
         }
     }
 
@@ -10171,6 +10314,7 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 lateral_curvature: wheel.lateral_curvature,
                 longitudinal_shape: wheel.longitudinal_shape,
                 longitudinal_curvature: wheel.longitudinal_curvature,
+                pneumatic_trail_m: wheel.pneumatic_trail_m,
             })
             .collect(),
         substeps: vehicle.wheel_substeps,
@@ -10744,5 +10888,30 @@ mod tests {
             },
         );
         assert_ne!(four.finish(), three.finish(), "counts differ");
+    }
+
+    /// The speed a body entered deep water with is in the state hash from the tick it is
+    /// kept, and nowhere while nobody's is: every other world hashes as it did.
+    #[test]
+    fn an_entry_into_water_is_hashed_only_while_anybody_is_in_such_a_fall() {
+        let mut world = World::new("entry", 7);
+        let faller = world
+            .add_entity(EntityDraft {
+                name: "Faller".into(),
+                position: [0.0, 0.0, 0.0],
+                components: vec![Component::Character(gamecraft_world::Character::default())],
+                ..EntityDraft::default()
+            })
+            .expect("a valid entity");
+        let mut sim = Sim::new(world).expect("a world the simulation takes");
+        let untouched = sim.clone();
+        let before = sim.state_hash();
+        sim.water_entries.insert(faller, 12.5);
+        assert_ne!(sim.state_hash(), before);
+        let first = sim.state_hash();
+        sim.water_entries.insert(faller, 13.5);
+        assert_ne!(sim.state_hash(), first);
+        sim.water_entries.clear();
+        assert_eq!(sim.state_hash(), untouched.state_hash());
     }
 }

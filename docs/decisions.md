@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The cells of a tick hold every capsule a substep can test, and a substep tests the posture of the moment
+
+M5 step 4, the last line of `design/ballistics.md`, *Open* (the cells themselves date from
+2026-11-29). Auditing them against that line found that a round changes a body while the
+tick's rounds still fly: a wound that breaks a leg drops it at once, and from the next substep
+on the walk over every character tested the lying body where the cells tested the standing one.
+The two lookups gave different hits, and a different hash. Decisions:
+
+- **The list is a list of capsules, not of characters.** Each character is in it with the
+  capsule of its posture where it stands, and with the capsule of where `Posture::dropped`
+  puts it when that is another capsule; each in the cells of its own footprint, with its own
+  heights. Those two are every capsule a substep of the tick can test: the characters move
+  before the projectiles fly, nothing writes a position while they fly, and the one thing a
+  round writes is that posture, of which `dropped` is idempotent. A third posture would need
+  a third capsule: whoever adds one to the flight adds it to `cells::rebuild`, where the
+  oracle of the tick (`tests/projectile_cells.rs`) will say so.
+- **Both lookups go through one test, on the posture of the moment.** `combat::impact` computes
+  the capsule from the posture the body has when the substep tests it, as the walk always did;
+  the cells only have to offer the walk's candidates, a superset in id order. The walk was not
+  frozen at the rebuild instead: what a run did before the cells existed is what the walk does,
+  and no hash may move.
+- **No new cap and no new constant.** A lying capsule touches one to four cells beside the
+  standing one's, so `MAX_CHARACTER_CELLS` and the margin serve each capsule as they served
+  one. That the footprint grows is paid for with a per-capsule height: a round at the height
+  of a standing body's chest is not offered the body that lies where it crossed a cell, so
+  the count of the scene below did not move.
+- **The work is counted, not timed.** The scene is 200 characters with 50 rounds in flight,
+  counted after the shooters' grace: by the walk 250 characters on every ask (the 250 of the
+  world: a multiple of the count is the oracle), through the cells 0.016 tests per substep,
+  the day before the change and the day itself alike (`design/ballistics.md`, *As built: the
+  cells cover the whole tick*). A release timing was not taken: no build server for this
+  change.
+
+Why: the walk is the reference by design, so the cells must give its hit wherever the two can
+meet (`CharacterLookup`), and the state hash is the oracle of that (AGENTS.md rules 3 and 11);
+and the engine keeps counting what it does (rule 18).
+
 ### 2026-12-09: A model with a `body` takes the `decomposed` collider: its meshes split into convex parts by the library's V-HACD, behind the physics adapter
 
 Item 11's open point: a crate, an L-shaped beam or a chair that moves is a body whose hollow
@@ -102,6 +139,87 @@ seat from which nobody shoots, without taking the weapon away). Decisions:
   nothing. Rejected: a `can_fire` field of the character (true for a hundred reasons and false
   for a hundred more, and this one is a document's), and a command to holster (a command
   causes something; here the document does).
+
+### 2026-12-09: A fall into deep water hurts by the speed of the entry, a body with hit zones takes it on the legs, and a trigger waits for `fall`
+
+Roadmap, *A fall hurts* (`design/falls.md`, *In water*, *Hit zones* and *The event*): the three
+items it left open. Decisions:
+
+- **Water deep enough to swim in costs by the speed of the entry**, not of the landing: the
+  vertical speed at the end of the tick the feet cross the surface going down. Nothing up to
+  `WATER_SAFE_ENTRY_MPS` (16, a 13 m drop: the speed at which ground kills outright, so the fall
+  that kills on land costs nothing in water); `FALL_DAMAGE_PER_MPS` * (`v` - 16) from there; all
+  of it from `WATER_FATAL_ENTRY_MPS` (30.5, 100 ft/s: the critical velocity for surviving a
+  feet-first impact on water, Snyder, FAA report AM 65-12, 1965). Chosen over "the bed is
+  ground" and over "deep water never hurts": the first killed by the speed of a bottom that may
+  be tens of metres down, the second made water a safe way down from any height. It supersedes
+  the sentence "a fall into deep water lands on the surface and nobody is hurt" of 2026-12-05,
+  and since today a non-swimmer is judged by the entry speed too.
+- **Shallow water stays ground.** Up to `WADE_MAX_DEPTH_M` (1.5 m) the landing is on the bed at
+  the bed's speed, as before.
+- **The entry speed is state, hashed only while it is kept.** `Sim::water_entries` holds it per
+  character from the surface to the landing, and drops it when the body leaves the surface or a
+  command writes the character; the hash writes it only while anybody is in such a fall, so no
+  pinned hash moved, and `sim.state` lists `water_entry_mps` only then.
+- **A body with hit zones takes a landing on its legs.** The loss is spread over the leg zones
+  by what a hit there counts (`damage`: half each by default), and each leg loses that share of
+  its function over the health's maximum. A plate from the sole over a leg zone is a boot: the
+  `armor` of the health comes off once, as off a round, and only for a boot, never from the
+  fatal speed on. From the fatal speed the `down` names `head`; under it the leg that took
+  most. A character without hit zones is hurt as it always was. `Sim::landed` stays the one
+  place a landing hurts. No limb is broken by a fall: a broken leg is a round's, and a pack
+  that wants one asks on `fall`.
+- **The trigger on `fall` fires for every landing that costs health, and for no other.** The
+  event exists only for those, and a landing nobody feels changes nothing a scenario reacts to.
+  Chosen over "every landing over a named speed": that is a second rule beside the event's own,
+  for a filter no pack has asked for (rule 16), and the event says the speed and the damage. It
+  is about `$who` alone, like `action` and `clip_ended`.
+
+Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism is the
+engine's and its numbers are named constants until a pack measures them (rule 16); the
+`fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
+
+
+### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
+
+Roadmap M7, *Cover that knows a hedge as a wall and a fallen trunk* (`design/ai.md`, *A
+hedge is a wall* and *A fallen trunk*). Decisions:
+
+- **A hedge is a kind of plant, not a placement.** `PlantSpecies` has `hedge` (off by
+  default; the engine sets it from the plant library's `hedge` category), and plants of such
+  a kind within `HEDGE_GAP_M` (2 m) of the next are one hedge. Why: the library sells hedges
+  as 1 m segments that tile end to end, and a hedge is what one plants; a pack that wants its
+  own species read as a wall of leaves says so in its table.
+- **To a line of sight a hedge is a slab, from the ground to the top of the crown and as
+  thick as the crown is wide, from each plant half way to the next.** Why: the crown's
+  ellipsoid thins towards its ends, so between two segments a chest was in the open and along
+  the top of the row a line skimmed over the leaves; a hedge planted a little loose is still
+  a hedge. The crown sum keeps its order (the hedge leaves are added after it, in id order),
+  so a world without a hedge kind hashes as it did.
+- **A fallen trunk is a solid cylinder shape tipped within 45° of the ground.** Why: a world
+  has no "fallen plant" state, and the log shape kind was not wanted in this item; an upright
+  cylinder stays a post. Its places behind it are weighed with the body that fits under the
+  wood (`CoverPoint.stance`, `CoverAsk.upright`): standing where the trunk is taller than a
+  character, else the better of crouching close behind it and lying with the feet as far back
+  as the head end is long. A behaviour goes down into that stance to hide and rises at the
+  peek to fire; an order to stay lower wins.
+- **`ai.inspect` says `source` and `stance` of a cover only where they are not the old
+  defaults** (`hedge` or `trunk`, a stance other than standing), appended to the object; every
+  pinned hash of the scenarios and the examples stays. `query.cover`, which nothing pinned,
+  says `stance` of every candidate.
+- **A low wall is still no cover for a standing soldier.** Its places are weighed with a
+  standing body; crouching behind a wall stays an open item (`ai.md`, *What is not here
+  yet*), to be taken with a lean.
+- **A gap of a hedge is the gap to the next plant only, and a body behind a trunk rises at
+  its peek before it sees its enemy** (2026-12-09, when the tests of `cover_lines.rs` ran
+  for the first time). A plant two along is a neighbour too (2 m against segments a metre
+  apart), and the middle of that gap is the plant between them: its place was made twice,
+  and a long tight row spent its 24 places on doubles, so a place is made across a gap only
+  where no plant of the hedge stands over it. A lying body behind a log half a metre thick
+  sees nothing over the wood, and the peek rose only for an enemy in view: it never rose.
+  At the peek point it rises now into the stance it was ordered to, and fires from there;
+  ordered lower it stays down. No world before had a hedge kind or a trunk, so no hash
+  moves but the one of the scenario `ai-hedge-trunk`.
 
 ### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
 
@@ -335,6 +453,50 @@ a game master on a running world. Decisions:
 
 Open after this: a river along a line, currents that vary over an area or over time, floating
 bodies, a flowing pond in the picture.
+
+### 2026-12-08: A river is a strip along a course, with a level per point and a current along it
+
+The roadmap's water item left "a river along a line" open. A `water` component with a `river` is
+one now (`design/water.md`, *Rivers*): a polyline of 2 to 256 points with a level at each, a
+width and a speed, read by every rule that reads an area and drawn as a sloped strip. Decisions:
+
+- **A river is a form of the `water` component, not a component of its own** (`river` beside
+  `outline`; one of the two, never both). Depth, wading, swimming, the flow's carry, the splash,
+  rounds in water, the ground queries and the navigation mesh were all written over "the surface
+  that covers a point": one more kind of surface goes through the same door. A new component
+  would have doubled each of them.
+- **A level per point (`levels_m`), not a fall per metre.** A river follows a valley, whose fall
+  is not the same everywhere: a steep piece between two close points is rapids, a level one a
+  pool. A constant fall makes every reach alike, and a slope that changes would have needed
+  breakpoints anyway. The surface never rises along the course (refused), and falls in a
+  straight line between two points.
+- **One width for the whole river** (`width_m`), one strip with round ends. A river that widens
+  is two rivers, as a weir is (a step in the surface is refused).
+- **The water is found from the nearest piece of the course**, and the piece downstream counts
+  where two are as near, so a course that crosses itself is its lower reach there. Every reader
+  goes through one function (`water_areas`' `surface_at`), as for an area: of several waters the
+  highest surface counts.
+- **The current runs along the piece, at `speed_mps` times a share that falls from the whole in
+  mid-stream to a quarter at the banks** (`RIVER_BANK_FLOW_SHARE`; a parabola). It is the area's
+  `flow` at the point: what a flow does (*Flow*) needed no change. The share at the banks is not
+  0, so nothing that floats is stuck at an edge where two pieces meet. `speed_mps` 0 is a river
+  that carries nothing, and the path is skipped bit for bit as still water is.
+- **The entity stands at the source, on the surface;** points are offsets in its frame, as a
+  road's are (turned and scaled), levels times its scale in height, the width as a road's width.
+  `water.add` and `water.set` take the form; the answers gain `length_m` and `fall_m`.
+- **The picture is one sloped strip per river** (`gamecraft_render::mesh::water_strip`), with the
+  pond's water material: an item with a reflection plane at the top of what is visible of it, so
+  a long river's planar reflections are right only near that height. One plane per height band
+  of an item is a VisionCraft feature, to ask for there (rule 13); a river's current does not
+  reach the picture, as a pond's does not.
+- **Crossings of a sloped surface are searched along the way** (8 stations, then 32 halvings:
+  `RiverCourse::crossing` and `leaving`). Flat areas keep their exact old arithmetic, so no
+  world without a river moved a hash. All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`
+  only; `gamecraft-wasmcheck`'s `river-carry` scenario plays it natively and as wasm.
+
+Open after this: a river that shapes the terrain (a bed cut into the ground), a river that
+widens, a sloped river's reflections in the picture.
+
 
 ### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
@@ -9535,3 +9697,72 @@ has a test, red before green).
 Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
 `weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
 only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.
+
+### 2026-12-09: A steering is a state the tyres' self-aligning moment moves once the driver lets go, a wheel the handbrake holds slides as a whole, and no pinned hash moves
+
+Vehicle dynamics step 8 (`design/vehicle-dynamics.md`, *Step 8*): the two items step 2 left
+open. In `gamecraft-world` the data (a wheel's `pneumatic_trail_m`, the `steering` block's
+`inertia_kg_m2` and `damping_nm_s`), in `gamecraft-sim` the model (`SteeringModel`, the slide
+of a contact the handbrake locks), in the engine the commands and the catalog.
+
+- **`steer` 0 with a `steering` block means *let go*; until today it meant *back to the centre
+  at the block's rate*.** The angle of the steering wheels and how fast it changes are the
+  steering's state, moved every substep by the moment of each steering wheel's tyre (its trail
+  times its sideways force) against the block's `inertia_kg_m2` and `damping_nm_s`. Chosen over
+  keeping the block's return rate and adding the moment on top: two models of one motion
+  cannot both be right, and a driver who lets go of a wheel gets the tyres' moment and nothing
+  else. What is lost: a steering that centred itself at a standstill; a driver who wants the
+  wheels straight asks for it. A vehicle without the block is as it was, to the bit.
+- **The defaults: a trail of 0.08 of the wheel's radius, 4.29 kg·m², 200 N·m·s, 5 N·m of
+  friction.** The trail is a wheel's field now (0 to 5 m), and its default is where step 4 put
+  it: an estimate of this repository, of the order public references give a road tyre (35 mm
+  at small slip angles); that it is greatest at no slip and falls to nothing at the peak of the
+  sideways force is Milliken and Milliken's (1995, chapter 2). The inertia is two of the
+  default wheels as discs. The damping is about critical for the default car (2.5 kN·m per
+  radian of steering on 4.29 kg·m²: 205), so it comes home without weaving; on the sprint's
+  5.5 t 4x4 (13 kN·m per radian) it leaves a damping ratio of 0.4: its steering is home in a
+  second and a half and no more than half a degree past the centre. A pack tunes it. The
+  friction is there so that a steering that drives straight with the hand off keeps its hash
+  to the bit and one that has come home stays there.
+- **Under walking pace a steering let go of stands.** Below 2 m/s over the ground the tyres'
+  moment does not move it, in angle or in rate. A settled tyre keeps the sideways wind-up of
+  its body's bounce until it has rolled a relaxation length or two, and that wind-up (200 to
+  400 N on each front tyre of the 4x4 at rest) turned the released steering all the time the
+  car stood: it ended at 3.8°, crept and veered. The moment grows with the square of the
+  speed and is little at a crawl, where a driver turns the wheel by hand.
+- **A wheel the handbrake holds slides as a whole, and only that wheel.** Step 2's friction
+  ellipse left a locked wheel 0.79 of its load to hold a turn with (measured), so the
+  handbrake barely swung the nose: a turn at 15 m/s with the wheel at a third went 68° in a
+  second and a half with the steering alone and 73° with the handbrake (a Python twin of step
+  2's model). A locked tyre's force is the sliding friction
+  along the way its contact slides, so a wheel the handbrake holds, whose rim turns under a
+  quarter of its contact's speed, and whose contact slides faster than 0.5 m/s, gives the
+  curve's force at full slip times the sideways share of its slide (0.09 of the load when it
+  slides lengthways; all it had when it slides sideways only); its lengthways force is as it
+  was. Chosen over the same rule for every locked wheel: the driver of Ridgeback Run's pinned
+  lap brakes in its corners (53 of 933 input records, 41 of them steering), and a general rule
+  moved its hashes for a change that scene never asked for. The two floors are there for a car
+  parked on a slope with its handbrake on: a tyre that hardly moves holds as a spring does,
+  and under a tenth of a millimetre a second exactly so, or the car does not hold to the bit.
+- **The fence is the spring's.** The aligning moment of the tyres is a spring on the steering's
+  inertia and the damping a damper; a steering too light for them at the vehicle's
+  `wheel_substeps` is refused naming `steering.inertia_kg_m2`, the least inertia that stands
+  and the substeps that would do, as a strut too stiff is (2026-12-05).
+- **The name stays `aligning_torque_nm`.** The brief's `aligning_moment_nm` was not adopted:
+  the reading has had its name since step 4 and renames break readers for nothing.
+- **Hashes: none moves.** The steering's rate is hashed under the steering's mark, and only
+  while it turns: a world without a `steering` block, or with one whose wheels stand still,
+  hashes as before; no pinned play uses the handbrake. A new scene, `handbrake-turn` of
+  `gamecraft-wasmcheck` (two cars turn for a second and a half, the one on the handbrake
+  further by 48.6°; the other car's steering comes home once let go, within 3°, and reads
+  0.03°; both stop), pins the step natively and in wasm.
+- **Not in this step, and said so in the design.** Caster's mechanical trail, which a real
+  steering leans on at full lock where the tyre's own moment is small; the steering column and
+  its ratio; a wheel the service brakes lock, which keeps the ellipse's sideways force.
+
+Why: rule 3 (the step is a fixed order of sums and portable powers, and the state hash is the
+oracle: pinned natively and in wasm), rule 4 (`steer_deg`, `aligning_torque_nm` and the tyre's
+trail are read; the refusal names its field and the way out), rule 6 (the block is set while
+playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and the damping
+have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
+a hostile number is refused or ignored, never a panic).

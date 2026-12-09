@@ -14,12 +14,20 @@
 //!    the ones made last; asked for a bound, a solid counts nearer by half of how far it lies
 //!    on towards the place to make progress towards, so that the cap keeps the solids ahead
 //!    too); for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
-//!    covers a standing character's chest (a bush, a hedge: not a tree whose leaves begin
-//!    above it, nor grass), in the plants' id order, the plant's own position (in it) and a
-//!    point clear of its crown on the side away from the first threat (behind it); and two
-//!    rings of [`RING_SAMPLES`] points at half and all of the search radius (they find the
-//!    relief of the terrain). Only points within the search radius whose circle overlaps no
-//!    solid count. A point stands on the terrain (or at the character's height without one).
+//!    covers a standing character's chest (a bush: not a tree whose leaves begin above it,
+//!    nor grass), in the plants' id order, the plant's own position (in it) and a point clear
+//!    of its crown on the side away from the first threat (behind it), a plant that stands in
+//!    a hedge excepted (it has its places just below); for at most [`MAX_TRUNK_PLACES`]
+//!    places behind every lying trunk near it (a solid cylinder on its side), a
+//!    [`LINE_PLACE_STEP_M`] apart along it; for at most [`MAX_HEDGE_PLACES`] places behind
+//!    every hedge near it (a row of plants of a hedge kind, joined within
+//!    [`vegetation::HEDGE_GAP_M`]): behind each plant as the first threat sees it, and across
+//!    the gap to the next one where over a metre (a plant standing over the gap makes it no
+//!    gap: a row planted tighter than the step has a place behind every plant only); and two
+//!    rings of [`RING_SAMPLES`] points at half and all of
+//!    the search radius (they find the relief of the terrain). Only points within the search
+//!    radius whose circle overlaps no solid count. A point stands on the terrain (or at the
+//!    character's height without one).
 //! 2. **Protection**: the share of the threats (at most [`MAX_COVER_THREATS`]) that cannot
 //!    see the point, as a character is seen ([`crate::perception`]): the lines of sight from
 //!    the threat to the point's eyes *and* to its chest are both blocked, by the terrain or
@@ -58,6 +66,24 @@
 //!    blocks the lines of the most threats it is hidden from; none for the relief of the
 //!    terrain, and for a place no threat is hidden from).
 //!
+//! **A hedge is a wall of leaves** (2026-12-08). Plants of a species the table marks as a
+//! hedge kind ([`PlantSpecies::hedge`]) that stand within [`vegetation::HEDGE_GAP_M`] of each
+//! other are one line of leaves to sight ([`vegetation`]), and to the query one cover
+//! (`CoverSource::Hedge`): the places behind the row, as behind a wall, scored as concealment
+//! and not as protection (the leaves take the threat's sight away; a round goes through),
+//! each with what the leaves between the plants give it, so that a place behind the gap
+//! between two segments hides as well as one behind a segment, and better than a lone bush.
+//! A plant of a hedge kind that stands on its own is a bush like any other.
+//!
+//! **A fallen trunk** is a solid cylinder shape lying on its side (its axis within
+//! [`TRUNK_TILT_MAX_DEG`] of the ground): wood that stops a round, but only up to its height.
+//! The query offers the places behind it for the body that fits under it
+//! (`CoverSource::Trunk`, [`CoverPoint::stance`]): standing where the trunk hides a standing
+//! character, crouched close behind it where that hides a crouched one, lying where only a
+//! lying one is (its head end at the wood, so its feet lie as far behind it as the body is
+//! long). The place is weighed with that body, and a behaviour that takes it goes down into
+//! the stance when it hides there, and up again to fire.
+//!
 //! The candidates come back best first (equal scores keep the order they were made in). A
 //! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
 //! the best reachable candidate that protects from any threat, and only without one the best
@@ -68,12 +94,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::Portable;
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{Character, Entity, EntityId, HeightField, ShapeKind, World};
 use serde::Serialize;
 
 use crate::index::SpatialIndex;
 use crate::ray;
 use crate::solid::Solids;
+use crate::stance::Stance;
 use crate::vegetation::{self, PlantSpecies};
 
 /// How far beyond the character's radius the points around a solid lie, metres.
@@ -103,6 +130,15 @@ pub const DEFAULT_COVER_SEARCH_M: f64 = 15.0;
 pub const UNREACHABLE_PENALTY: f64 = 10.0;
 /// Most plants one query makes candidates of (two points each: in it and behind it).
 pub const MAX_PLANT_CANDIDATES: usize = 16;
+/// Most places one query makes behind hedges.
+pub const MAX_HEDGE_PLACES: usize = 24;
+/// Most places one query makes along lying trunks.
+pub const MAX_TRUNK_PLACES: usize = 16;
+/// How far apart, along a hedge or a lying trunk, the places behind it are offered, metres.
+pub const LINE_PLACE_STEP_M: f64 = 1.0;
+/// How far from the ground plane the axis of a cylinder shape may tilt for the shape to be a
+/// fallen trunk (`query.cover`): 45 degrees. An upright cylinder is a post.
+pub const TRUNK_TILT_MAX_DEG: f64 = 45.0;
 /// The concealment a candidate must give to be taken without any cover: the threats' sight
 /// of it halved at least.
 pub const MIN_CONCEALMENT: f64 = 0.5;
@@ -129,6 +165,11 @@ pub enum CoverSource {
     Ring,
     /// In a plant, or behind it as seen from the first threat.
     Plant,
+    /// Behind a hedge: a row of plants of a hedge kind, joined into one line of leaves, as the
+    /// first threat sees it.
+    Hedge,
+    /// Behind a fallen trunk (a solid cylinder lying on its side), for the stance it names.
+    Trunk,
 }
 
 /// A threat a cover is weighed against: a point it sees from (and is fired at), and the entity
@@ -172,6 +213,23 @@ pub struct CoverAsk<'a> {
     /// to bound to are looked for, and the solids ahead count nearer when the candidates are
     /// capped. `None` for the cycle of a character on its own and for `query.cover`.
     pub towards: Option<[f64; 3]>,
+    /// How upright the character's body is (its posture's `upright`, a share of its standing
+    /// height): with `height_m`, `chest_m` and `eye_m` the upright share of its standing
+    /// sizes, it says how tall it stands when it stands tall, as the place behind a fallen
+    /// trunk asks ([`CoverAsk::standing_upright`]). 1 for a character asked for by `position`.
+    pub upright: f64,
+}
+
+impl CoverAsk<'_> {
+    /// How upright the character is when it stands tall, worked back from its posture: its
+    /// `upright` where that is a number above 0, else 1 (a character that was never measured).
+    pub fn standing_upright(&self) -> f64 {
+        if self.upright.is_finite() && self.upright > 0.0 {
+            self.upright
+        } else {
+            1.0
+        }
+    }
 }
 
 /// One scored candidate.
@@ -181,6 +239,9 @@ pub struct CoverPoint {
     pub point: [f64; 3],
     /// Where it comes from.
     pub source: CoverSource,
+    /// The stance the place was weighed in and asks for: [`Stance::Stand`] for every place
+    /// but a fallen trunk's, which hides a character only down in the stance it names.
+    pub stance: Stance,
     /// The share of the threats that cannot see it there, neither its eyes nor its chest, 0 to 1.
     pub protection: f64,
     /// What the plants along the threats' lines of sight take away, 0 to 1 (the mean over
@@ -203,7 +264,8 @@ pub struct CoverPoint {
     /// most threats it is hidden from (`None` where the terrain does, or no threat is hidden;
     /// before the point is weighed, always).
     pub protected_by: Option<EntityId>,
-    /// The solid the point was made around (`source: Solid`); `None` for every other source.
+    /// The solid the point was made around (`source: Solid`, and a trunk's: the trunk);
+    /// `None` for every other source.
     pub around: Option<EntityId>,
 }
 
@@ -217,20 +279,83 @@ pub(crate) fn bearing(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
     (d.is_finite() && d > 0.0).then_some([dx / d, dz / d])
 }
 
+/// A fallen trunk as the cover query takes it: a solid cylinder shape lying on its side, from
+/// one end of its axis to the other, and its radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Trunk {
+    /// Where its axis begins (the entity's position: the base of the cylinder).
+    pub from: [f64; 3],
+    /// Where its axis ends.
+    pub to: [f64; 3],
+    pub radius: f64,
+}
+
+/// The trunk `e` is: a solid cylinder shape on an entity that is neither a character nor a
+/// body, tipped so that its axis lies within [`TRUNK_TILT_MAX_DEG`] of the ground (a fallen
+/// trunk: an upright cylinder is a post, and no trunk), of a positive finite length and
+/// radius. `None` for anything else.
+pub(crate) fn trunk(e: &Entity) -> Option<Trunk> {
+    let shape = e.shape()?;
+    if shape.kind != ShapeKind::Cylinder
+        || !shape.solid
+        || e.character().is_some()
+        || e.body().is_some()
+    {
+        return None;
+    }
+    let orientation = e.orientation();
+    if orientation.is_upright() || !orientation.is_finite() {
+        return None;
+    }
+    // Scaled as the simulation's solid is: along the entity's own axes, a round shape by the
+    // middle of the three scales.
+    let [_, sy, _] = e.scale.times(shape.size);
+    let round = e.scale.middle() * shape.size[0];
+    let axis = orientation.turn([0.0, sy, 0.0]);
+    let from = e.position;
+    let to = [from[0] + axis[0], from[1] + axis[1], from[2] + axis[2]];
+    let [ax, ay, az] = axis;
+    let length = (ax * ax + ay * ay + az * az).sqrt();
+    let radius = round / 2.0;
+    // Lying: its axis no steeper than 45 degrees (the sine of that is 1 / sqrt 2).
+    let lying = ay.abs() <= length * std::f64::consts::FRAC_1_SQRT_2;
+    (length.is_finite()
+        && length > 0.0
+        && radius.is_finite()
+        && radius > 0.0
+        && from.iter().all(|v| v.is_finite())
+        && to.iter().all(|v| v.is_finite())
+        && lying)
+        .then_some(Trunk { from, to, radius })
+}
+
 /// How far behind its solid a candidate lies as `threat` sees it: metres along the threat's
 /// line to the point, positive where the solid stands between the threat and the point (a
 /// point on the solid's far side), negative on its near side, about nought beside its ends.
 /// `None` for a point that rings no solid or a threat at the point itself.
 pub(crate) fn shelter_m(
-    solids: &crate::solid::Solids,
+    world: &World,
+    solids: &Solids,
     c: &CoverPoint,
     threat: [f64; 3],
 ) -> Option<f64> {
-    let solid = solids
-        .with_owners()
-        .find(|(id, _)| Some(*id) == c.around)
-        .map(|(_, s)| s)?;
-    let [cx, cz] = solid.centre();
+    let (owner, solid) = solids.with_owners().find(|(id, _)| Some(*id) == c.around)?;
+    let [mut cx, mut cz] = solid.centre();
+    // A lying trunk is asked of its axis: the nearest point of it to the place.
+    if c.source == CoverSource::Trunk
+        && let Some(t) = world.entity(owner).and_then(trunk)
+    {
+        let (ax, az) = (t.from[0], t.from[2]);
+        let (ex, ez) = (t.to[0] - ax, t.to[2] - az);
+        let len2 = ex * ex + ez * ez;
+        let k = if len2 > 0.0 {
+            (((c.point[0] - ax) * ex + (c.point[2] - az) * ez) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        cx = ax + ex * k;
+        cz = az + ez * k;
+    }
     let (vx, vz) = (c.point[0] - threat[0], c.point[2] - threat[2]);
     let len = (vx * vx + vz * vz).sqrt();
     if !(len.is_finite() && len > 0.0) {
@@ -319,12 +444,104 @@ struct Picker<'a> {
     solid_ids: BTreeSet<EntityId>,
 }
 
+/// A candidate before it is weighed: a point to stand at, or the place along a lying trunk
+/// that is weighed for the body that fits behind it ([`Picker::trunk_place`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seed {
+    /// A point on the ground, its source and, around a solid, that solid.
+    Point {
+        xz: [f64; 2],
+        source: CoverSource,
+        around: Option<EntityId>,
+    },
+    /// The place on the ground at `at` (on the trunk's axis), with the trunk and its entity.
+    Trunk {
+        at: [f64; 2],
+        trunk: Trunk,
+        owner: EntityId,
+    },
+}
+
+/// The body a candidate is weighed as: where its chest and its eyes are over its feet, how
+/// tall it is (what overlaps a solid), and the stance it is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Body {
+    height_m: f64,
+    chest_rise: f64,
+    eye_rise: f64,
+    /// How far the chest and the eyes lie ahead of the feet (a lying body: its head end).
+    chest_ahead: f64,
+    eye_ahead: f64,
+    stance: Stance,
+}
+
+impl Body {
+    /// The character as it is (`ask`: the heights of its posture), straight over its feet.
+    fn as_asked(ask: &CoverAsk<'_>) -> Self {
+        Body {
+            height_m: ask.height_m,
+            chest_rise: ask.chest_m,
+            eye_rise: ask.eye_m,
+            chest_ahead: 0.0,
+            eye_ahead: 0.0,
+            stance: Stance::Stand,
+        }
+    }
+
+    /// The character in `stance`, as a command asks for it by name ([`Stance::posture`]), with
+    /// its standing sizes worked back from `ask` (`height_m` and `eye_m` are the upright share
+    /// of them): the body the simulation puts there, its chest, eyes and head end where it
+    /// puts them ([`crate::stance::Posture`]).
+    fn in_stance(ask: &CoverAsk<'_>, stance: Stance) -> Self {
+        let upright = ask.standing_upright();
+        let posture = stance.posture();
+        let character = Character {
+            height_m: ask.height_m / upright,
+            radius_m: ask.radius_m,
+            eye_height_m: ask.eye_m / upright,
+            ..Character::default()
+        };
+        let reach = posture.reach(&character);
+        Body {
+            height_m: posture.collider_height(&character),
+            chest_rise: posture.chest([0.0; 3], 0.0, &character)[1],
+            eye_rise: posture.eye_height(&character),
+            chest_ahead: reach * 0.8,
+            eye_ahead: reach,
+            stance,
+        }
+    }
+
+    /// Its chest over `feet`, looking along `face` (a unit vector on the ground).
+    fn chest(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        [
+            feet[0] + face[0] * self.chest_ahead,
+            feet[1] + self.chest_rise,
+            feet[2] + face[1] * self.chest_ahead,
+        ]
+    }
+
+    /// Its eyes over `feet`, looking along `face`.
+    fn eyes(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        [
+            feet[0] + face[0] * self.eye_ahead,
+            feet[1] + self.eye_rise,
+            feet[2] + face[1] * self.eye_ahead,
+        ]
+    }
+}
+
 impl Picker<'_> {
     fn run(&self) -> Vec<CoverPoint> {
         let mut points: Vec<CoverPoint> = self
             .candidates()
             .into_iter()
-            .filter_map(|(xz, source, around)| self.weigh(xz, source, around))
+            .filter_map(|seed| match seed {
+                Seed::Point { xz, source, around } => {
+                    self.weigh(xz, source, around, &Body::as_asked(self.ask))
+                }
+                Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
+            })
             .collect();
         sort_best_first(&mut points);
         let search = self.ask.search_m;
@@ -359,7 +576,14 @@ impl Picker<'_> {
             if c.reachable != Some(true) {
                 continue;
             }
-            c.peek = self.peek(c.point);
+            // It stands up to fire: behind a trunk, where it hides crouched or lying, its eyes
+            // in the peek are a standing character's.
+            let eye_m = if c.stance == Stance::Stand {
+                self.ask.eye_m
+            } else {
+                Body::in_stance(self.ask, Stance::Stand).eye_rise
+            };
+            c.peek = self.peek(c.point, eye_m);
             if c.peek.is_some() {
                 c.score += W_PEEK;
             }
@@ -375,7 +599,8 @@ impl Picker<'_> {
     /// it comes first: a bound there is a bound past the row, into the open.
     fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
         c.around.is_some()
-            && shelter_m(self.solids, c, threat).is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
+            && shelter_m(self.world, self.solids, c, threat)
+                .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
     }
 
     /// The candidates whose way is checked (and whose peek is looked for when they can be
@@ -423,16 +648,15 @@ impl Picker<'_> {
         checked
     }
 
-    /// The candidate points `[x, z]` with their source and, around a solid, that solid, in
-    /// the order of the module docs.
-    fn candidates(&self) -> Vec<([f64; 2], CoverSource, Option<EntityId>)> {
+    /// The candidates, in the order of the module docs.
+    fn candidates(&self) -> Vec<Seed> {
         let [fx, _, fz] = self.ask.feet;
         let search = self.ask.search_m;
-        let mut out = vec![([fx, fz], CoverSource::Here, None)];
-        let within = |p: [f64; 2]| {
-            let (dx, dz) = (p[0] - fx, p[1] - fz);
-            (dx * dx + dz * dz).sqrt() <= search
-        };
+        let mut out = vec![Seed::Point {
+            xz: [fx, fz],
+            source: CoverSource::Here,
+            around: None,
+        }];
         let clearance = self.ask.radius_m + COVER_CLEARANCE_M;
         // The solids nearest the character first (equals: the lower id). Where more solids
         // are near than the cap has points for, it is the farthest that go without, not the
@@ -457,6 +681,8 @@ impl Picker<'_> {
             })
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut trunks = 0usize;
+        let mut trunk_done: BTreeSet<EntityId> = BTreeSet::new();
         for (_, owner, s) in near {
             let [cx, cz] = s.centre();
             let (dx, dz) = (cx - fx, cz - fz);
@@ -467,9 +693,44 @@ impl Picker<'_> {
                 if out.len() >= MAX_COVER_CANDIDATES {
                     return out;
                 }
-                if within(p) {
-                    out.push((p, CoverSource::Solid, Some(owner)));
+                if self.within(p) {
+                    out.push(Seed::Point {
+                        xz: p,
+                        source: CoverSource::Solid,
+                        around: Some(owner),
+                    });
                 }
+            }
+            // A lying trunk: the places along its axis, each weighed for the body that fits
+            // behind it ([`Picker::trunk_place`]). A solid is listed once per part, and a
+            // shape is one part: the trunk is taken once.
+            if trunks >= MAX_TRUNK_PLACES
+                || out.len() >= MAX_COVER_CANDIDATES
+                || !trunk_done.insert(owner)
+            {
+                continue;
+            }
+            let Some(t) = self.world.entity(owner).and_then(trunk) else {
+                continue;
+            };
+            let (ax, az) = (t.from[0], t.from[2]);
+            let (ex, ez) = (t.to[0] - ax, t.to[2] - az);
+            let length = (ex * ex + ez * ez).sqrt();
+            if !length.is_finite() {
+                continue;
+            }
+            let steps = (length / LINE_PLACE_STEP_M).ceil().max(1.0);
+            for k in 0..=steps as usize {
+                if trunks >= MAX_TRUNK_PLACES || out.len() >= MAX_COVER_CANDIDATES {
+                    break;
+                }
+                let share = k as f64 / steps;
+                out.push(Seed::Trunk {
+                    at: [ax + ex * share, az + ez * share],
+                    trunk: t,
+                    owner,
+                });
+                trunks += 1;
             }
         }
         // In and behind the plants whose crown covers a chest: concealment (the module docs).
@@ -479,6 +740,7 @@ impl Picker<'_> {
             && self.concealment_weight() > 0.0
             && let Some(index) = self.index
         {
+            let hedges = vegetation::has_hedges(self.plants);
             let mut plants = 0;
             for id in index.near([fx, fz], search) {
                 if plants >= MAX_PLANT_CANDIDATES || out.len() >= MAX_COVER_CANDIDATES {
@@ -490,23 +752,126 @@ impl Picker<'_> {
                 let Some((centre, axes)) = self.bush(e) else {
                     continue;
                 };
+                // A plant that stands in a hedge is one line of leaves with its neighbours:
+                // its places are the hedge's, below.
+                if hedges
+                    && !vegetation::hedge_neighbours(self.world, self.index, e, self.plants)
+                        .is_empty()
+                {
+                    continue;
+                }
                 plants += 1;
                 let mut points = vec![[e.position[0], e.position[2]]];
                 if let Some(t) = self.threats.first() {
                     // Behind the crown, as the first threat sees it: just clear of the leaves.
-                    let (dx, dz) = (centre[0] - t.point[0], centre[2] - t.point[2]);
-                    let d = (dx * dx + dz * dz).sqrt();
-                    if d.is_finite() && d > 0.0 {
-                        let clear = axes[0] + self.ask.radius_m + COVER_CLEARANCE_M;
-                        points.push([centre[0] + dx / d * clear, centre[2] + dz / d * clear]);
+                    if let Some(p) = self.behind([centre[0], centre[2]], axes[0], t) {
+                        points.push(p);
                     }
                 }
                 for p in points {
                     if out.len() >= MAX_COVER_CANDIDATES {
                         return out;
                     }
-                    if within(p) {
-                        out.push((p, CoverSource::Plant, None));
+                    if self.within(p) {
+                        out.push(Seed::Point {
+                            xz: p,
+                            source: CoverSource::Plant,
+                            around: None,
+                        });
+                    }
+                }
+            }
+            // Behind the hedges near it, as behind a wall: behind each plant of the row as
+            // the first threat sees it, and across the gap to the next one, where the leaves
+            // of the two are taken as one slab (the module docs). Each gap once, from its
+            // plant of the lower id.
+            if hedges {
+                let mut places = 0usize;
+                for id in index.near([fx, fz], search + vegetation::HEDGE_GAP_M) {
+                    if places >= MAX_HEDGE_PLACES || out.len() >= MAX_COVER_CANDIDATES {
+                        break;
+                    }
+                    let Some(e) = self.world.entity(id) else {
+                        continue;
+                    };
+                    let neighbours =
+                        vegetation::hedge_neighbours(self.world, self.index, e, self.plants);
+                    if neighbours.is_empty() {
+                        continue;
+                    }
+                    let Some((centre, axes)) = self.bush(e) else {
+                        continue;
+                    };
+                    places += 1;
+                    let Some(t) = self.threats.first() else {
+                        break;
+                    };
+                    let own = [e.position[0], e.position[2]];
+                    let mut points = Vec::new();
+                    if let Some(p) = self.behind([centre[0], centre[2]], axes[0], t) {
+                        points.push((p, 0usize));
+                    }
+                    // Where the other plants of the hedge stand.
+                    let row: Vec<(EntityId, [f64; 2])> = neighbours
+                        .iter()
+                        .filter_map(|&n| {
+                            self.world
+                                .entity(n)
+                                .map(|o| (n, [o.position[0], o.position[2]]))
+                        })
+                        .collect();
+                    for &(n, at) in row.iter().filter(|(n, _)| *n > e.id) {
+                        let (dx, dz) = (at[0] - own[0], at[1] - own[1]);
+                        let gap = (dx * dx + dz * dz).sqrt();
+                        if !(gap.is_finite() && gap > LINE_PLACE_STEP_M) {
+                            continue;
+                        }
+                        let Some(other) = self.world.entity(n) else {
+                            continue;
+                        };
+                        // No wider than the narrower crown of the two.
+                        let width = other
+                            .plant()
+                            .and_then(|p| self.plants.get(&p.species))
+                            .and_then(|s| vegetation::crown(other, s))
+                            .map_or(axes[0], |(_, a)| axes[0].min(a[0]));
+                        // The gap to the next plant of the row only: a plant two along is a
+                        // neighbour too, but where one stands over the slab between the two (a
+                        // row planted tighter than the step) the middle of that "gap" is that
+                        // plant's own place, made above. Until 2026-12-09 it was made a second
+                        // time, and a long tight row spent its places on doubles.
+                        let stands_over = |between: [f64; 2]| {
+                            crate::ai::segment_distance(
+                                [own[0], 0.0, own[1]],
+                                [at[0], 0.0, at[1]],
+                                [between[0], 0.0, between[1]],
+                            ) <= width
+                        };
+                        if row.iter().any(|&(o, at_o)| o != n && stands_over(at_o)) {
+                            continue;
+                        }
+                        let steps = (gap / LINE_PLACE_STEP_M).ceil();
+                        for k in 1..steps as usize {
+                            let share = k as f64 / steps;
+                            if let Some(p) =
+                                self.behind([own[0] + dx * share, own[1] + dz * share], width, t)
+                            {
+                                points.push((p, 1usize));
+                            }
+                        }
+                    }
+                    for (p, cost) in points {
+                        if places >= MAX_HEDGE_PLACES || out.len() >= MAX_COVER_CANDIDATES {
+                            break;
+                        }
+                        if self.within(p) {
+                            out.push(Seed::Point {
+                                xz: p,
+                                source: CoverSource::Hedge,
+                                around: None,
+                            });
+                            places += cost;
+                        }
                     }
                 }
             }
@@ -518,7 +883,11 @@ impl Picker<'_> {
                 }
                 let angle = std::f64::consts::TAU * i as f64 / RING_SAMPLES as f64;
                 let (s, c) = angle.psin_cos();
-                out.push(([fx + r * c, fz + r * s], CoverSource::Ring, None));
+                out.push(Seed::Point {
+                    xz: [fx + r * c, fz + r * s],
+                    source: CoverSource::Ring,
+                    around: None,
+                });
             }
         }
         out
@@ -556,35 +925,112 @@ impl Picker<'_> {
         [x, y, z]
     }
 
-    /// Whether a character standing at `feet` overlaps a solid.
-    fn blocked(&self, feet: [f64; 3]) -> bool {
+    /// Whether a character `height_m` tall standing at `feet` overlaps a solid.
+    fn blocked(&self, feet: [f64; 3], height_m: f64) -> bool {
         self.solids.with_owners().any(|(_, s)| {
-            s.push(
-                [feet[0], feet[2]],
-                self.ask.radius_m,
-                feet[1],
-                self.ask.height_m,
-            )
-            .is_some()
+            s.push([feet[0], feet[2]], self.ask.radius_m, feet[1], height_m)
+                .is_some()
         })
     }
 
-    /// A candidate with its protection, the shape that gives it, crowding and first score;
-    /// `None` where it cannot stand. Two lines are cast per threat (eyes and chest), twice the
-    /// rays of the chest alone: a query stays well within its budget ([`MAX_COVER_CANDIDATES`]
-    /// candidates, [`MAX_COVER_THREATS`] threats).
+    /// Whether a point on the ground lies within the search radius of where the character
+    /// stands.
+    fn within(&self, p: [f64; 2]) -> bool {
+        let (dx, dz) = (p[0] - self.ask.feet[0], p[1] - self.ask.feet[2]);
+        (dx * dx + dz * dz).sqrt() <= self.ask.search_m
+    }
+
+    /// The unit bearing on the ground from a point `[x, z]` towards the first threat; `None`
+    /// where the threat is not a finite point or stands exactly there.
+    fn facing(&self, xz: [f64; 2]) -> Option<[f64; 2]> {
+        let t = self.threats.first()?;
+        let (dx, dz) = (t.point[0] - xz[0], t.point[2] - xz[1]);
+        let d = (dx * dx + dz * dz).sqrt();
+        (d.is_finite() && d > 0.0).then_some([dx / d, dz / d])
+    }
+
+    /// The point clear of a crown of half-width `clear_of` whose centre on the ground is `at`:
+    /// on the side of it away from the threat `t`, just clear of the leaves (behind it as the
+    /// threat sees it). `None` where the threat stands in the crown.
+    fn behind(&self, at: [f64; 2], clear_of: f64, t: &Threat) -> Option<[f64; 2]> {
+        let (dx, dz) = (at[0] - t.point[0], at[1] - t.point[2]);
+        let d = (dx * dx + dz * dz).sqrt();
+        if !(d.is_finite() && d > 0.0) {
+            return None;
+        }
+        let clear = clear_of + self.ask.radius_m + COVER_CLEARANCE_M;
+        Some([at[0] + dx / d * clear, at[1] + dz / d * clear])
+    }
+
+    /// The place by a lying trunk, on its axis at `at`, for the body that fits behind it (the
+    /// module docs): standing where the trunk hides a standing character (taller than a man:
+    /// a wall); else the better of crouched close behind the wood and lying with its head end
+    /// at it, where that hides anything; `None` where neither is a place it can stand within
+    /// the search radius.
+    fn trunk_place(&self, at: [f64; 2], trunk: Trunk, owner: EntityId) -> Option<CoverPoint> {
+        let face = self.facing(at)?;
+        let back = [-face[0], -face[1]];
+        let clear = trunk.radius + COVER_CLEARANCE_M;
+        let beside = |from_axis: f64| [at[0] + back[0] * from_axis, at[1] + back[1] * from_axis];
+        let near = beside(clear + self.ask.radius_m);
+        let lying = Body::in_stance(self.ask, Stance::Prone);
+        // Lying, its head end as far ahead of its feet as the body is long: the feet that far
+        // behind the wood.
+        let far = beside(clear + lying.eye_ahead + self.ask.radius_m);
+        let standing = self
+            .within(near)
+            .then(|| {
+                self.weigh(
+                    near,
+                    CoverSource::Trunk,
+                    Some(owner),
+                    &Body::in_stance(self.ask, Stance::Stand),
+                )
+            })
+            .flatten();
+        if standing.as_ref().is_some_and(|c| c.protection >= 1.0) {
+            return standing;
+        }
+        let crouched = self
+            .within(near)
+            .then(|| {
+                self.weigh(
+                    near,
+                    CoverSource::Trunk,
+                    Some(owner),
+                    &Body::in_stance(self.ask, Stance::Crouch),
+                )
+            })
+            .flatten();
+        let prone = self
+            .within(far)
+            .then(|| self.weigh(far, CoverSource::Trunk, Some(owner), &lying))
+            .flatten();
+        match (crouched, prone) {
+            (Some(c), Some(p)) => Some(if p.protection > c.protection { p } else { c }),
+            (c, p) => c.or(p),
+        }
+    }
+
+    /// A candidate with its stance, protection, the shape that gives it, crowding and first
+    /// score, the character's body being `body`; `None` where it cannot stand. Two lines are
+    /// cast per threat (eyes and chest), twice the rays of the chest alone: a query stays well
+    /// within its budget ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
     fn weigh(
         &self,
         xz: [f64; 2],
         source: CoverSource,
         around: Option<EntityId>,
+        body: &Body,
     ) -> Option<CoverPoint> {
         let feet = self.stand(xz);
-        if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet) {
+        if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet, body.height_m) {
             return None;
         }
-        let chest = [feet[0], feet[1] + self.ask.chest_m, feet[2]];
-        let eyes = [feet[0], feet[1] + self.ask.eye_m, feet[2]];
+        // A lying body lies along the way to the threat: its head end towards it.
+        let face = self.facing(xz).unwrap_or([0.0; 2]);
+        let chest = body.chest(feet, face);
+        let eyes = body.eyes(feet, face);
         // Seen as the simulation sees a character: by its eyes or by its chest. What hides
         // one only is no cover. Of a threat it is hidden from, the solid that hides it: the
         // one in the way of the line to its eyes, else the one in the way of the line to its
@@ -618,7 +1064,13 @@ impl Picker<'_> {
             .iter()
             .max_by(|(id_a, a), (id_b, b)| a.cmp(b).then(id_b.cmp(id_a)))
             .map(|(id, _)| *id);
-        let concealment = self.concealment(chest);
+        // The leaves, from the eyes over the chest as the character's sight counts them;
+        // for a body that lies along the ground, from where its eyes are.
+        let concealment = if body.eye_ahead == 0.0 {
+            self.concealment(chest, None)
+        } else {
+            self.concealment(chest, Some(eyes))
+        };
         let crowding: f64 = self
             .ask
             .friends
@@ -635,6 +1087,7 @@ impl Picker<'_> {
         Some(CoverPoint {
             point: feet,
             source,
+            stance: body.stance,
             protection,
             concealment,
             distance_m,
@@ -663,19 +1116,21 @@ impl Picker<'_> {
         self.sight(t, to).is_some_and(|s| s.blocked_by.is_none())
     }
 
-    /// What the plants take away from the threats' sight of a character standing with its
-    /// chest at `chest` (the module docs): the mean over the threats of `1 - visibility`, the
+    /// What the plants take away from the threats' sight of a character with its chest at
+    /// `chest` (the module docs): the mean over the threats of `1 - visibility`, the
     /// visibility of the better of the lines from the threat's point to its eyes and to its
-    /// chest, as a character's sight counts the leaves; 0 without a table of species.
-    fn concealment(&self, chest: [f64; 3]) -> f64 {
+    /// chest, as a character's sight counts the leaves; 0 without a table of species. The eyes
+    /// are `eyes` where they do not stand over the chest (a lying body), else a standing
+    /// body's over it.
+    fn concealment(&self, chest: [f64; 3], eyes: Option<[f64; 3]>) -> f64 {
         if self.plants.is_empty() {
             return 0.0;
         }
-        let eyes = [
+        let eyes = eyes.unwrap_or([
             chest[0],
             chest[1] + self.ask.eye_m - self.ask.chest_m,
             chest[2],
-        ];
+        ]);
         let sum: f64 = self
             .threats
             .iter()
@@ -732,7 +1187,7 @@ impl Picker<'_> {
             .filter(|(id, _)| *id == in_the_way)
             .flat_map(|(_, s)| s.around(clearance).into_iter().skip(4))
             .map(|c| self.stand(c))
-            .filter(|c| !self.blocked(*c))
+            .filter(|c| !self.blocked(*c, self.ask.height_m))
             .collect();
         type Way = Option<([Option<[f64; 3]>; 2], f64)>;
         let mut best: Way = None;
@@ -781,10 +1236,10 @@ impl Picker<'_> {
     /// Where it steps from cover at `p` to see the first threat: `p` itself when its eyes
     /// see it there, else the first point stepped sideways from which the eyes see it, tested
     /// [`PEEK_MARGIN_M`] short of the step (the threat's view of the eyes is the eyes' view
-    /// of the threat).
-    fn peek(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+    /// of the threat), with its eyes `eye_m` above its feet.
+    fn peek(&self, p: [f64; 3], eye_m: f64) -> Option<[f64; 3]> {
         let t = self.threats.first()?;
-        let eye = |f: [f64; 3]| [f[0], f[1] + self.ask.eye_m, f[2]];
+        let eye = |f: [f64; 3]| [f[0], f[1] + eye_m, f[2]];
         if self.sees(t, eye(p)) {
             return Some(p);
         }
@@ -801,8 +1256,8 @@ impl Picker<'_> {
                 let r = self.stand([p[0] + sign * short * side[0], p[2] + sign * short * side[1]]);
                 if !q.iter().all(|v| v.is_finite())
                     || !r.iter().all(|v| v.is_finite())
-                    || self.blocked(q)
-                    || self.blocked(r)
+                    || self.blocked(q, self.ask.height_m)
+                    || self.blocked(r, self.ask.height_m)
                     || self.clear(p, q).is_err()
                 {
                     continue;
