@@ -532,12 +532,12 @@ fn an_invalid_decomposition_is_not_taken() {
     nothing.meshes.clear();
     w.set_model_decompositions(BTreeMap::from([(ASSET.to_string(), vec![nothing])]));
     assert!(w.all_model_decompositions().is_empty());
-    // A part that is not a valid hull.
+    // A part that is not a valid hull: one squashed flat.
     let mut broken = decomposition(32, 8);
-    broken.parts.hulls[1].hull = ConvexHull {
-        points: Vec::new(),
-        faces: Vec::new(),
-    };
+    broken.parts.hulls[1].hull = box_hull([0.0; 3], [1.0; 3])
+        .placed([1.0, 0.0, 1.0], &Orientation::default(), [0.0; 3])
+        .unwrap();
+    assert!(!broken.parts.hulls[1].hull.is_valid());
     w.set_model_decompositions(BTreeMap::from([(ASSET.to_string(), vec![broken])]));
     assert!(w.all_model_decompositions().is_empty());
     assert!(matches!(parts(&w)[0].0, ModelPart::Box(_)));

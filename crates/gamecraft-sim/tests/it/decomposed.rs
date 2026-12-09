@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 
 const CRATE: &str = "models/crate.glb";
 const BEAM: &str = "models/beam.glb";
+const WALLS: &str = "models/walls.glb";
 /// The default grid: 32 voxels along the longest side, so a voxel is a 31st of the longest
 /// side of a mesh.
 const DEFAULT: Decompose = Decompose::DEFAULT;
@@ -221,6 +222,17 @@ fn crate_mesh() -> TriMesh {
     ] {
         mesh.quad(a, b, c, d, [0.0, 1.0, 0.0]);
     }
+    mesh.finish()
+}
+
+/// Four walls 2 m on a side, a fifth of a metre thick, open on top and on the bottom: a crate
+/// without its floor, as four closed boxes.
+fn walls_mesh() -> TriMesh {
+    let mut mesh = Mesh::default();
+    mesh.box_([0.0, 0.0, 0.0], [2.0, 2.0, 0.2]);
+    mesh.box_([0.0, 0.0, 1.8], [2.0, 2.0, 2.0]);
+    mesh.box_([0.0, 0.0, 0.2], [0.2, 2.0, 1.8]);
+    mesh.box_([1.8, 0.0, 0.2], [2.0, 2.0, 1.8]);
     mesh.finish()
 }
 
@@ -606,6 +618,17 @@ fn the_cap_is_kept_by_merging_what_lies_flat_together() {
     )
     .unwrap();
     assert_eq!(whole.len(), 1, "{shown}", shown = shown(&whole));
+    // A cap of 0 is no crash and no empty list: the nearest end of the range, one part.
+    let none = physics::decompose(
+        &crate_mesh(),
+        Decompose {
+            resolution: None,
+            max_parts: Some(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(none.len(), 1);
+    assert_eq!(none, whole);
     assert!(
         whole[0]
             .signed_distance_m([1.0, 1.0, 1.0])
@@ -857,6 +880,91 @@ fn a_ball_dropped_into_a_crate_comes_to_rest_on_its_floor() {
         "the ball is still moving: {ball_rigid:?}"
     );
     assert!(crate_rigid.sleeping, "{crate_rigid:?}");
+}
+
+#[test]
+fn a_crate_dropped_over_a_ball_comes_down_around_it() {
+    // Four walls, a body of 500 kg, start a metre and a half over a ball of 1 kg lying on
+    // the ground in their middle: they come down around the ball and stand on the ground,
+    // the ball inside them, where it lay.
+    let dropped = |collider: ModelCollider, hulls: Option<ModelHulls>| {
+        let mut world = flat();
+        world.set_model_bounds(BTreeMap::from([(
+            WALLS.to_string(),
+            ModelBounds {
+                min: [0.0; 3],
+                max: [2.0; 3],
+            },
+        )]));
+        world.set_model_meshes(BTreeMap::from([(
+            WALLS.to_string(),
+            ModelMeshes {
+                meshes: vec![ModelMesh {
+                    name: "Walls_collider".into(),
+                    material: Some("wood".into()),
+                    mesh: walls_mesh(),
+                }],
+                notes: Vec::new(),
+            },
+        )]));
+        if let Some(hulls) = hulls {
+            world.set_model_hulls(BTreeMap::from([(WALLS.to_string(), hulls)]));
+        }
+        let walls = with_model(
+            &mut world,
+            WALLS,
+            [0.0, 1.5, 0.0],
+            collider,
+            vec![Component::Body(Body::of_mass(500.0))],
+        );
+        let ball = with_ball(&mut world, [1.0, 0.0, 1.0], 0.3, 1.0);
+        let mut sim = Sim::new(world).unwrap();
+        for _ in 0..300 {
+            sim.step(1);
+        }
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        (
+            sim.rigid_body(walls).expect("the walls are a body"),
+            sim.rigid_body(ball).expect("the ball is a body"),
+        )
+    };
+    let (walls, ball) = dropped(ModelCollider::Decomposed(DEFAULT), None);
+    assert!(
+        (-1e-3..0.05).contains(&walls.position[1]),
+        "the walls did not stand on the ground: {walls:?}"
+    );
+    assert!(
+        walls.orientation.pitch_deg.abs() < 1e-3 && walls.orientation.roll_deg.abs() < 1e-3,
+        "the walls tipped: {walls:?}"
+    );
+    assert!(
+        (0.25..0.35).contains(&ball.position[1]),
+        "the ball is not on the ground: {ball:?}"
+    );
+    assert!(
+        (ball.position[0] - 1.0).abs() < 0.05 && (ball.position[2] - 1.0).abs() < 0.05,
+        "the ball was moved: {ball:?}"
+    );
+    assert!(walls.sleeping && ball.sleeping, "{walls:?} {ball:?}");
+    // As the hull of the same mesh the walls are a solid box: it cannot stand on the ground
+    // with the ball inside it.
+    let mut corners = Mesh::default();
+    corners.box_([0.0; 3], [2.0; 3]);
+    let hulls = ModelHulls {
+        hulls: vec![ModelHull {
+            name: "Walls_collider".into(),
+            material: Some("wood".into()),
+            hull: ConvexHull::of_mesh(&corners.positions).unwrap(),
+        }],
+        notes: Vec::new(),
+    };
+    let (solid, ball) = dropped(ModelCollider::Convex { from: None }, Some(hulls));
+    let on_the_ground = (-1e-3..0.05).contains(&solid.position[1]);
+    let in_place = (ball.position[0] - 1.0).abs() < 0.05 && (ball.position[2] - 1.0).abs() < 0.05;
+    assert!(
+        !(on_the_ground && in_place),
+        "the hull stood on the ground around the ball: {solid:?} {ball:?}"
+    );
 }
 
 #[test]
