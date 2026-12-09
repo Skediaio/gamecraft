@@ -11923,7 +11923,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
             .and_then(Value::as_f64)
             .ok_or_else(|| format!("no z for {name} in sim.state"))
     };
-    fn stance_of(state: &Value, name: &str) -> Result<&str, String> {
+    fn stance_of<'a>(state: &'a Value, name: &str) -> Result<&'a str, String> {
         who(state, name)?
             .get("stance")
             .and_then(Value::as_str)
