@@ -1,5 +1,6 @@
 //! Looking up entities: `entity.get` and `entity.find`.
 
+use crate::attachment_cmds::FACTORS_FIELD_DOC;
 use crate::combat_cmds::{BEHAVIOUR_DOC, behaviour_json, health_json, magazine_json};
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
@@ -33,7 +34,8 @@ fn get_spec() -> CommandSpec {
         "Get Entity",
         "Everything about one entity of the current world (the running world while playing): \
          its placement, its layer, its prefab and overrides, its parent and children, its effective \
-         components, the ground beneath it, its health, and while playing a \
+         components, the ground beneath it, its health, what the mounts of a weapon leave of it \
+         when one declares a factor, and while playing a \
          character's body and stored input, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what.",
         vec![
             param(
@@ -63,7 +65,10 @@ fn get_spec() -> CommandSpec {
              design/ballistics.md, *Plates wear*), \"nav.held\"?: {{since_s, by, at, tries, \
              blocker_on_its_way}} (a character that walks the navigation mesh while something \
              it does not know holds it back: `by` is {{id, name}} or \"unknown\"; \
-             design/navigation.md, *Held back by what the mesh does not know*), inside: null | {{container, slot, index}} \
+             design/navigation.md, *Held back by what the mesh does not know*), \
+             {FACTORS_FIELD_DOC} (a weapon's own: what the mounts on its model declare, \
+             combined, whichever hands hold it; of a character, only while playing: those of the \
+             weapon it acts with), inside: null | {{container, slot, index}} \
              (where it is when it sits in a slot of a container: derived from the container, \
              and then it has no place in the world), inventory?: {{...}} (an entity with a \
              `container`: what `inventory.get` answers with `depth` 1)}}",
@@ -133,6 +138,12 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         && let Value::Object(fields) = &mut answer
     {
         fields.insert("load".into(), serde_json::to_value(load).map_err(failed)?);
+    }
+    // Only a weapon whose mounts declare a factor says what they leave of it.
+    if let Some(factors) = crate::attachment_cmds::factors_of(session, id, entity)
+        && let Value::Object(fields) = &mut answer
+    {
+        fields.insert("attachment_factors".into(), factors);
     }
     // Only a launcher with held parts lists their state.
     if let Some(sim) = session.live()

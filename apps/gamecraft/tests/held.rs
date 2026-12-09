@@ -21,8 +21,11 @@ use gamecraft::input::{Controls, Key};
 use gamecraft::rig::{FOV_DEG, ViewMode};
 use gamecraft_render::held::{AIM_FOV_SHARE, AIM_TIME_S, FOCUS_EASE_S, Held};
 use gamecraft_sim::DT;
+use gamecraft_world::attachments::Attachment;
 use gamecraft_world::held::{FOCUS_STEADY_MAX, FOCUS_ZOOM_DEFAULT, Focus};
-use gamecraft_world::{Character, Component, EntityDraft, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, Launcher, Model, Terrain, TerrainSource, World,
+};
 use serde_json::json;
 
 /// A world with one character on flat ground.
@@ -46,8 +49,13 @@ fn walker() -> World {
 }
 
 fn first_person() -> Game {
+    first_person_of(walker())
+}
+
+/// A game of `world` in the first person.
+fn first_person_of(world: World) -> Game {
     Game::open(
-        walker(),
+        world,
         &Start {
             view: Some(ViewMode::FirstPerson),
             menu: false,
@@ -391,4 +399,84 @@ fn running_bobs_the_weapon_a_little_more_than_walking_and_the_camera_does_not() 
         near(run_eye[0], standing) && near(run_eye[1], standing),
         "the eye stays at its height while running: {run_eye:?} against {standing}"
     );
+}
+
+/// [`walker`] whose character carries a launcher and a soldier's model with a sight on its
+/// `rifle` socket that declares `aim_zoom` (`docs/design/attachments.md`, *What an attachment
+/// changes about its weapon*).
+fn walker_zooming(aim_zoom: f64) -> World {
+    let mut world = walker();
+    let walker = world.find("Walker").unwrap();
+    let mut model = Model::of("models/soldier.glb");
+    model.attachments.push(Attachment {
+        aim_zoom: Some(aim_zoom),
+        ..Attachment::new("rifle", "models/sight.glb")
+    });
+    let entity = world.entity_mut(walker).unwrap();
+    entity.set_component(Component::Launcher(Launcher::default()));
+    entity.set_component(Component::Model(model));
+    world
+}
+
+/// Aimed by a click, and the frames that settle the aim.
+fn aimed(game: &mut Game) {
+    click_aim(game);
+    frames(game, 30);
+    assert!(near(game.held().unwrap().aim, 1.0), "{:?}", game.held());
+}
+
+#[test]
+fn a_mount_that_declares_an_aim_zoom_magnifies_the_aimed_view_through_the_tangent() {
+    let aspect = 16.0 / 9.0;
+    let aimed_field = FOV_DEG * AIM_FOV_SHARE;
+    // A 4x mount leaves a quarter of the tangent of half the aimed field: 16.95 degrees, so an
+    // object is four times as many pixels, where a quarter of the degrees would be 15.4.
+    let four = gamecraft_render::held::fov_zoomed_deg(aimed_field, 1.0, 4.0);
+    assert!((four - 16.9528).abs() < 1e-3, "{four}");
+    let mut game = first_person_of(walker_zooming(4.0));
+    assert!(
+        near(game.camera(aspect).fov_y_deg, FOV_DEG),
+        "at the hip the mount magnifies nothing"
+    );
+    click_aim(&mut game);
+    frames(&mut game, 7);
+    // Half way to the sights the magnification is met along the way: between the two fields.
+    let part = game.held().unwrap().aim;
+    let halfway = game.camera(aspect).fov_y_deg;
+    assert!(
+        halfway < aimed_field && halfway > four,
+        "{halfway} with the aim at {part}"
+    );
+    frames(&mut game, 23);
+    let zoomed = game.camera(aspect).fov_y_deg;
+    assert!(
+        (zoomed - four).abs() < 1e-5,
+        "{zoomed} on the sights, not {four}"
+    );
+    // A second click: the view's own field again.
+    click_aim(&mut game);
+    frames(&mut game, 30);
+    assert!(near(game.camera(aspect).fov_y_deg, FOV_DEG));
+    // A mount that declares 1 magnifies nothing: the aimed view is the one it always was.
+    let mut game = first_person_of(walker_zooming(1.0));
+    aimed(&mut game);
+    assert!(
+        near(game.camera(aspect).fov_y_deg, aimed_field),
+        "{}",
+        game.camera(aspect).fov_y_deg
+    );
+    // 50x would come under the narrowest field a camera has: it stops there, 5 degrees, and
+    // the camera stays one the window can draw.
+    let mut game = first_person_of(walker_zooming(50.0));
+    aimed(&mut game);
+    assert!(
+        near(game.camera(aspect).fov_y_deg, gamecraft_render::FOV_MIN_DEG),
+        "{}",
+        game.camera(aspect).fov_y_deg
+    );
+    // The third person never magnifies.
+    game.key(Key::ToggleView, true);
+    game.key(Key::ToggleView, false);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    assert!(near(game.camera(aspect).fov_y_deg, FOV_DEG));
 }

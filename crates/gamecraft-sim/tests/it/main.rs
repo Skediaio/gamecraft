@@ -2,6 +2,7 @@ mod ai;
 mod aim;
 mod aiming;
 mod at_scale;
+mod attachment_effects;
 mod ballistics;
 mod ballistics_rounds;
 mod barrel;
