@@ -1274,8 +1274,11 @@ walks, runs, crouches and lies as the simulation has it (`design/characters.md`,
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
 feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and
-its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip are
-still open.
+its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip
+(`anim.play`, `anim.stop`, `anim.playing`) are done since 2026-12-07; the hidden-under-layer
+rules since 2026-12-08 (*Layers hide what they cover*, `design/characters.md`: a worn item's
+`hides` are not drawn in the body nor in any lower layer, by the region of each triangle, and
+`entity.get`'s `gear` and `view.render`'s `covered_triangles` say what was left out).
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
@@ -1365,7 +1368,11 @@ standing (`tests/anim_play.rs`).
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
 date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets
-that follow their joint, and the hidden-under-layer rules; ~~(b) a rig checked against the
+that follow their joint, and ~~the hidden-under-layer rules~~ done 2026-12-08
+(`design/characters.md`, *Layers hide what they cover*: the region of a triangle by the joints
+that weigh most on it, a higher layer's `hides` leaves it out of every lower layer, equal
+layers both draw, the slot's usual layer where an item sets none; `entity.get`'s `gear` and
+`view.render`'s `covered_triangles`); ~~(b) a rig checked against the
 canonical skeleton at import, refused or mapped by name~~ done 2026-12-03 (`design/skeleton.md`,
 *A rig checked at import*: joints matched by name after a joint map beside the file, weighted
 extra joints follow their nearest canonical ancestor, a rig without a canonical root or with
