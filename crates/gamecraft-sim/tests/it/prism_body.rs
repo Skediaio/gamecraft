@@ -334,7 +334,7 @@ fn a_body_and_a_ray_meet_a_prism_on_the_terrain_under_its_base() {
         ray::cast(&world, None, [-5.0, 0.25, 0.0], [1.0, 0.0, 0.0], 10.0, none).is_none(),
         "met the prism on its base"
     );
-    let mut sim = Sim::new(world).unwrap();
+    let sim = Sim::new(world).unwrap();
     let hit = ray::cast(
         sim.world(),
         sim.heights(),
