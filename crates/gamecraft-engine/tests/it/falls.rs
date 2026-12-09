@@ -170,16 +170,16 @@ fn a_trigger_waits_for_a_fall_by_who_and_fires_for_a_jump_off_a_ledge() {
         json!({"id": "ghost", "when": {"event": "fall", "who": "Nobody"}, "once": false,
                 "do": [{"command": "var.set", "params": {"name": "ghost", "add": 1}}]}),
     );
-    let jumper = s.current_world().find("Jumper").unwrap().0.0;
+    let jumper = s.current_world().find("Jumper").unwrap().0;
     // The round trip of the `when` through the file.
     let text = s.document().to_json().unwrap();
     assert!(text.contains(r#""event": "fall""#), "{text}");
-    run(&mut s, "sim.start", &json!({}));
+    run(&mut s, "sim.start", json!({}));
     // A jump to the north, off the edge of the platform.
     run(
         &mut s,
         "sim.input",
-        &json!({"entity": "Jumper", "forward": 1, "run": true, "yaw_deg": 0, "jump": true}),
+        json!({"entity": "Jumper", "forward": 1, "run": true, "yaw_deg": 0, "jump": true}),
     );
     let (events, fired, took) = step_until_fall(&mut s, 600);
     assert!(took > 20, "it left the platform and fell: {took} ticks");
@@ -224,7 +224,7 @@ fn a_trigger_waits_for_a_fall_by_who_and_fires_for_a_jump_off_a_ledge() {
     assert_eq!(bad[0]["trigger"], "ghost", "{fired:?}");
     let error = bad[0]["error"].as_str().unwrap();
     assert!(error.contains("Nobody") && error.contains("who"), "{error}");
-    let said = run(&mut s, "sim.state", &json!({}));
+    let said = run(&mut s, "sim.state", json!({}));
     let errors = said["trigger_errors"].as_array().unwrap();
     assert!(
         errors
@@ -232,10 +232,10 @@ fn a_trigger_waits_for_a_fall_by_who_and_fires_for_a_jump_off_a_ledge() {
             .any(|e| e["trigger"] == "ghost" && e["tick"] == fall["tick"]),
         "{errors:?}"
     );
-    assert_eq!(s.current_world().find("Hurt").unwrap().0.0, jumper);
-    assert!(s.current_world().find("Jumper").is_none());
+    assert_eq!(s.current_world().find("Hurt").unwrap().0, jumper);
+    assert!(s.current_world().find("Jumper").is_err());
     // Hurt by the landing, not down.
-    let state = run(&mut s, "sim.state", &json!({}));
+    let state = run(&mut s, "sim.state", json!({}));
     let hurt = state["characters"]
         .as_array()
         .unwrap()
@@ -260,13 +260,13 @@ fn a_landing_nobody_feels_fires_no_fall_trigger() {
         json!({"id": "any", "when": {"event": "fall"}, "once": false,
                 "do": [{"command": "var.set", "params": {"name": "hurts", "add": 1}}]}),
     );
-    run(&mut s, "sim.start", &json!({}));
+    run(&mut s, "sim.start", json!({}));
     // A jump in place on the platform: it leaves the ground and lands at its jump speed,
     // slower than a fall hurts from.
     run(
         &mut s,
         "sim.input",
-        &json!({"entity": "Jumper", "jump": true}),
+        json!({"entity": "Jumper", "jump": true}),
     );
     let (events, fired, reports) = stepped(&mut s, 150, "Jumper");
     assert!(
@@ -285,14 +285,14 @@ fn a_fall_into_deep_water_hurts_by_the_speed_the_body_entered_it_with() {
     run(
         &mut s,
         "water.add",
-        &json!({"name": "Pond", "level_m": 3.0, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
+        json!({"name": "Pond", "level_m": 3.0, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
     );
     // A non-swimmer with 100 health, 17 m above the water: it sinks to the bed, and its
     // landing hurts by the speed its feet crossed the surface with.
     run(
         &mut s,
         "entity.add",
-        &json!({"name": "Diver", "position": [7, 17, 0], "components": [
+        json!({"name": "Diver", "position": [7, 17, 0], "components": [
             {"type": "character"}, {"type": "health"}]}),
     );
     run(&mut s, "var.set", json!({"name": "hurts", "value": 0}));
@@ -302,7 +302,7 @@ fn a_fall_into_deep_water_hurts_by_the_speed_the_body_entered_it_with() {
         json!({"id": "wet", "when": {"event": "fall", "who": "Diver"}, "once": false,
                 "do": [{"command": "var.set", "params": {"name": "hurts", "add": 1}}]}),
     );
-    run(&mut s, "sim.start", &json!({}));
+    run(&mut s, "sim.start", json!({}));
     let (events, fired, reports) = stepped(&mut s, 400, "Diver");
     let falls: Vec<&Value> = events.iter().filter(|e| e["event"] == "fall").collect();
     assert_eq!(falls.len(), 1, "{events:?}");
