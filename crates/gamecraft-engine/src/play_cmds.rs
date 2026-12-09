@@ -835,16 +835,16 @@ fn step_spec() -> CommandSpec {
     .play()
 }
 
-/// Keeps the holes and the dust the events of one tick leave ([`crate::MarkRing`]), with the
-/// diameters of the rounds that were in flight before the tick.
+/// Keeps the holes, the scuffs and the dust the events of one tick leave ([`crate::MarkRing`]),
+/// with the diameters of the rounds that were in flight before the tick.
 fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: &[(u64, f64)]) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
         for event in events {
             let id = match &event.kind {
-                EventKind::Hit { projectile, .. } | EventKind::Penetrate { projectile, .. } => {
-                    *projectile
-                }
+                EventKind::Hit { projectile, .. }
+                | EventKind::Penetrate { projectile, .. }
+                | EventKind::Ricochet { projectile, .. } => *projectile,
                 _ => continue,
             };
             let calibre = calibres

@@ -167,8 +167,8 @@ pub struct Effects {
     pub own_tracers: Vec<OwnTracer>,
     /// The recent impacts.
     pub impacts: Vec<Impact>,
-    /// The holes and the dust where rounds hit or went through ([`crate::marks`]), the oldest
-    /// first, with the age the simulation's tick gives them. Drawn in live frames and in
+    /// The holes and the dust where rounds hit or went through, and the scuffs where they
+    /// glanced off ([`crate::marks`]), the oldest first, with the age the simulation's tick gives them. Drawn in live frames and in
     /// pictures alike.
     pub marks: Vec<crate::marks::Mark>,
 }

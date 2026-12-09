@@ -1,0 +1,17 @@
+[package]
+name = "gamecraft-net"
+description = "Many players in one GameCraft world: the replication core. Quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget, and a loopback link whose latency and loss are data. No socket, no clock, no thread."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Lower layers only: the replicas are read off a running simulation (`replica::capture`).
+gamecraft-math = { workspace = true }
+gamecraft-world = { workspace = true }
+gamecraft-sim = { workspace = true }
