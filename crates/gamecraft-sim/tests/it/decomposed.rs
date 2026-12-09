@@ -19,8 +19,8 @@ use gamecraft_math::Portable;
 use gamecraft_sim::{Sim, physics, ray};
 use gamecraft_world::{
     Body, Component, ConvexHull, Decompose, EntityDraft, EntityId, Model, ModelBounds,
-    ModelCollider, ModelDecomposition, ModelHull, ModelHulls, ModelMesh, ModelMeshes, Scale, Shape,
-    ShapeKind, TriMesh, World,
+    ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, Scale, Shape, ShapeKind, TriMesh,
+    World,
 };
 use std::collections::BTreeMap;
 
@@ -709,241 +709,93 @@ fn a_torus_is_split_and_keeps_its_hole() {
     );
 }
 
-#[test]
-fn zz_diagnostics() {
-    fn box_hull(min: [f64; 3], max: [f64; 3]) -> ConvexHull {
-        let mut corners = Vec::new();
-        for x in [min[0], max[0]] {
-            for y in [min[1], max[1]] {
-                for z in [min[2], max[2]] {
-                    corners.push([x, y, z]);
-                }
-            }
-        }
-        ConvexHull::of_mesh(&corners).unwrap()
-    }
-    fn hand_over(world: &mut World, hulls: Vec<ConvexHull>) {
-        let (resolution, max_parts) = DEFAULT.resolved();
-        world.set_model_decompositions(BTreeMap::from([(
-            CRATE.to_string(),
-            vec![ModelDecomposition {
-                resolution,
-                max_parts,
-                meshes: meshes(&crate_mesh(), &beam_mesh())
-                    .remove(CRATE)
-                    .map(|m| m.meshes)
-                    .unwrap_or_default(),
-                parts: ModelHulls {
-                    hulls: hulls
-                        .into_iter()
-                        .map(|hull| ModelHull {
-                            name: "part".into(),
-                            material: None,
-                            hull,
-                        })
-                        .collect(),
-                    notes: Vec::new(),
-                },
-            }],
-        )]));
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn scene(
-        what: &str,
-        settings: Decompose,
-        crate_at: [f64; 3],
-        ball_at: Option<[f64; 3]>,
-        hulls: Option<Vec<ConvexHull>>,
-        ticks: usize,
-        every: usize,
-    ) -> String {
-        let mut world = flat();
-        world.set_model_bounds(bounds());
-        world.set_model_meshes(meshes(&crate_mesh(), &beam_mesh()));
-        if let Some(hulls) = hulls {
-            hand_over(&mut world, hulls);
-        }
-        let crate_id = with_model(
-            &mut world,
-            CRATE,
-            crate_at,
-            ModelCollider::Decomposed(settings),
-            vec![Component::Body(Body::of_mass(500.0))],
-        );
-        let ball = ball_at.map(|at| with_ball(&mut world, at, 0.3, 1.0));
-        let mut sim = Sim::new(world).unwrap();
-        let used = sim
-            .world()
-            .model_decomposition(CRATE, settings)
-            .map(|d| d.parts.hulls.len())
-            .unwrap_or(0);
-        let mut lines = Vec::new();
-        for tick in 1..=ticks {
-            sim.step(1);
-            if tick % every == 0 {
-                let c = sim.rigid_body(crate_id).expect("the crate is a body");
-                let b = ball.map(|id| {
-                    let b = sim.rigid_body(id).expect("the ball is a body");
-                    format!(
-                        " | ball {:.3} {:.3} {:.3}{}",
-                        b.position[0],
-                        b.position[1],
-                        b.position[2],
-                        if b.sleeping { " s" } else { "" }
-                    )
-                });
-                lines.push(format!(
-                    "t{tick}: crate {:.3} {:.3} {:.3} p{:.2} r{:.2}{}{}",
-                    c.position[0],
-                    c.position[1],
-                    c.position[2],
-                    c.orientation.pitch_deg,
-                    c.orientation.roll_deg,
-                    if c.sleeping { " s" } else { "" },
-                    b.unwrap_or_default()
-                ));
-            }
-        }
-        format!("{what} ({used} parts):\n  {}\n", lines.join("\n  "))
-    }
-    let wide = Decompose::of(32, 32);
-    let loose = physics::decompose(&crate_mesh(), wide).unwrap();
-    let merged = physics::decompose(&crate_mesh(), DEFAULT).unwrap();
-    let counts = |parts: &[ConvexHull]| -> String {
-        parts
-            .iter()
-            .map(|h| format!("{}p/{}f", h.points().len(), h.faces().len(),))
-            .collect::<Vec<_>>()
-            .join(" ")
+/// Whether every corner of `hull` is a corner of the box around it: the hull is that box.
+fn is_its_box(hull: &ConvexHull) -> bool {
+    let Some(around) = hull.bounds() else {
+        return false;
     };
-    let mut text = format!(
-        "loose: {} parts, points/faces: {}\nmerged: {} parts, points/faces: {}\nmerged parts:\n{}\n",
-        loose.len(),
-        counts(&loose),
-        merged.len(),
-        counts(&merged),
-        shown(&merged)
-    );
-    let reboxed: Vec<ConvexHull> = merged
-        .iter()
-        .map(|h| {
-            let b = h.bounds().unwrap();
-            box_hull(b.min, b.max)
-        })
-        .collect();
-    // The merged set without the slab that lies under the walls, the floor as its four
-    // leaves instead.
-    let floor = loose
-        .iter()
-        .filter(|h| h.bounds().map(|b| b.max[1]) == Some(0.29032258064516125))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut thin = merged
-        .iter()
-        .filter(|h| h.bounds().map(|b| b.max[1]) != Some(0.29032258064516125))
-        .cloned()
-        .collect::<Vec<_>>();
-    thin.extend(floor.iter().cloned());
-    text += &format!("thin: {} parts\n", thin.len());
-    let middle = Some([1.0, 3.0, 1.0]);
-    text += &scene(
-        "alone, dropped from 0.5",
-        DEFAULT,
+    hull.points().iter().all(|p| {
+        p.iter()
+            .zip(around.min.iter().zip(&around.max))
+            .all(|(v, (low, high))| v == low || v == high)
+    })
+}
+
+#[test]
+fn a_part_that_is_its_box_is_given_as_that_box() {
+    // The split leaves steps and slopes of a voxel where a floor meets the walls on it, and
+    // so does a merge: the crate's parts are its boxes all the same, each eight corners.
+    let parts = physics::decompose(&crate_mesh(), DEFAULT).unwrap();
+    assert_eq!(parts.len(), 8, "{}", shown(&parts));
+    for hull in &parts {
+        assert!(
+            is_its_box(hull),
+            "a part of the crate is not its box: {:?}",
+            hull.points()
+        );
+    }
+    // A curve is no box: none of a torus's parts fills its box within an eighth.
+    let fine = Decompose {
+        resolution: Some(64),
+        max_parts: Some(32),
+    };
+    let torus = physics::decompose(&torus_mesh(1.0, 0.4, 90, 91), fine).unwrap();
+    assert!(!torus.is_empty());
+    for hull in &torus {
+        let Some(around) = hull.bounds() else {
+            continue;
+        };
+        let mut sides = [0.0; 3];
+        for (side, (low, high)) in sides.iter_mut().zip(around.min.iter().zip(&around.max)) {
+            *side = high - low;
+        }
+        let [wide, tall, deep] = sides;
+        assert!(
+            wide * tall * deep > hull.volume_m3() * 1.125,
+            "a part of the torus fills its box: {:?}",
+            around
+        );
+        assert!(!is_its_box(hull));
+    }
+}
+
+#[test]
+fn a_crate_of_parts_lands_flat_and_stays_flat() {
+    // Found on 2026-12-09. With its parts as the bevelled hulls the merges left (a floor
+    // with a slope of a voxel, walls with a step), the crate tipped 17 degrees over its
+    // first thirty ticks on the ground and sank to one side, the ground being a mesh: it
+    // rests on a line where the ground crosses the floor. The same parts as boxes land flat.
+    let mut world = flat();
+    world.set_model_bounds(bounds());
+    world.set_model_meshes(meshes(&crate_mesh(), &beam_mesh()));
+    let crate_id = with_model(
+        &mut world,
+        CRATE,
         [0.0, 0.5, 0.0],
-        None,
-        None,
-        300,
-        30,
+        ModelCollider::Decomposed(DEFAULT),
+        vec![Component::Body(Body::of_mass(500.0))],
     );
-    text += &scene(
-        "cap 8, ball at the middle",
-        DEFAULT,
-        [0.0; 3],
-        middle,
-        None,
-        300,
-        30,
+    let mut sim = Sim::new(world).unwrap();
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    for _ in 0..300 {
+        sim.step(1);
+    }
+    let crate_rigid = sim.rigid_body(crate_id).expect("the crate is a body");
+    let turned = crate_rigid
+        .orientation
+        .pitch_deg
+        .abs()
+        .max(crate_rigid.orientation.roll_deg.abs());
+    assert!(
+        turned < 0.05,
+        "the crate landed turned {turned} degrees: {crate_rigid:?}"
     );
-    text += &scene(
-        "cap 8, ball misses",
-        DEFAULT,
-        [0.0; 3],
-        Some([5.0, 3.0, 1.0]),
-        None,
-        300,
-        30,
+    // Standing on the ground, the half voxel its parts reach below its floor.
+    assert!(
+        (0.032 - 0.01..0.032 + 0.01).contains(&crate_rigid.position[1]),
+        "{crate_rigid:?}"
     );
-    text += &scene(
-        "merged handed over, dropped from 0.5",
-        DEFAULT,
-        [0.0, 0.5, 0.0],
-        None,
-        Some(merged.clone()),
-        300,
-        30,
-    );
-    text += &scene(
-        "merged re-boxed, dropped from 0.5",
-        DEFAULT,
-        [0.0, 0.5, 0.0],
-        None,
-        Some(reboxed.clone()),
-        300,
-        30,
-    );
-    text += &scene(
-        "merged re-boxed, ball at the middle",
-        DEFAULT,
-        [0.0; 3],
-        middle,
-        Some(reboxed.clone()),
-        300,
-        30,
-    );
-    text += &scene(
-        "thin (no slab under the walls), dropped from 0.5",
-        DEFAULT,
-        [0.0, 0.5, 0.0],
-        None,
-        Some(thin.clone()),
-        300,
-        30,
-    );
-    text += &scene(
-        "thin, ball at the middle",
-        DEFAULT,
-        [0.0; 3],
-        middle,
-        Some(thin.clone()),
-        300,
-        30,
-    );
-    text += &scene(
-        "leaves handed over, dropped from 0.5",
-        DEFAULT,
-        [0.0, 0.5, 0.0],
-        None,
-        Some(loose.clone()),
-        300,
-        30,
-    );
-    let leaves_boxed: Vec<ConvexHull> = loose
-        .iter()
-        .map(|h| {
-            let b = h.bounds().unwrap();
-            box_hull(b.min, b.max)
-        })
-        .collect();
-    text += &scene(
-        "leaves re-boxed, dropped from 0.5",
-        DEFAULT,
-        [0.0, 0.5, 0.0],
-        None,
-        Some(leaves_boxed),
-        300,
-        30,
-    );
-    assert!(text.is_empty(), "{text}");
+    assert!(crate_rigid.sleeping, "{crate_rigid:?}");
 }
 
 #[test]
@@ -1096,7 +948,9 @@ fn a_ball_dropped_into_a_crate_comes_to_rest_on_its_floor() {
     assert!(made.parts.notes.is_empty(), "{:?}", made.parts.notes);
     // The crate rests on the ground (the half voxel its parts reach below its floor under
     // it), unturned; the ball on the crate's floor, a fifth of a metre above where the crate
-    // stands, in the middle: inside, where the hull of the mesh had its lid.
+    // stands to within the grid (a cut falls between voxels, so the floor is met up to two
+    // voxels higher than the mesh has it), in the middle: inside, where the hull of the mesh
+    // had its lid.
     let crate_rigid = sim.rigid_body(crate_id).expect("the crate is a body");
     let ball_rigid = sim.rigid_body(ball).expect("the ball is a body");
     assert!(
@@ -1109,7 +963,7 @@ fn a_ball_dropped_into_a_crate_comes_to_rest_on_its_floor() {
     );
     let floor = ball_rigid.position[1] - crate_rigid.position[1];
     assert!(
-        (floor - 0.2).abs() < 0.04,
+        (0.2 - 0.01..=0.2 + 4.0 / 31.0).contains(&floor),
         "the ball came to rest at {ball_rigid:?}, the crate at {crate_rigid:?}"
     );
     assert!(

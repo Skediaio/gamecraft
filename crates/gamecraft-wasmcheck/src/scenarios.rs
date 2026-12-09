@@ -11231,7 +11231,12 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
             "the crate came to rest at {case:?}, not on the ground"
         ));
     }
-    if (by - cy - 0.2).abs() > 0.04 || (bx - 1.0).abs() > 0.05 || (bz - 1.0).abs() > 0.05 {
+    // The floor as its parts have it: the mesh's fifth of a metre, to within the grid (a
+    // cut falls between voxels, so it is met up to two voxels higher).
+    if !(0.2 - 0.01..=0.2 + 4.0 / 31.0).contains(&(by - cy))
+        || (bx - 1.0).abs() > 0.05
+        || (bz - 1.0).abs() > 0.05
+    {
         return Err(format!(
             "the ball came to rest at {ball:?}, not on the floor of the crate at {case:?}"
         ));

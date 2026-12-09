@@ -1019,6 +1019,10 @@ const VOXEL_CORNERS: [[f64; 3]; 8] = [
 /// How many neighbours of the smallest part are tried when parts are merged down to the cap.
 const MERGE_NEIGHBOURS: usize = 8;
 
+/// How much more volume than a part's hull its box may have for the part to be given as that
+/// box ([`boxed`]): an eighth.
+const BOX_SLACK: f64 = 0.125;
+
 /// The number of hulls the library is asked for, which only sets how deep it cuts: twice the
 /// most parts a model may name, so a tree has at most 128 leaves however few parts are
 /// wanted, and a part is left whole only once it is nearly convex.
@@ -1032,7 +1036,11 @@ const TREE_HULLS: u32 = 2 * DECOMPOSE_PARTS_MAX;
 /// corners of its surface voxels, built by the engine's own quickhull. Over the cap, the
 /// smallest part is merged into the neighbour it fits best, the one whose hull with it adds
 /// the least volume, until there are `max_parts`: two halves of a wall go back together
-/// before a part grows into a hollow. Nearly convex is the library's own measure, the hull
+/// before a part grows into a hollow. Lastly a part that is a box but for the steps and
+/// slopes of a voxel the split leaves between a floor and the walls on it (its box adds at
+/// most an eighth to its volume, [`BOX_SLACK`]) is given as its box: the library met a crate
+/// of such bevelled hulls with a tilt when it landed, and sank it to one side, where the
+/// same parts as boxes land flat ([`boxed`]). Nearly convex is the library's own measure, the hull
 /// of a part's voxels against the voxels it holds, taken over every corner: exact for what
 /// has flat faces, so a box is one part at once. A rounded surface always stands a little
 /// proud of its voxels, so a ball or a tube is cut down the whole tree and merged back to
@@ -1224,6 +1232,11 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
     if hulls.is_empty() {
         return Err(DecomposeError::NoParts);
     }
+    for hull in &mut hulls {
+        if let Some(rather) = boxed(hull) {
+            *hull = rather;
+        }
+    }
     // The same parts in the same order whatever order the tree and the merges gave them in:
     // from the lowest corner, then the highest, then by volume.
     hulls.sort_by(|a, b| {
@@ -1232,6 +1245,34 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
             .unwrap_or(Ordering::Equal)
     });
     Ok(hulls)
+}
+
+/// The box of `hull` as a hull of its eight corners, when the hull is that box but for steps
+/// and slopes: the box adds at most [`BOX_SLACK`] to the hull's volume. `None` for a part
+/// with a hollow, a notch or a curve worth its name, and for one without a volume.
+fn boxed(hull: &ConvexHull) -> Option<ConvexHull> {
+    let around = hull.bounds()?;
+    let mut sides = [0.0; 3];
+    for (side, (low, high)) in sides.iter_mut().zip(around.min.iter().zip(&around.max)) {
+        *side = high - low;
+    }
+    let [wide, tall, deep] = sides;
+    let volume = hull.volume_m3();
+    if !(volume.is_finite() && volume > 0.0) {
+        return None;
+    }
+    if wide * tall * deep > volume * (1.0 + BOX_SLACK) {
+        return None;
+    }
+    let mut corners = Vec::with_capacity(8);
+    for x in [around.min[0], around.max[0]] {
+        for y in [around.min[1], around.max[1]] {
+            for z in [around.min[2], around.max[2]] {
+                corners.push([x, y, z]);
+            }
+        }
+    }
+    ConvexHull::of_mesh(&corners).ok()
 }
 
 /// How a part is told from another when there may be more than the cap, and the order the
