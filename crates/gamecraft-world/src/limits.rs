@@ -220,6 +220,11 @@ pub const LEVEL_MAX_DB: f64 = 200.0;
 /// Most a mount takes off the sound of a shot (`silences_db`), decibels: the best suppressors
 /// take 30 to 40.
 pub const SILENCING_MAX_DB: f64 = 60.0;
+/// Smallest and largest factor a mount declares of the kick of its launcher's shots
+/// (`recoil_scale`) or of the sway of the aim while it is held (`sway_scale`): a tenth is a
+/// weapon on a rest, and no part of a weapon makes either ten times worse.
+pub const MOUNT_FACTOR_MIN: f64 = 0.1;
+pub const MOUNT_FACTOR_MAX: f64 = 10.0;
 /// Largest loss of one solid to sound (`sound.solid_db`), decibels: a heavy wall.
 pub const SOLID_DB_MAX: f64 = 100.0;
 /// Largest air absorption (`sound.air_db_per_km`), decibels per kilometre.
