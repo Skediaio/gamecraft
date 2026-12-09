@@ -159,6 +159,32 @@ our own measurements, never from another engine's code, files or numbers.
   tyres at 220 kPa and 16.7 at 440; the physics' state of a settled car bit-identical 600 ticks
   on; a bar softens one wheel's step and hardens the other's; the hashes of 45 scenarios equal
   natively and in wasm.
+- **The pitch under braking, as measured (2026-12-09).** The springs' closed form is
+  `F h / (k L^2)`: the tyres' force acts at the ground, `h` the centre of mass above it, `L`
+  the wheelbase, `k` a spring, which with the stiffness per kilogram is `a h / (30 L^2)`.
+  The test car of `gamecraft-sim`'s `centre_of_mass` tests (1200 kg on tyre-less wheels
+  2.6 m apart, braking with 6000 N from 10 m/s) is read while it still has half its speed,
+  where the stop is at its steady state: its nose is 1.19, 0.98, 0.77 and 0.49 degrees down
+  with its centre 0.868, 0.718, 0.568 and 0.368 m up, 0.95 to 0.97 of the closed form, and
+  the springs' moment about the centre of mass answers the tyres' to within 0.3 %. The stops
+  give nothing there (the front spring is 0.11 m into the 0.25 m before its stop) and the
+  dampers 0.2 %. Two things take 5 % off the closed form, and nearly cancel: the brake's
+  torque slows each wheel's own spin as well as the car's, so the ground gets
+  `F m / (m + sum I_w / r_w^2)`, 0.93 of the brake's force measured (112 kg of wheels' spin
+  on 1200, the mass the drivetrain's step counts for a launch); and a strut's ray, cast
+  along the pitched body's axis, meets the ground `h_m tan(theta)` behind its mount (`h_m`
+  the mount's height), so the front springs work on a shorter arm and the rear ones on a
+  longer one: the pitch stiffness is `k L^2 - h_m m g`, 3 % less. **The peak of the dive is
+  in the last fifth of a second**, as the car nears rest: the slip a braked wheel keeps is
+  measured against a metre a second at least (`SLIP_SPEED_MIN_MPS`), so the same lag of its
+  rim is the more slip the slower the car, the tyres give up to 1.45 of what the brake
+  asked, and the nose ends 19 to 21 % further down than while the car rolled: 1.42, 1.18,
+  0.93 and 0.60 degrees, 1.15 to 1.16 of the closed form (1.25 with a brake of 3000 N: the
+  end is the tyre's doing and hardly the brake's). So a test that measures the dive lets the
+  car roll level first: a body given speed by an impulse, without its wheels' spin, is
+  braked by its sliding tyres for a sixth of a second and is still 0.77 degrees into that
+  dive ten ticks on (the 0.64 of the closed form that `design/physics.md` first reported
+  was that level, not the model).
 - **Known, for step 2** (until it came, 2026-12-04). Step 1's side forces were sized at the
   contact point and applied 90 % towards the centre of mass with a roll influence of 0.1, as
   the library did. That fed the body's roll: a vehicle without damping rolled up (1.6 to 20
