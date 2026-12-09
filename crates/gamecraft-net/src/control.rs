@@ -144,8 +144,99 @@ pub struct SessionPacket {
     /// The interest hash (step 7): from the server, what it believes the client holds; from
     /// the client, its answer for the same packet number.
     pub check: Option<Check>,
+    /// The events near the seat since its last session packet, sent once (step 8); empty from
+    /// a client. At most [`MAX_EVENTS_PER_PACKET`].
+    pub events: Vec<NetEvent>,
     /// Units of the channel, at most [`MAX_UNITS_PER_PACKET`].
     pub units: Vec<Unit>,
+}
+
+/// The most events in one session packet; more wait for the next.
+pub const MAX_EVENTS_PER_PACKET: usize = 32;
+
+/// The most bytes of an event's kind.
+pub const MAX_EVENT_KIND_BYTES: usize = 32;
+
+/// The most bytes of an event's data, as JSON text.
+pub const MAX_EVENT_DATA_BYTES: usize = 512;
+
+/// The farthest an event reaches, metres.
+pub const MAX_EVENT_REACH_M: f64 = 20_000.0;
+
+/// What the simulation raised in a tick that nobody can ask for later: a shot, a sound, a
+/// notice (`docs/design/networking.md`, *What travels*, events). The server sends it once, in
+/// the next session packet, to the seats whose view points are within its reach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetEvent {
+    /// The server's tick it happened in.
+    pub tick: u64,
+    /// What it is (`shot`, `sound`), at most [`MAX_EVENT_KIND_BYTES`].
+    pub kind: String,
+    /// The entity it is of, if any.
+    pub entity: Option<EntityId>,
+    /// Where it happened, world metres (sent to the millimetre).
+    pub at: [f64; 3],
+    /// How far it reaches, metres (sent to the millimetre), at most [`MAX_EVENT_REACH_M`].
+    pub reach_m: f64,
+    /// What else it says, as JSON, at most [`MAX_EVENT_DATA_BYTES`] as text.
+    pub data: serde_json::Value,
+}
+
+impl NetEvent {
+    fn write(&self, w: &mut Writer) -> Result<(), NetError> {
+        if self.kind.len() > MAX_EVENT_KIND_BYTES {
+            return Err(NetError::TooLarge {
+                what: "an event's kind, in bytes,",
+                size: self.kind.len(),
+                max: MAX_EVENT_KIND_BYTES,
+            });
+        }
+        let data = self.data.to_string();
+        if data.len() > MAX_EVENT_DATA_BYTES {
+            return Err(NetError::TooLarge {
+                what: "an event's data, in bytes,",
+                size: data.len(),
+                max: MAX_EVENT_DATA_BYTES,
+            });
+        }
+        w.var_u64(self.tick);
+        text(w, &self.kind);
+        w.var_u64(self.entity.map_or(0, |id| id.0.saturating_add(1)));
+        for v in self.at {
+            w.var_i64(crate::replica::quantise_mm(v));
+        }
+        w.var_u64(
+            crate::replica::quantise_mm(self.reach_m.clamp(0.0, MAX_EVENT_REACH_M)).unsigned_abs(),
+        );
+        text(w, &data);
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<NetEvent, NetError> {
+        let tick = r.var_u64("event tick")?;
+        let kind = read_text(r, "event kind", MAX_EVENT_KIND_BYTES)?;
+        let entity = r.var_u64("event entity")?.checked_sub(1).map(EntityId);
+        let mut at = [0.0; 3];
+        for v in &mut at {
+            *v = crate::replica::mm_to_m(r.var_i64("event place")?);
+        }
+        let reach_mm = r.var_u64("event reach")?;
+        let reach_m = crate::replica::mm_to_m(i64::try_from(reach_mm).unwrap_or(i64::MAX))
+            .min(MAX_EVENT_REACH_M);
+        let data = read_text(r, "event data", MAX_EVENT_DATA_BYTES)?;
+        let data = serde_json::from_str(&data).map_err(|e| NetError::Malformed {
+            what: "event data",
+            detail: format!("it is not JSON: {e}"),
+        })?;
+        Ok(NetEvent {
+            tick,
+            kind,
+            entity,
+            at,
+            reach_m,
+            data,
+        })
+    }
 }
 
 /// The interest hash of the replicas a client holds, as of the state packet `through`
@@ -347,7 +438,8 @@ impl SessionPacket {
         w.var_u64(self.ack);
         let flags = u8::from(self.clock.is_some())
             | (u8::from(!self.owners.is_empty()) << 1)
-            | (u8::from(self.check.is_some()) << 2);
+            | (u8::from(self.check.is_some()) << 2)
+            | (u8::from(!self.events.is_empty()) << 3);
         w.u8(flags);
         if let Some(clock) = self.clock {
             w.var_u64(clock.tick);
@@ -365,6 +457,19 @@ impl SessionPacket {
             w.var_u64(check.through);
             w.var_u64(check.count);
             w.var_u64(check.hash);
+        }
+        if !self.events.is_empty() {
+            if self.events.len() > MAX_EVENTS_PER_PACKET {
+                return Err(NetError::TooLarge {
+                    what: "the events of a session packet",
+                    size: self.events.len(),
+                    max: MAX_EVENTS_PER_PACKET,
+                });
+            }
+            w.var_u64(self.events.len() as u64);
+            for event in &self.events {
+                event.write(&mut w)?;
+            }
         }
         w.var_u64(self.units.len() as u64);
         for unit in &self.units {
@@ -388,11 +493,12 @@ impl SessionPacket {
         let mut r = read_header(bytes, TYPE_SESSION)?;
         let ack = r.var_u64("channel acknowledgement")?;
         let flags = r.u8("session flags")?;
-        if flags > 7 {
+        if flags > 15 {
             return Err(NetError::Malformed {
                 what: "session flags",
                 detail: format!(
-                    "{flags}; the bits are 1 a clock, 2 owner states and 4 an interest check"
+                    "{flags}; the bits are 1 a clock, 2 owner states, 4 an interest check and \
+                     8 events"
                 ),
             });
         }
@@ -422,6 +528,13 @@ impl SessionPacket {
         } else {
             None
         };
+        let mut events = Vec::new();
+        if flags & 8 != 0 {
+            let count = r.count("events", MAX_EVENTS_PER_PACKET)?;
+            for _ in 0..count {
+                events.push(NetEvent::read(&mut r)?);
+            }
+        }
         let count = r.count("units", MAX_UNITS_PER_PACKET)?;
         let mut units = Vec::with_capacity(count);
         for _ in 0..count {
@@ -452,6 +565,7 @@ impl SessionPacket {
             clock,
             owners,
             check,
+            events,
             units,
         })
     }
@@ -509,6 +623,14 @@ mod tests {
                 count: 3,
                 hash: u64::MAX - 5,
             }),
+            events: vec![NetEvent {
+                tick: 599,
+                kind: "shot".to_string(),
+                entity: Some(EntityId(4)),
+                at: [1.25, 1.5, -300.125],
+                reach_m: 1500.0,
+                data: serde_json::json!({"round": "ball"}),
+            }],
             units: vec![
                 Unit {
                     seq: 42,
@@ -544,6 +666,7 @@ mod tests {
             clock: None,
             owners: Vec::new(),
             check: None,
+            events: Vec::new(),
             units: Vec::new(),
         };
         assert_eq!(
@@ -615,7 +738,7 @@ mod tests {
         let mut w = Writer::new();
         header(&mut w, TYPE_SESSION);
         w.var_u64(0);
-        w.u8(8);
+        w.u8(16);
         assert!(matches!(
             SessionPacket::decode(w.as_bytes()),
             Err(NetError::Malformed {

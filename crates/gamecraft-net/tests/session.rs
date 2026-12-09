@@ -27,7 +27,9 @@ use gamecraft_net::{
     NetClient, NetServer, Pose, Predictor, Profile, Replica, Role, SeatState, ServerConfig,
     SessionConfig, capture, exact_states, total_journal,
 };
-use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Terrain, TerrainSource, World,
+};
 use serde_json::{Map, Value, json};
 
 const FINGERPRINT: u64 = 0x005e_ed0f_9a3e;
@@ -126,6 +128,8 @@ struct Host {
     joined: BTreeMap<u32, (Role, Vec<EntityId>)>,
     absent: Vec<u32>,
     gone: Vec<u32>,
+    /// What lag compensation did to each shot: seat, shooter, outcome, the character met.
+    compensated: Vec<(u32, EntityId, &'static str, Option<EntityId>)>,
     /// The server's replicas of every tick.
     history: BTreeMap<u64, BTreeMap<EntityId, Replica>>,
     /// The server's exact states of the characters seats play, of every tick.
@@ -159,6 +163,7 @@ impl Host {
             joined: BTreeMap::new(),
             absent: Vec::new(),
             gone: Vec::new(),
+            compensated: Vec::new(),
             history,
             exact: BTreeMap::new(),
             shown: Vec::new(),
@@ -212,6 +217,10 @@ fn run(
         host.handle(now);
         host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
         assert_eq!(host.tick(), now);
+        // The shots of the tick: lag compensation, then their events.
+        host.compensated
+            .extend(host.net.compensate(now, &mut host.session));
+        host.net.note_shots(now, &host.session);
         let replicas = capture(host.session.live().unwrap());
         host.history.insert(now, replicas.clone());
         host.net.note_owners(now, host.session.live().unwrap());
@@ -1562,4 +1571,212 @@ fn over_lossy_links_the_interest_checks_agree_or_repair_without_harm() {
         );
         assert!(s.checks_matched > s.checks_differed, "{s:?}");
     }
+}
+
+/// The world of `world()` with a launcher and health on every character.
+fn armed_world() -> (World, [EntityId; 3], EntityId) {
+    let (mut world, ids, crate_id) = world();
+    for id in ids {
+        let entity = world.entity_mut(id).unwrap();
+        entity
+            .components
+            .push(Component::Launcher(Launcher::default()));
+        entity.components.push(Component::Health(Health::default()));
+    }
+    (world, ids, crate_id)
+}
+
+/// The health the server's running world gives a character.
+fn health(host: &Host, id: EntityId) -> f64 {
+    host.session
+        .current_world()
+        .entity(id)
+        .and_then(|e| e.health())
+        .map(|h| h.current)
+        .unwrap()
+}
+
+/// Ana shoots once at Bo, who runs across her line, aiming at where her screen shows him;
+/// Cy stands far away. `latency` ticks each way, `max_rewind` the server's cap. Answers the
+/// host after the shot's flight, the peers, and the character ids.
+fn shoot(latency: u64, max_rewind: u64) -> (Host, Vec<Peer>, [EntityId; 3]) {
+    let (world, ids, _) = armed_world();
+    let mut host = Host::new(world.clone());
+    let config = SessionConfig {
+        max_rewind_ticks: max_rewind,
+        shot_reach_m: 60,
+        ..session_config()
+    };
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    let mut peers = Vec::new();
+    for (conn, name) in ["ana", "bo", "cy"].into_iter().enumerate() {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, Role::Player), world.clone()).unwrap();
+        let mut p = peer(conn, client, clean(latency), u64::from(conn) * 7);
+        p.lead = latency + 1;
+        peers.push(p);
+    }
+    let (shooter, target) = (ids[0], ids[1]);
+    const FIRE_AT: u64 = 150;
+    run(
+        &mut host,
+        &mut peers,
+        1..=FIRE_AT + 40,
+        |index, now, client| {
+            if client.state() != ClientState::Seated {
+                return None;
+            }
+            let mut input = Map::new();
+            match index {
+                // Bo runs north, across Ana's line to him, which runs east.
+                1 => {
+                    input.insert("forward".into(), json!(1.0));
+                    input.insert("run".into(), json!(true));
+                    input.insert("yaw_deg".into(), json!(0.0));
+                }
+                0 => {
+                    let render = client.render_tick();
+                    let timeline = client.timeline();
+                    let (Some(me), Some(him)) = (
+                        timeline.pose(shooter, render),
+                        timeline.pose(target, render),
+                    ) else {
+                        return None;
+                    };
+                    let (dx, dz) = (
+                        him.position[0] - me.position[0],
+                        him.position[2] - me.position[2],
+                    );
+                    let dy = him.position[1] + 1.2 - (me.position[1] + 1.6);
+                    let yaw = gamecraft_math::yaw_of(dx, dz).unwrap();
+                    let pitch = dy.atan2(dx.hypot(dz)).to_degrees();
+                    input.insert("yaw_deg".into(), json!(yaw));
+                    input.insert("pitch_deg".into(), json!(pitch));
+                    input.insert("fire".into(), json!(now == FIRE_AT));
+                    input.insert("view_tick".into(), json!(render));
+                }
+                _ => {}
+            }
+            Some(input)
+        },
+    );
+    (host, peers, ids)
+}
+
+#[test]
+fn a_shot_at_a_running_character_hits_as_the_shooter_saw_it_and_only_within_the_cap() {
+    // 100 ms each way: the shot is rewound to what Ana's screen showed, and it hits.
+    let (host, peers, ids) = shoot(6, 24);
+    assert_eq!(host.compensated.len(), 1, "{:?}", host.compensated);
+    let (seat, shooter, outcome, met) = host.compensated[0];
+    assert_eq!(
+        (seat, shooter, outcome, met),
+        (1, ids[0], "hit", Some(ids[1]))
+    );
+    assert!(health(&host, ids[1]) < 100.0, "Bo was hit");
+    assert_eq!(host.net.stats().rewinds_hit, 1);
+    // The placement is journaled: the server's run still replays to its hash.
+    let journal = host.session.journal().unwrap();
+    assert!(
+        journal
+            .entries
+            .iter()
+            .any(|e| e.command == "projectile.place")
+    );
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+
+    // The same shot without the rewind misses: Bo ran on more than a body's width.
+    let (host, _, ids) = shoot(6, 0);
+    assert!(host.compensated.is_empty());
+    assert_eq!(
+        health(&host, ids[1]),
+        100.0,
+        "without the rewind the round misses"
+    );
+
+    // At 200 ms each way the screen is older than the cap: not rewound, and it misses.
+    let (host, _, ids) = shoot(12, 24);
+    assert_eq!(host.compensated.len(), 1);
+    assert_eq!(host.compensated[0].2, "refused");
+    assert_eq!(host.net.stats().rewinds_refused, 1);
+    assert_eq!(health(&host, ids[1]), 100.0);
+    let _ = peers;
+}
+
+#[test]
+fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
+    let (host, mut peers, ids) = shoot(3, 24);
+    let shots = |peer: &mut Peer| -> Vec<gamecraft_net::NetEvent> {
+        peer.client
+            .take_events()
+            .into_iter()
+            .filter(|e| e.kind == "shot")
+            .collect()
+    };
+    // Bo, a few metres away, hears Ana's shot once; Cy, far beyond the 60 m a shot reaches
+    // here, does not; Ana draws her own at once and is not told of it.
+    let bo = shots(&mut peers[1]);
+    assert_eq!(bo.len(), 1, "{bo:?}");
+    assert_eq!(bo[0].entity, Some(ids[0]));
+    assert_eq!(bo[0].reach_m, 60.0);
+    assert!(shots(&mut peers[2]).is_empty());
+    assert!(shots(&mut peers[0]).is_empty());
+    assert_eq!(host.net.seat_stats(1).unwrap().events_sent, 0);
+
+    // A game master rings a bell at the crate: 60 dB carries about 32 m, to Ana and Bo and
+    // not to Cy.
+    let (world, _, crate_id) = armed_world();
+    let mut host = Host::new(world.clone());
+    host.session
+        .run("sound.set", &json!({"enabled": true}))
+        .unwrap();
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("bo", Role::Player),
+        ("cy", Role::Player),
+        ("gm", Role::GameMaster),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    run(&mut host, &mut peers, 1..=60, |index, now, client| {
+        if index == 3 && now == 30 {
+            client
+                .request(
+                    "sound.emit",
+                    json!({"entity": crate_id.0, "level_db": 60.0, "event": "bell.ring"}),
+                )
+                .unwrap();
+        }
+        None
+    });
+    assert!(
+        peers[3].replies.iter().all(|(_, r)| r.is_ok()),
+        "{:?}",
+        peers[3].replies
+    );
+    let sounds = |peer: &mut Peer| -> Vec<gamecraft_net::NetEvent> {
+        peer.client
+            .take_events()
+            .into_iter()
+            .filter(|e| e.kind == "sound")
+            .collect()
+    };
+    for heard in [0, 1] {
+        let got = sounds(&mut peers[heard]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].data["event"], "bell.ring");
+        assert!((got[0].reach_m - 31.623).abs() < 0.01, "{}", got[0].reach_m);
+    }
+    assert!(sounds(&mut peers[2]).is_empty());
+    assert_eq!(gamecraft_net::audible_reach_m(30.0), 1.0);
+    assert_eq!(gamecraft_net::audible_reach_m(f64::NAN), 0.0);
 }

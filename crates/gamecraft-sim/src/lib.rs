@@ -3341,6 +3341,39 @@ impl Sim {
         &self.projectiles
     }
 
+    /// Puts the projectile `id` in flight at `position` with `velocity`: from the next step it
+    /// flies from there, its age, card and shooter unchanged (a network server's lag
+    /// compensation, `projectile.place`). A position or velocity that is not finite is
+    /// refused, and so is a projectile that is not in flight.
+    pub fn place_projectile(
+        &mut self,
+        id: u64,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), SimError> {
+        if !position
+            .iter()
+            .chain(velocity.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err(SimError::BadInput(
+                "a round is placed at a finite position with a finite velocity".into(),
+            ));
+        }
+        let round = self
+            .projectiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "no round {id} is in flight; sim.state lists the projectiles"
+                ))
+            })?;
+        round.position = position;
+        round.velocity = velocity;
+        Ok(())
+    }
+
     /// The running world as its sight tests take it ([`perception::Sight`]).
     fn sight(&self) -> perception::Sight<'_> {
         perception::Sight {

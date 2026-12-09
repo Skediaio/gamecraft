@@ -625,6 +625,20 @@ impl Server {
         Ok(())
     }
 
+    /// The view points of a client as of its last packet, world metres: its own entities and
+    /// the points it was given. Empty for an unknown client.
+    pub fn view_points(&self, id: ClientId) -> Vec<[f64; 3]> {
+        self.peers
+            .get(&id)
+            .map(|peer| {
+                peer.last_views
+                    .iter()
+                    .map(|p| p.map(crate::replica::mm_to_m))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The clients, in id order.
     pub fn clients(&self) -> impl Iterator<Item = ClientId> + '_ {
         self.peers.keys().copied()

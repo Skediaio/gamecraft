@@ -36,9 +36,11 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::control::{
-    Check, Clock, Hello, MAX_UNITS_PER_PACKET, Refusal, Role, SessionPacket, Welcome,
+    Check, Clock, Hello, MAX_EVENT_REACH_M, MAX_EVENTS_PER_PACKET, MAX_UNITS_PER_PACKET, NetEvent,
+    Refusal, Role, SessionPacket, Welcome,
 };
 use crate::interest::CHECK_MISSES_TO_REPAIR;
+use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
 use crate::message::{DocEdit, Message};
 use crate::packet::{
     TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
@@ -106,7 +108,34 @@ pub struct SessionConfig {
     /// How often the server checks the interest hash of each client, ticks
     /// ([`crate::interest`]). 1 to 36,000; default 120, two seconds.
     pub check_ticks: u64,
+    /// The longest a shot is rewound, ticks ([`crate::lagcomp`]): a shot whose client showed
+    /// an older tick is not rewound. 0 turns lag compensation off; at most 59 (the history
+    /// kept); default 24, 400 ms.
+    pub max_rewind_ticks: u64,
+    /// How far a shot is heard, as an event, metres. 1 to 20,000; default 2000.
+    pub shot_reach_m: u64,
 }
+
+/// The sound level under which an event of a sound no longer reaches anyone, decibels: a quiet
+/// open field.
+pub const AMBIENT_DB: f64 = 30.0;
+
+/// How far a sound of `level_db` at one metre reaches, metres: where it falls to
+/// [`AMBIENT_DB`] by the inverse square of the distance, at most the farthest an event reaches.
+pub fn audible_reach_m(level_db: f64) -> f64 {
+    if !level_db.is_finite() {
+        return 0.0;
+    }
+    // 10 to the power x is e to the x ln 10.
+    let x = (level_db - AMBIENT_DB) / 20.0 * std::f64::consts::LN_10;
+    gamecraft_math::Portable::pexp(x).clamp(0.0, MAX_EVENT_REACH_M)
+}
+
+/// The most events waiting for the next packets; more are dropped and counted.
+pub const MAX_PENDING_EVENTS: usize = 1024;
+
+/// The most events a client keeps for its host.
+const EVENTS_KEPT: usize = 256;
 
 /// What becomes of the characters a seat plays when its client drops
 /// (`docs/design/networking.md`, *Joining late, dropping, coming back*). The server applies it
@@ -195,6 +224,8 @@ impl Default for SessionConfig {
             absent: AbsentRule::Neutral,
             absent_keep_ticks: 18_000,
             check_ticks: 120,
+            max_rewind_ticks: DEFAULT_MAX_REWIND_TICKS,
+            shot_reach_m: 2000,
         }
     }
 }
@@ -207,7 +238,14 @@ fn config_error(field: &'static str, detail: String) -> NetError {
 impl SessionConfig {
     /// Whether every field is within what it may be; the error names the field.
     pub fn validate(&self) -> Result<(), NetError> {
-        let ranges: [(&'static str, u64, u64, u64); 7] = [
+        let ranges: [(&'static str, u64, u64, u64); 9] = [
+            (
+                "max_rewind_ticks",
+                self.max_rewind_ticks,
+                0,
+                HISTORY_TICKS as u64 - 1,
+            ),
+            ("shot_reach_m", self.shot_reach_m, 1, 20_000),
             ("absent_keep_ticks", self.absent_keep_ticks, 1, 2_160_000),
             ("check_ticks", self.check_ticks, 1, 36_000),
             ("timeout_ticks", self.timeout_ticks, 1, 2_160_000),
@@ -316,6 +354,8 @@ pub struct SeatStats {
     pub checks_differed: u64,
     /// Times every entity was sent whole again because checks in a row differed.
     pub repairs: u64,
+    /// Events sent to the seat.
+    pub events_sent: u64,
 }
 
 /// What the server counted besides its seats.
@@ -331,6 +371,16 @@ pub struct SessionStats {
     pub seats_given_up: u64,
     /// Commands of the absent rule run.
     pub absent_commands: u64,
+    /// Events raised ([`NetServer::emit`]).
+    pub events: u64,
+    /// Events dropped: too many waiting, or too many for one packet.
+    pub events_dropped: u64,
+    /// Shots rewound that met a character as their shooter saw it, and were carried to it.
+    pub rewinds_hit: u64,
+    /// Shots rewound that met nobody: they fly on as ordinary rounds.
+    pub rewinds_missed: u64,
+    /// Shots whose client showed a tick older than the cap allows: not rewound.
+    pub rewinds_refused: u64,
 }
 
 /// One seat of the server.
@@ -488,6 +538,13 @@ pub struct NetServer {
     /// The exact states of the characters seats play, with the tick they are of
     /// ([`NetServer::note_owners`]).
     owner_states: BTreeMap<EntityId, (u64, Exact)>,
+    /// Events waiting for the next session packets ([`NetServer::emit`]).
+    pending_events: Vec<NetEvent>,
+    /// Where the characters stood, for lag compensation.
+    history: PoseHistory,
+    /// Shots asked for by inputs that said which tick their client showed: seat, entity, the
+    /// tick the input is for, the tick shown.
+    fires: Vec<(u32, EntityId, u64, u64)>,
     stats: SessionStats,
 }
 
@@ -514,6 +571,9 @@ impl NetServer {
             journal: 0,
             last_environment_check: 0,
             owner_states: BTreeMap::new(),
+            pending_events: Vec::new(),
+            history: PoseHistory::new(),
+            fires: Vec::new(),
             next_input_tick: 0,
             events: Vec::new(),
             direct: Vec::new(),
@@ -1041,8 +1101,17 @@ impl NetServer {
             };
             match seat.inputs.remove(&tick) {
                 Some(bytes) => match crate::input::decode(&bytes) {
-                    Ok(input) => {
+                    Ok(mut input) => {
                         count(&mut seat.stats.inputs_applied, 1);
+                        // The tick the client showed is the session's, for lag compensation;
+                        // the engine's `sim.input` does not take it.
+                        let view = input.remove("view_tick").and_then(|v| v.as_u64());
+                        if let Some(view) = view
+                            && input.get("fire") == Some(&Value::Bool(true))
+                            && self.fires.len() < MAX_INPUTS_PER_PACKET * MAX_CLIENTS
+                        {
+                            self.fires.push((*seat_id, entity, tick, view));
+                        }
                         out.push((*seat_id, entity, input));
                     }
                     Err(_) => count(&mut seat.stats.bad_packets, 1),
@@ -1258,8 +1327,10 @@ impl NetServer {
                 });
             }
         }
+        self.history.record(now, replicas);
         let mut out = std::mem::take(&mut self.direct);
         let checking = now.checked_rem(self.config.check_ticks) == Some(0);
+        let events = std::mem::take(&mut self.pending_events);
         let every = u64::from(self.replication.config().send_every_ticks);
         let cadence = now.checked_rem(every) == Some(0);
         if cadence {
@@ -1286,9 +1357,35 @@ impl NetServer {
             } else {
                 None
             };
-            if units.is_empty() && !seat.ack_due && !cadence && check.is_none() {
+            // The events within reach of the seat's view points, but for its own: its client
+            // shows what its own characters do at once.
+            let views = self.replication.view_points(conn);
+            let mut near: Vec<NetEvent> = events
+                .iter()
+                .filter(|event| {
+                    event.entity.is_none_or(|id| !seat.owned.contains(&id))
+                        && views.iter().any(|view| {
+                            let d2: f64 = view
+                                .iter()
+                                .zip(event.at.iter())
+                                .map(|(a, b)| (a - b) * (a - b))
+                                .sum();
+                            d2 <= event.reach_m * event.reach_m
+                        })
+                })
+                .cloned()
+                .collect();
+            if near.len() > MAX_EVENTS_PER_PACKET {
+                count(
+                    &mut self.stats.events_dropped,
+                    (near.len() - MAX_EVENTS_PER_PACKET) as u64,
+                );
+                near.truncate(MAX_EVENTS_PER_PACKET);
+            }
+            if units.is_empty() && !seat.ack_due && !cadence && check.is_none() && near.is_empty() {
                 continue;
             }
+            count(&mut seat.stats.events_sent, near.len() as u64);
             if check.is_some() {
                 seat.check = check;
                 count(&mut seat.stats.checks_sent, 1);
@@ -1314,6 +1411,7 @@ impl NetServer {
                 clock: Some(Clock { tick: now, depth }),
                 owners,
                 check,
+                events: near,
                 units,
             };
             let Ok(bytes) = packet.encode() else {
@@ -1393,6 +1491,9 @@ impl NetServer {
             }
             let result = session.run(&method, &params).map_err(|e| e.to_string());
             let ok = result.is_ok();
+            if ok && method == "sound.emit" {
+                self.emit_sound(now, session, &params);
+            }
             let _ = self.reply(seat_id, id, result);
             if ok {
                 let journal = total_journal(session);
@@ -1478,6 +1579,172 @@ impl NetServer {
         self.make_absent(seat_id);
         self.seats.remove(&seat_id);
         Ok(())
+    }
+
+    /// Raises an event: the next session packets carry it, once, to every seat with a view
+    /// point within its reach (a seat's own entity's event aside). More than
+    /// [`MAX_PENDING_EVENTS`] waiting are dropped and counted.
+    pub fn emit(&mut self, event: NetEvent) {
+        if self.pending_events.len() >= MAX_PENDING_EVENTS {
+            count(&mut self.stats.events_dropped, 1);
+            return;
+        }
+        count(&mut self.stats.events, 1);
+        self.pending_events.push(event);
+    }
+
+    /// The event of a `sound.emit` that ran: at the entity, as high as it said, as far as its
+    /// level carries ([`audible_reach_m`]).
+    fn emit_sound(&mut self, now: u64, session: &gamecraft_engine::Session, params: &Value) {
+        let world = session.current_world();
+        let Some(entity) = params.get("entity").and_then(|e| match e {
+            Value::Number(n) => n.as_u64().and_then(|id| world.entity(EntityId(id))),
+            Value::String(name) => world.entities().find(|x| x.name == *name),
+            _ => None,
+        }) else {
+            return;
+        };
+        let level_db = params
+            .get("level_db")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let height = params
+            .get("height_m")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let mut at = entity.position;
+        at[1] += if height.is_finite() { height } else { 0.0 };
+        let mut data = Map::new();
+        data.insert("level_db".into(), json!(level_db));
+        if let Some(name) = params.get("event").and_then(Value::as_str) {
+            data.insert(
+                "event".into(),
+                json!(name.chars().take(64).collect::<String>()),
+            );
+        }
+        self.emit(NetEvent {
+            tick: now,
+            kind: "sound".to_string(),
+            entity: Some(entity.id),
+            at,
+            reach_m: audible_reach_m(level_db),
+            data: Value::Object(data),
+        });
+    }
+
+    /// Raises the events of the shots of tick `now` in the server's `session`: each launcher
+    /// that fired, at its muzzle, reaching `shot_reach_m`. A host calls it after each step.
+    pub fn note_shots(&mut self, now: u64, session: &gamecraft_engine::Session) {
+        let reach = self.config.shot_reach_m as f64;
+        let shots: Vec<NetEvent> = session
+            .shots()
+            .iter()
+            .filter(|shot| shot.tick == now)
+            .map(|shot| {
+                let mut data = Map::new();
+                if let Some(round) = &shot.round {
+                    data.insert(
+                        "round".into(),
+                        json!(round.chars().take(64).collect::<String>()),
+                    );
+                }
+                NetEvent {
+                    tick: now,
+                    kind: "shot".to_string(),
+                    entity: Some(shot.entity),
+                    at: shot.point,
+                    reach_m: reach,
+                    data: Value::Object(data),
+                }
+            })
+            .collect();
+        for shot in shots {
+            self.emit(shot);
+        }
+    }
+
+    /// Lag compensation for the shots of tick `now` (`crate::lagcomp`), after the server's
+    /// `session` stepped into it: each round fired by an input that said which tick its client
+    /// showed is traced against the characters as they stood then; one that meets a character
+    /// is carried into its present frame by `projectile.place` (journaled), so the
+    /// simulation's hit test decides the hit. A shot whose client showed a tick older than
+    /// `max_rewind_ticks` is not rewound. Answers what was done to each shot: `hit` with the
+    /// character, `missed` or `refused`.
+    pub fn compensate(
+        &mut self,
+        now: u64,
+        session: &mut gamecraft_engine::Session,
+    ) -> Vec<(u32, EntityId, &'static str, Option<EntityId>)> {
+        let fires: Vec<(u32, EntityId, u64, u64)> = std::mem::take(&mut self.fires);
+        let (due, later): (Vec<_>, Vec<_>) = fires.into_iter().partition(|f| f.2 <= now);
+        self.fires = later;
+        let mut out = Vec::new();
+        if due.is_empty() || self.config.max_rewind_ticks == 0 {
+            return out;
+        }
+        let Some(sim) = session.live() else {
+            return out;
+        };
+        let present: BTreeMap<EntityId, [f64; 3]> = crate::replica::capture(sim)
+            .into_iter()
+            .filter(|(_, r)| r.kind == crate::replica::Kind::Character)
+            .map(|(id, r)| (id, r.position_mm.map(crate::replica::mm_to_m)))
+            .collect();
+        let tick_s = 1.0 / f64::from(gamecraft_sim::TICK_HZ);
+        let mut places = Vec::new();
+        for (seat, shooter, tick, view) in due {
+            if tick != now {
+                continue;
+            }
+            let rewind = now.saturating_sub(view);
+            if rewind > self.config.max_rewind_ticks {
+                count(&mut self.stats.rewinds_refused, 1);
+                out.push((seat, shooter, "refused", None));
+                continue;
+            }
+            let rounds: Vec<(u64, [f64; 3], [f64; 3], f64)> = sim
+                .projectiles()
+                .iter()
+                .filter(|p| p.shooter == shooter && p.age_s <= 2.0 * tick_s)
+                .map(|p| (p.id, p.position, p.velocity, p.age_s))
+                .collect();
+            let mut met = None;
+            for (id, position, velocity, age_s) in rounds {
+                let age_ticks = (age_s / tick_s).ceil().clamp(0.0, 2.0) as u64;
+                let from = view.saturating_add(age_ticks);
+                let flight = rewind.saturating_sub(age_ticks).saturating_add(1);
+                if let Some(hit) = crate::lagcomp::trace(
+                    &self.history,
+                    &present,
+                    shooter,
+                    from,
+                    flight,
+                    position,
+                    velocity,
+                ) {
+                    let (at, v) = crate::lagcomp::placement(&hit);
+                    places.push((id, at, v));
+                    met = Some(hit.target);
+                }
+            }
+            match met {
+                Some(target) => {
+                    count(&mut self.stats.rewinds_hit, 1);
+                    out.push((seat, shooter, "hit", Some(target)));
+                }
+                None => {
+                    count(&mut self.stats.rewinds_missed, 1);
+                    out.push((seat, shooter, "missed", None));
+                }
+            }
+        }
+        for (id, at, v) in places {
+            let _ = session.run(
+                "projectile.place",
+                &json!({"id": id, "position": at, "velocity": v}),
+            );
+        }
+        out
     }
 
     /// Reads the exact state of every character a seat plays off `sim`, the server's running
@@ -1570,6 +1837,7 @@ impl NetServer {
                         "repairs": s.repairs,
                         "misses_in_a_row": seat.check_misses,
                     },
+                    "events_sent": s.events_sent,
                     "requests": s.requests,
                     "refused_requests": s.refused_requests,
                     "bad_packets": s.bad_packets,
@@ -1592,6 +1860,14 @@ impl NetServer {
             "seats_given_up": self.stats.seats_given_up,
             "absent_commands": self.stats.absent_commands,
             "check_ticks": self.config.check_ticks,
+            "events": self.stats.events,
+            "events_dropped": self.stats.events_dropped,
+            "lag_compensation": {
+                "max_rewind_ticks": self.config.max_rewind_ticks,
+                "hit": self.stats.rewinds_hit,
+                "missed": self.stats.rewinds_missed,
+                "refused": self.stats.rewinds_refused,
+            },
             "refused": self.stats.refused,
             "bad_packets": self.stats.bad_packets,
         })
@@ -1645,6 +1921,8 @@ pub struct NetClientStats {
     pub checks_answered: u64,
     /// Checks whose hash differed from the server's.
     pub checks_differed: u64,
+    /// Events received.
+    pub events_received: u64,
 }
 
 /// A client's side of a session.
@@ -1683,6 +1961,8 @@ pub struct NetClient {
     world_version: u64,
     /// The answer to the server's last interest check, sent with the next session packet.
     check_answer: Option<Check>,
+    /// The events received, waiting for the host ([`NetClient::take_events`]).
+    events: Vec<NetEvent>,
     stats: NetClientStats,
 }
 
@@ -1715,6 +1995,7 @@ impl NetClient {
             newest_owner_tick: 0,
             world_version: 0,
             check_answer: None,
+            events: Vec::new(),
             stats: NetClientStats::default(),
         })
     }
@@ -1796,6 +2077,12 @@ impl NetClient {
     /// The replicas the client holds.
     pub fn replication(&self) -> &Client {
         &self.replication
+    }
+
+    /// The events the server sent since the last call, oldest first: what happened near the
+    /// client that nobody can ask for later (a shot, a sound).
+    pub fn take_events(&mut self) -> Vec<NetEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// The replicas the client holds, to change: for tests and tools that put a difference in
@@ -1922,6 +2209,12 @@ impl NetClient {
             && self.clock.is_none_or(|held| held.tick <= clock.tick)
         {
             self.clock = Some(clock);
+        }
+        count(&mut self.stats.events_received, packet.events.len() as u64);
+        self.events.extend(packet.events);
+        if self.events.len() > EVENTS_KEPT {
+            let extra = self.events.len() - EVENTS_KEPT;
+            self.events.drain(..extra);
         }
         if let Some(asked) = packet.check {
             let answer = self.replication.interest(asked.through);
@@ -2085,6 +2378,7 @@ impl NetClient {
                 clock: None,
                 owners: Vec::new(),
                 check: self.check_answer.take(),
+                events: Vec::new(),
                 units,
             };
             out.push(packet.encode()?);
@@ -2143,6 +2437,7 @@ impl NetClient {
                 "checks_answered": self.stats.checks_answered,
                 "differed": self.stats.checks_differed,
             },
+            "events_received": self.stats.events_received,
             "bad_packets": self.stats.bad_packets,
             "bad_messages": self.stats.bad_messages,
         })

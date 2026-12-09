@@ -203,6 +203,7 @@ const MODULES: &[&[Registration]] = &[
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
+    crate::projectile_cmds::SPECS,
     crate::debug_cmds::SPECS,
     crate::parts_cmds::SPECS,
     crate::inspect_cmds::SPECS,

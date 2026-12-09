@@ -158,7 +158,7 @@ announced to everyone: its document record (its components) travels with its fir
 to the clients it is relevant to, and is dropped by them when it leaves. So a client's
 document is the static world plus what is near.
 
-**Events, once** *(planned, step 8)*. A shot, an impact, a sound, a notice: what the
+**Events, once** (built in step 8, *As built: step 8*). A shot, an impact, a sound, a notice: what the
 simulation raises in a tick and nobody can ask for later. The server sends an event to the
 clients it is relevant to (by its place and its reach: a sound by its audible radius), in the
 next packet and not again. A lost muzzle flash is not worth a resend; an event a game must not
@@ -251,7 +251,7 @@ model.
 not need to, shows its own character as it shows the others, a round trip late and never
 wrong.
 
-## Lag compensation *(planned, step 8)*
+## Lag compensation (built in step 8, *As built: step 8*)
 
 A player aims at what the client shows, which is the past: the others are `interp_ticks`
 behind the newest packet, which is itself half a round trip old. So that a hit on the screen
@@ -259,7 +259,7 @@ is a hit, the server keeps the poses of every character for the last `rewind_s` 
 does) and, when a shot of a client arrives, places the round where the shooter was and tests
 its first flight against the others *as the shooter saw them*: at the server's tick minus the
 client's latency minus its interpolation delay (Bernier's formula), by at most
-`max_rewind_ms` (250; Ford's talk as reported disables it near 220). Rounds here fly as
+`max_rewind_ticks` (24, 400 ms, built; the 250 of the first plan refused every shot at 100 ms, *As built: step 8*; Ford's talk as reported disables it near 220). Rounds here fly as
 projectiles with drop and time of flight, so the rewind covers the stretch the round flew
 while the packet travelled; from there on it is an ordinary round of the server's tick.
 
@@ -679,6 +679,38 @@ a proxy in front.
 | `session` `over_lossy_links_the_interest_checks_agree_or_repair_without_harm` | with loss, jitter and duplicates most checks match; the counts are printed |
 | `gamecraft-automation` `journal` `a_run_past_the_journals_cap_is_cut_into_epochs_that_replay_to_its_hash` | with a cap of 8 the run is cut short and cannot be saved; cut into five epochs (four by `journal.epoch`, one by `net.save`) it replays to its hash; epochs out of order are refused and a tampered start is a divergence |
 
+## As built: step 8, events and lag compensation (2026-12-09)
+
+- **Events** (`NetEvent`, `SessionPacket::events`, flag 8; `NetServer::emit`, `note_shots`;
+  `NetClient::take_events`): a shot (each launcher that fired in the tick, at its muzzle,
+  reaching `shot_reach_m`, 2000 by default) and a sound (`sound.emit` run by a seat, at the
+  entity, reaching where its level falls to 30 dB, `audible_reach_m`) go once, in the next
+  session packet, to each seat with a view point within reach. The seat whose entity it is is
+  not told: its client shows its own character's shot from its own prediction. At most 32 a
+  packet and 1024 waiting; more are dropped and counted.
+- **Lag compensation** (`lagcomp`: `PoseHistory`, `trace`, `placement`;
+  `NetServer::compensate`; the engine's `projectile.place` and `Sim::place_projectile`). An
+  input may carry `view_tick`, the tick its client showed; the server takes it out before
+  `sim.input`. After the step a fire press acts in, each new round of that shooter is traced
+  against upright capsules of the characters as they stood from the shown tick on, one tick of
+  flight per tick of history; a round that meets one is placed half a metre before the same
+  point of that character now, with the velocity it had there, by `projectile.place`, which is
+  journaled, so the run still replays to its hash, and the simulation's hit zones decide the
+  hit. **The cap is 24 ticks (400 ms), not the 250 ms of the plan**: in this protocol a
+  client's input acts on the server a buffer after it arrives, so at 100 ms each way the shown
+  tick is a one-way latency, an interpolation delay and the input buffer behind the tick the
+  shot acts in, 18 to 22 ticks; 250 ms would refuse every shot at 100 ms. A game sets its own
+  (`max_rewind_ticks`, 0 off).
+- Open: the trace is a capsule without drag over the rewound stretch; stance and vehicles are
+  not in the history; the client's drawing of its own shot is the predictor's, not checked by a
+  picture.
+
+| Test | Oracle |
+|---|---|
+| `session` `a_shot_at_a_running_character_hits_as_the_shooter_saw_it_and_only_within_the_cap` | at 100 ms each way a shot aimed at where the shooter's screen showed a running character is rewound and hits it (its health falls), and the run replays to its hash; without the rewind the same shot misses; at 200 ms each way the shown tick is beyond the cap: not rewound, and it misses |
+| `session` `a_shot_and_a_sound_reach_only_the_clients_within_their_reach` | a shot is heard once by the near player, not by the far one nor by the shooter; a game master's bell at 60 dB (about 32 m) reaches the two players near it and not the far one |
+| `lagcomp` unit | a round meets a walking character where it stood, not where it stands; non-finite numbers meet nobody |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -722,7 +754,7 @@ nothing of a step keeps its file text and its hash.
    joins at tick 100,000 in a time that does not depend on the tick (both numbers in the
    report), a dropped client returns to its character, an injected difference is found by the
    interest hash and repaired, and a server run past the journal's old cap saves and replays.
-8. **Events and lag compensation.** Events by place and reach; the shooter's own shot drawn at
+8. **Events and lag compensation.** Built 2026-12-09, above. Events by place and reach; the shooter's own shot drawn at
    once; the pose history and the rewind with its cap. **Done when** a shot aimed at a walking
    character as a client at 100 ms sees it hits on the server, the same shot without the
    rewind misses, a shot beyond the cap is not rewound, and a sound reaches only the clients

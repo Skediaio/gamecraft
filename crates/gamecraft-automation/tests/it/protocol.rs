@@ -417,6 +417,8 @@ fn every_listed_example_runs() {
             || id == "journal.save"
             || id == "journal.epoch"
             || id == "net.save"
+            // A round in flight is the engine's examples' to make (tests/it/examples.rs).
+            || id == "projectile.place"
             || id == "map.list"
             || id == "terrain.import"
             || id.starts_with("geodata.")
