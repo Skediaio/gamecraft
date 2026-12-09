@@ -710,6 +710,61 @@ fn a_torus_is_split_and_keeps_its_hole() {
 }
 
 #[test]
+fn zz_diagnostics() {
+    let parts = physics::decompose(&crate_mesh(), DEFAULT).unwrap();
+    let mut text = format!("parts of the crate: {}\n{}\n", parts.len(), shown(&parts));
+    for (what, base, ball_at) in [
+        ("alone, base 0", 0.0, None),
+        ("alone, base 0.05", 0.05, None),
+        ("ball at the middle, base 0", 0.0, Some([1.0, 3.0, 1.0])),
+        ("ball at the middle, base 0.05", 0.05, Some([1.0, 3.0, 1.0])),
+        ("ball off the middle", 0.0, Some([1.07, 3.0, 1.07])),
+    ] {
+        let mut world = flat();
+        world.set_model_bounds(bounds());
+        world.set_model_meshes(meshes(&crate_mesh(), &beam_mesh()));
+        let crate_id = with_model(
+            &mut world,
+            CRATE,
+            [0.0, base, 0.0],
+            ModelCollider::Decomposed(DEFAULT),
+            vec![Component::Body(Body::of_mass(500.0))],
+        );
+        let ball = ball_at.map(|at| with_ball(&mut world, at, 0.3, 1.0));
+        let mut sim = Sim::new(world).unwrap();
+        let mut lines = Vec::new();
+        for tick in 1..=300 {
+            sim.step(1);
+            if tick % 30 == 0 {
+                let c = sim.rigid_body(crate_id).expect("the crate is a body");
+                let b = ball.map(|id| {
+                    let b = sim.rigid_body(id).expect("the ball is a body");
+                    format!(
+                        " | ball {:.3} {:.3} {:.3}{}",
+                        b.position[0],
+                        b.position[1],
+                        b.position[2],
+                        if b.sleeping { " s" } else { "" }
+                    )
+                });
+                lines.push(format!(
+                    "t{tick}: crate {:.3} {:.3} {:.3} p{:.1} r{:.1}{}{}",
+                    c.position[0],
+                    c.position[1],
+                    c.position[2],
+                    c.orientation.pitch_deg,
+                    c.orientation.roll_deg,
+                    if c.sleeping { " s" } else { "" },
+                    b.unwrap_or_default()
+                ));
+            }
+        }
+        text += &format!("{what}:\n  {}\n", lines.join("\n  "));
+    }
+    assert!(text.is_empty(), "{text}");
+}
+
+#[test]
 fn the_cost_of_a_decomposition() {
     // Measured once, to be written down (`design/physics.md`): a crate on the default grid
     // and on the finest, an L-shaped beam, and a torus of as many triangles as are split, on
@@ -1047,8 +1102,9 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
         |_| false,
     )
     .expect("the ray meets the wall");
+    // The parts reach half a voxel past the wall's face: met there or where the mesh has it.
     assert!(
-        (3.0 - 1e-9..3.0 + 2.0 / 31.0).contains(&found.hit.distance_m),
+        (3.0 - 2.0 / 31.0 - 1e-9..3.0 + 1e-9).contains(&found.hit.distance_m),
         "{found:?}"
     );
     assert!((found.hit.normal[0] - 1.0).abs() < 1e-9, "{found:?}");
