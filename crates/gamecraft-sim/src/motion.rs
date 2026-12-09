@@ -451,9 +451,11 @@ impl Surroundings<'_> {
     /// would step to lies more than [`crate::water::WADE_MAX_DEPTH_M`] under the surface. A
     /// character already in deep water may move (to get out). One that swims (`swim`, its
     /// block on) is never refused: the surface takes its weight, as the ground takes a step,
-    /// and it floats up to the level its body hangs at in that tick.
-    fn deep_water(&self, from: [f64; 3], to: [f64; 3], swim: Option<&Swim>) -> bool {
-        if self.water.is_empty() || swim.is_some() {
+    /// and it floats up to the level its body hangs at in that tick. Nor is a body the water
+    /// holds (`held`: it floats where it is, a body that is down in deep water): it has no
+    /// feet on the ground the water could be too deep for.
+    fn deep_water(&self, from: [f64; 3], to: [f64; 3], swim: Option<&Swim>, held: bool) -> bool {
+        if self.water.is_empty() || swim.is_some() || held {
             return false;
         }
         let [x0, y0, z0] = from;
@@ -1264,7 +1266,7 @@ impl Surroundings<'_> {
         // Horizontal: the wanted step, deep water, the slope limit, the solids, a step up onto
         // what the circle meets when a solid holds the character back, the edge of the world.
         let (mut x, mut z) = self.clamp_horizontal(x0 + vx * DT, z0 + vz * DT);
-        if self.deep_water([x0, y0, z0], [x, y, z], swim) {
+        if self.deep_water([x0, y0, z0], [x, y, z], swim, floating.is_some()) {
             (x, z) = (x0, z0);
         }
         if grounded && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {

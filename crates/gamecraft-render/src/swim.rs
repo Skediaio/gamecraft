@@ -488,9 +488,13 @@ mod tests {
             (turn * Vec3::Y - Vec3::NEG_Z).length() < 1e-5,
             "the body's up points forward"
         );
+        // The pivot is a point of the character's, over its base: the model's point under it
+        // stays there, whatever the fit does to the model.
+        let under = scaled.inverse().transform_point3(pivot);
         assert!(
-            (turned.transform_point3(pivot) - pivot).length() < 1e-5,
-            "the pivot stays"
+            (turned.transform_point3(under) - pivot).length() < 1e-5,
+            "the pivot stays: {:?}",
+            turned.transform_point3(under)
         );
         // Lying: the pivot stays where it was, what stood a metre above it is a metre ahead of
         // it now (towards -Z), and what stood a metre and a half under it is as far behind.
@@ -595,8 +599,14 @@ mod tests {
         );
         let next = state.step(WaterPose::DiveDown, &none, 0.1);
         assert!(
-            (next.tilt_deg - DIVE_TILT_DEG).abs() < 1e-4,
+            (next.tilt_deg - (SWIM_TILT_DEG + 54.0)).abs() < 1e-4,
             "{}",
+            next.tilt_deg
+        );
+        let next = state.step(WaterPose::DiveDown, &none, 0.1);
+        assert!(
+            (next.tilt_deg - DIVE_TILT_DEG).abs() < 1e-4,
+            "no further than the dive: {}",
             next.tilt_deg
         );
         let next = state.step(WaterPose::DiveDown, &none, 1.0);

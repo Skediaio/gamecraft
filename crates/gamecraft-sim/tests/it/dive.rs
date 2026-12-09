@@ -397,12 +397,17 @@ fn out_of_breath_it_loses_health_and_goes_down_by_drowning() {
         pos(&sim, id)[1]
     );
     // And where it comes to rest is the surface: a body that is down floats with its chest
-    // at it, not hanging at a living swimmer's depth with its head under.
+    // at it, not hanging at a living swimmer's depth with its head under. (The tick it
+    // arrives in it still says it rises, as a diver at its bed does; the next it rests.)
+    let level = 6.0 - DROWNED_FLOAT_DEPTH_M;
     let (ticks, more) = until(&mut sim, 120, |s| {
-        (pos(s, id)[1] - (6.0 - DROWNED_FLOAT_DEPTH_M)).abs() < 1e-9
+        (pos(s, id)[1] - level).abs() < 1e-9 && s.body(id).is_some_and(|b| b.velocity == [0.0; 3])
     });
     events.extend(more);
-    assert!((82..=88).contains(&ticks), "0.7 m more at 0.5 m/s: {ticks}");
+    assert!(
+        (83..=90).contains(&ticks),
+        "0.7 m more at 0.5 m/s, and the tick it rests in: {ticks}"
+    );
     let at = pos(&sim, id);
     assert!(
         (at[1] + DROWNED_FLOAT_DEPTH_M - 6.0).abs() < 1e-9,
@@ -613,12 +618,19 @@ fn a_drowned_body_floats_with_its_chest_at_the_surface_and_a_flow_carries_it() {
     assert_eq!(sim.swimming(plain), None);
     assert_eq!(sim.swimming(swimmer), Some(true));
     // 2.7 m at 0.5 m/s is 324 ticks, and there each rests: its chest at the surface, where
-    // a body hanging at a living swimmer's depth kept its head a metre and a half under.
+    // a body hanging at a living swimmer's depth kept its head a metre and a half under. (The
+    // tick it arrives in it still says it rises, as a diver at its bed does; the next it
+    // rests.)
     let (ticks, _) = until(&mut sim, 400, |s| {
-        both.iter()
-            .all(|id| (pos(s, *id)[1] - (3.0 - DROWNED_FLOAT_DEPTH_M)).abs() < 1e-9)
+        both.iter().all(|id| {
+            (pos(s, *id)[1] - (3.0 - DROWNED_FLOAT_DEPTH_M)).abs() < 1e-9
+                && s.body(*id).is_some_and(|b| b.velocity[1] == 0.0)
+        })
     });
-    assert!((322..=327).contains(&ticks), "2.7 m at 0.5 m/s: {ticks}");
+    assert!(
+        (323..=328).contains(&ticks),
+        "2.7 m at 0.5 m/s, and the tick it rests in: {ticks}"
+    );
     let t = f64::from(ticks + 1) * DT;
     for id in both {
         let at = pos(&sim, id);
