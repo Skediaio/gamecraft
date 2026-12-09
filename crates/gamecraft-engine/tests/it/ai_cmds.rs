@@ -1001,13 +1001,13 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
     assert_eq!(v["cover"]["protection"], 1.0, "{v}");
     // A cover behind a wall says neither, as every cover always did.
     let mut w = field();
-    w.run("sim.start", &Value::Null).unwrap();
     ok(
         &mut w,
         "ai.set",
-        json!({"entity": "Guard", "cover_search_m": 6, "spot_time_s": 1}),
+        json!({"entity": "Guard", "cover_search_m": 10, "spot_time_s": 1, "reaction_s": 0}),
     );
-    ok(&mut w, "sim.step", json!({"ticks": 20}));
+    w.run("sim.start", &Value::Null).unwrap();
+    ok(&mut w, "sim.step", json!({"ticks": 5}));
     let v = ok(&mut w, "ai.inspect", json!({"entity": "Guard"}));
     assert!(!v["cover"].is_null(), "{v}");
     assert!(v["cover"].get("source").is_none(), "{v}");

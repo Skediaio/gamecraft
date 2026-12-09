@@ -467,7 +467,7 @@ fn through_hedges(halves: &[HalfHedge], from: [f64; 3], dir: [f64; 3], reach: f6
             continue;
         };
         let (p, q) = (*p, *q);
-        if !(q > p) {
+        if q <= p {
             continue;
         }
         let mut densest: Option<(f64, EntityId)> = None;
@@ -622,9 +622,9 @@ pub fn visibility_along(
         Some(ids) => ids
             .iter()
             .filter_map(|&id| world.entity(id))
-            .map(|e| depth(e))
+            .map(&mut depth)
             .sum(),
-        None => world.entities().map(|e| depth(e)).sum(),
+        None => world.entities().map(&mut depth).sum(),
     };
     if hedges {
         for leaf in through_hedges(&halves, from, dir, reach) {
