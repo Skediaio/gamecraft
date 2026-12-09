@@ -513,6 +513,10 @@ fn a_client_that_falls_silent_goes_absent_and_leaves_nothing_behind() {
     assert_eq!(seats[0].3, vec![ids[0]]);
     // The replication forgot the client whole.
     assert_eq!(host.net.replication().clients().count(), 0);
+    // Its inputs ran out ten ticks after it fell silent: the ticks until it went absent
+    // found none (and none before its first input counts).
+    let missing = host.net.seat_stats(1).unwrap().inputs_missing;
+    assert!((40..=60).contains(&missing), "{missing}");
     // Its connection is gone: a packet of it is an error, and changes nothing.
     assert!(
         host.net

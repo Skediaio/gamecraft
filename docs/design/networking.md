@@ -3,8 +3,8 @@
 Decided 2026-12-09 (`decisions.md`, *The network model*). It replaces the proposal of
 2026-12-05, which had every client simulate the whole world from the server's journal. That
 proposal was written before the target was known; what it got right is kept and named below.
-Step 1 of the plan is built (`crates/gamecraft-net`); everything else named here that does not
-exist yet is *(planned)*.
+Steps 1 and 2 of the plan are built (`crates/gamecraft-net`); everything else named here that
+does not exist yet is *(planned)*.
 
 ## The target
 
@@ -28,9 +28,10 @@ sources only (rule 14).
    running the same simulation code on its own input over its small part of the world, and
    correcting itself when the server's answer differs. Everything else is shown a little in
    the past, interpolated.
-4. **The document travels as commands, the motion as state**: what a game master changes is a
-   journaled command sent reliably and in order; what moves 60 times a second is state that
-   may be lost and is simply sent again, newer.
+4. **The document travels reliably, the motion as state**: what a game master changes is a
+   journaled command whose result (the records it changed) is sent reliably and in journal
+   order; what moves 60 times a second is state that may be lost and is simply sent again,
+   newer.
 5. **One link, made of datagrams**: every packet may be lost, repeated or late, and the
    protocol is built for that. WebSocket carries it first, in every browser; WebTransport's
    datagrams carry the same packets later without a change above the link.
@@ -146,10 +147,12 @@ That is Fiedler's state synchronisation and the Quake 3 delta against an acknowl
 snapshot, per entity instead of per snapshot, because with a budget not every entity is in
 every packet.
 
-**The document, reliably and in order** *(planned, step 2)*. A world command that reaches the
-server's running world is journaled, as today, and the commands that change what every client
-holds (the static document, the environment, the rules) are sent to every seat in journal
-order over a small reliable channel of the protocol: numbered, acknowledged, resent. They are
+**The document, reliably and in order** (built in step 2, *As built: step 2*). A world
+command that reaches the server's running world is journaled, as today, and what it changed of
+what every client holds (the static document and the environment; the rules later) is sent to
+every seat in journal order over a small reliable channel of the protocol: numbered,
+acknowledged, resent. It travels as the records the command changed, not as the command, so a
+client that holds only part of the world never runs a command against it. Such changes are
 rare (a game master's hand, a script's action) and must arrive. An entity that moves is not
 announced to everyone: its document record (its components) travels with its first replica,
 to the clients it is relevant to, and is dropped by them when it leaves. So a client's
@@ -161,8 +164,7 @@ clients it is relevant to (by its place and its reach: a sound by its audible ra
 next packet and not again. A lost muzzle flash is not worth a resend; an event a game must not
 lose (a message on the HUD, an objective) is a document command instead.
 
-**Input, redundantly** *(the packet is built in step 1; its redundancy and the server's input
-buffer are step 2)*. A client sends its input record with the tick it is for, thirty to sixty
+**Input, redundantly** (built in steps 1 and 2). A client sends its input record with the tick it is for, thirty to sixty
 times a second, and with it the acknowledgement of the state packets it received (the newest
 number and a mask of the 64 before it). An input packet repeats the inputs the server has not
 yet acknowledged (the sliding window of Ford's talk), so a lost packet costs nothing. The
@@ -428,6 +430,75 @@ that the tests hold at zero.
 It does not yet apply a replica to a client's world, send a document, order inputs by tick,
 or open a socket.
 
+## As built: step 2 (2026-12-09)
+
+The session over the core, in `crates/gamecraft-net` still without a socket, a clock or a
+session of the engine: [`NetServer`] and [`NetClient`] are state machines a host drives with
+the tick and the bytes, and the host runs what they ask on its own `Session`.
+
+- **The handshake** (`control`): a client says hello (its engine version, its target, the
+  fingerprint of its project, its name, the role it asks for and, to return, its token) every
+  30 ticks until the server answers. Another engine or another fingerprint is refused with a
+  sentence that names both ("open the same game, with the same packs, on both"). A player is
+  given the first character, in id order, that stands on its own and nobody plays; a spectator
+  and a game master are given none. The welcome carries the seat, a token drawn from the
+  session's seed, the server's tick and the entities.
+- **The reliable channel** (`reliable`): messages cut into numbered units of at most 1000
+  bytes, sent in a session packet within its budget, acknowledged by one cumulative number and
+  sent again after `resend_ticks` (12). An inbox puts them back in order and hands each message
+  out once; a sender never runs more than 512 units ahead. Every size is capped: a message at
+  8 MiB, what waits at 64 MiB; a client that cannot keep up goes absent.
+- **The messages** (`message`, JSON, for they are rare): a request and its reply (the control
+  protocol's command, for the server's session), an edit of the document, and the records of
+  moving entities.
+- **The document stream.** What travels is the *result* of each journaled command, not the
+  command: the records of the entities that do not move and changed (`[id, entity]`, or
+  `[id, null]` for one that went), the environment when it changed, the next entity id, and
+  the journal's length after the command, which orders the edits. A client holds part of the
+  world, so running the command again on its copy could come out otherwise (a place on a
+  ground it has, a reference to an entity it has not); a record is exact. The host calls
+  `sync_document` after each command it ran, so edits go out in journal order; every send it
+  is called again for what the ticks changed, the environment at most every
+  `environment_every_ticks` (60), since a clock that runs changes it every tick. A joining
+  client is sent, in one edit, what the shown document differs by from the one both opened,
+  and is told to drop the moving entities of the opened one: a join costs the difference, not
+  the hours played (step 7 builds on this).
+- **Moving entities' records.** The entities that move (a `character` or a `body`, and what
+  hangs on them) are not in the edits. Each client is sent the record of those relevant to it
+  when they become relevant or their record changes, without their pose (the replicas carry
+  it), and is told when they leave.
+- **The input record** (`input`): the parameters of `sim.input` without the entity, as a list
+  of fields: a known key is one byte, an unknown one is written out, a number keeps its exact
+  bits. A walk is under 16 bytes. The input packet now carries the inputs of the ticks up to its
+  newest that the server has not yet acknowledged (at most 16), so a lost packet costs nothing;
+  an acknowledgement alone is as long as in step 1, so the pinned bytes of step 1 hold.
+- **The server's input buffer.** Inputs wait by tick; `take_inputs(tick)` hands the host each
+  seat's input for that tick, which the host applies with `sim.input` before the step. A tick
+  whose input had not arrived is counted (`inputs_missing`) and the character keeps its last
+  input; an input for a tick that passed is dropped, one too far ahead (`max_input_ahead_ticks`,
+  120) too. Every session packet tells the client the server's tick and how far ahead its
+  inputs are buffered (`depth`), which step 4's steering of the client's lead reads.
+- **Absent seats.** A seat not heard from for `timeout_ticks` (600) goes absent: the
+  replication forgets its client whole, so a client that never acknowledged leaves nothing
+  behind (step 1's open `leaving` list). The seat keeps its token and its characters; a hello
+  with the token returns to it and is sent the document afresh.
+- **`net.state`** (`gamecraft-automation`): a host command behind the trait `NetBackend`, as
+  pictures are behind `Pictures`; a host without a session lists it disabled with the reason.
+  `NetServer::state_json` and `NetClient::state_json` are what a backend answers.
+
+Its oracles (`tests/session.rs`, a real engine session as the server, two players and a game
+master, every link at 3 ticks of latency, 2 of jitter, 10 % loss and 5 % duplicates):
+
+| Test | Oracle |
+|---|---|
+| a game master and two players share one world | the master's `entity.add`, `environment.set` and `entity.add` succeed and reach every client in journal order; each client's document equals the server's for every entity that does not move, and for the records of the moving entities relevant to it; the far character never reaches it; every input a player sent acts on the server in its tick, exactly as sent, though input packets were lost; no tick's input is missing; `net.state` reports seats, roles, inputs, edits and the replication |
+| another game or engine | refused with a sentence naming both |
+| a client that falls silent | goes absent after the timeout; the replication forgets it; its packets are errors |
+| hostile packets | 30,000 random packets to an unseated connection, a seated spectator and a client: errors, never panics; the player beside them plays on with no bad packet and no missing input |
+
+[`NetServer`]: ../../crates/gamecraft-net/src/session.rs
+[`NetClient`]: ../../crates/gamecraft-net/src/session.rs
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -435,7 +506,7 @@ nothing of a step keeps its file text and its hash.
 
 1. **The replication core, without a socket.** Built 2026-12-09, above. **Done when** the
    oracles of the table hold in CI and the bytes a tick are in the report.
-2. **The session over the core.** Seats and the handshake with `project.fingerprint`; the
+2. **The session over the core.** Built 2026-12-09, above. Seats and the handshake with `project.fingerprint`; the
    reliable channel (numbered, acknowledged, resent) over the same datagrams; the document
    stream and the entity record that travels with a first replica; the binary input record,
    repeated until acknowledged, the server's input buffer by tick and its throttle; the

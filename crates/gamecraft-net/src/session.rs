@@ -187,7 +187,7 @@ pub struct SeatStats {
     pub inputs_buffered: u64,
     /// Inputs applied in their tick.
     pub inputs_applied: u64,
-    /// Ticks whose input had not arrived when the tick came.
+    /// Ticks after the seat's first input whose input had not arrived when the tick came.
     pub inputs_missing: u64,
     /// Inputs for a tick too far ahead, dropped.
     pub inputs_too_far: u64,
@@ -240,6 +240,8 @@ struct Seat {
     inputs: BTreeMap<u64, Vec<u8>>,
     /// The newest tick an input was buffered for.
     newest_input: Option<u64>,
+    /// The first tick an input was buffered for: a tick before it has no input to miss.
+    first_input: Option<u64>,
     /// The record of each moving entity the client holds, as it was sent.
     records: BTreeMap<EntityId, Entity>,
     stats: SeatStats,
@@ -642,6 +644,7 @@ impl NetServer {
                     ack_due: false,
                     inputs: BTreeMap::new(),
                     newest_input: None,
+                    first_input: None,
                     records: BTreeMap::new(),
                     stats: SeatStats::default(),
                 },
@@ -664,6 +667,7 @@ impl NetServer {
         seat.records.clear();
         seat.inputs.clear();
         seat.newest_input = None;
+        seat.first_input = None;
         seat.outbox.push(&join)?;
         count(&mut seat.stats.doc_edits, 1);
         let (role, owned) = (seat.role, seat.owned.clone());
@@ -762,6 +766,7 @@ impl NetServer {
             seat.inputs.insert(tick, record.to_vec());
             count(&mut seat.stats.inputs_buffered, 1);
             seat.newest_input = Some(seat.newest_input.map_or(tick, |newest| newest.max(tick)));
+            seat.first_input = Some(seat.first_input.map_or(tick, |first| first.min(tick)));
         }
         match bad {
             Some(error) => Err(error),
@@ -859,7 +864,7 @@ impl NetServer {
                     Err(_) => count(&mut seat.stats.bad_packets, 1),
                 },
                 None => {
-                    if seat.newest_input.is_some() {
+                    if seat.first_input.is_some_and(|first| tick > first) {
                         count(&mut seat.stats.inputs_missing, 1);
                     }
                 }
