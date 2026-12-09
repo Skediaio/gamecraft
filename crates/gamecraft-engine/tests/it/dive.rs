@@ -4,7 +4,8 @@
 //! then (a run that never dived is the same hash again once the breath is whole); a trigger
 //! waits for `dived` and `surfaced` by who and target, and refuses what is not theirs; out of
 //! breath it goes down by drowning through its health; the HUD reads its breath; a bad breath
-//! is refused by name.
+//! is refused by name. Since 2026-12-09 the same goes for a wader whose head is under water,
+//! with the `swim` block or without.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -301,12 +302,13 @@ fn a_trigger_waits_for_dived_and_surfaced_by_who_and_target_and_refuses_what_is_
         );
     }
     assert!(s.document().triggers.is_empty());
-    // The pond of the diver, and another character besides: every filter a `dived` and a
-    // `surfaced` take, none, the water area, and who (by name or tag).
+    // The pond of the diver, and another character besides, on the bank east of it (where its
+    // head stays dry: a wader under water says `dived` too, since 2026-12-09): every filter a
+    // `dived` and a `surfaced` take, none, the water area, and who (by name or tag).
     let mut s = pond_and_diver(6.0, [7.0, 4.5, 0.0], None);
     s.run(
         "entity.add",
-        &json!({"name": "Other", "position": [7, 4.5, 5], "components": [{"type": "character"}]}),
+        &json!({"name": "Other", "position": [16, 0, 5], "components": [{"type": "character"}]}),
     )
     .unwrap();
     for (id, when) in [
@@ -535,4 +537,129 @@ fn a_bad_breath_is_refused_by_name_and_changes_nothing() {
         &["character.swim.float_depth_m", "crouch"][..],
     );
     assert_eq!(s.document().entity_count(), 0);
+}
+
+#[test]
+fn a_wader_with_its_head_under_water_is_said_to_dive_and_goes_down_by_drowning() {
+    // Water 1.5 m deep, as deep as a character wades. In it `Wader`, a metre at the eye with
+    // the `swim` block off and three seconds of breath, and `Tall`, two metres at the eye
+    // without a block. Nobody swims and nobody gives an input: the first has its head under
+    // water from the first tick, the second not.
+    let mut s = flat();
+    s.run(
+        "water.add",
+        &json!({"name": "Pond", "level_m": 1.5, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
+    )
+    .unwrap();
+    for (name, at, components) in [
+        (
+            "Wader",
+            [7.0, 0.0, 0.0],
+            json!([
+                {"type": "character", "eye_height_m": 1.0, "height_m": 1.2,
+                 "swim": {"enabled": false, "float_depth_m": 0.5, "breath_s": 3}},
+                {"type": "health"},
+                {"type": "tags", "tags": ["short"]}
+            ]),
+        ),
+        (
+            "Tall",
+            [7.0, 0.0, 4.0],
+            json!([
+                {"type": "character", "eye_height_m": 2.0, "height_m": 2.2},
+                {"type": "health"}
+            ]),
+        ),
+    ] {
+        s.run(
+            "entity.add",
+            &json!({"name": name, "position": at, "components": components}),
+        )
+        .unwrap();
+    }
+    for (id, when) in [
+        ("any", json!({"event": "dived"})),
+        ("who", json!({"event": "dived", "who": "Wader"})),
+        ("tagged", json!({"event": "dived", "who": "tag:short"})),
+        ("tall", json!({"event": "dived", "who": "Tall"})),
+        (
+            "drowned",
+            json!({"event": "down", "who": "Wader", "target": "Wader"}),
+        ),
+    ] {
+        s.run("var.set", &json!({"name": id, "value": 0})).unwrap();
+        s.run(
+            "trigger.add",
+            &json!({"id": id, "when": when, "once": false,
+                    "do": [{"command": "var.set", "params": {"name": id, "add": 1}}]}),
+        )
+        .unwrap_or_else(|e| panic!("trigger {id}: {e}"));
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    let (events, _) = step_events(&mut s, 1);
+    // The first tick: `dived`, once, naming the wader and the water, though it does not swim.
+    let dived: Vec<&Value> = events.iter().filter(|e| e["event"] == "dived").collect();
+    assert_eq!(dived.len(), 1, "{events:?}");
+    let wader = s.run("entity.get", &json!({"id": "Wader"})).unwrap()["id"].clone();
+    let pond = s.run("entity.get", &json!({"id": "Pond"})).unwrap()["id"].clone();
+    assert_eq!(dived[0]["who"], wader, "{dived:?}");
+    assert_eq!(dived[0]["target"], pond, "{dived:?}");
+    // `sim.state` says of the wader what it says of a diver: it does not swim (the block is
+    // off), its eye is half a metre under the surface, and its breath is the block's, off as
+    // it is. `entity.get` says the same of its body.
+    let w = state_of(&mut s, "Wader");
+    assert_eq!(w["swimming"], false, "{w}");
+    assert_eq!(w["water_depth_m"], 1.5, "{w}");
+    assert_eq!(w["diving"]["under"], true, "{w}");
+    assert!(
+        (w["diving"]["eye_depth_m"].as_f64().unwrap() - 0.5).abs() < 1e-9,
+        "{w}"
+    );
+    assert_eq!(w["diving"]["breath_s"], 3.0, "{w}");
+    let left = w["diving"]["breath_left_s"].as_f64().unwrap();
+    assert!((left - (3.0 - 1.0 / 60.0)).abs() < 1e-9, "{w}");
+    let e = s.run("entity.get", &json!({"id": "Wader"})).unwrap();
+    assert_eq!(e["body"]["diving"], w["diving"], "{e}");
+    // The tall one in the same water: nothing is said of it, and no trigger fired for it.
+    let t = state_of(&mut s, "Tall");
+    assert!(t.get("diving").is_none(), "{t}");
+    let e = s.run("entity.get", &json!({"id": "Tall"})).unwrap();
+    assert!(e["body"].get("diving").is_none(), "{e}");
+    for (id, count) in [
+        ("any", 1.0),
+        ("who", 1.0),
+        ("tagged", 1.0),
+        ("tall", 0.0),
+        ("drowned", 0.0),
+    ] {
+        assert_eq!(var(&s, id), VarValue::Number(count), "{id}");
+    }
+    // Three seconds of breath and ten of health: it goes down by drowning, as a diver does,
+    // and the trigger on `down` fires for it. It never came out.
+    let (n, more) = step_until(&mut s, 1500, |s| {
+        s.run("entity.get", &json!({"id": "Wader"})).unwrap()["health"]["down"] == json!(true)
+    });
+    let mut all = events;
+    all.extend(more);
+    assert!(
+        (f64::from(n) - 780.0).abs() <= 3.0,
+        "three seconds of breath and ten of health: {n}"
+    );
+    let e = s.run("entity.get", &json!({"id": "Wader"})).unwrap();
+    assert_eq!(e["health"]["down"], true, "{e}");
+    assert_eq!(e["health"]["current"], 0.0, "{e}");
+    let downs: Vec<&Value> = all.iter().filter(|e| e["event"] == "down").collect();
+    assert_eq!(downs.len(), 1, "{all:?}");
+    assert_eq!(downs[0]["who"], wader, "{downs:?}: its own author");
+    assert_eq!(downs[0]["target"], wader, "{downs:?}");
+    assert_eq!(downs[0]["cause"], "drowning", "{downs:?}");
+    assert_eq!(downs[0]["delayed"], true, "{downs:?}");
+    assert_eq!(var(&s, "drowned"), VarValue::Number(1.0));
+    assert_eq!(all.iter().filter(|e| e["event"] == "dived").count(), 1);
+    assert!(all.iter().all(|e| e["event"] != "surfaced"), "{all:?}");
+    // The tall one: whole, on its feet, and nothing said of it.
+    let e = s.run("entity.get", &json!({"id": "Tall"})).unwrap();
+    assert_eq!(e["health"]["down"], false, "{e}");
+    assert_eq!(e["health"]["current"], 100.0, "{e}");
+    assert!(e["body"].get("diving").is_none(), "{e}");
 }
