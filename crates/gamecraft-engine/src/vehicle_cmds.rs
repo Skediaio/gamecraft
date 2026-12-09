@@ -102,10 +102,10 @@ const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, 
      wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, tyre_damping_n_s_per_m, \
      peak_friction, load_sensitivity, reference_load_n, cornering_stiffness_n_per_rad, \
      slip_stiffness, relaxation_length_m, lateral_shape, lateral_curvature, longitudinal_shape, \
-     longitudinal_curvature}";
+     longitudinal_curvature, pneumatic_trail_m}";
 
 /// The fields of a wheel, as its object in `wheels` may name them.
-const WHEEL_FIELDS: [&str; 28] = [
+const WHEEL_FIELDS: [&str; 29] = [
     "position",
     "radius_m",
     "suspension_m",
@@ -134,6 +134,7 @@ const WHEEL_FIELDS: [&str; 28] = [
     "lateral_curvature",
     "longitudinal_shape",
     "longitudinal_curvature",
+    "pneumatic_trail_m",
 ];
 
 const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, suspension_m, \
@@ -158,7 +159,10 @@ const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, sus
      each newton of load; `relaxation_length_m` 0.01 to 5 m (0.2), how far it rolls before its \
      sideways force follows a new slip; and the shape and the curvature of its two force \
      curves, `lateral_shape` and `longitudinal_shape` 1 to 2 (1.3 and 1.65), `lateral_curvature` \
-     and `longitudinal_curvature` -5 to 0.9 (0). `friction_slip` is no longer read: it is kept \
+     and `longitudinal_curvature` -5 to 0.9 (0); and `pneumatic_trail_m` 0 to 5 m (0.08 of the \
+     wheel's radius), how far behind the centre of its contact the sideways force acts while \
+     the tyre hardly slides, which gives a steering wheel its self-aligning moment \
+     (`design/vehicle-dynamics.md`, *Step 8*). `friction_slip` is no longer read: it is kept \
      so that worlds from before still open.";
 
 /// A wheel as the answers show it: every field; the strut's own numbers and the tyre's when
@@ -202,6 +206,7 @@ fn wheel_json(wheel: &Wheel) -> Value {
         ("lateral_curvature", wheel.lateral_curvature),
         ("longitudinal_shape", wheel.longitudinal_shape),
         ("longitudinal_curvature", wheel.longitudinal_curvature),
+        ("pneumatic_trail_m", wheel.pneumatic_trail_m),
     ] {
         if let Some(given) = given {
             object.insert(name.to_string(), json!(given));
@@ -451,6 +456,7 @@ fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
         lateral_curvature: given("lateral_curvature")?,
         longitudinal_shape: given("longitudinal_shape")?,
         longitudinal_curvature: given("longitudinal_curvature")?,
+        pneumatic_trail_m: given("pneumatic_trail_m")?,
         radius_m: number("radius_m", Wheel::default().radius_m)?,
         suspension_m: number("suspension_m", Wheel::default().suspension_m)?,
         stiffness: number("stiffness", Wheel::default().stiffness)?,
@@ -661,7 +667,8 @@ fn add_spec() -> CommandSpec {
              for the vehicle's entity: `throttle`, `steer`, `brake`), \
              divided over the `drive` wheels as the engine's force and over all wheels as the \
              brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`, at once, or \
-             at the rate a `steering` block gives, falling with the speed. A \
+             at the rate a `steering` block gives, falling with the speed, and come back towards \
+             straight by their tyres' self-aligning moment once `steer` asks nothing. A \
              `drivetrain` block puts an engine, a clutch, a gearbox and differentials behind \
              the driven wheels instead, `throttle` a share of its torque curve, and a `brakes` \
              block makes the brakes a torque on each wheel, with a handbrake \
@@ -988,13 +995,17 @@ fn inspect_spec() -> CommandSpec {
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
          whether it is on it now (`on_rim`). How far its steering wheels are turned (`steer_deg`: \
-         with a `steering` block, the angle they have reached, not the one asked). On soft ground (*Step 4*): how far it has sunk \
+         with a `steering` block, the angle they have reached, not the one asked; once `steer` \
+         asks nothing, the one their tyres' self-aligning moment is bringing back towards \
+         straight). On soft ground (*Step 4*): how far it has sunk \
          (`sinkage_m`), the depth of the rut under it (`rut_depth_m`), the resistance of the \
          rut it compacts (`compaction_n`), the pressure it puts on the ground \
          (`ground_pressure_pa`), what the soil leaves of the tyre's grip (`soil_friction`, \
          null on firm ground) and the tyre's moment about its steering axis from its pneumatic \
          trail (`aligning_torque_nm`: positive to the left, so negative in a turn to the left; \
-         read, not applied). The vehicle's `substeps`, and `problem`: null, \
+         it moves a `steering` block's wheels once the driver lets go of them, and is read on \
+         every wheel; `pneumatic_trail_m` of the wheel is the trail). The vehicle's \
+         `substeps`, and `problem`: null, \
          or why its wheels were not stepped in a tick. And its `seats` with whoever sits in \
          each (`occupant`, null when free). With hit zones (design/physics.md, *Vehicle \
          damage*): each wheel's `flat` (its zone at no health), `engine_runs` (false while an \

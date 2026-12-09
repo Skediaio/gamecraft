@@ -965,6 +965,16 @@ pub const TYRE_RELAXATION_LENGTH_DEFAULT_M: f64 = 0.2;
 pub const TYRE_RELAXATION_LENGTH_MIN_M: f64 = 0.01;
 /// Largest relaxation length of a tyre, metres.
 pub const TYRE_RELAXATION_LENGTH_MAX_M: f64 = 5.0;
+/// How far behind the centre of its contact a tyre's sideways force acts while it hardly
+/// slides, its pneumatic trail, as a share of its wheel's radius when a wheel gives none:
+/// Milliken and Milliken (1995, ch. 2) give 4 to 6 cm for a car tyre whose radius is 30 cm.
+/// The trail gives a steering wheel its self-aligning moment.
+pub const TYRE_PNEUMATIC_TRAIL_SHARE: f64 = 0.08;
+/// Least pneumatic trail of a tyre, metres: none, a tyre whose sideways force acts at the
+/// centre of its contact and whose steering does not align itself.
+pub const TYRE_PNEUMATIC_TRAIL_MIN_M: f64 = 0.0;
+/// Largest pneumatic trail of a tyre, metres.
+pub const TYRE_PNEUMATIC_TRAIL_MAX_M: f64 = 5.0;
 /// The shape of a tyre's sideways force curve (the `C` of the Magic Formula), when a wheel
 /// gives none: how far the force has fallen once the tyre slides sideways.
 pub const TYRE_LATERAL_SHAPE_DEFAULT: f64 = 1.3;
@@ -1035,6 +1045,25 @@ pub const STEER_HALF_RATE_DEFAULT_MPS: f64 = 10.0;
 pub const STEER_HALF_RATE_MIN_MPS: f64 = 0.5;
 /// Largest speed that halves the steering rate, m/s.
 pub const STEER_HALF_RATE_MAX_MPS: f64 = 100.0;
+/// The inertia of a steering about the steering wheels' axes, kilograms times metres
+/// squared, when its block gives none: two of the default wheels, each a disc about the axis
+/// through its centre (half its mass over its radius squared). It is what the tyres'
+/// self-aligning moment has to turn when the driver lets go of the steering.
+pub const STEER_INERTIA_DEFAULT_KG_M2: f64 =
+    WHEEL_MASS_DEFAULT_KG * WHEEL_RADIUS_DEFAULT_M * WHEEL_RADIUS_DEFAULT_M;
+/// Least inertia of a steering, the same units.
+pub const STEER_INERTIA_MIN_KG_M2: f64 = 0.05;
+/// Largest inertia of a steering, the same units.
+pub const STEER_INERTIA_MAX_KG_M2: f64 = 1000.0;
+/// The damping of a steering about the steering wheels' axes, newton-metre-seconds (its
+/// moment for each radian per second), when its block gives none: about critical for the
+/// default car, whose two front tyres turn the steering back with 2.5 kN·m per radian on
+/// the inertia above (205).
+pub const STEER_DAMPING_DEFAULT_NM_S: f64 = 200.0;
+/// Least damping of a steering, the same units: none, a steering that weaves.
+pub const STEER_DAMPING_MIN_NM_S: f64 = 0.0;
+/// Largest damping of a steering, the same units.
+pub const STEER_DAMPING_MAX_NM_S: f64 = 1.0e5;
 /// Most points an engine's torque curve has (`docs/design/vehicle-dynamics.md`, *Step 3*).
 pub const ENGINE_CURVE_POINTS_MAX: usize = 32;
 /// Least engine speed a torque curve names, rpm.

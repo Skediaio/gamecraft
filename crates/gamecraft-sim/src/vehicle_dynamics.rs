@@ -17,7 +17,9 @@
 //! contact slides with the force the curve gives the slip of the moment. The two forces stay
 //! on the friction ellipse. The wheel's spin is a state too, turned by the engine's torque
 //! and held by the brake, and the tyre's force is taken at the end of the substep in it, so
-//! the spin is stable at any speed.
+//! the spin is stable at any speed. A wheel the handbrake holds at a standstill slides as a
+//! whole: its sideways force is the sliding friction against the way its contact slides, so
+//! a car at speed swings its tail on the handbrake ([`LOCKED_RIM_SHARE`]).
 //!
 //! On soft ground (step 4) a wheel sinks until the ground carries its load, after Bekker's
 //! pressure-sinkage relation in closed form: the plane it stands on is that much lower, the
@@ -25,7 +27,9 @@
 //! beyond the rut it came into is a resistance the adapter applies ([`compaction_n`]). What a
 //! wheel sinks is state, [`SoftState`], hashed only while there is any: a world on firm
 //! ground steps to the bit as it did. The tyre's moment about its steering axis from its
-//! pneumatic trail is read ([`WheelTick::aligning_torque_nm`]) and not applied.
+//! pneumatic trail is read ([`WheelTick::aligning_torque_nm`]), and it moves the steering of
+//! a vehicle with a `steering` block once its driver lets go of it ([`SteeringModel`]): the
+//! angle and its rate are the steering's state, hashed with it.
 //!
 //! The module is pure: it names no type of the physics library and touches no body. Once a
 //! tick the adapter ([`crate::physics`]) casts each wheel's shape and hands over the plane it
@@ -56,7 +60,8 @@ use gamecraft_world::limits::{
     TYRE_CURVATURE_DEFAULT, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN, TYRE_DAMPING_DEFAULT_N_S_PER_M,
     TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LATERAL_SHAPE_DEFAULT, TYRE_LOAD_SENSITIVITY_DEFAULT,
     TYRE_LOAD_SENSITIVITY_MAX, TYRE_LONGITUDINAL_SHAPE_DEFAULT, TYRE_PEAK_FRICTION_DEFAULT,
-    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_DEFAULT_KPA,
+    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PNEUMATIC_TRAIL_MAX_M,
+    TYRE_PNEUMATIC_TRAIL_MIN_M, TYRE_PNEUMATIC_TRAIL_SHARE, TYRE_PRESSURE_DEFAULT_KPA,
     TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_DEFAULT_N, TYRE_REFERENCE_LOAD_MAX_N,
     TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_DEFAULT_M, TYRE_RELAXATION_LENGTH_MAX_M,
     TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_DEFAULT_M,
@@ -210,6 +215,100 @@ pub struct VehicleModel {
     /// Its drivetrain, resolved, when the component has a `drivetrain` block
     /// ([`crate::drivetrain`]); `None` while the engine is a force at the driven wheels.
     pub drivetrain: Option<DrivetrainModel>,
+    /// Its steering, resolved, when the component has a `steering` block; `None` while the
+    /// wheels take the angle asked of them at once.
+    pub steering: Option<SteeringModel>,
+}
+
+/// The steering of a vehicle with a `steering` block, resolved
+/// ([`VehicleModel::resolve`]): what the tyres' self-aligning moment moves once its driver
+/// lets go of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteeringModel {
+    /// The inertia of the steering about the steering wheels' axes, kilograms times metres
+    /// squared.
+    pub inertia_kg_m2: f64,
+    /// Its damping, newton-metre-seconds: the moment against each radian per second.
+    pub damping_nm_s: f64,
+    /// The most the wheels turn either way, radians.
+    pub max_steer_rad: f64,
+}
+
+impl SteeringModel {
+    /// The steering's angle (radians) and rate (radians per second) after a substep `h`
+    /// under the aligning `moment_nm` of its tyres: the rate takes `h` times the moment less
+    /// the damping's, over the inertia, and the angle `h` times the new rate, as far as the
+    /// lock. At the lock the steering is still when the rate was taking it further out, and
+    /// keeps its rate when the moment turns it back in. `None` when anything handed over or
+    /// made is not finite, or `h` is not a positive time: the caller leaves the state.
+    pub fn after(
+        &self,
+        steer_rad: f64,
+        rate_rad_s: f64,
+        moment_nm: f64,
+        h: f64,
+    ) -> Option<(f64, f64)> {
+        if !(h.is_finite() && h > 0.0)
+            || !steer_rad.is_finite()
+            || !rate_rad_s.is_finite()
+            || !moment_nm.is_finite()
+            || !(self.inertia_kg_m2.is_finite() && self.inertia_kg_m2 > 0.0)
+            || !(self.max_steer_rad.is_finite() && self.max_steer_rad >= 0.0)
+        {
+            return None;
+        }
+        if !self.damping_nm_s.is_finite() {
+            return None;
+        }
+        // The steering's own friction: a moment no greater than the stiction moves nothing
+        // that is still, so a steering that drives straight stays to the bit; and what has
+        // come back to rest under it is still.
+        if moment_nm.abs() <= STEERING_STICTION_NM && rate_rad_s.abs() <= STEERING_STILL_RAD_S {
+            return Some((steer_rad, 0.0));
+        }
+        let damping = self.damping_nm_s.max(0.0);
+        let rate = rate_rad_s + h * (moment_nm - damping * rate_rad_s) / self.inertia_kg_m2;
+        let angle = steer_rad + h * rate;
+        if !(angle.is_finite() && rate.is_finite()) {
+            return None;
+        }
+        let limit = self.max_steer_rad;
+        if limit == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        if angle.abs() >= limit {
+            // Outwards: still at the lock. Inwards: the lock was where it stood.
+            let outwards = (angle < -limit && rate < 0.0) || (angle > limit && rate > 0.0);
+            let at = if angle < 0.0 { -limit } else { limit };
+            return Some((at, if outwards { 0.0 } else { rate }));
+        }
+        Some((angle, rate))
+    }
+}
+
+/// The friction of a steering, newton-metres at the steering wheels: a moment no greater
+/// than this, the kingpins' and the rack's own resistance, moves a steering that is still
+/// not at all, so one that drives straight stays to the bit. The aligning moment of a
+/// car's front tyres at a fraction of a degree of slip is of this size.
+pub const STEERING_STICTION_NM: f64 = 5.0;
+/// How slowly a steering must turn, radians per second, to count as still for the stiction:
+/// a twentieth of a degree a second.
+pub const STEERING_STILL_RAD_S: f64 = 1.0e-3;
+
+/// What is asked of a vehicle's steering over a tick, for [`VehicleModel::step_driven`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SteeringAsk {
+    /// The driver lets go of the steering: nothing is asked of the steering wheels, and the
+    /// tyres' self-aligning moment moves them ([`SteeringModel::after`]). While the driver
+    /// asks an angle the adapter moves them at the block's rate, and the moment is only read.
+    pub released: bool,
+}
+
+impl SteeringAsk {
+    /// The driver holds the steering at the angle asked of it.
+    pub const HELD: SteeringAsk = SteeringAsk { released: false };
+    /// The driver has let go: the tyres' moment moves the steering.
+    pub const RELEASED: SteeringAsk = SteeringAsk { released: true };
 }
 
 /// A plane a wheel's cast met: any point of it, and its normal, of length 1, out of the
@@ -304,9 +403,15 @@ pub struct Dynamics {
     /// What the drivetrain keeps, when the vehicle has one ([`crate::drivetrain`]).
     pub drivetrain: Option<DrivetrainState>,
     /// How far the steering wheels are turned, radians, positive to the left: what the
-    /// steering keeps when the vehicle has a `steering` block, as the angle asked of it is
-    /// approached at the block's rate ([`crate::physics::Vehicle::feed`]); 0 without one.
+    /// steering keeps when the vehicle has a `steering` block, moved towards the angle asked
+    /// of it at the block's rate while the driver asks one
+    /// ([`crate::physics::Vehicle::feed`]), and by the tyres' self-aligning moment once the
+    /// driver lets go ([`SteeringModel`]); 0 without one.
     pub steer_rad: f64,
+    /// How fast the steering wheels turn about their axes, radians per second, positive to
+    /// the left: the steering's state while the tyres' moment moves it; 0 while the block's
+    /// rate moves it, and without a block.
+    pub steer_rate_rad_s: f64,
 }
 
 /// What one wheel did in a tick. The forces are means over the tick; the places are the end
@@ -781,6 +886,36 @@ pub struct GripModel {
     pub longitudinal_curvature: f64,
     /// The wheel's inertia about its axle, kilograms times metres squared.
     pub inertia_kg_m2: f64,
+    /// How far behind the centre of its contact the tyre's sideways force acts while it
+    /// hardly slides, metres: its pneumatic trail, whose moment about a steering axis turns
+    /// a steering the driver has let go of back towards straight.
+    pub pneumatic_trail_m: f64,
+}
+
+/// A smooth step: 0 at and under 0, 1 at and over 1, `t^2 (3 - 2 t)` between; 0 for a
+/// `t` that is not finite.
+fn smooth_step(t: f64) -> f64 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much a wheel the handbrake holds slides as a locked one, 0 to 1: nothing for a rim
+/// that turns at [`LOCKED_RIM_SHARE`] of its contact's speed or faster, a smooth step to 1
+/// for one that stands still, and nothing while the contact slides under
+/// [`LOCKED_SLIDE_MIN_MPS`]: a tyre that hardly moves holds as a spring does. A speed that
+/// is not finite holds.
+fn locked_share(rim_mps: f64, floor_mps: f64, slide_speed_mps: f64) -> f64 {
+    if !(rim_mps.is_finite() && floor_mps.is_finite() && floor_mps > 0.0)
+        || !slide_speed_mps.is_finite()
+    {
+        return 0.0;
+    }
+    let turning = rim_mps.abs() / floor_mps;
+    (1.0 - smooth_step(turning / LOCKED_RIM_SHARE))
+        * smooth_step(slide_speed_mps / LOCKED_SLIDE_MIN_MPS)
 }
 
 /// How much a tyre adheres at a slip: 1 up to `adhesion_slip`, 0 from `SLIDE_BLEND_SHARE`
@@ -944,7 +1079,7 @@ impl GripModel {
         stored: [f64; 2],
         slip: &ContactSlip,
     ) -> TyreForce {
-        self.force_keeping(load_n, moment_arm_m, stored, slip, None)
+        self.force_keeping(load_n, moment_arm_m, stored, slip, None, 0.0)
     }
 
     /// [`Self::force`] where the ground is soft: given `Some(shear_ratio)`, the contact's
@@ -954,6 +1089,14 @@ impl GripModel {
     /// the soil's grip, and a slide does not fall to the share of it the curve leaves a
     /// slide. The force is still none without a slip, and the two directions still share the
     /// ellipse. `None`: the curve's own value, as [`Self::force`].
+    ///
+    /// And where the handbrake holds the wheel (`handbrake` above 0): a wheel it holds at a
+    /// standstill slides as a whole, and its sideways force is the sliding friction along
+    /// the way its contact slides ([`locked_share`]): the curve's at full slip, times the
+    /// share of the slide that is sideways. A locked wheel that slides lengthways has none
+    /// left to hold a turn with, so the tail of the car steps out; one that slides sideways
+    /// keeps what it had. The lengthways force is as it was, and a wheel the handbrake does
+    /// not hold is step 2's tyre, to the bit.
     pub fn force_keeping(
         &self,
         load_n: f64,
@@ -961,6 +1104,7 @@ impl GripModel {
         stored: [f64; 2],
         slip: &ContactSlip,
         shear_ratio: Option<f64>,
+        handbrake: f64,
     ) -> TyreForce {
         let [stored_longitudinal, stored_lateral] = stored;
         let along = self.longitudinal_curve(load_n);
@@ -981,15 +1125,17 @@ impl GripModel {
         let damping = Self::slip_damping(slip.speed_mps);
         let (peak_x, peak_y) = (along.peak_n, across.peak_n);
         let (slide_x, slide_y) = (along.at(ratio), across.at(tangent));
-        let (slide_x, slide_y) = match shear_ratio {
+        // The third: what a slide keeps sideways at full slip, the curve's at a slip of 1.
+        let (slide_x, slide_y, sliding_y) = match shear_ratio {
             Some(shear) if shear.is_finite() && shear > 0.0 => {
                 let shears = |slip: f64| shear_share(shear * slip.abs());
                 (
                     slide_x.signum() * slide_x.abs().max(shears(ratio) * peak_x),
                     slide_y.signum() * slide_y.abs().max(shears(tangent) * peak_y),
+                    across.at(1.0).max(shears(1.0) * peak_y),
                 )
             }
-            _ => (slide_x, slide_y),
+            _ => (slide_x, slide_y, across.at(1.0)),
         };
         let asked_x = if peak_x > 0.0 {
             adhere_x * (along.at(stored_longitudinal) + damping * slip_x)
@@ -997,8 +1143,27 @@ impl GripModel {
         } else {
             0.0
         };
+        // A wheel the handbrake holds at a standstill slides as a whole: how much, and the
+        // share of its slide that is sideways (signed, as `slip_y`).
+        let slide_speed = (slip_x * slip_x + slip_y * slip_y).sqrt();
+        let locked = if handbrake.is_finite() && handbrake > 0.0 {
+            locked_share(slip.rim_mps, floor, slide_speed)
+        } else {
+            0.0
+        };
+        let sideways = if locked > 0.0 {
+            slip_y / slide_speed
+        } else {
+            0.0
+        };
         let asked_y = if peak_y > 0.0 {
-            adhere_y * (across.at(stored_lateral) + damping * slip_y) + (1.0 - adhere_y) * slide_y
+            let wound = adhere_y * (across.at(stored_lateral) + damping * slip_y)
+                + (1.0 - adhere_y) * slide_y;
+            if locked > 0.0 {
+                (1.0 - locked) * wound + locked * sliding_y * sideways
+            } else {
+                wound
+            }
         } else {
             0.0
         };
@@ -1019,6 +1184,11 @@ impl GripModel {
         };
         let keeps_x = adhere_x + (1.0 - adhere_x) * slide_x.abs() / peak_x.max(f64::MIN_POSITIVE);
         let keeps_y = adhere_y + (1.0 - adhere_y) * slide_y.abs() / peak_y.max(f64::MIN_POSITIVE);
+        let keeps_y = if locked > 0.0 {
+            (1.0 - locked) * keeps_y + locked * sliding_y.abs() / peak_y.max(f64::MIN_POSITIVE)
+        } else {
+            keeps_y
+        };
         let kept = if asked == 0.0 || (scale == 1.0 && adhere_x == 1.0 && adhere_y == 1.0) {
             1.0
         } else if asked > 0.0 {
@@ -1032,7 +1202,7 @@ impl GripModel {
             slip_ratio: ratio,
             slip_tangent: tangent,
             adhesion_longitudinal: adhere_x,
-            adhesion_lateral: adhere_y,
+            adhesion_lateral: adhere_y * (1.0 - locked),
             asked,
             kept,
             store_limit_longitudinal: if along.peak_n > 0.0 { limit_x } else { 0.0 },
@@ -1143,11 +1313,20 @@ pub fn fresh_ground_m(entry_m: f64, depth_m: f64) -> f64 {
     RUT_CELL_M * (1.0 - sunk)
 }
 
-/// The pneumatic trail of a tyre as a share of its wheel's radius: how far behind the centre
-/// of its contact the sideways force acts while the tyre hardly slides (Milliken & Milliken
-/// 1995, ch. 2, give 4 to 6 cm for a car tyre, whose radius is 30 cm). The trail shrinks to
-/// nothing at the slip where the sideways force peaks, where the contact slides as a whole.
-pub const PNEUMATIC_TRAIL_SHARE: f64 = 0.08;
+/// The pneumatic trail of a tyre as a share of its wheel's radius when its wheel gives
+/// none: how far behind the centre of its contact the sideways force acts while the tyre
+/// hardly slides (Milliken & Milliken 1995, ch. 2, give 4 to 6 cm for a car tyre, whose
+/// radius is 30 cm). The trail shrinks to nothing at the slip where the sideways force
+/// peaks, where the contact slides as a whole.
+pub const PNEUMATIC_TRAIL_SHARE: f64 = TYRE_PNEUMATIC_TRAIL_SHARE;
+/// Below this share of its contact's speed a wheel's rim is taken to stand still, as the
+/// handbrake holds it: a wheel turning at a quarter of the speed its contact moves slides
+/// as a locked one begins to, and one at nothing slides as a locked one does.
+pub const LOCKED_RIM_SHARE: f64 = 0.25;
+/// How fast a locked wheel's contact must slide over the ground, metres per second, before
+/// it is a slide: at a standstill and under a slow creep a tyre holds as a spring does (a
+/// car parked on a slope with its handbrake on does not slide sideways).
+pub const LOCKED_SLIDE_MIN_MPS: f64 = 0.5;
 /// How fast a wheel follows the sinkage the ground answers with at most, metres per second: a
 /// wheel dropped on mud does not step down by its whole rut at once, and a wheel that comes
 /// out of a rut climbs at the same pace (`vehicle-dynamics-research.md`, *4.6*). How much of
@@ -1406,6 +1585,11 @@ pub struct TyreAsk {
     /// The torque the brakes put on the wheel about its axle, newton-metres, when the
     /// component has a `brakes` block; 0 without, as the brake is `brake_force_n` then.
     pub brake_torque_nm: f64,
+    /// The handbrake's share on this wheel, 0 to 1: the `handbrake` of the input on a wheel
+    /// the handbrake holds (its torque or its force is in `brake_torque_nm` and
+    /// `brake_force_n`), 0 on any other. A wheel it holds at a standstill slides as a whole
+    /// ([`LOCKED_RIM_SHARE`]).
+    pub handbrake: f64,
     /// The body the wheel stands on, when it moves: the grip is relative to it.
     pub on: Option<Chassis>,
     /// The share of its grip the surface under the wheel leaves the tyre, rain included: 1
@@ -1425,6 +1609,7 @@ impl TyreAsk {
         drive_force_n: 0.0,
         brake_force_n: 0.0,
         brake_torque_nm: 0.0,
+        handbrake: 0.0,
         on: None,
         grip_friction: 1.0,
         soft: None,
@@ -1791,6 +1976,14 @@ impl VehicleModel {
             )?;
             let longitudinal_curvature =
                 curvature("longitudinal_curvature", wheel.longitudinal_curvature)?;
+            // The pneumatic trail: given, else the share of the radius (step 8).
+            let pneumatic_trail_m = given(
+                "pneumatic_trail_m",
+                wheel.pneumatic_trail_m,
+                (PNEUMATIC_TRAIL_SHARE * wheel.radius).max(0.0),
+                (TYRE_PNEUMATIC_TRAIL_MIN_M, TYRE_PNEUMATIC_TRAIL_MAX_M),
+                " metres",
+            )?;
             // A wheel's inertia: most of it is far from the axle; a tyre-less wheel has no
             // mass of its own, and turns like the default one.
             let spinning_kg = if mass_kg > 0.0 {
@@ -1810,6 +2003,7 @@ impl VehicleModel {
                 longitudinal_shape,
                 longitudinal_curvature,
                 inertia_kg_m2: WHEEL_INERTIA_SHARE * spinning_kg * wheel.radius * wheel.radius,
+                pneumatic_trail_m,
             };
             wheels.push(WheelModel {
                 position: wheel.position,
@@ -1836,10 +2030,35 @@ impl VehicleModel {
             Some(drivetrain) => Some(DrivetrainModel::resolve(drivetrain, wheels.len())?),
             None => None,
         };
+        let steering = match &spec.steering {
+            Some(steering) => {
+                if !(steering.inertia_kg_m2.is_finite() && steering.inertia_kg_m2 > 0.0) {
+                    return Err(bad(
+                        "steering.inertia_kg_m2".into(),
+                        steering.inertia_kg_m2,
+                        "a finite number above 0 kilograms times metres squared".to_string(),
+                    ));
+                }
+                if !(steering.damping_nm_s.is_finite() && steering.damping_nm_s >= 0.0) {
+                    return Err(bad(
+                        "steering.damping_nm_s".into(),
+                        steering.damping_nm_s,
+                        "a finite number from 0 newton-metre-seconds up".to_string(),
+                    ));
+                }
+                Some(SteeringModel {
+                    inertia_kg_m2: steering.inertia_kg_m2,
+                    damping_nm_s: steering.damping_nm_s,
+                    max_steer_rad: spec.max_steer,
+                })
+            }
+            None => None,
+        };
         Ok(VehicleModel {
             wheels,
             substeps: spec.substeps,
             drivetrain,
+            steering,
         })
     }
 
@@ -1862,6 +2081,7 @@ impl VehicleModel {
                 .collect(),
             drivetrain: self.drivetrain.as_ref().map(DrivetrainModel::new_state),
             steer_rad: 0.0,
+            steer_rate_rad_s: 0.0,
         }
     }
 
@@ -2051,7 +2271,74 @@ impl VehicleModel {
         if let Some(drivetrain) = &self.drivetrain {
             drivetrain.check(h)?;
         }
+        if let Some(steering) = &self.steering {
+            self.check_steering(steering, corner * g, substeps, h, dt)?;
+        }
         Ok(())
+    }
+
+    /// Whether the steering can be stepped at a substep of `h` on tyres loaded with
+    /// `load_n`: its spring is the aligning moment of each steering wheel's tyre per radian
+    /// (the trail over the cornering stiffness), and its damper the block's damping, each
+    /// against the inertia. The bounds are 1, where the step diverges at 4. An error names
+    /// the field to change and the least inertia or the substeps that would do.
+    fn check_steering(
+        &self,
+        steering: &SteeringModel,
+        load_n: f64,
+        substeps: u32,
+        h: f64,
+        dt: f64,
+    ) -> Result<(), ModelError> {
+        let load_n = if load_n.is_finite() && load_n > 0.0 {
+            load_n
+        } else {
+            0.0
+        };
+        let spring: f64 = self
+            .wheels
+            .iter()
+            .filter(|wheel| wheel.steer)
+            .map(|wheel| {
+                (wheel.grip.pneumatic_trail_m * wheel.grip.cornering_stiffness_n(load_n)).max(0.0)
+            })
+            .sum();
+        let inertia = steering.inertia_kg_m2;
+        let ring = (spring / inertia).max(0.0).sqrt();
+        let damp = (steering.damping_nm_s / inertia).max(0.0);
+        if h * ring <= 1.0 && h * damp <= 1.0 {
+            return Ok(());
+        }
+        let needs = [substeps_for_rate(ring, dt), substeps_for_rate(damp, dt)];
+        let mut least = Some(1u32);
+        for need in needs {
+            least = match (least, need) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+        }
+        let or = match least {
+            Some(n) if n <= VEHICLE_WHEEL_SUBSTEPS_MAX => {
+                format!(", or wheel_substeps {n} or more")
+            }
+            _ => {
+                format!(", or wheel_substeps above {VEHICLE_WHEEL_SUBSTEPS_MAX}, which is the most")
+            }
+        };
+        let least_inertia = (spring * h * h).max(steering.damping_nm_s * h);
+        Err(ModelError::Unstable {
+            field: "steering.inertia_kg_m2".into(),
+            message: format!(
+                "the steering's inertia is {} kilograms times metres squared, and the \
+                 tyres' aligning moment ({} newton-metres per radian) with a damping of {} \
+                 newton-metre-seconds would ring on it at {substeps} substeps: give at least \
+                 {}{or}",
+                steering.inertia_kg_m2,
+                ceil_to(spring, 1.0),
+                ceil_to(steering.damping_nm_s, 1.0),
+                ceil_to(least_inertia, 0.01)
+            ),
+        })
     }
 }
 
@@ -2122,12 +2409,23 @@ impl VehicleModel {
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
-        self.step_driven(state, chassis, ground, asks, &Drive::COAST, gravity, dt)
+        self.step_driven(
+            state,
+            chassis,
+            ground,
+            asks,
+            &Drive::COAST,
+            SteeringAsk::HELD,
+            gravity,
+            dt,
+        )
     }
 
     /// As [`VehicleModel::step`], with what the driver asks of the drivetrain over the tick
-    /// (`drive`): the throttle's way and the clutch pedal, and the buttons. A vehicle without
-    /// a `drivetrain` block makes nothing of it, and steps as `step` does, to the bit.
+    /// (`drive`): the throttle's way and the clutch pedal, and the buttons, and of the
+    /// steering (`steering`): whether the driver has let go of it. A vehicle without a
+    /// `drivetrain` block makes nothing of the drive, and one without a `steering` block
+    /// nothing of a released steering: both step as `step` does, to the bit.
     #[allow(clippy::too_many_arguments)]
     pub fn step_driven(
         &self,
@@ -2136,6 +2434,7 @@ impl VehicleModel {
         ground: &[Option<ContactPlane>],
         asks: &[TyreAsk],
         drive: &Drive,
+        steering: SteeringAsk,
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
@@ -2147,7 +2446,7 @@ impl VehicleModel {
             return Err(DynamicsError::Mismatch);
         }
         let saved = state.clone();
-        match self.step_inner(state, chassis, ground, asks, drive, gravity, dt) {
+        match self.step_inner(state, chassis, ground, asks, drive, steering, gravity, dt) {
             Ok(tick) => Ok(tick),
             Err(error) => {
                 *state = saved;
@@ -2164,6 +2463,7 @@ impl VehicleModel {
         ground: &[Option<ContactPlane>],
         asks: &[TyreAsk],
         drive: &Drive,
+        steering: SteeringAsk,
         gravity: V3,
         dt: f64,
     ) -> Result<VehicleTick, DynamicsError> {
@@ -2190,6 +2490,7 @@ impl VehicleModel {
                     && ask.drive_force_n.is_finite()
                     && ask.brake_force_n.is_finite()
                     && ask.brake_torque_nm.is_finite()
+                    && ask.handbrake.is_finite()
                     && ask.on.is_none_or(|on| {
                         finite(on.position) && finite(on.velocity) && finite(on.angular)
                     })
@@ -2643,6 +2944,13 @@ impl VehicleModel {
             // every tyre, a substep further down, so the drivetrain can decide with all of
             // them. A wheel in the air keeps its spin, braked or driven, and stores nothing.
             let mut grips: Vec<Option<(bool, f64, ContactSlip, TyreForce)>> = vec![None; count];
+            // The steering the driver has let go of is moved by the tyres below, a substep
+            // at a time: its wheels point where it stands now, and what they give adds up.
+            let (released, steering_rad, steering_rate) = match self.steering {
+                Some(_) if steering.released => (true, state.steer_rad, state.steer_rate_rad_s),
+                _ => (false, 0.0, 0.0),
+            };
+            let mut steering_moment = 0.0;
             for (i, wheel) in self.wheels.iter().enumerate() {
                 let (Some(at), Some(sums_i), Some(ask), Some(dynamic)) = (
                     placing.get(i).copied(),
@@ -2680,7 +2988,14 @@ impl VehicleModel {
                     }) if *contact => Some((*hit, *f_n, wheel.radius_m)),
                     _ => None,
                 };
-                let steered = steered_axle(q, ask.steer);
+                let steered = steered_axle(
+                    q,
+                    if released && wheel.steer {
+                        steering_rad
+                    } else {
+                        ask.steer
+                    },
+                );
                 let frame = standing.and_then(|(contact, load, arm)| {
                     // The axle, level with the ground, and the wheel's rolling direction.
                     let axle = unit3(sub(steered, scale(at.n, dot(steered, at.n))))?;
@@ -2722,6 +3037,7 @@ impl VehicleModel {
                             [dynamic.slip_longitudinal, dynamic.slip_lateral],
                             &slip,
                             soil_shear,
+                            ask.handbrake,
                         );
                         let f = add(
                             scale(forward, gave.longitudinal_n),
@@ -2730,7 +3046,8 @@ impl VehicleModel {
                         add_to(&mut force, f);
                         add_to(&mut torque, cross(arm_v, f));
                         // The tyre's moment about its steering axis from its pneumatic trail:
-                        // read, never applied (a world's hashes do not move for it).
+                        // what turns a steering the driver has let go of back towards
+                        // straight, and is read on every wheel.
                         let across = grip.lateral_curve(load);
                         let peak_tangent = if across.stiffness > 0.0 && across.shape > 0.0 {
                             (core::f64::consts::FRAC_PI_2 / across.shape).ptan() / across.stiffness
@@ -2738,8 +3055,7 @@ impl VehicleModel {
                             0.0
                         };
                         let trail = if peak_tangent > 0.0 {
-                            PNEUMATIC_TRAIL_SHARE
-                                * wheel.radius_m
+                            wheel.grip.pneumatic_trail_m
                                 * (1.0 - gave.slip_tangent.abs() / peak_tangent).max(0.0)
                         } else {
                             0.0
@@ -2747,6 +3063,9 @@ impl VehicleModel {
                         let aligning = -trail * gave.lateral_n;
                         if aligning.is_finite() {
                             sums_i.aligning += aligning * h;
+                            if wheel.steer {
+                                steering_moment += aligning;
+                            }
                         }
                         // What the wheel's slip digs into the ground, for the next substep.
                         if let Some(plan) = soft.get(i).copied().flatten() {
@@ -2781,6 +3100,18 @@ impl VehicleModel {
                 sums_i.side -= slip.side_mps * h;
                 sums_i.kept += gave.kept * h;
                 sums_i.asked = sums_i.asked.max(gave.asked);
+            }
+            // A steering the driver has let go of takes a substep under the moment of its
+            // tyres ([`SteeringModel::after`]). Held, or without the block, it stays where the
+            // adapter put it.
+            if let (Some(model), true) = (self.steering.as_ref(), released) {
+                match model.after(steering_rad, steering_rate, steering_moment, h) {
+                    Some((angle, rate)) => {
+                        state.steer_rad = angle;
+                        state.steer_rate_rad_s = rate;
+                    }
+                    None => return Err(DynamicsError::NotFinite),
+                }
             }
             // The engine's and the brakes' torque on each wheel's spin. Without a drivetrain
             // the engine's force at the contact is the torque it makes with the tyre's arm;
@@ -3269,6 +3600,7 @@ mod tests {
             lateral_curvature: None,
             longitudinal_shape: None,
             longitudinal_curvature: None,
+            pneumatic_trail_m: None,
         }
     }
 
@@ -4331,6 +4663,202 @@ mod tests {
         let apart = sub(pure.1.position, copy.1.position);
         assert!(apart.iter().all(|c| c.abs() < 1.0e-2), "{apart:?}");
     }
+
+    /// A one-wheeled body of 600 kg that steers through a block of `inertia` and `damping`.
+    fn steered(inertia_kg_m2: f64, damping_nm_s: f64, substeps: u32) -> VehicleModel {
+        let mut front = wheel(
+            [0.0, 0.0, -0.8],
+            36_000.0,
+            6000.0,
+            6000.0,
+            Some(220.0),
+            200.0,
+        );
+        front.steer = true;
+        let mut spec = vehicle(vec![front], substeps, Vec::new());
+        spec.steering = Some(gamecraft_world::Steering {
+            rate_dps: 60.0,
+            half_rate_mps: 10.0,
+            inertia_kg_m2,
+            damping_nm_s,
+        });
+        VehicleModel::resolve(&spec, 600.0).unwrap()
+    }
+
+    #[test]
+    fn the_steering_s_numbers_are_refused_by_name_when_they_make_no_sense() {
+        let refused = |inertia_kg_m2: f64, damping_nm_s: f64| {
+            let mut front = wheel(
+                [0.0, 0.0, -0.8],
+                36_000.0,
+                6000.0,
+                6000.0,
+                Some(220.0),
+                200.0,
+            );
+            front.steer = true;
+            let mut spec = vehicle(vec![front], 8, Vec::new());
+            spec.steering = Some(gamecraft_world::Steering {
+                rate_dps: 60.0,
+                half_rate_mps: 10.0,
+                inertia_kg_m2,
+                damping_nm_s,
+            });
+            VehicleModel::resolve(&spec, 600.0).map(|_| ()).unwrap_err()
+        };
+        for (inertia, damping, field) in [
+            (0.0, 200.0, "steering.inertia_kg_m2"),
+            (f64::NAN, 200.0, "steering.inertia_kg_m2"),
+            (4.0, -1.0, "steering.damping_nm_s"),
+            (4.0, f64::INFINITY, "steering.damping_nm_s"),
+        ] {
+            let err = refused(inertia, damping);
+            assert!(
+                err.message().contains(&format!("`{field}` is")),
+                "{field}: {}",
+                err.message()
+            );
+            assert!(err.field().is_none());
+        }
+        // Without a block there is nothing to refuse, and no steering to move.
+        assert!(
+            vehicle(
+                vec![wheel(
+                    [0.0, 0.0, 0.0],
+                    36_000.0,
+                    6000.0,
+                    6000.0,
+                    Some(220.0),
+                    200.0
+                )],
+                8,
+                Vec::new()
+            )
+            .steering
+            .is_none()
+        );
+        assert!(steered(4.0, 200.0, 8).steering.is_some());
+    }
+
+    #[test]
+    fn a_steering_too_light_for_its_tyres_is_refused_naming_the_least_inertia() {
+        // The default steering stands at one substep.
+        let good = steered(
+            gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+            gamecraft_world::limits::STEER_DAMPING_DEFAULT_NM_S,
+            1,
+        );
+        good.check(600.0, G, DT).unwrap();
+        // Too light: the damping's rate over the inertia rings first. 200 N·m·s over
+        // 0.05 kg·m² needs 3.34 to stand at a sixtieth of a second.
+        let light = steered(0.05, 200.0, 1);
+        let err = light.check(600.0, G, DT).unwrap_err();
+        assert_eq!(err.field(), Some("steering.inertia_kg_m2"));
+        let message = err.message();
+        assert!(
+            message.contains("would ring on it at 1 substeps: give at least 3.34"),
+            "{message}"
+        );
+        assert!(message.contains("newton-metres per radian"), "{message}");
+        // With no damping the tyres' spring rings: 1072 N·m per radian (the trail of 2.5 cm
+        // over 42.7 kN/rad) on 0.05 kg·m² wants three substeps, or 0.3 kg·m².
+        let err = steered(0.05, 0.0, 1).check(600.0, G, DT).unwrap_err();
+        assert!(
+            err.message()
+                .contains("give at least 0.3, or wheel_substeps 3 or more"),
+            "{}",
+            err.message()
+        );
+        steered(0.05, 0.0, 3).check(600.0, G, DT).unwrap();
+        // And the advice holds: at the least inertia named, with one substep, it stands.
+        steered(3.34, 200.0, 1).check(600.0, G, DT).unwrap();
+    }
+
+    #[test]
+    fn a_released_steering_takes_a_step_under_the_tyres_moment_and_stays_at_its_lock() {
+        let steering = steered(4.0, 200.0, 8).steering.unwrap();
+        let h = DT / 8.0;
+        assert_eq!(steering.max_steer_rad, 0.785);
+        // Nothing asked and no damping: the rate it has carries it on.
+        let free = SteeringModel {
+            damping_nm_s: 0.0,
+            ..steering
+        };
+        assert_eq!(free.after(0.1, 0.5, 0.0, h), Some((0.1 + h * 0.5, 0.5)));
+        // A moment to the left against the damping: the rate takes the net moment over the
+        // inertia, the angle the new rate.
+        let expected = 0.5 + h * (80.0 - 200.0 * 0.5) / 4.0;
+        assert_eq!(
+            steering.after(0.1, 0.5, 80.0, h),
+            Some((0.1 + h * expected, expected))
+        );
+        // The steering's friction: a moment under the stiction moves nothing that is still,
+        // and one that has come back to rest is still.
+        assert_eq!(steering.after(0.1, 0.0, 1.0, h), Some((0.1, 0.0)));
+        assert_eq!(steering.after(0.0, 0.0, -4.0, h), Some((0.0, 0.0)));
+        assert_eq!(
+            steering.after(0.1, STEERING_STILL_RAD_S, 5.0, h),
+            Some((0.1, 0.0))
+        );
+        let creeping = 0.002 + h * (5.0 - 200.0 * 0.002) / 4.0;
+        assert_eq!(
+            steering.after(0.1, 0.002, 5.0, h),
+            Some((0.1 + h * creeping, creeping))
+        );
+        let pushed = 0.002 + h * (80.0 - 200.0 * 0.002) / 4.0;
+        assert_eq!(
+            steering.after(0.1, 0.002, 80.0, h),
+            Some((0.1 + h * pushed, pushed))
+        );
+        // Balanced, it turns at an even rate; from rest, the moment speeds it up.
+        assert_eq!(
+            steering.after(0.1, 0.4, 80.0, h),
+            Some((0.1 + h * 0.4, 0.4))
+        );
+        let rate = h * 80.0 / 4.0;
+        assert_eq!(steering.after(0.0, 0.0, 80.0, h), Some((h * rate, rate)));
+        // Pushed on into the lock: still there, and still.
+        assert_eq!(
+            steering.after(0.785 - 1.0e-9, 0.5, 0.0, h),
+            Some((0.785, 0.0))
+        );
+        assert_eq!(steering.after(-0.785, -0.5, 0.0, h), Some((-0.785, 0.0)));
+        // Inwards from the lock: on its way.
+        let back = 0.3 + h * (0.0 - 200.0 * 0.3) / 4.0;
+        assert_eq!(
+            steering.after(-0.785, 0.3, 0.0, h),
+            Some((-0.785 + h * back, back))
+        );
+        // A steering that cannot turn does not.
+        let fixed = SteeringModel {
+            max_steer_rad: 0.0,
+            ..steering
+        };
+        assert_eq!(fixed.after(0.3, 0.5, 80.0, h), Some((0.0, 0.0)));
+        // Nothing is trusted: not a time, a moment or a number of the model.
+        assert_eq!(steering.after(0.1, 0.0, 0.0, 0.0), None);
+        assert_eq!(steering.after(0.1, 0.0, 0.0, -h), None);
+        assert_eq!(steering.after(f64::NAN, 0.0, 0.0, h), None);
+        assert_eq!(steering.after(0.1, f64::NAN, 0.0, h), None);
+        assert_eq!(steering.after(0.1, 0.0, f64::INFINITY, h), None);
+        let broken = SteeringModel {
+            inertia_kg_m2: 0.0,
+            damping_nm_s: f64::NAN,
+            max_steer_rad: f64::NAN,
+            ..steering
+        };
+        assert_eq!(broken.after(0.1, 0.0, 0.0, h), None);
+        let broken = SteeringModel {
+            damping_nm_s: f64::NAN,
+            ..steering
+        };
+        assert_eq!(broken.after(0.1, 0.0, 0.0, h), None);
+        let broken = SteeringModel {
+            max_steer_rad: f64::NAN,
+            ..steering
+        };
+        assert_eq!(broken.after(0.1, 0.0, 0.0, h), None);
+    }
 }
 
 /// The tyre's grip of step 2 on its own: the curve, the ellipse, adhesion, the stored slip
@@ -4372,6 +4900,7 @@ mod grip_tests {
             lateral_curvature: None,
             longitudinal_shape: None,
             longitudinal_curvature: None,
+            pneumatic_trail_m: None,
         };
         for (field, value) in grip {
             match *field {
@@ -4385,6 +4914,7 @@ mod grip_tests {
                 "lateral_curvature" => wheel.lateral_curvature = *value,
                 "longitudinal_shape" => wheel.longitudinal_shape = *value,
                 "longitudinal_curvature" => wheel.longitudinal_curvature = *value,
+                "pneumatic_trail_m" => wheel.pneumatic_trail_m = *value,
                 _ => {}
             }
         }
@@ -4472,6 +5002,7 @@ mod grip_tests {
                 longitudinal_shape: 1.65,
                 longitudinal_curvature: 0.0,
                 inertia_kg_m2: WHEEL_INERTIA_SHARE * WHEEL_MASS_DEFAULT_KG * 0.35 * 0.35,
+                pneumatic_trail_m: PNEUMATIC_TRAIL_SHARE * 0.35,
             }
         );
         // Lengthways: the slope is `slip_stiffness x load`, the peak the friction x load.
@@ -4745,6 +5276,8 @@ mod grip_tests {
             ("longitudinal_curvature", 1.0),
             ("reference_load_n", -1.0),
             ("cornering_stiffness_n_per_rad", 0.0),
+            ("pneumatic_trail_m", 6.0),
+            ("pneumatic_trail_m", -0.1),
         ] {
             let err = refused(&[(field, Some(value))]);
             assert!(
@@ -4767,6 +5300,7 @@ mod grip_tests {
                 ("lateral_curvature", Some(-1.0)),
                 ("longitudinal_shape", Some(1.5)),
                 ("longitudinal_curvature", Some(0.5)),
+                ("pneumatic_trail_m", Some(0.06)),
             ]),
             8,
         ));
@@ -4784,6 +5318,7 @@ mod grip_tests {
                 longitudinal_shape: 1.5,
                 longitudinal_curvature: 0.5,
                 inertia_kg_m2: WHEEL_INERTIA_SHARE * WHEEL_MASS_DEFAULT_KG * 0.35 * 0.35,
+                pneumatic_trail_m: 0.06,
             }
         );
     }
@@ -4831,6 +5366,112 @@ mod grip_tests {
                 .check(300.0, 9.81, 1.0 / 60.0)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_wheel_the_handbrake_holds_at_a_standstill_slides_as_a_whole() {
+        let grip = grip_of(&resolved(bare(&[]), 8));
+        // A wheel locked, sliding forward at 10 m/s with a metre a second of that sideways,
+        // its slip stored as it would be in a steady slide.
+        let locked = ContactSlip {
+            forward_mps: 10.0,
+            side_mps: 1.0,
+            rim_mps: 0.0,
+            speed_mps: 101.0f64.sqrt(),
+        };
+        let stored = [0.0, -1.0 / 101.0f64.sqrt()];
+        let plain = grip.force_keeping(4000.0, 0.3, stored, &locked, None, 0.0);
+        let held = grip.force_keeping(4000.0, 0.3, stored, &locked, None, 1.0);
+        // Step 2's ellipse leaves the locked wheel 0.79 of its load to hold a turn with.
+        assert!(
+            (plain.lateral_n / 4000.0 - 0.79).abs() < 0.01,
+            "{}",
+            plain.lateral_n
+        );
+        // The sliding contact has the friction of a slide along the way it slides: a tenth
+        // of 0.95 of the load, and its sideways adhesion reads as none.
+        assert!(
+            (held.lateral_n / 4000.0 - 0.094).abs() < 0.002,
+            "{}",
+            held.lateral_n
+        );
+        assert_eq!((plain.adhesion_lateral, held.adhesion_lateral), (1.0, 0.0));
+        assert!(held.kept < plain.kept, "{} {}", held.kept, plain.kept);
+        // Its braking force is the curve's own: nothing of the ellipse is spent sideways.
+        assert!(
+            plain.asked > 1.0 && held.asked < 1.0,
+            "{} {}",
+            plain.asked,
+            held.asked
+        );
+        assert!(
+            (held.longitudinal_n - plain.longitudinal_n).abs() < 0.03 * 4000.0,
+            "{} {}",
+            held.longitudinal_n,
+            plain.longitudinal_n
+        );
+        assert_eq!(held.slip_ratio, plain.slip_ratio);
+        // Sliding sideways as a whole it keeps what it had.
+        let sideways = ContactSlip {
+            forward_mps: 0.0,
+            side_mps: 3.0,
+            rim_mps: 0.0,
+            speed_mps: 3.0,
+        };
+        let plain = grip.force(4000.0, 0.3, [0.0, -1.0], &sideways);
+        let held = grip.force_keeping(4000.0, 0.3, [0.0, -1.0], &sideways, None, 1.0);
+        assert!(
+            (held.lateral_n - plain.lateral_n).abs() < 1.0e-9,
+            "{held:?}"
+        );
+        assert!((held.lateral_n - 3790.0).abs() < 10.0, "{}", held.lateral_n);
+        // Between locked and rolling, and between a creep and a slide, it passes smoothly.
+        let at = |forward_mps: f64, side_mps: f64, rim_mps: f64| {
+            let slip = ContactSlip {
+                forward_mps,
+                side_mps,
+                rim_mps,
+                speed_mps: (forward_mps * forward_mps + side_mps * side_mps).sqrt(),
+            };
+            grip.force_keeping(4000.0, 0.3, stored, &slip, None, 1.0)
+                .adhesion_lateral
+        };
+        assert_eq!(at(10.0, 1.0, 0.0), 0.0);
+        assert!((at(10.0, 1.0, 1.25) - 0.5).abs() < 0.01);
+        assert!(at(10.0, 1.0, 2.5) > 0.999 && at(10.0, 1.0, 2.5) < 1.0);
+        assert_eq!(at(10.0, 1.0, 10.0), 1.0);
+        assert!((at(0.0, 0.2, 0.0) - 0.61).abs() < 0.01);
+        assert_eq!(at(0.0, 0.0, 0.0), 1.0);
+        // A wheel the handbrake does not hold is step 2's tyre, to the bit, locked or not.
+        for slip in [&locked, &sideways] {
+            assert_eq!(
+                grip.force(4000.0, 0.3, stored, slip),
+                grip.force_keeping(4000.0, 0.3, stored, slip, None, 0.0)
+            );
+        }
+        assert_eq!(
+            grip.force_keeping(4000.0, 0.3, stored, &locked, None, f64::NAN),
+            grip.force_keeping(4000.0, 0.3, stored, &locked, None, 0.0)
+        );
+        assert_eq!(
+            grip.force_keeping(4000.0, 0.3, stored, &locked, None, -1.0),
+            grip.force_keeping(4000.0, 0.3, stored, &locked, None, 0.0)
+        );
+        // Nothing given that is not finite makes anything of it.
+        let broken = ContactSlip {
+            forward_mps: f64::NAN,
+            side_mps: 1.0,
+            rim_mps: 0.0,
+            speed_mps: f64::NAN,
+        };
+        let gave = grip.force_keeping(4000.0, 0.3, stored, &broken, None, 1.0);
+        assert_eq!(gave.adhesion_lateral, 0.0);
+        assert_eq!(locked_share(0.0, f64::NAN, 10.0), 0.0);
+        assert_eq!(locked_share(f64::NAN, 10.0, 10.0), 0.0);
+        assert_eq!(locked_share(0.0, 0.0, 10.0), 0.0);
+        assert_eq!(locked_share(0.0, 10.0, f64::NAN), 0.0);
+        assert_eq!(locked_share(0.0, 10.0, 10.0), 1.0);
+        assert_eq!(locked_share(-0.0, 10.0, 10.0), 1.0);
     }
 }
 

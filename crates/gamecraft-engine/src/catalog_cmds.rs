@@ -1737,7 +1737,7 @@ const VEHICLE_FIELDS: &[Field] = &[
         wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, \
         tyre_damping_n_s_per_m, peak_friction, load_sensitivity, reference_load_n, \
         cornering_stiffness_n_per_rad, slip_stiffness, relaxation_length_m, lateral_shape, \
-        lateral_curvature, longitudinal_shape, longitudinal_curvature}]",
+        lateral_curvature, longitudinal_shape, longitudinal_curvature, pneumatic_trail_m}]",
         None,
         "Required, 1 to 32. The wheels in the entity's own frame: `position` [x, y, z] from \
          its base (required); `radius_m` 0.01 to 50 (left out 0.35); `suspension_m` the \
@@ -1763,7 +1763,10 @@ const VEHICLE_FIELDS: &[Field] = &[
          `relaxation_length_m` 0.01 to 5 m (0.2) how far it rolls before its sideways force \
          follows a new slip, and `lateral_shape`, `longitudinal_shape` 1 to 2 (1.3, 1.65) and \
          `lateral_curvature`, `longitudinal_curvature` -5 to 0.9 (0), the shape of its two \
-         force curves (`design/vehicle-dynamics.md`, *Step 2*). A wheel rolls towards the \
+         force curves (`design/vehicle-dynamics.md`, *Step 2*); and `pneumatic_trail_m` 0 to \
+         5 m (0.08 of the wheel's radius), how far behind the centre of its contact its \
+         sideways force acts while it hardly slides, the self-aligning moment of a steering \
+         wheel (`design/vehicle-dynamics.md`, *Step 8*). A wheel rolls towards the \
          entity's -z, its facing.",
     ),
     field(
@@ -1889,14 +1892,17 @@ const VEHICLE_FIELDS: &[Field] = &[
     ),
     field(
         "steering",
-        "{rate_dps, half_rate_mps?}",
+        "{rate_dps, half_rate_mps?, inertia_kg_m2?, damping_nm_s?}",
         None,
-        "How fast the steering wheels move towards the angle asked of them, falling with the \
-         speed (design/physics.md, *Vehicles*): `rate_dps` 1 to 720, degrees of road wheel per \
-         second at a standstill (50 takes a 25-degree lock from the centre in half a second), \
-         halved at `half_rate_mps` 0.5 to 100 m/s (10); nothing asked takes them back to the \
-         centre at the same rate. Left out: they take the asked angle at once. Written only \
-         when given.",
+        "The steering: how fast the steering wheels move towards the angle asked of them, \
+         falling with the speed (design/physics.md, *Vehicles*), and how their tyres bring \
+         them back once let go (design/vehicle-dynamics.md, *Step 8*): `rate_dps` 1 to 720, \
+         degrees of road wheel per second at a standstill (50 takes a 25-degree lock from the \
+         centre in half a second), halved at `half_rate_mps` 0.5 to 100 m/s (10); asked \
+         nothing, the wheels come back towards straight by their tyres' self-aligning moment \
+         as the vehicle rolls, against `inertia_kg_m2` 0.05 to 1000 (4.29) and `damping_nm_s` 0 \
+         to 1e5 newton-metre-seconds (200). Left out: they take the asked angle at once and \
+         keep it. Written only when given.",
     ),
     field(
         "zones",

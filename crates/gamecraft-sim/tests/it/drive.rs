@@ -125,6 +125,8 @@ pub(crate) fn vehicle() -> Vehicle {
         steering: Some(Steering {
             rate_dps: STEER_DPS,
             half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+            inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+            damping_nm_s: gamecraft_world::limits::STEER_DAMPING_DEFAULT_NM_S,
         }),
         anti_roll: vec![
             gamecraft_world::AntiRollBar {
@@ -829,11 +831,47 @@ fn the_back_pedal_brakes_then_reverses_once_stopped() {
     );
 }
 
+/// The test vehicle on flat asphalt, its steering block changed by `steering`, settled on
+/// its wheels.
+fn sim_steering(steering: impl FnOnce(&mut Steering)) -> (Sim, EntityId) {
+    let mut world = World::new("test", 7);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 8192.0,
+        cell_m: 64.0,
+        material: Some("asphalt".to_owned()),
+        ..Default::default()
+    });
+    define_material(&mut world, "asphalt");
+    let mut vehicle = vehicle();
+    steering(vehicle.steering.as_mut().unwrap());
+    let car = world
+        .add_entity(EntityDraft {
+            name: "4x4".into(),
+            position: [0.0, COM_M, 0.0],
+            pitch_deg: 0.0,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [2.05, 1.4, 4.85],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(MASS_KG - 4.0 * WHEEL_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(180);
+    (sim, car)
+}
+
 #[test]
 fn the_steering_wheels_turn_at_their_rate_and_fall_with_speed() {
     // With a `steering` block the wheels take the lock in a second from the centre, and as
-    // long back to the centre when let go; at twice the half-rate speed (20 m/s) the rate is
-    // a fifth, so the lock takes five times as long.
+    // long to cross to the other lock; let go at a standstill they stay where they are (no
+    // tyre turns them) and come back once the vehicle rolls; at twice the half-rate speed
+    // (20 m/s) the rate is a fifth, so the lock takes five times as long.
     let (mut sim, car) = sim();
     let steer = |sim: &mut Sim, share: f64| {
         drive(
@@ -864,10 +902,15 @@ fn the_steering_wheels_turn_at_their_rate_and_fall_with_speed() {
     sim.step(30);
     let back = sim.vehicle(car).unwrap().steer_deg;
     assert!(
-        back.abs() < 0.6,
-        "back to the centre in half a second: {back}"
+        (back + LOCK_DEG).abs() < 0.6,
+        "let go at a standstill, the steering stays: {back}"
     );
     accelerate(&mut sim, car, 20.0);
+    let rolling = sim.vehicle(car).unwrap().steer_deg;
+    assert!(
+        rolling.abs() < 1.0,
+        "rolling under full lock let go, the tyres brought it back: {rolling}"
+    );
     steer(&mut sim, 1.0);
     sim.step(30);
     let fast = sim.vehicle(car).unwrap().steer_deg;
@@ -877,6 +920,114 @@ fn the_steering_wheels_turn_at_their_rate_and_fall_with_speed() {
     // A fifth of 60 deg/s is 12: 6 degrees in half a second, 30 in 2.5.
     assert!((fast - 6.0).abs() < 1.0, "{fast}");
     assert!(still > LOCK_DEG - 0.6, "{still}");
+}
+
+#[test]
+fn a_steering_let_go_at_speed_comes_back_by_its_tyres_and_stands() {
+    // 8 m/s, half a lock held until the vehicle turns, then let go. The moment of the
+    // tyres' trail brings the wheels back towards straight as it rolls: home within a
+    // second, where it stands. With the default damping the steering is underdamped on
+    // these tyres (a damping ratio of 0.4), so it weaves past the centre once.
+    let (mut sim, car) = sim_steering(|_| {});
+    accelerate(&mut sim, car, 8.0);
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            steer: 0.5,
+            ..VehicleInput::ZERO
+        },
+    );
+    sim.step(30);
+    let held = sim.vehicle(car).unwrap().steer_deg;
+    assert!((held - 15.0).abs() < 0.6, "half the lock: {held}");
+    let state = sim.vehicle(car).unwrap();
+    let moment = |state: &gamecraft_sim::physics::VehicleState| {
+        state.wheels[0].aligning_torque_nm + state.wheels[1].aligning_torque_nm
+    };
+    assert!(
+        moment(&state) < -100.0,
+        "the tyres turn the steering back: {} newton-metres",
+        moment(&state)
+    );
+    drive(&mut sim, car, VehicleInput::ZERO);
+    let (mut least, mut first) = (held, f64::NAN);
+    let mut home_by = None;
+    for tick in 1..=90 {
+        sim.step(1);
+        let now = sim.vehicle(car).unwrap().steer_deg;
+        if tick == 1 {
+            first = now;
+        }
+        least = least.min(now);
+        if home_by.is_none() && now.abs() < 1.0 {
+            home_by = Some(tick);
+        }
+    }
+    assert!(
+        first < held - 0.1,
+        "it starts back at once: {first} from {held}"
+    );
+    assert!(least < -0.5, "it weaves past the centre: {least}");
+    let home_by = home_by.expect("it never came back");
+    assert!(home_by <= 60, "home within a second: tick {home_by}");
+    // And there it stays, straight: two seconds on, with the vehicle's own weave out, it is
+    // within half a degree of the centre and does not leave it again.
+    sim.step(120);
+    let stood = sim.vehicle(car).unwrap().steer_deg;
+    assert!(stood.abs() < 0.5, "{stood}");
+    sim.step(60);
+    let state = sim.vehicle(car).unwrap();
+    assert!(
+        (state.steer_deg - stood).abs() < 0.5,
+        "{stood} then {}",
+        state.steer_deg
+    );
+    assert!(state.speed_mps > 4.0, "{state:?}");
+}
+
+#[test]
+fn a_steering_let_go_turns_back_at_the_moment_of_its_tyres_over_its_damping() {
+    // The same, with the damping at 1000 N·m·s, five times critical: the inertia counts
+    // for little, and the wheels turn back at the tyres' moment over the damping, tick by
+    // tick, as long as they have more than a few degrees to go.
+    let (mut sim, car) = sim_steering(|steering| steering.damping_nm_s = 1000.0);
+    accelerate(&mut sim, car, 8.0);
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            steer: 0.5,
+            ..VehicleInput::ZERO
+        },
+    );
+    sim.step(30);
+    drive(&mut sim, car, VehicleInput::ZERO);
+    let mut previous = sim.vehicle(car).unwrap().steer_deg;
+    let mut checked = 0;
+    for tick in 1..=60 {
+        sim.step(1);
+        let state = sim.vehicle(car).unwrap();
+        let now = state.steer_deg;
+        if (3.0..12.0).contains(&now) {
+            let back_dps = (previous - now) * 60.0;
+            let moment = state.wheels[0].aligning_torque_nm + state.wheels[1].aligning_torque_nm;
+            let expected = -gamecraft_math::rad_to_deg(moment) / 1000.0;
+            assert!(
+                (back_dps - expected).abs() < 0.15 * expected,
+                "tick {tick}: {back_dps} deg/s back against the moment over the damping, \
+                 {expected} ({moment} newton-metres)"
+            );
+            checked += 1;
+        }
+        previous = now;
+    }
+    assert!(checked >= 10, "{checked} ticks on the way back");
+    assert!(
+        sim.vehicle(car).unwrap().steer_deg < 3.0,
+        "back within a few degrees: {}",
+        sim.vehicle(car).unwrap().steer_deg
+    );
 }
 
 #[test]
