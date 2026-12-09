@@ -30,6 +30,10 @@ pub const LAYERS: &[(&str, u8)] = &[
     // mode of the window, a cargo feature of the app and a rule of the world. Only the app
     // depends on it.
     ("gamecraft-gm", 4),
+    // Many players (`docs/design/networking.md`): the replication protocol and its state
+    // machines over the running simulation, pure, with time and links as data; later its
+    // sockets, behind `cfg`. The hosts depend on it.
+    ("gamecraft-net", 4),
     ("gamecraft-cli", 5),
     ("gamecraft", 5),
 ];
