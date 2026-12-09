@@ -41,7 +41,7 @@ fn species(hedge: bool) -> Arc<BTreeMap<String, PlantSpecies>> {
         deciduous: true,
         hedge,
     };
-    Arc::new([
+    Arc::new(BTreeMap::from([
         ("hedge".to_string(), species),
         (
             "loose".to_string(),
@@ -60,7 +60,7 @@ fn species(hedge: bool) -> Arc<BTreeMap<String, PlantSpecies>> {
                 hedge: false,
             },
         ),
-    ])
+    ]))
 }
 
 /// A flat field of 300 m square at height 0, by day, without wind.
@@ -564,9 +564,8 @@ fn a_fallen_trunk_is_cover_for_the_stance_that_fits_behind_it() {
         upright: 0.55,
         ..ask
     };
-    let best = cover::evaluate_world(&w, None, &none, &crouched)
-        .first()
-        .unwrap();
+    let found = cover::evaluate_world(&w, None, &none, &crouched);
+    let best = found.first().unwrap();
     assert_eq!(
         (best.source, best.stance, best.protected_by),
         (CoverSource::Trunk, Stance::Crouch, Some(metre)),
