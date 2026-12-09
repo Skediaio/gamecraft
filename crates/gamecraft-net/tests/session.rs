@@ -1,0 +1,575 @@
+//! The session over the loopback, end to end (`docs/design/networking.md`, step 2): a real
+//! session of the engine on the server's side, two players and a game master as clients,
+//! every link with latency, jitter, loss and duplicates.
+//!
+//! Its oracles: a game master's `entity.add` and `environment.set` reach both players in
+//! journal order; each client's document equals the server's for what it holds (every entity
+//! that does not move, and the records of the moving entities relevant to it); every input a
+//! client sent acts in its tick on the server, exactly as sent, though input packets were
+//! lost; and `net.state` says it all.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use gamecraft_engine::Session;
+use gamecraft_math::Rng;
+use gamecraft_net::session::{moving, record};
+use gamecraft_net::{
+    ClientId, ClientState, Event, Hello, Link, Loopback, NetClient, NetServer, Profile, Role,
+    SeatState, ServerConfig, SessionConfig, capture,
+};
+use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
+use serde_json::{Map, Value, json};
+
+const FINGERPRINT: u64 = 0x5eed_0f_9a3e;
+const ENGINE: &str = "test-engine";
+/// How far ahead of the server's tick a player stamps its input: the latency and the jitter,
+/// and room for a few packets lost in a row.
+const LEAD: u64 = 10;
+
+/// A flat world of 256 metres: two characters ten metres apart, one far away, and a crate.
+fn world() -> (World, [EntityId; 3], EntityId) {
+    let mut world = World::new("net", 7);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut add = |name: &str, position: [f64; 3], components: Vec<Component>| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position,
+                components,
+                ..EntityDraft::default()
+            })
+            .unwrap()
+    };
+    let character = || vec![Component::Character(Character::default())];
+    let ids = [
+        add("first", [60.0, 0.0, 60.0], character()),
+        add("second", [70.0, 0.0, 60.0], character()),
+        add("far", [200.0, 0.0, 200.0], character()),
+    ];
+    let crate_id = add("crate", [64.0, 0.0, 70.0], Vec::new());
+    (world, ids, crate_id)
+}
+
+fn hello(name: &str, role: Role) -> Hello {
+    Hello {
+        fingerprint: FINGERPRINT,
+        engine: ENGINE.to_string(),
+        target: "native".to_string(),
+        name: name.to_string(),
+        role,
+        token: 0,
+    }
+}
+
+fn session_config() -> SessionConfig {
+    SessionConfig {
+        fingerprint: FINGERPRINT,
+        engine: ENGINE.to_string(),
+        ..SessionConfig::default()
+    }
+}
+
+fn replication_config() -> ServerConfig {
+    ServerConfig {
+        enter_m: 50.0,
+        leave_m: 60.0,
+        ..ServerConfig::default()
+    }
+}
+
+/// A client with its two links.
+struct Peer {
+    conn: ClientId,
+    client: NetClient,
+    down: Loopback,
+    up: Loopback,
+    /// The inputs it sent, by the tick they are for.
+    sent: BTreeMap<u64, Map<String, Value>>,
+    /// Its requests' replies.
+    replies: Vec<(u64, Result<Value, String>)>,
+}
+
+/// The server's host: the engine's session and the network session.
+struct Host {
+    session: Session,
+    net: NetServer,
+    /// The inputs applied, by seat and tick, as the client wrote them.
+    applied: BTreeMap<(u32, u64), Map<String, Value>>,
+    joined: BTreeMap<u32, (Role, Vec<EntityId>)>,
+    absent: Vec<u32>,
+}
+
+fn journal_len(session: &Session) -> u64 {
+    session
+        .journal()
+        .map_or(0, |journal| journal.entries.len() as u64)
+}
+
+impl Host {
+    fn new(world: World) -> Host {
+        let mut session = Session::new(world);
+        session.run("sim.start", &json!({})).unwrap();
+        // The document both sides opened; the running world's differences from it are the
+        // first edit.
+        let net =
+            NetServer::new(session_config(), replication_config(), session.document()).unwrap();
+        Host {
+            session,
+            net,
+            applied: BTreeMap::new(),
+            joined: BTreeMap::new(),
+            absent: Vec::new(),
+        }
+    }
+
+    fn tick(&self) -> u64 {
+        self.session.live().map(|sim| sim.tick()).unwrap()
+    }
+
+    /// Runs what the clients asked: their commands, then the inputs of tick `now`.
+    fn handle(&mut self, now: u64) {
+        for event in self.net.take_events() {
+            match event {
+                Event::Joined { seat, role, owned } => {
+                    self.joined.insert(seat, (role, owned));
+                }
+                Event::Absent { seat, .. } => self.absent.push(seat),
+                Event::Request {
+                    seat,
+                    id,
+                    method,
+                    params,
+                    ..
+                } => {
+                    let result = self
+                        .session
+                        .run(&method, &params)
+                        .map_err(|error| error.to_string());
+                    let ok = result.is_ok();
+                    self.net.reply(seat, id, result).unwrap();
+                    if ok {
+                        let journal = journal_len(&self.session);
+                        self.net
+                            .sync_document(
+                                now,
+                                self.session.current_world(),
+                                Some(&method),
+                                journal,
+                            )
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        for (seat, entity, input) in self.net.take_inputs(now) {
+            let mut params = input.clone();
+            params.insert("entity".to_string(), json!(entity.0));
+            self.session
+                .run("sim.input", &Value::Object(params))
+                .unwrap();
+            assert!(self.applied.insert((seat, now), input).is_none());
+        }
+    }
+}
+
+/// Runs the server and `peers` for the ticks `ticks`; `act` gives each peer's input and
+/// requests per tick.
+fn run(
+    host: &mut Host,
+    peers: &mut [Peer],
+    ticks: std::ops::RangeInclusive<u64>,
+    mut act: impl FnMut(usize, u64, &mut NetClient) -> Option<Map<String, Value>>,
+) {
+    for now in ticks {
+        for peer in peers.iter_mut() {
+            while let Some(frame) = peer.up.receive(now) {
+                host.net
+                    .receive(now, peer.conn, &frame, host.session.current_world())
+                    .unwrap();
+            }
+        }
+        host.handle(now);
+        host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        assert_eq!(host.tick(), now);
+        let replicas = capture(host.session.live().unwrap());
+        let frames = host.net.send(now, host.session.current_world(), &replicas);
+        for (conn, frame) in frames {
+            let peer = peers.iter_mut().find(|peer| peer.conn == conn).unwrap();
+            peer.down.send(now, frame).unwrap();
+        }
+        for (index, peer) in peers.iter_mut().enumerate() {
+            while let Some(frame) = peer.down.receive(now) {
+                peer.client.receive(&frame).unwrap();
+            }
+            peer.replies.extend(peer.client.take_replies());
+            let input = act(index, now, &mut peer.client);
+            let stamped = input.as_ref().map(|input| (now + LEAD, input));
+            if let Some((tick, input)) = &stamped {
+                peer.sent.insert(*tick, (*input).clone());
+            }
+            for frame in peer.client.send(now, stamped).unwrap() {
+                peer.up.send(now, frame).unwrap();
+            }
+        }
+    }
+}
+
+fn peer(conn: u32, client: NetClient, profile: Profile, seed: u64) -> Peer {
+    Peer {
+        conn: ClientId(conn),
+        client,
+        down: Loopback::new(profile, seed),
+        up: Loopback::new(profile, seed + 100),
+        sent: BTreeMap::new(),
+        replies: Vec::new(),
+    }
+}
+
+fn lossy() -> Profile {
+    Profile {
+        latency_ticks: 3,
+        jitter_ticks: 2,
+        loss_per_mille: 100,
+        duplicate_per_mille: 50,
+    }
+}
+
+/// The input of a player in a tick: walk, turning a little every tick, so that an input
+/// applied in another tick would show.
+fn walk(index: usize, now: u64) -> Map<String, Value> {
+    let mut input = Map::new();
+    input.insert("forward".to_string(), json!(1.0));
+    input.insert(
+        "yaw_deg".to_string(),
+        json!((now % 360) as f64 * 0.25 + index as f64 * 90.0),
+    );
+    input
+}
+
+#[test]
+fn a_game_master_and_two_players_share_one_world_over_lossy_links() {
+    let (world, ids, crate_id) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("ben", Role::Player),
+        ("gm", Role::GameMaster),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, lossy(), u64::from(conn) * 7));
+    }
+    // Play: the players walk; the game master adds a barrel, turns the evening on and adds a
+    // lamp post, in that order.
+    run(&mut host, &mut peers, 1..=420, |index, now, client| {
+        if client.state() != ClientState::Seated {
+            return None;
+        }
+        if index == 2 {
+            let request = match now {
+                60 => Some((
+                    "entity.add",
+                    json!({"name": "barrel", "position": [62, 0, 66]}),
+                )),
+                90 => Some(("environment.set", json!({"time_of_day_h": 18.5}))),
+                120 => Some((
+                    "entity.add",
+                    json!({"name": "lamp", "position": [66, 0, 58],
+                           "components": [{"type": "shape", "kind": "box", "size": [0.2, 4, 0.2]}]}),
+                )),
+                _ => None,
+            };
+            if let Some((method, params)) = request {
+                client.request(method, params).unwrap();
+            }
+            return None;
+        }
+        Some(walk(index, now))
+    });
+    // A quiet stretch in which nobody asks anything new: what is on its way arrives.
+    run(&mut host, &mut peers, 421..=540, |index, now, client| {
+        (index < 2 && client.state() == ClientState::Seated).then(|| walk(index, now))
+    });
+
+    // Everyone is seated: the players with the two near characters, the master with none.
+    let owned: BTreeSet<EntityId> = host
+        .joined
+        .values()
+        .flat_map(|(_, owned)| owned.iter().copied())
+        .collect();
+    assert_eq!(owned, BTreeSet::from([ids[0], ids[1]]));
+    assert_eq!(host.joined.len(), 3);
+    assert!(host.absent.is_empty());
+    for peer in &peers {
+        assert_eq!(peer.client.state(), ClientState::Seated);
+    }
+
+    // The master's three commands succeeded and reached both players, in journal order.
+    let gm = &peers[2];
+    assert_eq!(gm.replies.len(), 3, "{:?}", gm.replies);
+    assert!(gm.replies.iter().all(|(_, result)| result.is_ok()));
+    for peer in &peers {
+        let commands: Vec<(u64, String)> = peer
+            .client
+            .edits()
+            .filter_map(|(journal, command)| command.clone().map(|c| (*journal, c)))
+            .collect();
+        let names: Vec<&str> = commands.iter().map(|(_, c)| c.as_str()).collect();
+        assert_eq!(names, ["entity.add", "environment.set", "entity.add"]);
+        assert!(commands.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let journals: Vec<u64> = peer.client.edits().map(|(journal, _)| *journal).collect();
+        assert!(journals.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    // Each client's document equals the server's for what it holds.
+    let server_world = host.session.current_world();
+    let movers = moving(server_world);
+    for (index, peer) in peers.iter().enumerate() {
+        let held = peer.client.world();
+        assert_eq!(held.environment, server_world.environment, "peer {index}");
+        assert_eq!(held.environment.time_of_day_h, 18.5);
+        for entity in server_world.entities() {
+            if movers.contains(&entity.id) {
+                continue;
+            }
+            assert_eq!(held.entity(entity.id), Some(entity), "peer {index}");
+        }
+        assert!(held.find("barrel").is_ok() && held.find("lamp").is_ok());
+        assert_eq!(held.entity(crate_id), server_world.entity(crate_id));
+        let relevant = host.net.replication().relevant(peer.conn).unwrap();
+        for entity in held.entities() {
+            if movers.contains(&entity.id) {
+                assert!(relevant.contains(&entity.id), "peer {index}: {}", entity.id);
+                let exact = server_world.entity(entity.id).map(record);
+                assert_eq!(Some(entity), exact.as_ref(), "peer {index}");
+            } else {
+                assert!(server_world.entity(entity.id).is_some());
+            }
+        }
+        // The far character was dropped at the join and never came.
+        assert!(held.entity(ids[2]).is_none(), "peer {index}");
+        assert_eq!(peer.client.stats().records_failed, 0);
+    }
+    // The players hold each other; the master, who looks at nothing yet, holds no mover.
+    for peer in &peers[..2] {
+        let held = peer.client.world();
+        assert!(held.entity(ids[0]).is_some() && held.entity(ids[1]).is_some());
+    }
+    assert!(
+        peers[2]
+            .client
+            .world()
+            .entities()
+            .all(|e| !movers.contains(&e.id))
+    );
+
+    // Every input acted in its tick, exactly as sent, though input packets were lost on the
+    // way: each was repeated until acknowledged.
+    let seats: BTreeMap<ClientId, u32> = host
+        .net
+        .seats()
+        .into_iter()
+        .filter_map(|(seat, _, _, owned)| {
+            let conn = peers.iter().find(|peer| {
+                peer.client
+                    .welcome()
+                    .is_some_and(|welcome| welcome.seat == seat && welcome.owned == owned)
+            })?;
+            Some((conn.conn, seat))
+        })
+        .collect();
+    let last = host.tick();
+    for peer in &peers[..2] {
+        let seat = seats[&peer.conn];
+        let mut checked = 0;
+        for (tick, input) in &peer.sent {
+            if *tick > last {
+                continue;
+            }
+            assert_eq!(host.applied.get(&(seat, *tick)), Some(input), "tick {tick}");
+            checked += 1;
+        }
+        assert!(checked > 400, "{checked}");
+        assert!(peer.up.stats().lost > 20, "{:?}", peer.up.stats());
+        let stats = host.net.seat_stats(seat).unwrap();
+        assert_eq!(stats.inputs_missing, 0, "{stats:?}");
+        // A walking character's record is sent when it enters, not every tick.
+        assert!(stats.records_sent <= 8, "{stats:?}");
+    }
+
+    // net.state says it all.
+    let state = host.net.state_json(last);
+    assert_eq!(state["role"], "server");
+    assert_eq!(state["seats"].as_array().unwrap().len(), 3);
+    for seat in state["seats"].as_array().unwrap() {
+        assert_eq!(seat["state"], "connected");
+        assert!(seat["document"]["edits"].as_u64().unwrap() >= 4, "{seat}");
+        assert!(seat["replication"]["packets_sent"].as_u64().unwrap() > 100);
+    }
+    let roles: BTreeSet<&str> = state["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| seat["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, BTreeSet::from(["player", "game_master"]));
+    let player = state["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seat| seat["role"] == "player")
+        .unwrap();
+    assert!(player["inputs"]["applied"].as_u64().unwrap() > 400);
+    assert_eq!(player["inputs"]["missing"], 0);
+    let client_state = peers[0].client.state_json();
+    assert_eq!(client_state["state"], "seated");
+    assert_eq!(client_state["seat_role"], "player");
+    assert!(client_state["document"]["edits"].as_u64().unwrap() >= 4);
+}
+
+#[test]
+fn another_game_or_engine_is_refused_with_a_sentence() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut other_game = hello("x", Role::Player);
+    other_game.fingerprint = 1;
+    let mut other_engine = hello("y", Role::Player);
+    other_engine.engine = "0.0.1".to_string();
+    let mut peers = Vec::new();
+    for (conn, hello) in [other_game, other_engine].into_iter().enumerate() {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        peers.push(peer(
+            conn,
+            NetClient::new(hello, world.clone()).unwrap(),
+            Profile::default(),
+            conn as u64,
+        ));
+    }
+    run(&mut host, &mut peers, 1..=20, |_, _, _| None);
+    assert_eq!(peers[0].client.state(), ClientState::Refused);
+    assert!(
+        peers[0]
+            .client
+            .refusal()
+            .unwrap()
+            .contains("open the same game")
+    );
+    assert_eq!(peers[1].client.state(), ClientState::Refused);
+    assert!(peers[1].client.refusal().unwrap().contains("0.0.1"));
+    assert!(host.joined.is_empty());
+    assert_eq!(host.net.stats().refused, 2);
+}
+
+#[test]
+fn a_client_that_falls_silent_goes_absent_and_leaves_nothing_behind() {
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut config = session_config();
+    config.timeout_ticks = 60;
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    host.net.connect(ClientId(1)).unwrap();
+    let mut peers = vec![peer(
+        1,
+        NetClient::new(hello("ana", Role::Player), world.clone()).unwrap(),
+        Profile::default(),
+        1,
+    )];
+    run(&mut host, &mut peers, 1..=30, |_, now, client| {
+        (client.state() == ClientState::Seated).then(|| walk(0, now))
+    });
+    assert_eq!(host.joined.len(), 1);
+    assert!(host.net.replication().clients().any(|c| c == ClientId(1)));
+    // From now on the client sends nothing at all, and acknowledges nothing: entities that
+    // leave its relevant set would pile up for it without the timeout.
+    for now in 31..=200 {
+        host.handle(now);
+        host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let replicas = capture(host.session.live().unwrap());
+        host.net.send(now, host.session.current_world(), &replicas);
+    }
+    host.handle(201);
+    assert_eq!(host.absent, vec![1]);
+    let seats = host.net.seats();
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0].2, SeatState::Absent);
+    assert_eq!(seats[0].3, vec![ids[0]]);
+    // The replication forgot the client whole.
+    assert_eq!(host.net.replication().clients().count(), 0);
+    // Its connection is gone: a packet of it is an error, and changes nothing.
+    assert!(
+        host.net
+            .receive(202, ClientId(1), &[1, 2], host.session.current_world())
+            .is_err()
+    );
+}
+
+#[test]
+fn hostile_packets_are_errors_never_panics_and_do_not_disturb_another_seat() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [("ana", Role::Player), ("eve", Role::Spectator)]
+        .into_iter()
+        .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, Profile::default(), u64::from(conn)));
+    }
+    host.net.connect(ClientId(9)).unwrap();
+    let act = |index: usize, now: u64, client: &mut NetClient| {
+        (index == 0 && client.state() == ClientState::Seated).then(|| walk(0, now))
+    };
+    run(&mut host, &mut peers, 1..=30, act);
+    let mut rng = Rng::new(17);
+    let mut client = NetClient::new(hello("bob", Role::Spectator), world.clone()).unwrap();
+    for round in 0..30_000u32 {
+        let len = rng.below(80) as usize;
+        let mut bytes: Vec<u8> = (0..len).map(|_| rng.below(256) as u8).collect();
+        if round % 2 == 0 && bytes.len() >= 2 {
+            bytes[0] = gamecraft_net::PROTOCOL_VERSION;
+            bytes[1] = 1 + (round % 6) as u8;
+        }
+        // From a connection without a seat, from the spectator's, and to a client.
+        let world = host.session.current_world();
+        let _ = host.net.receive(31, ClientId(9), &bytes, world);
+        let _ = host.net.receive(31, ClientId(2), &bytes, world);
+        let _ = client.receive(&bytes);
+    }
+    // The player plays on, undisturbed.
+    run(&mut host, &mut peers, 31..=90, act);
+    assert!(host.absent.is_empty());
+    let seats = host.net.seats();
+    assert_eq!(seats.len(), 2, "noise took no seat");
+    let player = seats.iter().find(|seat| seat.1 == Role::Player).unwrap().0;
+    let spectator = seats
+        .iter()
+        .find(|seat| seat.1 == Role::Spectator)
+        .unwrap()
+        .0;
+    assert!(host.net.seat_stats(spectator).unwrap().bad_packets > 1000);
+    let stats = host.net.seat_stats(player).unwrap();
+    assert_eq!(stats.bad_packets, 0);
+    assert_eq!(stats.inputs_missing, 0);
+    assert!(stats.inputs_applied > 50, "{stats:?}");
+    assert!(host.net.stats().bad_packets > 1000);
+}

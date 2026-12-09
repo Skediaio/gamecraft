@@ -78,7 +78,7 @@ pub use docs::{CommandDoc, ParamDoc};
 pub use files::{read_save_json, write_save_json};
 pub use host::{
     Access, BodyState, CameraRequest, CycleState, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame,
-    Host, Indexer, MapRequest, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest,
+    Host, Indexer, MapRequest, NetBackend, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest,
     ProjectIndex, RenderRequest, Rendered, SeatState, ShotKind, ShotState, SocketFrame,
     hidden_body,
 };

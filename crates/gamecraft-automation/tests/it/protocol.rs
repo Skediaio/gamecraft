@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 37] = [
+const HOST_COMMANDS: [&str; 38] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -43,6 +43,7 @@ const HOST_COMMANDS: [&str; 37] = [
     "journal.save",
     "map.list",
     "model.check",
+    "net.state",
     "pack.add_dependency",
     "project.cells",
     "project.export",
@@ -56,6 +57,42 @@ const HOST_COMMANDS: [&str; 37] = [
     "view.render",
     "view.screenshot",
 ];
+
+/// A network session that knows one thing.
+struct StubNet;
+
+impl gamecraft_automation::NetBackend for StubNet {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "server", "seats": []}))
+    }
+}
+
+#[test]
+fn net_state_says_what_the_session_knows_or_that_none_runs() {
+    let mut h = host();
+    let error = err(&mut h, "net.state", json!({}));
+    assert!(
+        error.contains("net.state") && error.contains("no network session"),
+        "{error}"
+    );
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    assert!(
+        listed[0]["disabledReason"]
+            .as_str()
+            .unwrap()
+            .contains("no network session")
+    );
+    let bad = err(&mut h, "net.state", json!({"seat": 1}));
+    assert!(bad.contains("seat"), "{bad}");
+    h.set_net(Some(Box::new(StubNet)));
+    let state = ok(&mut h, "net.state", json!({}));
+    assert_eq!(state, json!({"role": "server", "seats": []}));
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], true, "{}", listed[0]);
+    // The document does not change.
+    assert!(!h.is_dirty());
+}
 
 #[test]
 fn a_command_that_succeeds_has_a_time() {
@@ -916,6 +953,10 @@ fn every_listed_example_runs() {
             }
             fresh.session_mut().replace_document(world);
             ok(&mut fresh, "sim.start", json!({}));
+        }
+        // The network session is the host's to give.
+        if id == "net.state" {
+            fresh.set_net(Some(Box::new(StubNet)));
         }
         // The window's frame is the window's to give (the bridge tests give one too).
         if id == "view.screenshot" {

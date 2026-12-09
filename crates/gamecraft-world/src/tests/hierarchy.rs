@@ -454,3 +454,27 @@ fn a_prefabs_child_attached_elsewhere_is_an_entity_of_its_own() {
     assert_eq!(back.entity(leg).unwrap().parent, None);
     assert_eq!(back.to_json().unwrap(), text);
 }
+
+/// A copy of another's world takes an entity under the id it has there: the next id is raised
+/// to make room, never lowered (`World::reserve_entity_ids`, for a network client's document).
+#[test]
+fn a_reserved_id_can_be_restored_and_the_next_id_never_goes_down() {
+    let mut w = World::new("copy", 1);
+    let entity = {
+        let mut other = World::new("other", 1);
+        for _ in 0..4 {
+            other.add_entity(plain("filler", vec![marker()])).unwrap();
+        }
+        let id = other.add_entity(plain("far", vec![marker()])).unwrap();
+        other.entity(id).unwrap().clone()
+    };
+    assert!(w.restore_entity(entity.clone()).is_err());
+    w.reserve_entity_ids(EntityId(entity.id.0 + 1));
+    assert_eq!(w.restore_entity(entity.clone()).unwrap(), entity.id);
+    assert_eq!(w.entity(entity.id), Some(&entity));
+    w.reserve_entity_ids(EntityId(2));
+    assert_eq!(w.next_entity_id(), EntityId(entity.id.0 + 1));
+    // The next entity added takes the id after it.
+    let next = w.add_entity(plain("new", vec![marker()])).unwrap();
+    assert_eq!(next, EntityId(entity.id.0 + 1));
+}

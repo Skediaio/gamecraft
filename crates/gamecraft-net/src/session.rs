@@ -1,0 +1,1621 @@
+//! The session over the replication core: seats, the handshake, the reliable channel, the
+//! document stream and the inputs by tick (`docs/design/networking.md`, step 2).
+//!
+//! [`NetServer`] is the server's side. The host hands it every packet of every connection
+//! ([`NetServer::receive`]), takes what it asks of the session ([`NetServer::take_events`]:
+//! a seat joined or went absent, a client sent a command) and the inputs of each tick
+//! ([`NetServer::take_inputs`]), runs them on its own `Session`, and after every tick asks it
+//! for the packets to send ([`NetServer::send`]). After a command changed the world the host
+//! tells it ([`NetServer::sync_document`]), so the edit goes out in journal order.
+//!
+//! [`NetClient`] is a client's side: it says hello until it is seated, keeps the document it
+//! was given (the static world, edited as the server's is, and the records of the moving
+//! entities that are relevant to it), sends its inputs with those the server has not yet
+//! acknowledged, and its requests over the reliable channel.
+//!
+//! Neither has a clock, a socket or a session of the engine: time is the tick the caller
+//! hands in, packets are bytes, and the world is a [`World`] the caller reads. The host owns
+//! the rest, so the whole of a server and its clients over a loopback is a pure function of
+//! its seeds.
+//!
+//! **What travels as the document.** The server describes the *result* of each journaled
+//! command, not the command: the records of the entities that do not move and changed, and
+//! the environment. A client holds only part of the world, so running the command again on
+//! its copy could come out otherwise (an entity placed on a ground it holds, a reference to an
+//! entity it does not); a record is exact. Entities that move (characters and bodies, and what
+//! hangs on them) are not announced to everyone: each client gets their records when they
+//! become relevant to it and is told when they leave, without their pose, which the replicas
+//! carry.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use gamecraft_math::Rng;
+use gamecraft_world::{Entity, EntityId, World};
+use serde_json::{Map, Value, json};
+
+use crate::client::Client;
+use crate::control::{Clock, Hello, MAX_UNITS_PER_PACKET, Refusal, Role, SessionPacket, Welcome};
+use crate::message::{DocEdit, Message};
+use crate::packet::{
+    TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
+};
+use crate::reliable::{Inbox, Outbox};
+use crate::replica::Replica;
+use crate::server::{ClientId, PeerStats, Server, ServerConfig};
+use crate::{MAX_CLIENTS, MAX_INPUTS_PER_PACKET, MAX_PACKET_BYTES, NetError};
+
+/// How often a client says hello until it is answered, ticks.
+pub const HELLO_EVERY_TICKS: u64 = 30;
+
+/// How often a client sends an acknowledgement when it has no input to send, ticks.
+pub const ACK_EVERY_TICKS: u64 = 3;
+
+/// The most document edits a client keeps in its log ([`NetClient::edits`]).
+pub const MAX_EDIT_LOG: usize = 4096;
+
+/// How many input packets a client remembers the newest tick of, for the acknowledgement.
+const SENT_INPUTS_KEPT: usize = 1024;
+
+/// How the session runs. Every number is data (AGENTS.md rule 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionConfig {
+    /// The fingerprint of the project the server opened: a client with another is refused.
+    pub fingerprint: u64,
+    /// The engine version the server runs: a client with another is refused.
+    pub engine: String,
+    /// The seed of the tokens.
+    pub seed: u64,
+    /// A seat not heard from for this many ticks goes absent. 1 to 2,160,000 (ten hours at
+    /// sixty ticks); default 600, ten seconds.
+    pub timeout_ticks: u64,
+    /// How far ahead of the server's tick a client's inputs should be buffered, ticks: the
+    /// clock tells the client how far they are. 0 to 60; default 2.
+    pub input_target_ticks: u64,
+    /// An input for a tick further ahead than this is dropped, ticks. 1 to 600; default 120.
+    pub max_input_ahead_ticks: u64,
+    /// A unit of the reliable channel not acknowledged within this many ticks is sent again.
+    /// 1 to 600; default 12, a fifth of a second.
+    pub resend_ticks: u64,
+    /// What the ticks change of the environment (a clock that runs) goes out at most this
+    /// often, ticks; a command's change goes out at once. 1 to 36,000; default 60.
+    pub environment_every_ticks: u64,
+    /// The most bytes of a session packet. 64 to the packet cap; default 1200.
+    pub session_budget_bytes: usize,
+    /// The most seats connected at once. 1 to 1024; default 128.
+    pub max_seats: usize,
+}
+
+impl Default for SessionConfig {
+    fn default() -> SessionConfig {
+        SessionConfig {
+            fingerprint: 0,
+            engine: String::new(),
+            seed: 1,
+            timeout_ticks: 600,
+            input_target_ticks: 2,
+            max_input_ahead_ticks: 120,
+            resend_ticks: 12,
+            environment_every_ticks: 60,
+            session_budget_bytes: 1200,
+            max_seats: 128,
+        }
+    }
+}
+
+/// An error for a field of the configuration.
+fn config_error(field: &'static str, detail: String) -> NetError {
+    NetError::Config { field, detail }
+}
+
+impl SessionConfig {
+    /// Whether every field is within what it may be; the error names the field.
+    pub fn validate(&self) -> Result<(), NetError> {
+        let ranges: [(&'static str, u64, u64, u64); 5] = [
+            ("timeout_ticks", self.timeout_ticks, 1, 2_160_000),
+            ("input_target_ticks", self.input_target_ticks, 0, 60),
+            ("max_input_ahead_ticks", self.max_input_ahead_ticks, 1, 600),
+            ("resend_ticks", self.resend_ticks, 1, 600),
+            (
+                "environment_every_ticks",
+                self.environment_every_ticks,
+                1,
+                36_000,
+            ),
+        ];
+        for (field, value, least, most) in ranges {
+            if !(least..=most).contains(&value) {
+                return Err(config_error(
+                    field,
+                    format!("{value}; it is a number of ticks from {least} to {most}"),
+                ));
+            }
+        }
+        if !(64..=MAX_PACKET_BYTES).contains(&self.session_budget_bytes) {
+            return Err(config_error(
+                "session_budget_bytes",
+                format!(
+                    "{}; a session packet has 64 to {MAX_PACKET_BYTES} bytes (1200 fits a \
+                     datagram on most paths)",
+                    self.session_budget_bytes
+                ),
+            ));
+        }
+        if !(1..=MAX_CLIENTS).contains(&self.max_seats) {
+            return Err(config_error(
+                "max_seats",
+                format!("{}; a server has 1 to {MAX_CLIENTS} seats", self.max_seats),
+            ));
+        }
+        if self.engine.len() > crate::control::MAX_TEXT_BYTES {
+            return Err(config_error(
+                "engine",
+                format!(
+                    "{} bytes; an engine version has at most {}",
+                    self.engine.len(),
+                    crate::control::MAX_TEXT_BYTES
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a seat is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatState {
+    /// Its client is connected and heard from.
+    Connected,
+    /// Its client left or was not heard from for `timeout_ticks`; the seat waits with its
+    /// token.
+    Absent,
+}
+
+impl SeatState {
+    /// The state's name, as `net.state` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SeatState::Connected => "connected",
+            SeatState::Absent => "absent",
+        }
+    }
+}
+
+/// What the server counted for one seat (AGENTS.md rules 4 and 18).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeatStats {
+    /// Inputs taken into the buffer, each tick once.
+    pub inputs_buffered: u64,
+    /// Inputs applied in their tick.
+    pub inputs_applied: u64,
+    /// Ticks whose input had not arrived when the tick came.
+    pub inputs_missing: u64,
+    /// Inputs for a tick too far ahead, dropped.
+    pub inputs_too_far: u64,
+    /// Requests received.
+    pub requests: u64,
+    /// Edits of the document sent.
+    pub doc_edits: u64,
+    /// Records of moving entities sent.
+    pub records_sent: u64,
+    /// Moving entities the client was told to drop.
+    pub records_dropped: u64,
+    /// Session packets sent.
+    pub session_packets: u64,
+    /// Their bytes.
+    pub session_bytes: u64,
+    /// Packets that were not packets of this protocol, or not one a client sends.
+    pub bad_packets: u64,
+    /// Messages of the reliable channel that were malformed or not a client's.
+    pub bad_messages: u64,
+}
+
+/// What the server counted besides its seats.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionStats {
+    /// Hellos refused.
+    pub refused: u64,
+    /// Bad packets of connections without a seat.
+    pub bad_packets: u64,
+    /// Edits of the document made.
+    pub doc_edits: u64,
+}
+
+/// One seat of the server.
+#[derive(Clone, Debug)]
+struct Seat {
+    name: String,
+    role: Role,
+    token: u64,
+    target: String,
+    conn: Option<ClientId>,
+    owned: Vec<EntityId>,
+    state: SeatState,
+    joined_at: u64,
+    last_heard: u64,
+    outbox: Outbox,
+    inbox: Inbox,
+    /// Units arrived since the last acknowledgement was sent.
+    ack_due: bool,
+    /// The inputs waiting for their tick.
+    inputs: BTreeMap<u64, Vec<u8>>,
+    /// The newest tick an input was buffered for.
+    newest_input: Option<u64>,
+    /// The record of each moving entity the client holds, as it was sent.
+    records: BTreeMap<EntityId, Entity>,
+    stats: SeatStats,
+}
+
+/// What happened that the host must act on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A client took a seat, or returned to one with its token.
+    Joined {
+        /// The seat.
+        seat: u32,
+        /// Its role.
+        role: Role,
+        /// The entities it plays.
+        owned: Vec<EntityId>,
+    },
+    /// A client sent a command for the server's session.
+    Request {
+        /// The seat that sent it.
+        seat: u32,
+        /// Its role.
+        role: Role,
+        /// The client's number for it; the reply names it ([`NetServer::reply`]).
+        id: u64,
+        /// The command id.
+        method: String,
+        /// Its parameters.
+        params: Value,
+    },
+    /// A seat's client left or was not heard from: its characters no longer get its input.
+    Absent {
+        /// The seat.
+        seat: u32,
+        /// The entities it played.
+        owned: Vec<EntityId>,
+    },
+}
+
+/// The entities that move, and what hangs on them: every entity with a `character` or a
+/// `body` component, and everything below one. Their records travel with their replicas.
+pub fn moving(world: &World) -> BTreeSet<EntityId> {
+    let mut children: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for entity in world.entities() {
+        if let Some(parent) = entity.parent {
+            children.entry(parent).or_default().push(entity.id);
+        }
+        if entity.character().is_some() || entity.body().is_some() {
+            roots.push(entity.id);
+        }
+    }
+    family(&children, roots)
+}
+
+/// `roots` and everything below them in `children`.
+fn family(
+    children: &BTreeMap<EntityId, Vec<EntityId>>,
+    roots: impl IntoIterator<Item = EntityId>,
+) -> BTreeSet<EntityId> {
+    let mut out = BTreeSet::new();
+    let mut stack: Vec<EntityId> = roots.into_iter().collect();
+    while let Some(id) = stack.pop() {
+        if out.insert(id)
+            && let Some(kids) = children.get(&id)
+        {
+            stack.extend(kids.iter().copied());
+        }
+    }
+    out
+}
+
+/// The record of a moving entity as it travels: without its pose, which the replicas carry.
+pub fn record(entity: &Entity) -> Entity {
+    let mut record = entity.clone();
+    record.position = [0.0; 3];
+    record.rotation_y_deg = 0.0;
+    record.pitch_deg = 0.0;
+    record.roll_deg = 0.0;
+    record
+}
+
+/// Adds to a counter without ever wrapping.
+fn count(slot: &mut u64, n: u64) {
+    *slot = slot.saturating_add(n);
+}
+
+/// The server's side of a session.
+#[derive(Clone, Debug)]
+pub struct NetServer {
+    config: SessionConfig,
+    replication: Server,
+    seats: BTreeMap<u32, Seat>,
+    /// Every open connection, with its seat once it has one.
+    conns: BTreeMap<ClientId, Option<u32>>,
+    next_seat: u32,
+    rng: Rng,
+    /// The document a client starts from: what the fingerprint promises.
+    base: World,
+    /// The document as the stream last described it.
+    shown: World,
+    /// How many entries the journal had at the last edit.
+    journal: u64,
+    last_environment_check: u64,
+    /// The next tick whose inputs are taken: an input for an earlier one is too late.
+    next_input_tick: u64,
+    events: Vec<Event>,
+    /// Welcomes and refusals, sent with the next packets.
+    direct: Vec<(ClientId, Vec<u8>)>,
+    stats: SessionStats,
+}
+
+impl NetServer {
+    /// A server of the document `world` (the one the project opens to, which every client
+    /// opens too), replicating with `replication`. An invalid configuration is an error that
+    /// names its field.
+    pub fn new(
+        config: SessionConfig,
+        replication: ServerConfig,
+        world: &World,
+    ) -> Result<NetServer, NetError> {
+        config.validate()?;
+        let rng = Rng::new(config.seed);
+        Ok(NetServer {
+            config,
+            replication: Server::new(replication)?,
+            seats: BTreeMap::new(),
+            conns: BTreeMap::new(),
+            next_seat: 1,
+            rng,
+            base: world.clone(),
+            shown: world.clone(),
+            journal: 0,
+            last_environment_check: 0,
+            next_input_tick: 0,
+            events: Vec::new(),
+            direct: Vec::new(),
+            stats: SessionStats::default(),
+        })
+    }
+
+    /// The configuration.
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
+    }
+
+    /// The replication core, for its counts and relevant sets.
+    pub fn replication(&self) -> &Server {
+        &self.replication
+    }
+
+    /// A connection opened; its first packet must be a hello.
+    pub fn connect(&mut self, conn: ClientId) -> Result<(), NetError> {
+        if self.conns.contains_key(&conn) {
+            return Err(NetError::ClientExists(conn.0));
+        }
+        if self.conns.len() >= MAX_CLIENTS {
+            return Err(NetError::TooLarge {
+                what: "the number of connections",
+                size: self.conns.len().saturating_add(1),
+                max: MAX_CLIENTS,
+            });
+        }
+        self.conns.insert(conn, None);
+        Ok(())
+    }
+
+    /// A connection closed: its seat goes absent.
+    pub fn disconnect(&mut self, conn: ClientId) -> Result<(), NetError> {
+        match self.conns.remove(&conn) {
+            Some(Some(seat)) => {
+                self.make_absent(seat);
+                Ok(())
+            }
+            Some(None) => Ok(()),
+            None => Err(NetError::UnknownClient(conn.0)),
+        }
+    }
+
+    /// The seat goes absent: its connection and everything the replication knew of it go.
+    fn make_absent(&mut self, seat_id: u32) {
+        let Some(seat) = self.seats.get_mut(&seat_id) else {
+            return;
+        };
+        if seat.state == SeatState::Absent {
+            return;
+        }
+        seat.state = SeatState::Absent;
+        seat.inputs.clear();
+        seat.records.clear();
+        if let Some(conn) = seat.conn.take() {
+            // The replication forgets the client whole, so a client that never acknowledged
+            // leaves nothing behind (its list of entities to tell it left among them).
+            let _ = self.replication.remove_client(conn);
+            self.conns.remove(&conn);
+        }
+        self.events.push(Event::Absent {
+            seat: seat_id,
+            owned: seat.owned.clone(),
+        });
+    }
+
+    /// Counts a bad packet against the seat, or the server when there is none.
+    fn bad(&mut self, seat: Option<u32>) {
+        match seat.and_then(|seat| self.seats.get_mut(&seat)) {
+            Some(seat) => count(&mut seat.stats.bad_packets, 1),
+            None => count(&mut self.stats.bad_packets, 1),
+        }
+    }
+
+    /// Takes a packet of the connection `conn` at tick `now`; `world` is the server's running
+    /// world, from which a new player is given a character. Any bytes whatever give `Ok` or an
+    /// error, and an error changes nothing but the counts of bad packets.
+    pub fn receive(
+        &mut self,
+        now: u64,
+        conn: ClientId,
+        bytes: &[u8],
+        world: &World,
+    ) -> Result<(), NetError> {
+        let Some(slot) = self.conns.get(&conn).copied() else {
+            count(&mut self.stats.bad_packets, 1);
+            return Err(NetError::UnknownClient(conn.0));
+        };
+        let kind = match packet_type(bytes) {
+            Ok(kind) => kind,
+            Err(error) => {
+                self.bad(slot);
+                return Err(error);
+            }
+        };
+        let result = match (kind, slot) {
+            (TYPE_HELLO, _) => match Hello::decode(bytes) {
+                Ok(hello) => self.hello(now, conn, slot, hello, world),
+                Err(error) => Err(error),
+            },
+            (TYPE_INPUT, Some(seat)) => self.input(now, seat, conn, bytes),
+            (TYPE_SESSION, Some(seat)) => self.session_packet(now, seat, bytes),
+            (_, None) => Err(NetError::Malformed {
+                what: "packet type",
+                detail: format!(
+                    "{kind} before a hello; a connection opens with a hello (4) and waits for \
+                     the welcome"
+                ),
+            }),
+            _ => Err(NetError::Malformed {
+                what: "packet type",
+                detail: format!(
+                    "{kind} is not a packet a client sends; a client sends input (2), session \
+                     (3) and hello (4) packets"
+                ),
+            }),
+        };
+        if result.is_err() {
+            self.bad(slot);
+        }
+        result
+    }
+
+    /// Refuses a hello with `reason`.
+    fn refuse(&mut self, conn: ClientId, reason: String) {
+        count(&mut self.stats.refused, 1);
+        self.direct.push((conn, Refusal { reason }.encode()));
+    }
+
+    /// The first entity in id order with a `character` component, standing on its own, that
+    /// no seat plays.
+    fn claim(&self, world: &World) -> Option<EntityId> {
+        let taken: BTreeSet<EntityId> = self
+            .seats
+            .values()
+            .flat_map(|seat| seat.owned.iter().copied())
+            .collect();
+        world
+            .entities()
+            .filter(|entity| entity.character().is_some() && entity.parent.is_none())
+            .map(|entity| entity.id)
+            .find(|id| !taken.contains(id))
+    }
+
+    fn hello(
+        &mut self,
+        now: u64,
+        conn: ClientId,
+        slot: Option<u32>,
+        hello: Hello,
+        world: &World,
+    ) -> Result<(), NetError> {
+        // A hello repeated after the welcome was lost: the same welcome again.
+        if let Some(seat) = slot {
+            return self.welcome(now, conn, seat);
+        }
+        if hello.engine != self.config.engine {
+            self.refuse(
+                conn,
+                format!(
+                    "the server runs engine {} and this client engine {}: run the same \
+                     engine version on both",
+                    self.config.engine, hello.engine
+                ),
+            );
+            return Ok(());
+        }
+        if hello.fingerprint != self.config.fingerprint {
+            self.refuse(
+                conn,
+                format!(
+                    "the server's project has the fingerprint {:016x} and this client's \
+                     {:016x}: open the same game, with the same packs, on both",
+                    self.config.fingerprint, hello.fingerprint
+                ),
+            );
+            return Ok(());
+        }
+        let connected = self
+            .seats
+            .values()
+            .filter(|seat| seat.state == SeatState::Connected)
+            .count();
+        if connected >= self.config.max_seats {
+            self.refuse(
+                conn,
+                format!(
+                    "the server is full: {connected} seats of {} are taken; try again later",
+                    self.config.max_seats
+                ),
+            );
+            return Ok(());
+        }
+        let seat_id = if hello.token != 0 {
+            let found = self
+                .seats
+                .iter()
+                .find(|(_, seat)| seat.token == hello.token && seat.state == SeatState::Absent)
+                .map(|(id, _)| *id);
+            let Some(seat_id) = found else {
+                self.refuse(
+                    conn,
+                    "no absent seat has this token; leave the token out to take a new seat"
+                        .to_string(),
+                );
+                return Ok(());
+            };
+            seat_id
+        } else {
+            let owned = match hello.role {
+                Role::Player => match self.claim(world) {
+                    Some(id) => vec![id],
+                    None => {
+                        self.refuse(
+                            conn,
+                            "no character is free to play: join as a spectator, or ask a game \
+                             master to add one"
+                                .to_string(),
+                        );
+                        return Ok(());
+                    }
+                },
+                Role::Spectator | Role::GameMaster => Vec::new(),
+            };
+            if self.seats.len() >= MAX_CLIENTS {
+                // The absent seat that waited longest makes room.
+                let oldest = self
+                    .seats
+                    .iter()
+                    .filter(|(_, seat)| seat.state == SeatState::Absent)
+                    .min_by_key(|(_, seat)| seat.last_heard)
+                    .map(|(id, _)| *id);
+                match oldest {
+                    Some(id) => {
+                        self.seats.remove(&id);
+                    }
+                    None => {
+                        self.refuse(conn, "the server has no seat left".to_string());
+                        return Ok(());
+                    }
+                }
+            }
+            let seat_id = self.next_seat;
+            if seat_id == u32::MAX {
+                self.refuse(conn, "the server has numbered all its seats".to_string());
+                return Ok(());
+            }
+            self.next_seat = seat_id.saturating_add(1);
+            let token = self.rng.next_u64() | 1;
+            self.seats.insert(
+                seat_id,
+                Seat {
+                    name: hello.name.clone(),
+                    role: hello.role,
+                    token,
+                    target: hello.target.clone(),
+                    conn: None,
+                    owned,
+                    state: SeatState::Absent,
+                    joined_at: now,
+                    last_heard: now,
+                    outbox: Outbox::new(),
+                    inbox: Inbox::new(),
+                    ack_due: false,
+                    inputs: BTreeMap::new(),
+                    newest_input: None,
+                    records: BTreeMap::new(),
+                    stats: SeatStats::default(),
+                },
+            );
+            seat_id
+        };
+        let join = self.join_edit()?;
+        let Some(seat) = self.seats.get_mut(&seat_id) else {
+            return Err(NetError::UnknownClient(seat_id));
+        };
+        self.replication.add_client(conn, &seat.owned)?;
+        seat.conn = Some(conn);
+        seat.state = SeatState::Connected;
+        seat.last_heard = now;
+        seat.name = hello.name;
+        seat.target = hello.target;
+        // A returning client starts afresh: a new channel, and nothing held.
+        seat.outbox = Outbox::new();
+        seat.inbox = Inbox::new();
+        seat.records.clear();
+        seat.inputs.clear();
+        seat.newest_input = None;
+        seat.outbox.push(&join)?;
+        count(&mut seat.stats.doc_edits, 1);
+        let (role, owned) = (seat.role, seat.owned.clone());
+        self.conns.insert(conn, Some(seat_id));
+        self.events.push(Event::Joined {
+            seat: seat_id,
+            role,
+            owned,
+        });
+        self.welcome(now, conn, seat_id)
+    }
+
+    /// Queues the welcome of `seat` for `conn`.
+    fn welcome(&mut self, now: u64, conn: ClientId, seat_id: u32) -> Result<(), NetError> {
+        let Some(seat) = self.seats.get(&seat_id) else {
+            return Err(NetError::UnknownClient(seat_id));
+        };
+        let welcome = Welcome {
+            seat: seat_id,
+            token: seat.token,
+            tick: now,
+            send_every_ticks: self.replication.config().send_every_ticks,
+            role: seat.role,
+            owned: seat.owned.clone(),
+        };
+        self.direct.push((conn, welcome.encode()?));
+        Ok(())
+    }
+
+    /// The first edit a joining client gets: what the document the stream shows differs by
+    /// from the one both opened, for the entities that do not move, and the moving entities
+    /// of the opened document to drop (they come with their replicas, when relevant). Nothing
+    /// is replayed: the cost is the difference, not the hours played.
+    fn join_edit(&self) -> Result<Vec<u8>, NetError> {
+        let mut movers = moving(&self.base);
+        movers.extend(moving(&self.shown));
+        let mut ids: BTreeSet<EntityId> = self.base.entities().map(|e| e.id).collect();
+        ids.extend(self.shown.entities().map(|e| e.id));
+        let mut entities: Vec<(EntityId, Option<Entity>)> = movers
+            .iter()
+            .filter(|id| self.base.entity(**id).is_some())
+            .map(|id| (*id, None))
+            .collect();
+        for id in ids {
+            if movers.contains(&id) {
+                continue;
+            }
+            let now = self.shown.entity(id);
+            if now != self.base.entity(id) {
+                entities.push((id, now.cloned()));
+            }
+        }
+        let environment = (self.shown.environment != self.base.environment)
+            .then(|| self.shown.environment.clone());
+        Message::Document(Box::new(DocEdit {
+            journal: self.journal,
+            command: None,
+            next_entity_id: self.shown.next_entity_id().0,
+            entities,
+            environment,
+        }))
+        .encode()
+    }
+
+    fn input(
+        &mut self,
+        now: u64,
+        seat_id: u32,
+        conn: ClientId,
+        bytes: &[u8],
+    ) -> Result<(), NetError> {
+        let received = self.replication.receive(conn, bytes)?;
+        let Some(seat) = self.seats.get_mut(&seat_id) else {
+            return Err(NetError::UnknownClient(seat_id));
+        };
+        seat.last_heard = now;
+        let Some(input) = received else {
+            return Ok(());
+        };
+        let horizon = now.saturating_add(self.config.max_input_ahead_ticks);
+        let mut bad = None;
+        for (tick, record) in input.by_tick() {
+            if tick < self.next_input_tick || seat.inputs.contains_key(&tick) {
+                // Applied already, or buffered: a repeat that covered a loss that did not
+                // happen.
+                continue;
+            }
+            if tick > horizon {
+                count(&mut seat.stats.inputs_too_far, 1);
+                continue;
+            }
+            if let Err(error) = crate::input::decode(record) {
+                bad.get_or_insert(error);
+                continue;
+            }
+            seat.inputs.insert(tick, record.to_vec());
+            count(&mut seat.stats.inputs_buffered, 1);
+            seat.newest_input = Some(seat.newest_input.map_or(tick, |newest| newest.max(tick)));
+        }
+        match bad {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn session_packet(&mut self, now: u64, seat_id: u32, bytes: &[u8]) -> Result<(), NetError> {
+        let packet = SessionPacket::decode(bytes)?;
+        if packet.clock.is_some() {
+            return Err(NetError::Malformed {
+                what: "clock flag",
+                detail: "a client sends no clock; the server's tick is the server's".to_string(),
+            });
+        }
+        let Some(seat) = self.seats.get_mut(&seat_id) else {
+            return Err(NetError::UnknownClient(seat_id));
+        };
+        seat.last_heard = now;
+        seat.outbox.acknowledge(packet.ack);
+        if !packet.units.is_empty() {
+            seat.ack_due = true;
+        }
+        let mut first_error = None;
+        for unit in packet.units {
+            let messages = match seat.inbox.receive(unit) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    count(&mut seat.stats.bad_messages, 1);
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            for bytes in messages {
+                match Message::decode(&bytes) {
+                    Ok(Message::Request { id, method, params }) => {
+                        count(&mut seat.stats.requests, 1);
+                        self.events.push(Event::Request {
+                            seat: seat_id,
+                            role: seat.role,
+                            id,
+                            method,
+                            params,
+                        });
+                    }
+                    Ok(_) => {
+                        count(&mut seat.stats.bad_messages, 1);
+                        first_error.get_or_insert(NetError::Malformed {
+                            what: "reliable message",
+                            detail: "a client sends requests only".to_string(),
+                        });
+                    }
+                    Err(error) => {
+                        count(&mut seat.stats.bad_messages, 1);
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// What happened since the last call, in order.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The inputs for tick `tick`, to be applied before the simulation steps into it: per
+    /// connected seat that plays, the input its client sent for that tick as the parameters
+    /// of `sim.input` without the `entity` (the seat's first entity, given with it). A seat
+    /// whose input for the tick has not arrived is counted (`inputs_missing`), and its
+    /// character keeps its last input. An input arriving for this tick later is too late.
+    pub fn take_inputs(&mut self, tick: u64) -> Vec<(u32, EntityId, Map<String, Value>)> {
+        self.next_input_tick = self.next_input_tick.max(tick.saturating_add(1));
+        let mut out = Vec::new();
+        for (seat_id, seat) in &mut self.seats {
+            if seat.state != SeatState::Connected {
+                continue;
+            }
+            let later = seat.inputs.split_off(&tick);
+            seat.inputs = later;
+            let Some(entity) = seat.owned.first().copied() else {
+                seat.inputs.clear();
+                continue;
+            };
+            match seat.inputs.remove(&tick) {
+                Some(bytes) => match crate::input::decode(&bytes) {
+                    Ok(input) => {
+                        count(&mut seat.stats.inputs_applied, 1);
+                        out.push((*seat_id, entity, input));
+                    }
+                    Err(_) => count(&mut seat.stats.bad_packets, 1),
+                },
+                None => {
+                    if seat.newest_input.is_some() {
+                        count(&mut seat.stats.inputs_missing, 1);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Answers the request `id` of `seat` with the command's result.
+    pub fn reply(
+        &mut self,
+        seat: u32,
+        id: u64,
+        result: Result<Value, String>,
+    ) -> Result<(), NetError> {
+        let bytes = Message::Reply { id, result }.encode()?;
+        let seat = self
+            .seats
+            .get_mut(&seat)
+            .ok_or(NetError::UnknownClient(seat))?;
+        if seat.state == SeatState::Connected {
+            seat.outbox.push(&bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Tells every client what changed of the document since the last edit: call it after
+    /// each command that changed the running world, with its id and the number of entries of
+    /// the journal after it, so the edits go out in journal order; [`NetServer::send`] calls
+    /// it with no command for what the ticks changed. The environment a tick changed goes out
+    /// at most every `environment_every_ticks`.
+    pub fn sync_document(
+        &mut self,
+        now: u64,
+        world: &World,
+        command: Option<&str>,
+        journal: u64,
+    ) -> Result<(), NetError> {
+        self.journal = self.journal.max(journal);
+        let check_environment = command.is_some()
+            || now.saturating_sub(self.last_environment_check)
+                >= self.config.environment_every_ticks;
+        let mut movers = moving(world);
+        movers.extend(moving(&self.shown));
+        let candidates: Vec<EntityId> = match world.changes_since(&self.shown) {
+            Some(changes) => changes.touched(),
+            None => {
+                let mut ids: BTreeSet<EntityId> = world.entities().map(|e| e.id).collect();
+                ids.extend(self.shown.entities().map(|e| e.id));
+                ids.into_iter().collect()
+            }
+        };
+        let mut entities = Vec::new();
+        for id in candidates {
+            if movers.contains(&id) {
+                continue;
+            }
+            let now_entity = world.entity(id);
+            if now_entity != self.shown.entity(id) {
+                entities.push((id, now_entity.cloned()));
+            }
+        }
+        let environment = if check_environment {
+            self.last_environment_check = now;
+            (world.environment != self.shown.environment).then(|| world.environment.clone())
+        } else {
+            None
+        };
+        let next_changed = world.next_entity_id() != self.shown.next_entity_id();
+        // The shown world is the server's now, but for an environment that was not looked at.
+        let kept_environment = self.shown.environment.clone();
+        self.shown = world.clone();
+        if !check_environment {
+            self.shown.environment = kept_environment;
+        }
+        if entities.is_empty() && environment.is_none() && !next_changed {
+            return Ok(());
+        }
+        let bytes = Message::Document(Box::new(DocEdit {
+            journal: self.journal,
+            command: command.map(str::to_string),
+            next_entity_id: world.next_entity_id().0,
+            entities,
+            environment,
+        }))
+        .encode()?;
+        count(&mut self.stats.doc_edits, 1);
+        let mut overflowing = Vec::new();
+        for (seat_id, seat) in &mut self.seats {
+            if seat.state != SeatState::Connected {
+                continue;
+            }
+            match seat.outbox.push(&bytes) {
+                Ok(()) => count(&mut seat.stats.doc_edits, 1),
+                Err(_) => overflowing.push(*seat_id),
+            }
+        }
+        // A client that cannot keep up with the document is let go; it returns with its token
+        // and is sent the document afresh.
+        for seat in overflowing {
+            self.make_absent(seat);
+        }
+        Ok(())
+    }
+
+    /// The records of the moving entities each client should hold: those relevant to it and
+    /// what hangs on them, sent when they enter or change, and dropped when they leave.
+    fn sync_records(&mut self, world: &World) {
+        let mut children: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+        for entity in world.entities() {
+            if let Some(parent) = entity.parent {
+                children.entry(parent).or_default().push(entity.id);
+            }
+        }
+        let mut stripped: BTreeMap<EntityId, Option<Entity>> = BTreeMap::new();
+        let mut overflowing = Vec::new();
+        for (seat_id, seat) in &mut self.seats {
+            let Some(conn) = seat.conn else {
+                continue;
+            };
+            let Ok(relevant) = self.replication.relevant(conn) else {
+                continue;
+            };
+            let wanted = family(&children, relevant);
+            let mut changes: Vec<(EntityId, Option<Entity>)> = Vec::new();
+            for id in &wanted {
+                let now = stripped
+                    .entry(*id)
+                    .or_insert_with(|| world.entity(*id).map(record));
+                let Some(now) = now.as_ref() else {
+                    continue;
+                };
+                if seat.records.get(id) != Some(now) {
+                    seat.records.insert(*id, now.clone());
+                    changes.push((*id, Some(now.clone())));
+                }
+            }
+            let gone: Vec<EntityId> = seat
+                .records
+                .keys()
+                .filter(|id| !wanted.contains(id) || world.entity(**id).is_none())
+                .copied()
+                .collect();
+            for id in gone {
+                seat.records.remove(&id);
+                changes.push((id, None));
+            }
+            if changes.is_empty() {
+                continue;
+            }
+            let sent = changes.iter().filter(|(_, e)| e.is_some()).count() as u64;
+            count(&mut seat.stats.records_sent, sent);
+            count(
+                &mut seat.stats.records_dropped,
+                (changes.len() as u64).saturating_sub(sent),
+            );
+            let pushed = Message::Records(changes)
+                .encode()
+                .and_then(|bytes| seat.outbox.push(&bytes));
+            if pushed.is_err() {
+                overflowing.push(*seat_id);
+            }
+        }
+        for seat in overflowing {
+            self.make_absent(seat);
+        }
+    }
+
+    /// Called after every tick with the running world and its replicas
+    /// ([`capture`](crate::capture)): the packets to send, each with its connection. Seats
+    /// not heard from for `timeout_ticks` go absent first. On the replication's ticks (every
+    /// `send_every_ticks`) the state packets go out, with the edits the ticks made and the
+    /// records of what became relevant; on every tick the reliable channel sends what is due.
+    pub fn send(
+        &mut self,
+        now: u64,
+        world: &World,
+        replicas: &BTreeMap<EntityId, Replica>,
+    ) -> Vec<(ClientId, Vec<u8>)> {
+        let timeout = self.config.timeout_ticks;
+        let silent: Vec<u32> = self
+            .seats
+            .iter()
+            .filter(|(_, seat)| {
+                seat.state == SeatState::Connected && now.saturating_sub(seat.last_heard) > timeout
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for seat in silent {
+            self.make_absent(seat);
+        }
+        let mut out = std::mem::take(&mut self.direct);
+        let every = u64::from(self.replication.config().send_every_ticks);
+        let cadence = now.checked_rem(every) == Some(0);
+        if cadence {
+            let journal = self.journal;
+            // Only a message too large for the channel fails here, and then the edit is
+            // dropped; the next one carries the state of then.
+            let _ = self.sync_document(now, world, None, journal);
+            out.extend(self.replication.send(now, replicas));
+            self.sync_records(world);
+        }
+        let resend = self.config.resend_ticks;
+        let budget = self.config.session_budget_bytes;
+        for seat in self.seats.values_mut() {
+            let Some(conn) = seat.conn else {
+                continue;
+            };
+            let units = seat.outbox.due(now, resend, budget, MAX_UNITS_PER_PACKET);
+            if units.is_empty() && !seat.ack_due && !cadence {
+                continue;
+            }
+            let depth = seat.newest_input.map_or(0, |newest| {
+                let d = i128::from(newest) - i128::from(now);
+                i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
+            });
+            let packet = SessionPacket {
+                ack: seat.inbox.through(),
+                clock: Some(Clock { tick: now, depth }),
+                units,
+            };
+            let Ok(bytes) = packet.encode() else {
+                continue;
+            };
+            seat.ack_due = false;
+            count(&mut seat.stats.session_packets, 1);
+            count(&mut seat.stats.session_bytes, bytes.len() as u64);
+            out.push((conn, bytes));
+        }
+        out
+    }
+
+    /// The seats, in seat order: id, role, state and the entities it plays.
+    pub fn seats(&self) -> Vec<(u32, Role, SeatState, Vec<EntityId>)> {
+        self.seats
+            .iter()
+            .map(|(id, seat)| (*id, seat.role, seat.state, seat.owned.clone()))
+            .collect()
+    }
+
+    /// What was counted for a seat.
+    pub fn seat_stats(&self, seat: u32) -> Option<&SeatStats> {
+        self.seats.get(&seat).map(|seat| &seat.stats)
+    }
+
+    /// What was counted besides the seats.
+    pub fn stats(&self) -> &SessionStats {
+        &self.stats
+    }
+
+    /// Everything the server knows of its session at tick `now`, as JSON: what `net.state`
+    /// answers on a server (AGENTS.md rule 4).
+    pub fn state_json(&self, now: u64) -> Value {
+        let seats: Vec<Value> = self
+            .seats
+            .iter()
+            .map(|(id, seat)| {
+                let replication = seat
+                    .conn
+                    .and_then(|conn| {
+                        let stats = self.replication.stats(conn).ok()?;
+                        let relevant = self.replication.relevant(conn).ok()?.len();
+                        Some(peer_json(stats, relevant))
+                    })
+                    .unwrap_or(Value::Null);
+                let s = &seat.stats;
+                json!({
+                    "seat": id,
+                    "name": seat.name,
+                    "role": seat.role.name(),
+                    "state": seat.state.name(),
+                    "connection": seat.conn.map(|conn| conn.0),
+                    "target": seat.target,
+                    "entities": seat.owned.iter().map(|id| id.0).collect::<Vec<u64>>(),
+                    "joined_tick": seat.joined_at,
+                    "silent_ticks": now.saturating_sub(seat.last_heard),
+                    "rtt_ms": Value::Null,
+                    "inputs": {
+                        "buffered": seat.inputs.len(),
+                        "newest_tick": seat.newest_input,
+                        "taken": s.inputs_buffered,
+                        "applied": s.inputs_applied,
+                        "missing": s.inputs_missing,
+                        "too_far": s.inputs_too_far,
+                    },
+                    "channel": {
+                        "pending_units": seat.outbox.pending(),
+                        "pending_bytes": seat.outbox.queued_bytes(),
+                        "units_sent": seat.outbox.stats().units_sent,
+                        "units_resent": seat.outbox.stats().units_resent,
+                        "messages_received": seat.inbox.stats().messages_received,
+                        "session_packets": s.session_packets,
+                        "session_bytes": s.session_bytes,
+                    },
+                    "document": {
+                        "edits": s.doc_edits,
+                        "records_sent": s.records_sent,
+                        "records_dropped": s.records_dropped,
+                        "records_held": seat.records.len(),
+                    },
+                    "requests": s.requests,
+                    "bad_packets": s.bad_packets,
+                    "bad_messages": s.bad_messages,
+                    "replication": replication,
+                })
+            })
+            .collect();
+        json!({
+            "role": "server",
+            "tick": now,
+            "engine": self.config.engine,
+            "fingerprint": format!("{:016x}", self.config.fingerprint),
+            "seats": seats,
+            "connections": self.conns.len(),
+            "journal": self.journal,
+            "document_edits": self.stats.doc_edits,
+            "refused": self.stats.refused,
+            "bad_packets": self.stats.bad_packets,
+        })
+    }
+}
+
+/// The replication's counts of a client, as JSON.
+fn peer_json(stats: &PeerStats, relevant: usize) -> Value {
+    json!({
+        "relevant": relevant,
+        "packets_sent": stats.packets_sent,
+        "bytes_sent": stats.bytes_sent,
+        "largest_packet_bytes": stats.largest_packet_bytes,
+        "records_full": stats.records_full,
+        "records_delta": stats.records_delta,
+        "deferred": stats.deferred,
+        "leaves_sent": stats.leaves_sent,
+        "packets_received": stats.packets_received,
+        "bytes_received": stats.bytes_received,
+        "stale_inputs": stats.stale_inputs,
+    })
+}
+
+/// Where a client is in the handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientState {
+    /// It says hello and waits.
+    Connecting,
+    /// It has a seat.
+    Seated,
+    /// The server refused it ([`NetClient::refusal`] says why).
+    Refused,
+}
+
+/// What a client counted besides its replication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetClientStats {
+    /// Edits of the document applied.
+    pub doc_edits: u64,
+    /// Records of entities applied, of edits and of moving entities.
+    pub records_applied: u64,
+    /// Records that could not be applied to the document held.
+    pub records_failed: u64,
+    /// Inputs sent, repeats included.
+    pub inputs_sent: u64,
+    /// Packets that were not packets of this protocol, or not one a server sends.
+    pub bad_packets: u64,
+    /// Messages of the reliable channel that were malformed or not a server's.
+    pub bad_messages: u64,
+}
+
+/// A client's side of a session.
+#[derive(Clone, Debug)]
+pub struct NetClient {
+    hello: Hello,
+    state: ClientState,
+    welcome: Option<Welcome>,
+    refusal: Option<String>,
+    replication: Client,
+    outbox: Outbox,
+    inbox: Inbox,
+    ack_due: bool,
+    world: World,
+    /// The inputs not yet acknowledged, one a tick, oldest first.
+    inputs: VecDeque<(u64, Vec<u8>)>,
+    /// The newest tick each input packet carried, by its number.
+    sent_inputs: BTreeMap<u64, u64>,
+    last_sent: Option<u64>,
+    last_hello: Option<u64>,
+    next_request: u64,
+    replies: Vec<(u64, Result<Value, String>)>,
+    edits: VecDeque<(u64, Option<String>)>,
+    clock: Option<Clock>,
+    stats: NetClientStats,
+}
+
+impl NetClient {
+    /// A client that will say `hello`, holding `world`: the document of the project it opened,
+    /// the same the server opened. A hello that cannot be written is an error.
+    pub fn new(hello: Hello, world: World) -> Result<NetClient, NetError> {
+        hello.encode()?;
+        Ok(NetClient {
+            hello,
+            state: ClientState::Connecting,
+            welcome: None,
+            refusal: None,
+            replication: Client::new(),
+            outbox: Outbox::new(),
+            inbox: Inbox::new(),
+            ack_due: false,
+            world,
+            inputs: VecDeque::new(),
+            sent_inputs: BTreeMap::new(),
+            last_sent: None,
+            last_hello: None,
+            next_request: 0,
+            replies: Vec::new(),
+            edits: VecDeque::new(),
+            clock: None,
+            stats: NetClientStats::default(),
+        })
+    }
+
+    /// Where the client is in the handshake.
+    pub fn state(&self) -> ClientState {
+        self.state
+    }
+
+    /// The welcome, once seated.
+    pub fn welcome(&self) -> Option<&Welcome> {
+        self.welcome.as_ref()
+    }
+
+    /// Why the server refused, once refused.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    /// The document the client holds: the static world as the server's is, and the records
+    /// of the moving entities relevant to it.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// The replicas the client holds.
+    pub fn replication(&self) -> &Client {
+        &self.replication
+    }
+
+    /// The server's clock, as its newest session packet said.
+    pub fn clock(&self) -> Option<Clock> {
+        self.clock
+    }
+
+    /// The edits of the document applied, oldest first, each with the journal's length after
+    /// it and its command: the newest [`MAX_EDIT_LOG`].
+    pub fn edits(&self) -> impl Iterator<Item = &(u64, Option<String>)> + '_ {
+        self.edits.iter()
+    }
+
+    /// The replies received since the last call, in order.
+    pub fn take_replies(&mut self) -> Vec<(u64, Result<Value, String>)> {
+        std::mem::take(&mut self.replies)
+    }
+
+    /// The inputs sent and not yet acknowledged.
+    pub fn pending_inputs(&self) -> usize {
+        self.inputs.len()
+    }
+
+    /// What was counted.
+    pub fn stats(&self) -> &NetClientStats {
+        &self.stats
+    }
+
+    /// Sends a command to the server's session; its reply comes with the number returned
+    /// ([`NetClient::take_replies`]).
+    pub fn request(&mut self, method: &str, params: Value) -> Result<u64, NetError> {
+        let id = self.next_request.saturating_add(1);
+        let bytes = Message::Request {
+            id,
+            method: method.to_string(),
+            params,
+        }
+        .encode()?;
+        self.outbox.push(&bytes)?;
+        self.next_request = id;
+        Ok(id)
+    }
+
+    /// Takes a packet of the server. Any bytes whatever give `Ok` or an error, and an error
+    /// changes nothing but the counts of bad packets.
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<(), NetError> {
+        let result = self.receive_inner(bytes);
+        if result.is_err() {
+            count(&mut self.stats.bad_packets, 1);
+        }
+        result
+    }
+
+    fn receive_inner(&mut self, bytes: &[u8]) -> Result<(), NetError> {
+        match packet_type(bytes)? {
+            TYPE_WELCOME => {
+                let welcome = Welcome::decode(bytes)?;
+                if self.state == ClientState::Connecting {
+                    self.state = ClientState::Seated;
+                    self.hello.token = welcome.token;
+                    self.welcome = Some(welcome);
+                }
+                Ok(())
+            }
+            TYPE_REFUSE => {
+                let refusal = Refusal::decode(bytes)?;
+                if self.state == ClientState::Connecting {
+                    self.state = ClientState::Refused;
+                    self.refusal = Some(refusal.reason);
+                }
+                Ok(())
+            }
+            TYPE_STATE => {
+                self.replication.receive(bytes)?;
+                self.drop_acknowledged_inputs();
+                Ok(())
+            }
+            TYPE_SESSION => self.session_packet(bytes),
+            other => Err(NetError::Malformed {
+                what: "packet type",
+                detail: format!(
+                    "{other} is not a packet a server sends; a server sends state (1), session \
+                     (3), welcome (5) and refusal (6) packets"
+                ),
+            }),
+        }
+    }
+
+    /// The server took the input packets up to its acknowledgement: their inputs need not
+    /// be repeated.
+    fn drop_acknowledged_inputs(&mut self) {
+        let ack = self.replication.input_ack();
+        let Some(tick) = self.sent_inputs.range(..=ack).next_back().map(|(_, t)| *t) else {
+            return;
+        };
+        while self.inputs.front().is_some_and(|(t, _)| *t <= tick) {
+            self.inputs.pop_front();
+        }
+        self.sent_inputs = self.sent_inputs.split_off(&ack.saturating_add(1));
+    }
+
+    fn session_packet(&mut self, bytes: &[u8]) -> Result<(), NetError> {
+        let packet = SessionPacket::decode(bytes)?;
+        self.outbox.acknowledge(packet.ack);
+        if let Some(clock) = packet.clock
+            && self.clock.is_none_or(|held| held.tick <= clock.tick)
+        {
+            self.clock = Some(clock);
+        }
+        if !packet.units.is_empty() {
+            self.ack_due = true;
+        }
+        let mut first_error = None;
+        for unit in packet.units {
+            let messages = match self.inbox.receive(unit) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    count(&mut self.stats.bad_messages, 1);
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            for bytes in messages {
+                if let Err(error) = Message::decode(&bytes).and_then(|m| self.apply(m)) {
+                    count(&mut self.stats.bad_messages, 1);
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn apply(&mut self, message: Message) -> Result<(), NetError> {
+        match message {
+            Message::Reply { id, result } => {
+                self.replies.push((id, result));
+                Ok(())
+            }
+            Message::Document(edit) => {
+                let edit = *edit;
+                self.world.reserve_entity_ids(EntityId(edit.next_entity_id));
+                for (id, entity) in edit.entities {
+                    self.apply_record(id, entity);
+                }
+                if let Some(environment) = edit.environment {
+                    self.world.environment = environment;
+                }
+                count(&mut self.stats.doc_edits, 1);
+                self.edits.push_back((edit.journal, edit.command));
+                while self.edits.len() > MAX_EDIT_LOG {
+                    self.edits.pop_front();
+                }
+                Ok(())
+            }
+            Message::Records(records) => {
+                for (id, entity) in records {
+                    self.apply_record(id, entity);
+                }
+                Ok(())
+            }
+            Message::Request { .. } => Err(NetError::Malformed {
+                what: "reliable message",
+                detail: "a server sends no requests".to_string(),
+            }),
+        }
+    }
+
+    /// Puts a record into the document held, or takes the entity out.
+    fn apply_record(&mut self, id: EntityId, entity: Option<Entity>) {
+        let Some(entity) = entity else {
+            self.world.remove_entity(id);
+            count(&mut self.stats.records_applied, 1);
+            return;
+        };
+        if let Some(slot) = self.world.entity_mut(id) {
+            *slot = entity;
+            count(&mut self.stats.records_applied, 1);
+            return;
+        }
+        self.world
+            .reserve_entity_ids(EntityId(id.0.saturating_add(1)));
+        match self.world.restore_entity(entity) {
+            Ok(_) => count(&mut self.stats.records_applied, 1),
+            Err(_) => count(&mut self.stats.records_failed, 1),
+        }
+    }
+
+    /// The packets to send at tick `now`. Until seated: a hello every [`HELLO_EVERY_TICKS`].
+    /// Seated: with `input`, the input for the server's tick `input.0` (the parameters of
+    /// `sim.input` without the entity) with those not yet acknowledged; without, an
+    /// acknowledgement every [`ACK_EVERY_TICKS`]; and the reliable channel's units when some
+    /// are due. Inputs are one a tick: an input whose tick does not follow the last one starts
+    /// the repeats afresh.
+    pub fn send(
+        &mut self,
+        now: u64,
+        input: Option<(u64, &Map<String, Value>)>,
+    ) -> Result<Vec<Vec<u8>>, NetError> {
+        let mut out = Vec::new();
+        match self.state {
+            ClientState::Connecting => {
+                if self
+                    .last_hello
+                    .is_none_or(|at| now.saturating_sub(at) >= HELLO_EVERY_TICKS)
+                {
+                    out.push(self.hello.encode()?);
+                    self.last_hello = Some(now);
+                }
+                return Ok(out);
+            }
+            ClientState::Refused => return Ok(out),
+            ClientState::Seated => {}
+        }
+        let has_input = input.is_some();
+        if let Some((tick, input)) = input {
+            let bytes = crate::input::encode(input)?;
+            if self
+                .inputs
+                .back()
+                .is_some_and(|(last, _)| last.saturating_add(1) != tick)
+            {
+                self.inputs.clear();
+            }
+            self.inputs.push_back((tick, bytes));
+            while self.inputs.len() > MAX_INPUTS_PER_PACKET {
+                self.inputs.pop_front();
+            }
+        }
+        let ack_time = self
+            .last_sent
+            .is_none_or(|at| now.saturating_sub(at) >= ACK_EVERY_TICKS);
+        if (has_input && !self.inputs.is_empty()) || ack_time {
+            let (tick, list) = match self.inputs.back() {
+                Some((tick, _)) if has_input => (
+                    *tick,
+                    self.inputs.iter().map(|(_, bytes)| bytes.clone()).collect(),
+                ),
+                _ => (self.replication.server_tick(), Vec::new()),
+            };
+            let carried = list.len() as u64;
+            let bytes = self.replication.input_packet_of(tick, list)?;
+            if carried > 0 {
+                count(&mut self.stats.inputs_sent, carried);
+                self.sent_inputs.insert(self.replication.input_seq(), tick);
+                while self.sent_inputs.len() > SENT_INPUTS_KEPT {
+                    self.sent_inputs.pop_first();
+                }
+            }
+            out.push(bytes);
+            self.last_sent = Some(now);
+        }
+        let units = self.outbox.due(now, 12, 1200, MAX_UNITS_PER_PACKET);
+        if !units.is_empty() || self.ack_due {
+            let packet = SessionPacket {
+                ack: self.inbox.through(),
+                clock: None,
+                units,
+            };
+            out.push(packet.encode()?);
+            self.ack_due = false;
+        }
+        Ok(out)
+    }
+
+    /// Everything the client knows of its session, as JSON: what `net.state` answers on a
+    /// client (AGENTS.md rule 4).
+    pub fn state_json(&self) -> Value {
+        let r = self.replication.stats();
+        json!({
+            "role": "client",
+            "state": match self.state {
+                ClientState::Connecting => "connecting",
+                ClientState::Seated => "seated",
+                ClientState::Refused => "refused",
+            },
+            "refusal": self.refusal,
+            "seat": self.welcome.as_ref().map(|w| w.seat),
+            "seat_role": self.welcome.as_ref().map(|w| w.role.name()),
+            "entities": self
+                .welcome
+                .as_ref()
+                .map(|w| w.owned.iter().map(|id| id.0).collect::<Vec<u64>>()),
+            "server_tick": self.clock.map(|c| c.tick),
+            "input_depth": self.clock.map(|c| c.depth),
+            "inputs_pending": self.inputs.len(),
+            "inputs_sent": self.stats.inputs_sent,
+            "held": self.replication.len(),
+            "document": {
+                "entities": self.world.entity_count(),
+                "edits": self.stats.doc_edits,
+                "journal": self.edits.back().map(|(journal, _)| *journal),
+                "records_applied": self.stats.records_applied,
+                "records_failed": self.stats.records_failed,
+            },
+            "channel": {
+                "pending_units": self.outbox.pending(),
+                "units_resent": self.outbox.stats().units_resent,
+                "messages_received": self.inbox.stats().messages_received,
+            },
+            "replication": {
+                "packets_received": r.packets_received,
+                "bytes_received": r.bytes_received,
+                "records_applied": r.records_applied,
+                "duplicates": r.duplicates,
+                "missing_baselines": r.missing_baselines,
+                "packets_sent": r.packets_sent,
+                "bytes_sent": r.bytes_sent,
+            },
+            "bad_packets": self.stats.bad_packets,
+            "bad_messages": self.stats.bad_messages,
+        })
+    }
+}

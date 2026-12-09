@@ -837,6 +837,18 @@ impl Host {
     }
 }
 
+/// A network session a host takes part in (`docs/design/networking.md`): a server it runs for
+/// clients, or a server it joined. The engine has no socket; the host that owns one hands it
+/// over as this, and the `net.*` commands ask it what it knows (AGENTS.md rule 4). A host
+/// without one lists them disabled, with the reason.
+pub trait NetBackend {
+    /// Everything the session knows, as JSON (`net.state`): on a server, per seat its role,
+    /// state, entities, inputs (taken, applied, missing), reliable channel, document edits
+    /// and the replication's packets, bytes, relevant entities and what the budget deferred;
+    /// on a client, its seat, the server's clock, its inputs and what it holds.
+    fn state(&mut self) -> Result<Value, String>;
+}
+
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
 /// the world, queried with one read-only `SELECT`. Its rows are kept from one open of a
 /// project to the next while they are what the project's files load as.
@@ -887,6 +899,9 @@ pub struct Host {
     /// The frame of the window this host is in, for `view.screenshot`; `None` without a
     /// window.
     pub(crate) frame: Option<Box<dyn Frame>>,
+    /// The network session this host takes part in; without one the `net.*` commands say
+    /// that none runs.
+    pub(crate) net: Option<Box<dyn NetBackend>>,
     /// The open project, if the document came from one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project: Option<crate::projects::OpenProject>,
@@ -976,6 +991,7 @@ impl Host {
             access,
             pictures: None,
             frame: None,
+            net: None,
             #[cfg(not(target_arch = "wasm32"))]
             project: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1167,6 +1183,17 @@ impl Host {
     /// as a change: a host made without a renderer that gets one).
     pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
         self.pictures = Some(pictures);
+    }
+
+    /// The same host, taking part in the network session `net` (`net.state` asks it).
+    pub fn with_net(mut self, net: Box<dyn NetBackend>) -> Host {
+        self.net = Some(net);
+        self
+    }
+
+    /// The network session this host takes part in from now on ([`Host::with_net`]), or none.
+    pub fn set_net(&mut self, net: Option<Box<dyn NetBackend>>) {
+        self.net = net;
     }
 
     /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.

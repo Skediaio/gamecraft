@@ -589,9 +589,10 @@ fn two_players_of_a_running_simulation_see_each_other_and_not_the_one_far_away()
                 if let Some(input) = server.receive(*client, &frame).unwrap() {
                     // The input of this test: whether to walk, and which way to face, in
                     // quarter turns. The engine's own input record is step 2.
+                    let bytes = input.newest().unwrap();
                     let record = Input {
-                        forward: f64::from(input.bytes[0]),
-                        yaw_deg: f64::from(input.bytes[1]) * 90.0,
+                        forward: f64::from(bytes[0]),
+                        yaw_deg: f64::from(bytes[1]) * 90.0,
                         ..Input::default()
                     };
                     sim.set_input(*entity, record).unwrap();

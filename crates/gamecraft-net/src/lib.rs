@@ -14,7 +14,13 @@
 //!   what it is a difference from, and moves its baselines by the client's acknowledgements;
 //! - [`client`]: [`Client`], which holds the replicas it was sent, each with the tick it is of;
 //! - [`link`]: the [`Link`] a packet travels over, and the [`Loopback`] whose latency, jitter,
-//!   loss and duplication are data.
+//!   loss and duplication are data;
+//! - [`session`]: the session over that core (step 2): [`NetServer`] with its seats, the
+//!   handshake ([`control`]), the reliable channel ([`reliable`]) and its messages
+//!   ([`message`]: requests, replies, the edits of the document and the records of moving
+//!   entities), and the inputs buffered by tick ([`input`]: the binary input record); and
+//!   [`NetClient`], which says hello, keeps its document and sends its inputs with the ones
+//!   not yet acknowledged.
 //!
 //! There is no socket, no clock and no thread here: time is the tick a caller hands in, and a
 //! whole server with its clients is a pure function of its seeds, which is what its tests pin.
@@ -28,19 +34,30 @@
 //! [`Client::receive`] return a [`NetError`] for any bytes whatever.
 
 pub mod client;
+pub mod control;
 mod error;
+pub mod input;
 pub mod link;
+pub mod message;
 pub mod packet;
+pub mod reliable;
 pub mod replica;
 pub mod server;
+pub mod session;
 pub mod wire;
 
 pub use client::{Client, ClientStats, Held};
+pub use control::{Clock, Hello, Refusal, Role, SessionPacket, Welcome};
 pub use error::NetError;
 pub use link::{Link, LinkStats, Loopback, Profile};
+pub use message::{DocEdit, Message};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
+pub use session::{
+    ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats, SessionConfig,
+    SessionStats,
+};
 
 /// The version of the protocol this build speaks: the first byte of every packet.
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -48,8 +65,12 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// The most bytes a packet may have. A longer one is refused before it is read.
 pub const MAX_PACKET_BYTES: usize = 16 * 1024;
 
-/// The most bytes of input a client sends in one packet.
+/// The most bytes of one input record.
 pub const MAX_INPUT_BYTES: usize = 256;
+
+/// The most inputs in one input packet: the newest and the ones before it that the server has
+/// not yet acknowledged. At sixty ticks a second, a quarter of a second of loss.
+pub const MAX_INPUTS_PER_PACKET: usize = 16;
 
 /// The most records, and the most leaves, in one state packet.
 pub const MAX_RECORDS_PER_PACKET: usize = 4096;

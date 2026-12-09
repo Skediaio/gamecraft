@@ -159,15 +159,35 @@ impl ServerConfig {
     }
 }
 
-/// A client's input as the server received it, for the host to apply.
+/// A client's inputs as the server received them, for the host to apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Input {
-    /// The number of the packet that carried it.
+    /// The number of the packet that carried them.
     pub seq: u64,
-    /// The client's tick it is for.
+    /// The tick the newest is for.
     pub tick: u64,
-    /// The input, as the client wrote it.
-    pub bytes: Vec<u8>,
+    /// The inputs of the ticks up to `tick`, oldest first, as the client wrote them: the
+    /// last is for `tick`. The earlier ones repeat what earlier packets carried, in case
+    /// those were lost.
+    pub inputs: Vec<Vec<u8>>,
+}
+
+impl Input {
+    /// The newest input: the one for `tick`.
+    pub fn newest(&self) -> Option<&[u8]> {
+        self.inputs.last().map(Vec::as_slice)
+    }
+
+    /// The inputs with the tick each is for, oldest first.
+    pub fn by_tick(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ {
+        let first = self
+            .tick
+            .saturating_sub((self.inputs.len() as u64).saturating_sub(1));
+        self.inputs
+            .iter()
+            .enumerate()
+            .map(move |(i, input)| (first.saturating_add(i as u64), input.as_slice()))
+    }
 }
 
 /// What the server counted for one client (AGENTS.md rules 4 and 18).
@@ -681,13 +701,13 @@ impl Server {
             return Ok(None);
         }
         peer.input_seq = packet.seq;
-        if packet.input.is_empty() {
+        if packet.inputs.is_empty() {
             return Ok(None);
         }
         Ok(Some(Input {
             seq: packet.seq,
             tick: packet.tick,
-            bytes: packet.input,
+            inputs: packet.inputs,
         }))
     }
 }
@@ -801,7 +821,7 @@ mod tests {
             ack: 5,
             ack_mask: 0,
             tick: 0,
-            input: Vec::new(),
+            inputs: Vec::new(),
         };
         let result = server.receive(ClientId(1), &packet.encode().unwrap());
         assert!(matches!(

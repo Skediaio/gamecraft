@@ -1,6 +1,6 @@
 [package]
 name = "gamecraft-net"
-description = "Many players in one GameCraft world: the replication core. Quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget, and a loopback link whose latency and loss are data. No socket, no clock, no thread."
+description = "Many players in one GameCraft world: the replication core (quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget) and the session over it (seats, the handshake, a reliable channel, the document stream, inputs by tick), with a loopback link whose latency and loss are data. No socket, no clock, no thread."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,3 +15,10 @@ workspace = true
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
+# The reliable channel's messages and the input record are JSON values (`message`, `input`).
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The end-to-end test of the session runs a real session of the engine on the server's side:
+# a game master's commands, the journal and `sim.input`.
+gamecraft-engine = { workspace = true }

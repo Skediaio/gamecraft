@@ -1552,9 +1552,11 @@ dependencies = [
 name = "gamecraft-net"
 version = "0.1.0"
 dependencies = [
+ "gamecraft-engine",
  "gamecraft-math",
  "gamecraft-sim",
  "gamecraft-world",
+ "serde_json",
 ]
 
 [[package]]

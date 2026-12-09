@@ -1623,6 +1623,16 @@ impl World {
         Ok(id)
     }
 
+    /// Raises the id the world hands out next to `next` when it is below it; never lowers
+    /// it. A copy of a world that another keeps (a network client's copy of the server's
+    /// document, `docs/design/networking.md`) can then take an entity under the id it has
+    /// there ([`World::restore_entity`]).
+    pub fn reserve_entity_ids(&mut self, next: EntityId) {
+        if next > self.next_entity_id {
+            self.next_entity_id = next;
+        }
+    }
+
     /// Puts back an entity taken out by [`World::remove_entity`] under the id it had (a
     /// dropped magazine that was in flight): refused when the id is in use, is not below
     /// `next_entity_id`, or the entity is not valid, and nothing changes.

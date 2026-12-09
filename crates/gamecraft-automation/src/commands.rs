@@ -279,6 +279,29 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
+            "net.state",
+            "Network State",
+            "Everything the network session this host takes part in knows, as JSON \
+             (docs/design/networking.md). On a server: per seat its role (`player`, \
+             `spectator`, `game_master`), its state (`connected`, `absent`), the entities it \
+             plays, how long it has been silent, its inputs (buffered, applied in their tick, \
+             missing when their tick came), its reliable channel (units pending and resent), \
+             the edits of the document and the records of moving entities it was sent, and \
+             the replication's packets, bytes, relevant entities and the records the byte \
+             budget deferred; besides, the journal's length, the hellos refused and the bad \
+             packets. On a client: its seat and role, the server's clock and how far ahead its \
+             inputs are buffered, and what it holds. A host that takes part in no session \
+             refuses it, saying so. The document does not change.",
+            vec![],
+            "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
+             connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
+             document, requests, bad_packets, bad_messages, replication}], connections, \
+             journal, document_edits, refused, bad_packets} or {role: \"client\", state, seat, \
+             seat_role, entities, server_tick, input_depth, inputs_pending, held, document, \
+             channel, replication, bad_packets, bad_messages}",
+            json!({}),
+        ),
+        host_spec(
             "view.screenshot",
             "Screenshot",
             "The window's latest frame as the person at the window sees it: its camera (first \
@@ -596,6 +619,11 @@ impl Host {
             "attachment.posed" if self.pictures.is_none() => {
                 Err("this host has no renderer, and posing a body needs one".into())
             }
+            "net.state" if self.net.is_none() => Err(
+                "this host takes part in no network session: it serves no world to clients and \
+                 joined none"
+                    .into(),
+            ),
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
                  window (gamecraft-cli mcp --bridge) it is the window's"
@@ -790,6 +818,15 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "net.state" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| {
+                    "this host takes part in no network session: it serves no world to clients \
+                     and joined none"
+                        .to_string()
+                })?
+                .state(),
             "attachment.posed" => self.attachment_posed(p),
             "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]

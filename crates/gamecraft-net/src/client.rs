@@ -296,21 +296,42 @@ impl Client {
     }
 
     /// The next packet to the server: the acknowledgement of what was received, and `input`
-    /// for the client's tick `tick` (empty for an acknowledgement alone). An input above
+    /// for the tick `tick` (empty for an acknowledgement alone). An input above
     /// [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) is an error.
     pub fn input_packet(&mut self, tick: u64, input: &[u8]) -> Result<Vec<u8>, NetError> {
+        let inputs = if input.is_empty() {
+            Vec::new()
+        } else {
+            vec![input.to_vec()]
+        };
+        self.input_packet_of(tick, inputs)
+    }
+
+    /// The next packet to the server with several inputs: those of the ticks up to `tick`,
+    /// oldest first, the last for `tick` ([`InputPacket::inputs`]). At most
+    /// [`MAX_INPUTS_PER_PACKET`](crate::MAX_INPUTS_PER_PACKET).
+    pub fn input_packet_of(
+        &mut self,
+        tick: u64,
+        inputs: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>, NetError> {
         let packet = InputPacket {
             seq: self.input_seq.saturating_add(1),
             ack: self.newest_seq,
             ack_mask: self.mask,
             tick,
-            input: input.to_vec(),
+            inputs,
         };
         let bytes = packet.encode()?;
         self.input_seq = packet.seq;
         count(&mut self.stats.packets_sent, 1);
         count(&mut self.stats.bytes_sent, bytes.len() as u64);
         Ok(bytes)
+    }
+
+    /// The number of the last input packet built; 0 for none.
+    pub fn input_seq(&self) -> u64 {
+        self.input_seq
     }
 }
 
