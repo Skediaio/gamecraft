@@ -717,11 +717,31 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--file",
             "--pack",
             "--bridge",
+            "--net",
+            "--ticks",
         ],
         &[],
     )?;
     if a.help() {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
+    }
+    let net = a.value("--net")?;
+    if (net.is_some() || a.value("--ticks")?.is_some()) && mcp_protocol {
+        return Err(CliError::Usage(
+            "`--net` serves a world to network clients from `serve`, not from `mcp`".into(),
+        ));
+    }
+    let ticks =
+        match a.value("--ticks")? {
+            None => None,
+            Some(text) => Some(text.parse::<u64>().map_err(|_| {
+                CliError::Usage(format!("`--ticks {text}`: a whole number of ticks"))
+            })?),
+        };
+    if ticks.is_some() && net.is_none() {
+        return Err(CliError::Usage(
+            "`--ticks` says how long `--net` serves; give --net ADDR".into(),
+        ));
     }
     a.positional(0)?;
     let bridge = a.value("--bridge")?;
@@ -761,6 +781,15 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         None => Host::new(World::new("Untitled", 0), access)
             .with_pictures(Box::new(GpuPictures::default())),
     };
+    if let Some(addr) = net {
+        // A port alone listens on this machine only: a network is opened on purpose.
+        let addr = if addr.contains(':') {
+            addr.to_string()
+        } else {
+            format!("127.0.0.1:{addr}")
+        };
+        return crate::net::serve(host, &addr, ticks);
+    }
     let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
     let served = if mcp_protocol {
         mcp::serve(&mut host, stdin, stdout)

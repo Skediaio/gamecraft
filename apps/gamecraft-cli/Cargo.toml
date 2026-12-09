@@ -24,11 +24,11 @@ gamecraft-index = { workspace = true }
 # The renderer's matrices, read back as a position and a turn (attachment.posed).
 glam = { workspace = true }
 serde_json = { workspace = true }
+# The network server and client over WebSocket (`serve --net`, `join`): the protocol, and the
+# seeded numbers of the handshake's key and the frames' masks.
+gamecraft-net = { workspace = true }
+gamecraft-math = { workspace = true }
 
 [dev-dependencies]
 # Decodes the pictures the tests draw.
 png = { workspace = true }
-# The turn of a frame a test expects (attachment.posed).
-gamecraft-math = { workspace = true }
-# A client's world drawn (net_view).
-gamecraft-net = { workspace = true }

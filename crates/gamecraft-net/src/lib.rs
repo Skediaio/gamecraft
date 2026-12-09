@@ -24,6 +24,8 @@
 //! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
 //!   on its own input at once, a ring of copies, and the server's exact state compared and,
 //!   when it differs, written and stepped again from ([`Predictor`]).
+//! - [`ws`]: WebSocket framing (step 5), pure: the handshake and the frames a host's socket
+//!   carries the packets in.
 //! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
 //!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
 //!   a world an engine session reads (`entity.get`) and a renderer draws.
@@ -53,6 +55,7 @@ pub mod server;
 pub mod session;
 pub mod view;
 pub mod wire;
+pub mod ws;
 
 pub use client::{Client, ClientStats, Held};
 pub use control::{Clock, Hello, Refusal, Role, SessionPacket, Welcome};

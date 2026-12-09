@@ -19,6 +19,7 @@ mod gpu;
 mod help;
 mod index;
 mod model;
+mod net;
 mod project;
 mod script;
 
@@ -59,6 +60,7 @@ fn dispatch(raw: &[String]) -> Res {
         "asset" => asset::asset(rest),
         "model" => model::model(rest),
         "serve" => commands::serve(rest, false),
+        "join" => net::join(rest),
         "mcp" => commands::serve(rest, true),
         other if other.starts_with('-') => {
             return Err(CliError::Usage(format!(
@@ -68,7 +70,7 @@ fn dispatch(raw: &[String]) -> Res {
         other => {
             return Err(CliError::Usage(format!(
                 "unknown subcommand `{other}`; the subcommands are: commands, run, info, render, \
-                 play, replay, new, project, asset, model, serve, mcp, help"
+                 play, replay, new, project, asset, model, serve, join, mcp, help"
             )));
         }
     };
@@ -95,6 +97,7 @@ fn sub_help(name: &str) -> Option<&'static str> {
         "asset" => help::ASSET,
         "model" => help::MODEL,
         "serve" => help::SERVE,
+        "join" => help::JOIN,
         "mcp" => help::MCP,
         _ => return None,
     })

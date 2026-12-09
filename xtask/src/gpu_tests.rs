@@ -318,6 +318,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "journal"),
     ("gamecraft-cli", "m0_scenario"),
     ("gamecraft-cli", "m2_done"),
+    ("gamecraft-cli", "net_play"),
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),

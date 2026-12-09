@@ -338,7 +338,7 @@ resends. So one protocol runs on every transport, and the transport is chosen pe
 - **The loopback** (built): a queue in one process whose latency, jitter, loss and
   duplication are data and whose time is the tick it is handed. The tests and a window's local
   preview use it.
-- **WebSocket, first** *(planned, step 5)*: binary frames over `wss://`. It is in every
+- **WebSocket, first** (native side built in step 5): binary frames over `wss://`. It is in every
   browser, needs no signalling, and sits behind the same web server as the page. On it a
   frame is never lost, only late: TCP's head-of-line blocking delays everything behind a lost
   segment, which a client sees as a stall and bridges with its interpolation delay.
@@ -356,7 +356,7 @@ thread, no clock. `gamecraft-net` (L4) owns the protocol and its state machines,
 time and links as data, and later the sockets behind `cfg`. The hosts (L5) own the clock, the
 threads, TLS and the bind address: `gamecraft-cli serve --net PORT` *(planned)*, the window
 (`net.host`, and a page that joins with `?net=wss://…`) and `gamecraft-cli mcp --net URL`
-*(planned)*. **The bind address is `127.0.0.1` by default** and is opened on purpose.
+*(planned)*; `gamecraft-cli serve --net ADDR` and `gamecraft-cli join URL` are built. **The bind address is `127.0.0.1` by default** and is opened on purpose.
 
 **The commands are host commands** *(planned)*: `net.host`, `net.join`, `net.leave`,
 `net.state`, `net.role`, `net.kick`, `net.profile` and `net.save`, their specs owned by
@@ -570,6 +570,35 @@ cannot foresee: the server puts the character two metres aside, as a game master
 | the sweep of 50, 100 and 200 ms | eight moves of a walking player: one or two corrections each, the ticks stepped again a second reported, growing with the latency, no input missing |
 | `gamecraft-sim`: a state written into another simulation | goes on as the original, to the bit; a state that is not a character's or not finite is refused and changes nothing |
 
+## As built: step 5, the native half (2026-12-09)
+
+- **WebSocket framing** (`gamecraft-net`'s `ws`, pure): the opening handshake of both sides
+  (RFC 6455, with SHA-1 and base64 written out, checked against the published values) and
+  binary frames, read from a stream's bytes as they come. Refused, each with a sentence: a
+  request that is not an upgrade to version 13 (a plain HTTP request is answered 400), a header
+  block over 8 KiB, a message over 64 KiB, an unmasked frame from a client or a masked one from
+  a server, a fragmented or text message, reserved bits.
+- **`gamecraft-cli serve --file WORLD --net ADDR [--ticks N]`**: the world played at sixty
+  ticks a second and served. One thread accepts, one reads each connection, one reads standard
+  input; the game loop owns the engine's session and the network session and is handed bytes
+  through a channel. Standard input still takes the JSON-lines protocol between two ticks, and
+  what a command changed goes to the clients in journal order. `net.state` answers the session's
+  report. A port alone binds `127.0.0.1`; the address is printed on stderr.
+- **`gamecraft-cli join ws://HOST:PORT/ --file WORLD`**: a headless client that plays for a
+  number of ticks (walking with `--walk YAW`) and prints its `net.state` and the world it shows.
+- **The fingerprint** of a project is FNV-1a over its document's JSON, the engine's name is
+  `gamecraft` and the crate's version: another world or another build is refused.
+
+**Open, the rest of step 5**: the window's `net.host` and `net.join`, the browser's link and
+the page's `?net=` (a `web-sys` WebSocket), `mcp --net`, `net.leave` and `net.profile`, and the
+picture of a window and a Chromium page that see each other. `wss://` is not spoken: TLS ends in
+a proxy in front.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `ws` | SHA-1 and base64 give FIPS 180-4's and RFC 4648's values and the accept key RFC 6455's example; frames of every length class come back whole, read in pieces; what is refused is an error, and 2000 random byte strings are frames or errors, never a panic |
+| `apps/gamecraft-cli/tests/net_play.rs` | a server on a port of this machine and two `join` clients: both are seated, each sees the other where it walked (north and south, more than 2 m) and itself; a crate an agent adds on the server's standard input while they play reaches both; a client of another world is refused; a plain HTTP request is answered 400 |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -599,7 +628,7 @@ nothing of a step keeps its file text and its hash.
    equals the server's bit for bit at every acknowledged input on open ground, a shove by
    another character is corrected within a round trip, and the sweep of 50, 100 and 200 ms
    reports the resimulated ticks a second.
-5. **Sockets.** The native WebSocket listener and its threads; the browser's link; `net.host`,
+5. **Sockets.** The native half built 2026-12-09, above. The native WebSocket listener and its threads; the browser's link; `net.host`,
    `net.join`, `net.leave`, `net.profile`; `gamecraft-cli serve --net` and `mcp --net`; the
    page's `?net=`. **Done when** a native window and a Chromium page join a headless server on
    the example world, walk and see each other (a picture looked at).

@@ -19,7 +19,8 @@ Subcommands:
   project    Make, open, describe, export and query a project folder (packs, layers, mods)
   asset      Move a project's embedded model images into its texture store (reimport)
   model      Check one model file: what the engine will do with it (model check)
-  serve      JSON-lines server on stdin and stdout, for scripts
+  serve      JSON-lines server on stdin and stdout, for scripts; with --net, a network server
+  join       A headless network client of a server (serve --net)
   mcp        Model Context Protocol server on stdin and stdout, for agents
   help       This text; `help <subcommand>` explains one
 
@@ -198,10 +199,13 @@ Options:
 
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]
-                        [--file FILE [--pack DIR]]
+                        [--file FILE [--pack DIR]] [--net ADDR [--ticks N]]
 
 The JSON-lines protocol on stdin and stdout: one request per line, one reply per line
-({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Nothing listens on a network port.
+({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Without --net nothing listens on a
+network port. With --net the world plays, sixty ticks a second, and is served to the clients
+that join it over WebSocket (gamecraft-cli join, the window, a page with ?net=); stdin still
+takes the protocol between two ticks, so a game master steers the world being played.
 Files are touched only inside the roots given: file.open reads inside --automation-read-root,
 file.save and view.render with a path write inside --automation-write-root. Without them there
 is no file access.
@@ -214,7 +218,28 @@ Options:
                                pack.json above it, or from --pack DIR
   --pack DIR                   With --file: the pack whose assets/ holds the world's models (a
                                folder with a pack.json), for the start and for every world file
-                               opened later without `pack`";
+                               opened later without `pack`
+  --net ADDR                   Serve the world to network clients on ADDR (HOST:PORT, or a PORT
+                               alone for 127.0.0.1; port 0 picks one). The address is printed on
+                               stderr as ws://HOST:PORT/. Plain ws:// only: end TLS in a proxy
+  --ticks N                    With --net: stop after N ticks (else it serves until killed)";
+
+pub const JOIN: &str = "\
+Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
+                       [--role player|spectator|game_master] [--ticks N] [--walk YAW]
+
+A headless client of a server started with `serve --net`: it opens the same world file (the
+server refuses another world or another engine build, saying so), takes a seat, plays for
+--ticks ticks at sixty a second and prints what it knows as one JSON object: the client's
+net.state and every entity of the world it shows, the others where it shows them.
+
+Options:
+  --file FILE      The world the server plays (both open it)
+  --pack DIR       Where its models come from, as for serve
+  --name NAME      The name of the seat (default player)
+  --role ROLE      player (default), spectator or game_master
+  --ticks N        How long to play (default 600: ten seconds)
+  --walk YAW       Walk forward, facing YAW degrees (0 faces north, -Z), the whole time";
 
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
