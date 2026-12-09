@@ -92,7 +92,8 @@
 //! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
 //! refused, unless its `character` has a `swim` block on: then it floats at the surface and
-//! swims across ([`water`], *Swimming*).
+//! swims across ([`water`], *Swimming*), dives by its input and holds its breath under water
+//! ([`dive`]).
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
@@ -149,11 +150,17 @@
 //!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. A `water`
 //!    that flows (`flow`) carries what is in it ([`water`], *Flow*): a swimmer at the whole
 //!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
-//!    by drag towards the flow's velocity. Rays,
-//!    lines of sight and projectiles pass through water unchanged.
+//!    by drag towards the flow's velocity. The crouch input takes a swimmer under and the jump
+//!    brings it up, and under water it spends its breath and drowns when it is spent
+//!    ([`dive`]). Rays and lines of sight pass through water unchanged; projectiles do not
+//!    since 2026-12-08 ([`ballistics`], *In water*).
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
-//!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
+//!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
+//!    collider a model is the triangles of its collision meshes (`solid::Mesh`), where their
+//!    nodes place them: surfaces to stand on, to be roofed by and to be stopped at. They have
+//!    no inside: a wall pushes a circle off it, and nothing is pushed out of a corner or from
+//!    under a deck. A solid box, sphere or
 //!    cylinder (turned by its entity's yaw, and tipped by its pitch and roll where it has
 //!    them: a tipped box by its corners; sized by `size * scale`, standing on its entity's
 //!    position) whose
@@ -263,6 +270,7 @@ mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod dive;
 mod doors;
 pub mod drive;
 pub mod drivetrain;
@@ -326,6 +334,7 @@ pub use clips::{
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use dive::{BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, Diving};
 pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
@@ -359,7 +368,10 @@ pub use stance::{Posture, Stance};
 pub use steer::Steer;
 pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
-pub use teams::Overwatch;
+pub use teams::{
+    CONTACT_LOST_S, LINE_SIDE_SHARE, Overwatch, WAIT_FOR_M, WAIT_MAX_S, WAIT_UNTIL_M,
+    WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, WaitingFor, offsets,
+};
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
     Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
@@ -1375,6 +1387,10 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
+    /// The breath of a diver, from the tick its eye went under water until it is whole again
+    /// ([`dive`]): only the characters with any, so every world where nobody goes under
+    /// hashes as it did.
+    divers: BTreeMap<EntityId, dive::Diver>,
     /// The kick the shots of a launcher with `recoil` gave a character's aim
     /// ([`weapon::Kick`]): only the characters with any left.
     kicks: BTreeMap<EntityId, Kick>,
@@ -1477,6 +1493,9 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
+    /// What is kept to say `contact` and `contact_lost` once each, for every team and every
+    /// behaviour on its own ([`teams`]): a report of the state, in no hash.
+    contacts: teams::Contacts,
     /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
     /// task as it was taken and its stand point.
     task_minds: BTreeMap<EntityId, TaskMind>,
@@ -1858,6 +1877,7 @@ impl Sim {
             went_on: BTreeSet::new(),
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
+            divers: BTreeMap::new(),
             kicks: BTreeMap::new(),
             wind: BTreeMap::new(),
             loads: BTreeMap::new(),
@@ -1885,6 +1905,7 @@ impl Sim {
             graphs_handed: false,
             refusals_said: false,
             teams: BTreeMap::new(),
+            contacts: teams::Contacts::default(),
             task_minds: BTreeMap::new(),
             tasks_done: BTreeMap::new(),
             tasks_stalled: BTreeMap::new(),
@@ -2778,6 +2799,13 @@ impl Sim {
     /// [`Sim::overwatch`] reads them.
     pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
         self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
+    }
+
+    /// The follower the leader of the team `team` waits for, out of contact, and since which
+    /// tick ([`teams::waiting`]): `None` while it leads on, before the first tick and for a
+    /// team without a member that acts.
+    pub fn waiting_for(&self, team: EntityId) -> Option<teams::WaitingFor> {
+        self.teams.get(&team).and_then(|m| m.waiting)
     }
 
     /// What the worker `id` does with the task it holds, as the last tick left it
@@ -4318,8 +4346,8 @@ impl Sim {
     }
 
     /// The behaviours decide: each writes its character's input, and so does each worker
-    /// ([`tasks`]): the task it goes to or works on. What the workers raised comes back:
-    /// `task_started`, `task_done`.
+    /// ([`tasks`]): the task it goes to or works on. What the teams and the workers raised
+    /// comes back: `contact`, `contact_lost`, `task_started`, `task_done`.
     fn think(&mut self) -> Vec<EventKind> {
         let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
@@ -4355,6 +4383,23 @@ impl Sim {
             &self.taken_over,
             &mut self.teams,
         );
+        // Out of contact, a leader that waits for a follower stands this tick; and what the
+        // teams and the behaviours on their own came to know says `contact` once.
+        teams::waiting(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            &mut self.teams,
+            self.tick,
+        );
+        raised.extend(self.contacts.report(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            self.tick,
+        ));
         // How many workers hold each task, as the tick began: kept as they take and let go.
         let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
         for held in self.task_minds.values() {
@@ -5419,6 +5464,9 @@ impl Sim {
                     input.as_ref(),
                     course,
                     &discs,
+                    // A diver: its eye was under water at the end of the last tick
+                    // ([`dive`]).
+                    self.divers.get(&id).is_some_and(|diver| diver.under),
                 );
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read before its place moves, after every character did.
@@ -5597,13 +5645,18 @@ impl Sim {
             // The tick is over: what bleeds has bled a tick's worth, and the plates that
             // wear are brought in line with the world (a character gone, a plate swapped).
             self.bleed_a_tick();
+            // Who went under water and who came out, and what a spent breath cost
+            // ([`dive`], *Diving and breath*), after the characters moved.
+            let tick = self.tick;
+            for kind in self.dive_tick(tick) {
+                self.push_event(tick, kind);
+            }
             self.sync_wear();
             // The clock stands at its end (a world without one keeps its time).
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
             }
             self.detect(&ids);
-            let tick = self.tick;
             for kind in transfers {
                 self.push_event(tick, kind);
             }
@@ -6582,6 +6635,7 @@ impl Sim {
         let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
             && world.all_model_parts() == self.world.all_model_parts()
             && world.all_model_hulls() == self.world.all_model_hulls()
+            && world.all_model_meshes() == self.world.all_model_meshes()
             && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
@@ -6962,6 +7016,10 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
+        // The breath of a diver belongs to a character that still has its `swim` block
+        // ([`dive`]).
+        self.divers
+            .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
         self.wind.retain(|id, _| self.bodies.contains_key(id));
         self.settings.retain(|id, _| {
             world
@@ -8052,8 +8110,9 @@ impl Sim {
     }
 
     /// Whether the model of `entity` has the collider data now that it had in `before`: the
-    /// default collider of its file when it says `auto`, and the hulls of its asset when its
-    /// collider is `convex` (a comparison of the hulls themselves, so only where it is one).
+    /// default collider of its file when it says `auto`, the hulls of its asset when its
+    /// collider is `convex` and the meshes of its asset when it is `trimesh` (a comparison of
+    /// the hulls and the meshes themselves, so only where each is one).
     fn same_model_collider(&self, before: &World, entity: &Entity) -> bool {
         let Some(model) = entity.model() else {
             return true;
@@ -8070,8 +8129,19 @@ impl Sim {
                 Some(gamecraft_world::ModelCollider::Convex { .. })
             )
         };
-        !((convex(&self.world) || convex(before))
-            && before.model_hulls(asset) != self.world.model_hulls(asset))
+        let trimesh =
+            |w: &World| w.model_collider(entity) == Some(&gamecraft_world::ModelCollider::Trimesh);
+        if (convex(&self.world) || convex(before))
+            && before.model_hulls(asset) != self.world.model_hulls(asset)
+        {
+            return false;
+        }
+        if (trimesh(&self.world) || trimesh(before))
+            && before.model_meshes(asset) != self.world.model_meshes(asset)
+        {
+            return false;
+        }
+        true
     }
 
     /// The terrain collider, made again when the ground is another height field than the one
@@ -8251,12 +8321,19 @@ impl Sim {
         if sorted_has(&self.statics, id) {
             return Ok(());
         }
-        // A `convex` collider whose hulls are not there meets as the box: said once, naming
-        // the entity and the mesh.
+        // A `convex` collider whose hulls are not there, or a `trimesh` collider whose
+        // meshes are not, meets as the box: said once, naming the entity and the mesh.
         if let Some(trouble) = self
             .world
             .entity(id)
             .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_mesh_trouble(entity))
         {
             self.problem(trouble);
         }
@@ -8289,6 +8366,9 @@ impl Sim {
             colliders::Fixed::Hulls { hulls, mounted } => {
                 self.physics.add_fixed_hulls(id, &hulls, &mounted, material)
             }
+            colliders::Fixed::Meshes { meshes, mounted } => self
+                .physics
+                .add_fixed_meshes(id, &meshes, &mounted, material),
             colliders::Fixed::Prism { pose, mesh } => {
                 self.physics.add_fixed_prism(id, pose, &mesh, material)
             }
@@ -8500,6 +8580,7 @@ impl Sim {
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
+        self.hash_divers(&mut hasher);
         self.hash_doors(&mut hasher);
         self.hash_carried(&mut hasher);
         self.lower.write_hash(&mut hasher);

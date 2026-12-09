@@ -18,13 +18,14 @@ use crate::common;
 use common::{refuse, snapshot};
 use gamecraft_engine::Session;
 use gamecraft_world::{
-    ConvexHull, ModelBounds, ModelBox, ModelCollider, ModelHull, ModelHulls, Terrain,
-    TerrainSource, World,
+    ConvexHull, ModelBounds, ModelBox, ModelCollider, ModelHull, ModelHulls, ModelMesh,
+    ModelMeshes, Terrain, TerrainSource, TriMesh, World,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const HOUSE: &str = "models/house.glb";
+const RUIN: &str = "models/ruin.glb";
 
 /// A session of a flat terrain at height 0, 256 m square, 2 m cells, without entities.
 fn flat() -> Session {
@@ -681,6 +682,119 @@ fn a_convex_collider_meets_the_hulls_the_host_hands_over() {
         .unwrap();
     let doc = collider["doc"].as_str().unwrap();
     assert!(doc.contains("convex") && doc.contains("auto"), "{collider}");
+}
+
+/// The triangles of an L-shaped wall 3 m high as the host read them from the file: one side
+/// along x from 0 to 6 at z = 0, one along z from 0 to 6 at x = 0, four triangles. The box
+/// around it is 6 by 6 m; its quadrant with x > 0 and z > 0 is free.
+fn ruin_meshes() -> BTreeMap<String, ModelMeshes> {
+    let (h, k) = (3.0, 6.0);
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [k, 0.0, 0.0],
+        [k, h, 0.0],
+        [0.0, h, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, k],
+        [0.0, h, k],
+        [0.0, h, 0.0],
+    ];
+    BTreeMap::from([(
+        RUIN.to_string(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Ruin_collider".into(),
+                material: Some("stone".into()),
+                mesh: TriMesh::new(corners.to_vec(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+            }],
+            notes: Vec::new(),
+        },
+    )])
+}
+
+fn ruin_bounds() -> ModelBounds {
+    ModelBounds {
+        min: [0.0, 0.0, 0.0],
+        max: [6.0, 3.0, 6.0],
+    }
+}
+
+/// The collider is the triangles the host hands over, not the box. As `box` still does, a ray
+/// east from inside the free quadrant of the L's box starts in the solid; handed over, the
+/// quadrant is open and the wall is where its triangles are, while editing and while playing,
+/// and the document never says so (derived data, no revision).
+#[test]
+fn a_trimesh_collider_meets_the_triangles_the_host_hands_over() {
+    let mut s = flat();
+    s.set_model_bounds(BTreeMap::from([(RUIN.to_string(), ruin_bounds())]));
+    s.run(
+        "entity.add",
+        &json!({"name": "Ruin", "position": [0, 0, 0],
+                 "components": [{"type": "model", "asset": "models/ruin.glb", "solid": true,
+                                 "collider": "trimesh"}]}),
+    )
+    .unwrap();
+    let e = s.run("entity.get", &json!({"id": "Ruin"})).unwrap();
+    assert_eq!(e["components"][0]["collider"], "trimesh");
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains("\"collider\": \"trimesh\""), "{text}");
+    // Until the host hands the triangles over, the box is the collider: a ray east through
+    // the free quadrant starts inside it and is stopped at once.
+    let hit = ray(&mut s, [3.0, 1.0, 3.0], [1.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ruin");
+    // Handed over: derived data, no revision, nothing in the text; the quadrant is open and
+    // the wall is where its triangles are.
+    let rev = s.revision();
+    s.set_model_meshes(ruin_meshes());
+    assert_eq!(s.revision(), rev);
+    assert_eq!(s.document().to_json().unwrap(), text);
+    assert_eq!(s.document().model_meshes_of(RUIN).len(), 1);
+    let hit = ray(&mut s, [3.0, 1.0, 3.0], [1.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    let hit = ray(&mut s, [3.0, 1.0, -5.0], [0.0, 0.0, 1.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Ruin");
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - 5.0).abs() < 1e-9,
+        "{hit}"
+    );
+    // The same while playing, and taken back the same way.
+    s.run("sim.start", &json!({})).unwrap();
+    let hit = ray(&mut s, [3.0, 1.0, 3.0], [1.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], false, "{hit}");
+    s.set_model_meshes(BTreeMap::new());
+    let hit = ray(&mut s, [3.0, 1.0, 3.0], [1.0, 0.0, 0.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    s.run("sim.stop", &json!({})).unwrap();
+    // The list of components says the collider can be a trimesh.
+    let list = s.run("component.list", &json!({})).unwrap();
+    let model = list["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "model")
+        .unwrap();
+    let collider = model["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "collider")
+        .unwrap();
+    let doc = collider["doc"].as_str().unwrap();
+    assert!(doc.contains("trimesh"), "{collider}");
+    // A model with a body is refused the collider: the field, the collider and the way out.
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Deck", "position": [20, 3, 20],
+               "components": [{"type": "model", "asset": "models/ruin.glb", "solid": true,
+                               "collider": "trimesh"}, {"type": "body"}]}),
+        &["model.collider", "trimesh", "`convex`"],
+    );
+    // `trimesh` is written back as it was read: the text round-trips.
+    let again = Session::new(World::from_json(&text).unwrap());
+    assert_eq!(again.document().to_json().unwrap(), text);
 }
 
 #[test]

@@ -1112,6 +1112,7 @@ fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
         "wary_pace",
         "wary_pause_s",
         "wary_s",
+        "crouch_when_wary",
     ] {
         assert!(
             !text.contains(&format!("\"{key}\"")),
@@ -1464,6 +1465,53 @@ fn close_behind_is_written_only_when_true_and_reads_back() {
         serde_json::from_value(serde_json::json!({"type": "behaviour", "close_behind": false}))
             .unwrap();
     assert_eq!(c, Component::Behaviour(Behaviour::default()));
+}
+
+/// `crouch_when_wary` is written only when true, so every world made before keeps its text;
+/// it reads back; and it is one of the AI numbers: a behaviour that sets only it knows its
+/// enemies gradually, since a patrol's wary mode is derived from what it knows (2026-12-08).
+#[test]
+fn crouch_when_wary_is_written_only_when_true_and_is_an_ai_number() {
+    let w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    let text = w.to_json().unwrap();
+    assert!(!text.contains("crouch_when_wary"), "{text}");
+    let had = w.entity(id).unwrap().behaviour().unwrap().clone();
+    let w = with_behaviour(Behaviour {
+        crouch_when_wary: true,
+        ..had.clone()
+    });
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(text.contains("\"crouch_when_wary\": true"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    let behaviour = back.entity(id).unwrap().behaviour().unwrap();
+    assert!(behaviour.crouch_when_wary);
+    assert!(
+        behaviour.uses_ai_numbers(),
+        "a patrol's mode needs the numbers"
+    );
+    let c: Component = serde_json::from_value(serde_json::json!({
+        "type": "behaviour", "mode": "patrol", "route": [[0.0, -2.0]], "crouch_when_wary": true
+    }))
+    .unwrap();
+    assert_eq!(
+        c,
+        Component::Behaviour(Behaviour {
+            mode: crate::BehaviourMode::Patrol,
+            route: vec![[0.0, -2.0]],
+            crouch_when_wary: true,
+            ..Behaviour::default()
+        })
+    );
+    assert!(
+        serde_json::from_value::<Component>(
+            serde_json::json!({"type": "behaviour", "crouch_when_wary": "yes"})
+        )
+        .is_err(),
+        "it is a flag"
+    );
 }
 
 /// A behaviour names the graph it decides with: written only when set, read back, and refused

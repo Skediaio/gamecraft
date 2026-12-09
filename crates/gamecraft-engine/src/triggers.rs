@@ -362,10 +362,14 @@ impl Happening {
             | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
+            | (Happening::Sim(EventKind::Contact { .. }), When::Contact { .. })
+            | (Happening::Sim(EventKind::ContactLost { .. }), When::ContactLost { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
             | (Happening::Sim(EventKind::Splash { .. }), When::Splash { .. })
+            | (Happening::Sim(EventKind::Dived { .. }), When::Dived { .. })
+            | (Happening::Sim(EventKind::Surfaced { .. }), When::Surfaced { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Sim(EventKind::PickedUp { .. }), When::PickedUp { .. })
             | (Happening::Sim(EventKind::PutDown { .. }), When::PutDown { .. })
@@ -1013,9 +1017,13 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Revived { who, target }
         | When::Heard { who, target }
         | When::NavHeld { who, target }
+        | When::Contact { who, target }
+        | When::ContactLost { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
+        | When::Dived { who, target }
+        | When::Surfaced { who, target }
         | When::Splash { who, target, .. }
         | When::Vault { who, target }
         | When::PickedUp { who, target }

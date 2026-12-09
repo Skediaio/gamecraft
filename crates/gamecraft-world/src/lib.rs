@@ -27,6 +27,9 @@
 //!
 //! A `model` component names a glTF asset of a pack; the asset's bounding box is derived data
 //! that the host computes and hands over with [`World::set_model_bounds`] ([`ModelBounds`]).
+//! With the `trimesh` collider the model meets the triangles of its collision meshes, which
+//! the host reads from the same file and hands over the same way
+//! ([`World::set_model_meshes`]).
 //! Attachments, models mounted on a model's named sockets, are [`attachments`]: a tree on the
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
 //! What a character carries that way is held relative to the eye in a first-person view
@@ -171,6 +174,7 @@ mod tilemap;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
+pub mod trimesh;
 pub mod vault;
 pub mod vehicle;
 pub mod vehicle_nodes;
@@ -295,8 +299,8 @@ pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES,
     MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips, ModelCollider,
-    ModelHull, ModelHulls, ModelPart, NodeBounds, NodePart, NodeParts, Nodes, is_asset_path,
-    is_image_path, is_model_path,
+    ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodeBounds, NodePart, NodeParts,
+    Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
@@ -324,9 +328,9 @@ pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
 pub use sway::Sway;
-pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
+pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
-pub use team::Team;
+pub use team::{Formation, Team};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;
@@ -341,6 +345,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
+pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Steering, Vehicle, VehicleZone, Wheel, ZoneBox,

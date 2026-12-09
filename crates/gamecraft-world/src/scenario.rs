@@ -462,6 +462,26 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A team, or a behaviour on its own, first knows an enemy (`docs/design/ai.md`, *Teams*,
+    /// *Contact as an event*): `who` is the member that first knew it, `target` the enemy.
+    Contact {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this enemy, or enemies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A team, or a behaviour on its own, knows no enemy any more, for a time: `who` is the
+    /// member that knew the enemy last, `target` the enemy it knew.
+    ContactLost {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this enemy, or enemies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A projectile went through a solid layer of a material and flies on. `who` is the
     /// shooter, `target` the entity it went through.
     Penetrate {
@@ -509,6 +529,29 @@ pub enum When {
         /// The highest speed it went in with, metres a second.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_speed_mps: Option<f64>,
+    },
+    /// A character's eye went under the surface of water while it swims
+    /// (`docs/design/water.md`, *Diving and breath*): from this tick it spends its breath.
+    /// `who` is the character, `target` the water area. Said once a dive; `surfaced` says it
+    /// is over.
+    Dived {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this water area, or water areas with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character's eye came out of the water it was under while it swims
+    /// (`docs/design/water.md`, *Diving and breath*): from this tick its breath comes back.
+    /// `who` is the character, `target` the water area it was under.
+    Surfaced {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this water area, or water areas with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
     },
     /// A character started a vault over or onto a solid. `who` is the character, `target`
     /// the entity the obstacle is on.
@@ -757,10 +800,14 @@ impl When {
             When::Down { .. } => "down",
             When::Heard { .. } => "heard",
             When::NavHeld { .. } => "nav.held",
+            When::Contact { .. } => "contact",
+            When::ContactLost { .. } => "contact_lost",
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
             When::Splash { .. } => "splash",
+            When::Dived { .. } => "dived",
+            When::Surfaced { .. } => "surfaced",
             When::Vault { .. } => "vault",
             When::PickedUp { .. } => "picked_up",
             When::PutDown { .. } => "put_down",
@@ -807,6 +854,8 @@ impl When {
                 | When::Ricochet { .. }
                 | When::Fragment { .. }
                 | When::Splash { .. }
+                | When::Dived { .. }
+                | When::Surfaced { .. }
                 | When::Vault { .. }
                 | When::PickedUp { .. }
                 | When::PutDown { .. }
@@ -818,6 +867,8 @@ impl When {
                 | When::Died { .. }
                 | When::Revived { .. }
                 | When::NavHeld { .. }
+                | When::Contact { .. }
+                | When::ContactLost { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -866,9 +917,13 @@ impl When {
             | When::Down { who, target }
             | When::Heard { who, target }
             | When::NavHeld { who, target }
+            | When::Contact { who, target }
+            | When::ContactLost { who, target }
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }
+            | When::Dived { who, target }
+            | When::Surfaced { who, target }
             | When::Vault { who, target }
             | When::PickedUp { who, target }
             | When::PutDown { who, target }

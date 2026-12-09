@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
+
+Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
+breath*). Decisions:
+
+- **The crouch input dives and the jump rises**, at one named speed (`DIVE_SPEED_MPS`,
+  1 m/s), down to the bed and up to the level the body floats at; with neither a diver
+  rises more slowly (`DIVE_BUOYANCY_MPS`, 0.5 m/s). The inputs exist in every harness
+  (rule 1) and a swimmer ignored them until now, so no new input, command or parameter was
+  needed. The water stays ground to the swimmer, from the bed up to the level: the motion is
+  the motion's own and nothing of the dive is kept.
+- **A dive begins at the surface.** A body that finds itself below the level (placed or
+  dropped under water, the water risen under it) floats up in the tick as it always did:
+  whether one is a diver follows from having been asked to go down, or from its eye being
+  under while it swims. Chosen so that every world with the `swim` block made since
+  2026-12-05 plays as it did unless somebody crouches in deep water.
+- **The eye going under starts the breath; only a swimmer's.** `breath_s` (the block's number,
+  left out `SWIM_BREATH_DEFAULT_S`, 30 s) is spent a second a second under water and comes
+  back whole in `BREATH_RECOVER_S` (6 s, as the held breath of a shot). A character that only
+  wades, block or none, drowns not whatever its head is under: the wading depths are one
+  rule for every character, and a short character in chest-deep water must not start dying
+  the day the block exists (*Open* of `design/water.md`).
+- **It drowns through the health it has**, `DROWN_DAMAGE_PER_S` (10) a second once the breath
+  is spent, and goes down by the path every down takes, with `cause: "drowning"` (`who` and
+  `target` the character itself, `delayed: true`): a character with the `incapacitation`
+  block lives on its clock, one without it is dead. A character that is down spends no breath
+  and drowns not.
+- **The breath is state of the simulation, and the hash writes it only while a record
+  exists** (`HASH_MARK_DIVER`), as the held breath of a shot is written: every world where
+  nobody goes under water keeps its hash, and a run that dived is the same state as one that
+  did not once the breath is whole. `sim.state`, `sim.step` and `entity.get` say `diving`
+  only then, and the HUD reads `breath.share`, `breath.left_s`, `breath.under` and
+  `breath.eye_depth_m`.
+- **The edges are events**, `dived` and `surfaced` (`who` the character, `target` the water
+  area), said once a dive, that a trigger or a script waits for: a pack makes a splash of
+  air, a countdown, a gasp at the surface, a rule that drowns faster in cold water.
+
+Why: the engine has the mechanism and a pack the numbers (rule 16); what an agent can see and
+hash it can test (rules 4 and 11); and the three estimates (1 m/s, 0.5 m/s, 10 health a
+second) are named constants, as `WADE_MAX_DEPTH_M` is, until a pack measures them.
+
 ### 2026-12-08: Water with a flow carries what is in it: a swimmer at the whole flow, a wader by a share that grows with the depth, a loose body by drag
 
 The roadmap's water item left "rivers with a flow" open. Water can flow now, and it carries
@@ -86,6 +127,55 @@ clips and blends*). Decisions:
   already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
   change nothing the second time. One second, because the kick is over in half a second and a
   picture is taken within that of the steps it draws.
+### 2026-12-08: A team reports contact as an event, its leader waits for a follower left behind, a patrol takes a stance from alertness, and a team has a formation
+
+M7's three open items of `design/ai.md` (*What is not here yet*), built in one go. Decisions:
+
+- **Contact is an event, said once, by the rule of the team's contact.** `contact` is raised
+  the tick a team, or a behaviour on its own, first reacts to an enemy it can name (alert,
+  engaging or searching: `teams::in_contact`, the rule that starts the bounding overwatch),
+  as `{tick, event, team?, entity, enemy, position}`: the member that sees the enemy it reacts
+  to (equals: the lower id), else the first that reacts, the enemy and where it last knew it.
+  `contact_lost` follows once nobody knows any enemy for `CONTACT_LOST_S` (10 s), naming the
+  member, the enemy and the place of the last knowing. Chosen over a per-member "spotted"
+  event (the event says *the team* met the enemy, which is what a game master and a script
+  need, and `$who`/`$target` fit the triggers as they are) and over a shorter loss (what is
+  known fades over `calm_s` first, and a search counts as knowing: a peek, a bound and a
+  search are one fight, not three contacts). A contact that returns within the time is the
+  same contact. A contact nobody can name an enemy of (a behaviour without the numbers that
+  only heard a shot) says nothing. What is kept to say it is a report of the state, in no
+  hash: the event is a consequence of the simulation, never an input.
+- **A leader waits for a follower further than 15 m behind its place, for at most 30 s.**
+  Counted along the leader's facing, so a follower beside its place is not behind; the leader
+  goes on at 5 m, or when the follower is no one to wait for (down, gone, taken over, a guard
+  on its post), and after the time it waits for that follower no more until it has been near
+  its place once. The bound keeps a stuck member from freezing a team, which was the point:
+  without it a follower behind a wall would have held its leader for ever. A leader without a
+  behaviour that decides (a player's) waits for nobody. `WAIT_FOR_M`, `WAIT_UNTIL_M` and
+  `WAIT_MAX_S` are the engine's constants, not data of the team: nothing in a world's file
+  moves. What a leader waits for is hashed, only while it waits, under the teams' mark.
+- **The stance from alertness is a flag of the behaviour, `crouch_when_wary`, and it counts as
+  one of the AI numbers.** A patrol's mode is derived from what it knows, which needs the
+  knowledge; a behaviour that set only the flag and kept no numbers would never be wary. The
+  crouch is what the input asks for, in any state the patrol is in while wary or alert (a
+  wary patrol walking on crouches, so does one fighting from cover); nothing is kept, so a
+  world where nobody sets the flag hashes as it did, and so does one where nobody is ever
+  wary. An order of `gm.order` (`stance:<name>`) wins, as an order should over a habit.
+- **A formation is one field of the team, with the file as the default.** `formation` is
+  `file`, `wedge` or `line`; the place of a follower is `teams::offsets` (how far back, how
+  far out), a wedge of 45 degrees in pairs (the lower id of a pair on the leader's right, as
+  the wedge of `gm.order` has it) and a line centred on the leader. Written only when it is
+  not the file, so no document changes; `column` is taken as the file, the game master's
+  word. One field rather than a table of offsets per rank: three shapes cover what a squad
+  does on the move, and a table would be data nobody can read. The bounding overwatch leaves
+  the formation, as it left the file.
+
+Why: a game's scripts and a game master must know when a team meets the enemy without reading
+every brain; a team that walks round a wall loses a member for good if nobody waits; and a
+wary patrol that walks upright was the most visible gap between the alertness a patrol has
+and what it does with it. Every hash of a world that sets none of it holds: nothing of it is
+written unless a flag is set, a leader waits or a formation is named.
+
 
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
@@ -109,6 +199,50 @@ Decisions:
 Why: the same world is shown the same way to a person at the window, a picture and an agent,
 and whatever the engine knows an agent can ask for (rule 4): the share is the truth, the words
 of a HUD are a reading of it.
+### 2026-12-08: A model's `trimesh` collider is the triangles of its collision meshes, for models that never move
+
+Item 11's last open point: a ruin, an arch, a cave mouth or an L-shaped wall that collides with
+its own triangles, as most engines let a static model do.
+
+- **`collider: "trimesh"`** is every triangle of each collision mesh (the `*_collider` nodes
+  when the file has them, else each mesh of the finest level, read as the `convex` collider
+  reads its vertices and placed as its node places it). A character's circle stops at a wall,
+  stands on a deck and is stopped by a low roof; a ray, a line of sight, a sound's way, a
+  projectile (its ricochet and penetration as today) and a swept shape are cut by the
+  triangles from either side; a rigid body lands on them and comes to rest against them. The
+  mesh has no inside: an L-shaped wall leaves its inner corner free, where its box and a
+  convex decomposition filled it. Chosen for what `convex` could not do (a wall with a
+  doorway, a courtyard) and over convex decomposition (a solver and derived data to rebuild;
+  and a decomposition still fills what is open).
+- **It is a collider for models that never move.** `body` together with `trimesh` is refused
+  by the document (`model.collider`), naming the `convex` collider (the hull of the mesh) or
+  `box` to take instead, and the simulation keeps the same fence: a moving triangle mesh has
+  no inside for anything to be pushed out of, as in Rapier and most engines.
+- **The triangles are derived data** (AGENTS.md rule 2), as the boxes and the hulls are: read
+  by `gamecraft_project::inspect` (the mesh's vertices where its node places it, as triangles
+  whatever the file's mode: triangles, strip or fan), handed to the session
+  (`Session::set_model_meshes`: the document, the history and the running world), never
+  written into a document. The library meets them behind the physics adapter as one fixed
+  `TriMesh` per mesh, met from both sides, its internal edges mended (the library's
+  `FIX_INTERNAL_EDGES_TWO_SIDED`: a contact at an edge two triangles share takes both faces
+  into account, as the terrain's do). The rest is the engine's own maths on the triangles, as
+  for a prism, so a walk gives the same result natively and in the browser. The static hash writes
+  the triangles of an asset's meshes under a mark of their own, only for models that collide
+  as them: no hash made before moves.
+- **Caps, with a sentence that names the model and the mesh.** At most 65 536 triangles a mesh
+  and 262 144 an asset (`gamecraft-world`'s `trimesh.rs`): a mesh over the first is left out
+  by the host with a note, an asset over the second loses the meshes at the end of its list
+  with a note, and the physics refuses what it is handed over the caps. A mesh with no
+  triangles, a vertex that is not a finite number or a triangle naming a vertex that does not
+  exist is refused before anything is inserted; a triangle without area is skipped by the
+  rays and by the character's solids. Until the host hands the meshes over, or when it could
+  not, the model collides as its bounding box and the simulation's `problems` say which
+  entity and why.
+- **A file may declare it**: `asset.extras.gamecraft.collider` takes `trimesh` for a model
+  that says `auto`, as it takes `convex`.
+- **Open, written down as such:** a character does not vault over a mesh wall (the vault reads
+  a solid's span, which a mesh has not), and a slope of a mesh is a block to the navigation
+  mesh, as a tipped box is (`design/navigation.md`, *Open*).
 
 ### 2026-12-08: A container with endless stock copies an item when it is taken out, and the original never leaves its slot
 

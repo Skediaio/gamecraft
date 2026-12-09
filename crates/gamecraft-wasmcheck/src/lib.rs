@@ -102,6 +102,14 @@
 //! the stops, the ball and the rays. So the hull a platform builds from a mesh is the same
 //! hull on every target: its own quickhull decides where a character stops.
 //!
+//! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
+//! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
+//! inner corner, where the box around it had no room, and one walks through the arch's
+//! opening; a ball is driven at the wall of a second L and held by it; two rounds, one
+//! through the opening and one at the pier; and four rays. The hash every second for ten seconds, then
+//! the stops, the ball, the rounds and the rays. So the way the physics and the simulation's
+//! own maths meet a mesh is the same on every target.
+//!
 //! The ring mount (`ring-mount`, 2026-12-07): a car with a gunner's seat that has a mount; the
 //! gunner looks 90 degrees to the left and the ring turns at its rate and stops there in three
 //! seconds; an order beyond the sector and one above the cradle's limit are refused by name; an
@@ -442,6 +450,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "convex-hulls",
         run: scenarios::convex_hulls,
+    },
+    Scenario {
+        name: "trimesh-walls",
+        run: scenarios::trimesh_walls,
     },
     Scenario {
         name: "save-resume",

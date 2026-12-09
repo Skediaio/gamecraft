@@ -298,10 +298,13 @@ const CHARACTER_FIELDS: &[Field] = &[
         it floats in water deeper than it wades, at the surface, and crosses it at `speed_mps` \
          (0.1 to 10; left out: 1), its body hanging `float_depth_m` under the surface (0.1 to \
          5, under eye_height_m, so the eye stays over it; left out: 1.5, the deepest water it \
-         wades). It does not crouch, lie down, sprint, jump or fire while it swims, and a fall \
-         into deep water lands on the surface. `breath_s` (0.1 to 3600) is for diving, which is \
-         not built: nothing reads it. Left out: it does not swim, and deep water is refused. \
-         Reported as `swimming` by sim.state and sim.step while the block is there.",
+         wades). It does not lie down, sprint or fire while it swims, and a fall into deep \
+         water lands on the surface. The crouch input takes it under and the jump brings it up \
+         (design/water.md, Diving and breath), and under water it spends its breath, `breath_s` \
+         in all (0.1 to 3600; left out: 30): out of breath it loses health until it goes down \
+         by drowning. Left out: it does not swim, and deep water is refused. Reported as \
+         `swimming` by sim.state and sim.step while the block is there, and as `diving` while \
+         it keeps a breath.",
     ),
     field(
         "jump",
@@ -572,7 +575,11 @@ const MODEL_FIELDS: &[Field] = &[
          {shape: convex, from: mesh}: the convex hull of every collision mesh of the asset, or \
          of the one `from` names (a node's or mesh's name without its `_LOD<n>` suffix), so a \
          ramp is met at its faces and not at the box around it (its bounding box until the \
-         host measured it, and for a mesh with no hull). `none`: nothing. Left out (`auto`): \
+         host measured it, and for a mesh with no hull). `trimesh`: the triangles of every \
+         collision mesh, so a ruin, an arch or an L-shaped wall is met at its own faces and a \
+         bridge deck is walked on; fixed only: a model with a body is refused it (its bounding \
+         box until the host measured it, and for a mesh over the triangle cap, which asset.list \
+         says). `none`: nothing. Left out (`auto`): \
          the collider the asset's file declares in asset.extras.gamecraft.collider, else `box`.",
     ),
     field(
@@ -1167,6 +1174,15 @@ const TEAM_FIELDS: &[Field] = &[
         "The step of the bounding overwatch, seconds: how long one half moves while the other \
          holds, 1 to 3600. Left out: 20.",
     ),
+    field(
+        "formation",
+        "string",
+        None,
+        "The shape the followers keep out of contact: \"file\" (each behind the one in front \
+         of it), \"wedge\" (in pairs behind the leader, a spacing farther back and out each) or \
+         \"line\" (in pairs beside the leader). Left out: \"file\"; written only when it is not \
+         the file.",
+    ),
 ];
 
 const LAUNCHER_FIELDS: &[Field] = &[
@@ -1653,6 +1669,15 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         Some("s"),
         "How long a patrol remembers a shot it heard, and is wary of it, 0 to 3600 (a \
          behaviour without the AI numbers searches towards the shot instead). Default 15.",
+    ),
+    field(
+        "crouch_when_wary",
+        "boolean",
+        None,
+        "Whether a patrol crouches while it is wary or alert, from wary_at until it is calm \
+         again, in whatever state it is; a stance ordered with gm.order wins. One of the AI \
+         numbers: a behaviour that sets only this one knows its enemies gradually. Default \
+         false; written only when true.",
     ),
 ];
 
@@ -2204,7 +2229,7 @@ const KINDS: &[Kind] = &[
                   knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "close_behind": true, "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "concealed_fire_range_m": 12, "graph": "behaviour"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "close_behind": true, "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "crouch_when_wary": true, "concealed_fire_range_m": 12, "graph": "behaviour"}),
     },
     Kind {
         kind: "model",
@@ -2409,14 +2434,16 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "team",
         summary: "A squad that acts together, of one side: a leader, its members by id and a \
-                  spacing. Out of contact the followers keep their spacing behind the leader; \
-                  what one member knows of an enemy is told to the others after share_delay_s, \
-                  less share_loss; in contact the squad bounds, one half from cover to cover \
-                  while the other holds and fires, swapping every bound_s. Its entity is the \
-                  team itself: it collides with nothing and is drawn nowhere.",
+                  spacing. Out of contact the followers keep their places in the formation, a \
+                  spacing apart, and the leader waits for a follower that falls more than 15 m \
+                  behind its place; what one member knows of an enemy is told to the others \
+                  after share_delay_s, less share_loss, and a contact event says when the squad \
+                  first knows an enemy; in contact the squad bounds, one half from cover to \
+                  cover while the other holds and fires, swapping every bound_s. Its entity is \
+                  the team itself: it collides with nothing and is drawn nowhere.",
         fields: TEAM_FIELDS,
         minimal: || json!({"type": "team", "members": [3]}),
-        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12}),
+        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12, "formation": "wedge"}),
     },
     Kind {
         kind: "joint",

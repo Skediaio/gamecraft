@@ -553,7 +553,7 @@ fn the_team_commands_refuse_what_they_cannot_do_naming_the_parameter() {
         (
             // The team's entity goes on the ground: `position` is not a parameter.
             json!({"members": ["Reserve"], "at": [0, 0], "position": [0, 0, 0]}),
-            vec!["unknown parameter `position`", "bound_s, at"],
+            vec!["unknown parameter `position`", "bound_s, formation, at"],
         ),
         (json!({"members": ["Reserve"], "at": [0]}), vec!["`at`"]),
     ] {
@@ -885,4 +885,267 @@ fn in_contact_the_inspect_shows_the_overwatch_and_the_ai_inspect_who_told() {
         phases.iter().any(|p| p.starts_with("bound:2")),
         "{phases:?}"
     );
+}
+
+/// `formation` names the shape the followers keep out of contact (2026-12-08): set by name,
+/// the game master's `column` being the file; refused naming the parameter; written to the
+/// document only when it is not the file; and shown by `team.inspect`.
+#[test]
+fn team_set_formation_by_name() {
+    let mut s = field(json!(10));
+    let id = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Squad", "members": ["Guard", "Patrol"], "formation": "wedge"}),
+    )["team"]["id"]
+        .as_u64()
+        .unwrap();
+    let t = &ok(&mut s, "team.inspect", json!({"team": id}))["teams"][0];
+    assert_eq!(t["formation"], "wedge", "{t}");
+    assert_eq!(t["waiting_for"], Value::Null, "not playing: nobody waits");
+    assert_eq!(team_component(&mut s, id)["formation"], "wedge");
+    ok(
+        &mut s,
+        "team.set",
+        json!({"team": "Squad", "formation": "line"}),
+    );
+    assert_eq!(team_component(&mut s, id)["formation"], "line");
+    ok(
+        &mut s,
+        "team.set",
+        json!({"team": "Squad", "formation": "column"}),
+    );
+    let c = team_component(&mut s, id);
+    assert!(c.get("formation").is_none(), "a column is the file: {c}");
+    assert_eq!(
+        ok(&mut s, "team.inspect", json!({"team": id}))["teams"][0]["formation"],
+        "file"
+    );
+    ok(
+        &mut s,
+        "team.set",
+        json!({"team": "Squad", "formation": "file"}),
+    );
+    refuse(
+        &mut s,
+        "team.set",
+        json!({"team": "Squad", "formation": "square"}),
+        &["`formation` is square", "file, wedge, line"],
+    );
+    refuse(
+        &mut s,
+        "team.add",
+        json!({"name": "Bad", "members": ["Reserve"], "formation": "blob"}),
+        &["`formation` is blob"],
+    );
+}
+
+/// A flat field where a leader patrols north with one follower 25 m behind its place and a
+/// wall 60 m wide between them: the follower walks into the wall and is held there.
+fn lagging_field() -> (Session, u64, u64) {
+    let mut s = Session::new(World::new("Lag", 13));
+    let mut run = |c: &str, p: Value| s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"));
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 1024, "cell_m": 4}),
+    );
+    run(
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Leader", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "patrol", "route": [[0, 0], [0, -400]]}]}),
+    );
+    let laggard = run(
+        "entity.add",
+        json!({"name": "Laggard", "at": [0, 28], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "idle"}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        "entity.add",
+        json!({"name": "Wall", "at": [0, 12], "components": [
+            {"type": "shape", "kind": "box", "size": [60, 3, 1], "solid": true}]}),
+    );
+    let team = run(
+        "team.add",
+        json!({"name": "File", "members": ["Leader", "Laggard"]}),
+    )["team"]["id"]
+        .as_u64()
+        .unwrap();
+    (s, team, laggard)
+}
+
+/// A leader waits for a follower that falls behind (2026-12-08): `team.inspect` says which
+/// one and how long it waits at most; after the time the leader goes on, whatever keeps the
+/// follower back.
+#[test]
+fn a_leader_waits_for_a_follower_and_inspect_says_which_one() {
+    let (mut s, team, laggard) = lagging_field();
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 1}));
+    let t = &ok(&mut s, "team.inspect", json!({"team": team}))["teams"][0];
+    let waiting = &t["waiting_for"];
+    assert_eq!(waiting["id"], laggard, "{t}");
+    assert_eq!(waiting["name"], "Laggard");
+    assert!(waiting["since_tick"].as_u64().unwrap() <= 1, "{waiting}");
+    let left = waiting["max_left_s"].as_f64().unwrap();
+    assert!((29.9..=30.0).contains(&left), "{waiting}");
+    // Ten seconds on it still waits, with twenty seconds left at most.
+    ok(&mut s, "sim.step", json!({"ticks": 600}));
+    let t = &ok(&mut s, "team.inspect", json!({"team": team}))["teams"][0];
+    let left = t["waiting_for"]["max_left_s"].as_f64().unwrap();
+    assert!((19.9..=20.1).contains(&left), "{}", t["waiting_for"]);
+    let leader = ok(&mut s, "entity.get", json!({"id": "Leader"}));
+    assert!(
+        leader["position"][2].as_f64().unwrap().abs() < 0.05,
+        "the leader stood: {}",
+        leader["position"]
+    );
+    // Thirty seconds after it began, the leader goes on.
+    ok(&mut s, "sim.step", json!({"ticks": 1200}));
+    let t = &ok(&mut s, "team.inspect", json!({"team": team}))["teams"][0];
+    assert_eq!(t["waiting_for"], Value::Null, "{t}");
+    ok(&mut s, "sim.step", json!({"ticks": 600}));
+    let leader = ok(&mut s, "entity.get", json!({"id": "Leader"}));
+    assert!(
+        leader["position"][2].as_f64().unwrap() < -8.0,
+        "the leader walked on: {}",
+        leader["position"]
+    );
+    let held = ok(&mut s, "entity.get", json!({"id": laggard}));
+    assert!(
+        held["position"][2].as_f64().unwrap() > 11.0,
+        "the laggard is still held by the wall: {}",
+        held["position"]
+    );
+    assert_eq!(t["contact"], false);
+}
+
+/// `contact` and `contact_lost` are events a trigger waits for, with the member and the enemy
+/// as `$who` and `$target` (2026-12-08): said once each.
+#[test]
+fn contact_and_contact_lost_run_triggers_with_who_and_target() {
+    // A view of 60 m: the player 40 m off is seen, 140 m off is not, even from where the
+    // search ends.
+    let mut s = field(json!(60));
+    let id = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Squad", "members": ["Guard", "Patrol"]}),
+    )["team"]["id"]
+        .as_u64()
+        .unwrap();
+    s.run(
+        "trigger.add",
+        &json!({"id": "met", "when": {"event": "contact", "who": "Guard", "target": "Player"},
+                "do": [{"command": "var.set", "params": {"name": "met", "add": 1}},
+                       {"command": "message.show", "params": {"text": "{who} knows {target}"}}]}),
+    )
+    .unwrap();
+    s.run(
+        "trigger.add",
+        &json!({"id": "lost", "when": {"event": "contact_lost"},
+                "do": [{"command": "var.set", "params": {"name": "lost", "add": 1}}]}),
+    )
+    .unwrap();
+    s.run(
+        "trigger.add",
+        &json!({"id": "never", "when": {"event": "contact", "who": "Patrol"},
+                "do": [{"command": "var.set", "params": {"name": "never", "add": 1}}]}),
+    )
+    .unwrap();
+    s.run("sim.start", &Value::Null).unwrap();
+    let r = ok(&mut s, "sim.step", json!({"ticks": 2}));
+    let contact: Vec<&Value> = r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "contact")
+        .collect();
+    assert_eq!(contact.len(), 1, "{}", r["events"]);
+    let c = contact[0];
+    assert_eq!(
+        (
+            c["team"].as_u64(),
+            c["entity"].as_u64(),
+            c["enemy"].as_u64()
+        ),
+        (Some(id), Some(GUARD), Some(PLAYER)),
+        "{c}"
+    );
+    let at = c["position"].as_array().unwrap();
+    assert!(
+        at[0].as_f64().unwrap().abs() < 1e-6 && (at[2].as_f64().unwrap() - 20.0).abs() < 1e-6,
+        "where the guard knew the player: {c}"
+    );
+    assert!(
+        c["tick"].as_u64().unwrap() <= 2,
+        "the tick the guard first reacts: {c}"
+    );
+    assert!(matches!(
+        s.current_world().vars["met"],
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
+    let state = ok(&mut s, "sim.state", json!({}));
+    assert_eq!(
+        state["messages"][0]["text"], "Guard knows Player",
+        "{state}"
+    );
+    assert_eq!(s.current_world().vars.get("lost"), None);
+    // In contact all the time: nothing more is said, the triggers do not run again.
+    ok(&mut s, "sim.step", json!({"ticks": 300}));
+    assert!(matches!(
+        s.current_world().vars["met"],
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
+    assert_eq!(
+        s.current_world().vars.get("lost"),
+        None,
+        "{:?}",
+        s.current_world().vars
+    );
+    assert_eq!(s.current_world().vars.get("never"), None);
+    // The player goes out of sight for good: the search given up and ten seconds on, the
+    // loss is said once.
+    ok(
+        &mut s,
+        "entity.set",
+        json!({"id": "Player", "at": [0, 120]}),
+    );
+    let mut lost = Vec::new();
+    for _ in 0..40 {
+        let r = ok(&mut s, "sim.step", json!({"ticks": 60}));
+        lost.extend(
+            r["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "contact_lost")
+                .cloned(),
+        );
+    }
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(
+        (
+            lost[0]["team"].as_u64(),
+            lost[0]["entity"].as_u64(),
+            lost[0]["enemy"].as_u64()
+        ),
+        (Some(id), Some(GUARD), Some(PLAYER)),
+        "{}",
+        lost[0]
+    );
+    assert!(matches!(
+        s.current_world().vars["lost"],
+        gamecraft_world::VarValue::Number(n) if n == 1.0
+    ));
+    assert_eq!(s.current_world().vars.get("never"), None);
+    let t = &ok(&mut s, "team.inspect", json!({"team": id}))["teams"][0];
+    assert_eq!(t["contact"], false, "{t}");
 }

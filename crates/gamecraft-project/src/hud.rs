@@ -137,6 +137,13 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("death.killer", BindKind::Text),
     ("death.killer_m", BindKind::Number),
     ("death.s", BindKind::Number),
+    // The breath of a diver (`docs/design/water.md`, *Diving and breath*): the share of its
+    // breath it has left and how many seconds, whether its eye is under the surface and how
+    // deep. `null` while it keeps no breath: out of the water and whole.
+    ("breath.share", BindKind::Number),
+    ("breath.left_s", BindKind::Number),
+    ("breath.under", BindKind::Bool),
+    ("breath.eye_depth_m", BindKind::Number),
     ("held.item", BindKind::Text),
     ("held.view", BindKind::Text),
     // What the character holds in its hands, as a rigid body (`docs/design/physics.md`, *Pick

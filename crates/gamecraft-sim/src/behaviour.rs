@@ -251,7 +251,7 @@ impl BrainState {
     }
 
     /// The enemy the state is about, when it is about one.
-    fn target(self) -> Option<EntityId> {
+    pub(crate) fn target(self) -> Option<EntityId> {
         match self {
             BrainState::Alert { target, .. } | BrainState::Engage { target } => Some(target),
             _ => None,
@@ -901,16 +901,10 @@ impl Mind<'_> {
         })
     }
 
-    /// Where follower `rank` of `view` keeps its place: `rank * spacing_m` behind `leader`,
-    /// the way the leader faces, on the leader's height.
+    /// Where follower `rank` of `view` keeps its place, by the team's formation
+    /// ([`crate::teams::place`]): behind `leader` the way it faces, on the leader's height.
     fn formation_point(&self, view: &TeamView, rank: usize, leader: &Entity) -> [f64; 3] {
-        let f = gamecraft_math::yaw_forward(leader.rotation_y_deg);
-        let back = rank as f64 * view.spacing_m;
-        [
-            leader.position[0] - f.x * back,
-            leader.position[1],
-            leader.position[2] - f.z * back,
-        ]
+        crate::teams::place(view, rank, leader.position, leader.rotation_y_deg)
     }
 }
 
@@ -2433,6 +2427,11 @@ impl Mind<'_> {
                 ai.patrol.tick(mode == patrol::PatrolMode::Calm);
             }
         }
+        // Out of contact, a leader that waits for a follower stands where it is until the
+        // follower is near its place or the time is up (`teams::waiting`, 2026-12-08).
+        let waits = team
+            .as_ref()
+            .is_some_and(|t| t.rank == 0 && !contact && t.mind.waiting.is_some());
         // Out of contact, a follower (not reacting to an enemy) keeps its place in the file,
         // unless it has a post it was set to watch from: a guard keeps it (2026-12-06).
         let follow = match &team {
@@ -2480,7 +2479,9 @@ impl Mind<'_> {
                 }
                 None
             };
-        let (input, gives_way, closes_on, link) = if let Some(to) = follow {
+        let (input, gives_way, closes_on, link) = if waits {
+            (self.stand(self.me.rotation_y_deg), false, None, None)
+        } else if let Some(to) = follow {
             let far = horizontal(self.me.position, to);
             if far.is_finite() && far > ARRIVE_M {
                 walking(
@@ -2593,6 +2594,7 @@ impl Mind<'_> {
             }
         };
         let input = self.in_its_mode(brain, enemy, input);
+        let input = self.in_its_stance(brain, input);
         Decision {
             input,
             wanted,
@@ -2601,6 +2603,27 @@ impl Mind<'_> {
             link,
             problems,
         }
+    }
+
+    /// Makes `input` ask for the crouch while a patrol with `crouch_when_wary` is wary or
+    /// alert (`docs/design/ai.md`, *A stance from alertness*): the stance is its mode's
+    /// (`patrol::PatrolMode`), from the alertness after this tick's knowledge, in whatever
+    /// state it is. A behaviour in any other mode, a calm patrol and one without the flag
+    /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`).
+    fn in_its_stance(&self, brain: &Brain, mut input: Input) -> Input {
+        let Some(ai) = brain.ai.as_ref() else {
+            return input;
+        };
+        if !self.behaviour.crouch_when_wary
+            || !patrol::of_a_route(true, self.behaviour.mode)
+            || ordered_stance(self.me).is_some_and(|s| s != Stance::Crouch)
+        {
+            return input;
+        }
+        if ai.patrol.mode(ai, self.behaviour) != patrol::PatrolMode::Calm {
+            input.stance = Stance::Crouch;
+        }
+        input
     }
 
     /// Makes `input` fire in the fire mode the behaviour's rules choose

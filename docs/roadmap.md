@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06) built | |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done |
@@ -382,8 +382,9 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
-  2026-12-08 (`design/water.md`); a river along a line, and several surfaces in one picture, are
-  open.
+  2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
+  and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
+  a line, and several surfaces in one picture, are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -632,7 +633,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     since 2026-12-08 (`design/water.md`, *Rounds in water*: slowed, spent, a grazing one skips
     off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
     wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
-    `sim.state`: done 2026-12-08. Open: several surfaces in one picture, a river along a line.
+    `sim.state`: done 2026-12-08. Swimming 2026-12-05 and diving, breath under water and drowning
+    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). Open: several surfaces in
+    one picture, a river along a line.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -645,9 +648,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     around it), for a character's circle, rays, projectiles, swept shapes and rigid bodies; a
     model with `body` and one hull is a body of that hull. A collider left out is `auto`: the
     default its file declares in `asset.extras.gamecraft.collider`, else `box`
-    (`decisions.md`). Open: convex decomposition (an L-shaped wall still fills its corner: use
-    the `mesh` collider with `*_collider` nodes for it), trimesh colliders for a model (a prism
-    is one since 2026-12-06, item 22).
+    (`decisions.md`). The `trimesh` collider (2026-12-08): every triangle of each collision
+    mesh, placed where the entity places it, for models that never move (with `body` it is
+    refused, naming `convex`): a character's circle, rays, lines of sight, projectiles, swept
+    shapes and rigid bodies meet the triangles from either side, and an L-shaped wall leaves
+    its inner corner free (`decisions.md`, `design/physics.md`; the oracle across targets is
+    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. Open:
+    convex decomposition for a *moving* body (a model with `body` that is not convex takes the
+    `convex` hull of its mesh), vaulting over a mesh wall, and a slope of a mesh as a walkable
+    way to the navigation mesh (today it is a block, as a tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
@@ -1524,8 +1533,8 @@ the delay (`ai.inspect` says who told); in contact the team takes cover, then bo
 half from cover to cover while the other holds its cover and fires from its peeks
 (since 2026-12-06, when cover began to hide the eyes too), swapping every `bound_s`. A removed
 or down leader is replaced by the next member by id; a world without teams hashes as it did;
-the `ai-teams` scenario pins it natively and in wasm. Open: formations of other shapes, a
-leader that waits for a follower left behind, reporting contact as an event.
+the `ai-teams` scenario pins it natively and in wasm. Its three open items, formations, a
+leader that waits and contact as an event, are done (2026-12-08, below).
 
 Concealment as cover and a patrol's alertness are done (2026-12-05, `design/ai.md`,
 *Concealment* and *A patrol and its alertness*): the cover query takes the place in a bush
@@ -1538,7 +1547,7 @@ the last shot or the enemy it knows, alert (`alert_at`) it leaves its route once
 search there and returns. Seven optional numbers with defaults that keep every hash;
 `ai.set`, `ai.inspect` (`patrol`, `cover.concealment`) and `query.cover` (`concealment`,
 `source: "plant"`); the `ai-vegetation` scenario. Open: cover that knows a hedge as a wall or
-a fallen trunk, reporting contact, a stance from alertness.
+a fallen trunk. A stance from alertness for a patrol is done (2026-12-08, below).
 
 Five fixes from a game built on the engine are done (2026-12-06, `decisions.md` of that
 date): a peek lasts what the step out, the spotting, the reaction and the fire take
@@ -1578,6 +1587,23 @@ of walls, every soldier down behind a cover of each band in turn, all behind the
 within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and
 the `ai-bound-depth` scenario, natively and in wasm. Open: a bound along the relief where
 there is no cover, crouching behind a low wall.
+
+**Teams report contact, wait for stragglers and crouch when wary, in a formation** (2026-12-08,
+`design/ai.md`, *Teams* and *A patrol and its alertness*; `decisions.md` of that date): a team,
+or a behaviour on its own, says `contact` once as an event the tick it first reacts to an enemy
+it can name (`{tick, event, team, entity, enemy, position}`: the member, the enemy, where it
+last knew it), and `contact_lost` once after nobody knows any enemy for 10 s; a contact that
+returns within the time is the same one; triggers wait for both with the member and the enemy
+as `$who` and `$target`. Out of contact a leader waits for a follower more than 15 m behind
+its place until it is within 5 m, for at most 30 s, then goes on and waits for it no more
+(`team.inspect`: `waiting_for`), so a wall never freezes a team. `formation` on the team is
+`file` (the default, as before), `wedge` or `line`, the places named constants. A patrol with
+`crouch_when_wary` (a flag of its behaviour, `ai.set`, default off) asks for the crouch while
+its mode is wary or alert. Nothing of it is in a hash where nobody sets the flag and no leader
+ever waits; what a leader waits for is hashed only while it does. Oracles:
+`gamecraft-sim/tests/it/contact.rs`, `gamecraft-engine/tests/it/teams.rs` and `ai_cmds.rs`.
+Open: a bound along the relief where there is no cover, crouching behind a low wall, a stance
+from alertness for a guard, and reporting what was seen in words.
 
 **Held back by what the mesh does not know** is done (2026-12-06,
 `design/navigation.md`, *Held back by what the mesh does not know*; `decisions.md` of that

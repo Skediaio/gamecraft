@@ -7,7 +7,7 @@
 //! loading itself is plain and is tested natively.
 
 use gamecraft_project::ModelSummary;
-use gamecraft_world::{ModelBounds, ModelBox, ModelCollider, ModelHulls, Socket};
+use gamecraft_world::{ModelBounds, ModelBox, ModelCollider, ModelHulls, ModelMeshes, Socket};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -30,6 +30,9 @@ pub struct Loaded {
     /// The convex hulls of each model loaded (its `convex` collider), with the notes on
     /// the collision meshes that have none.
     pub hulls: BTreeMap<String, ModelHulls>,
+    /// The triangles of each model's collision meshes (its `trimesh` collider), with the
+    /// notes on the meshes left out.
+    pub meshes: BTreeMap<String, ModelMeshes>,
     /// The collider each model's file declares for a model that says `auto`
     /// (`asset.extras.gamecraft.collider`), for the files that say one.
     pub defaults: BTreeMap<String, ModelCollider>,
@@ -49,8 +52,9 @@ pub struct Loaded {
 /// gives the bytes of a path (the caller prefixes the folder they are served from) or says why
 /// it cannot. A model that cannot be fetched or read, or whose buffer or texture cannot be, is
 /// in [`Loaded::failed`] with a sentence that names the file; the others are measured
-/// ([`Loaded::bounds`], [`Loaded::parts`], [`Loaded::sockets`], [`Loaded::nodes`]) and their files listed for the
-/// renderer, a file shared by several models once.
+/// ([`Loaded::bounds`], [`Loaded::parts`], [`Loaded::meshes`], [`Loaded::sockets`],
+/// [`Loaded::nodes`]) and their files listed for the renderer, a file shared by several models
+/// once.
 pub async fn load<F, Fut>(assets: BTreeSet<String>, mut fetch: F) -> Loaded
 where
     F: FnMut(String) -> Fut,
@@ -118,6 +122,13 @@ where
                     ModelHulls {
                         hulls: summary.collider.hulls,
                         notes: summary.collider.hull_notes,
+                    },
+                );
+                out.meshes.insert(
+                    asset.clone(),
+                    ModelMeshes {
+                        meshes: summary.collider.meshes,
+                        notes: summary.collider.mesh_notes,
                     },
                 );
                 if let Some(collider) = summary.default_collider {
@@ -309,11 +320,24 @@ mod tests {
             );
             assert_eq!(loaded.sockets.get(asset), Some(&embedded.sockets));
             assert_eq!(loaded.nodes.get(asset), Some(&embedded.node_parts));
+            assert_eq!(
+                loaded.meshes.get(asset).map(|m| &m.meshes),
+                Some(&embedded.collider.meshes),
+                "{asset}"
+            );
         }
-        // A world takes them as it does from a native host.
+        // A world takes them as it does from a native host: the bounds, and the triangles the
+        // crate's one mesh gives the `trimesh` collider.
         let mut world = World::new("browser", 1);
         world.set_model_bounds(loaded.bounds);
+        world.set_model_meshes(loaded.meshes.clone());
         assert!(world.model_bounds("models/b.glb").is_some());
+        assert_eq!(
+            world
+                .model_meshes("models/crate.glb")
+                .map(|m| (m.meshes.len(), m.meshes[0].mesh.triangle_count())),
+            Some((1, 12))
+        );
     }
 
     #[test]
