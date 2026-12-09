@@ -2758,9 +2758,9 @@ fn recoil_and_sway_hashes_as_pinned() {
 }
 
 /// The handbrake-turn scene's (`handbrake-turn`) hashes: tick 0, tick 60, the throttle, every
-/// 60 of the drive to tick 300, the turn, tick 360, the release, ticks 420 and 480, the brake
-/// and every 60 to tick 720.
-const HANDBRAKE_TURN_HASHES: usize = 17;
+/// 60 of the drive to tick 300, the turn, ticks 360 and 420, the release, every 60 of it to
+/// tick 600, the brake and every 60 to tick 840.
+const HANDBRAKE_TURN_HASHES: usize = 19;
 
 /// The native hashes of the handbrake-turn scene (`handbrake-turn`).
 const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
@@ -2781,11 +2781,13 @@ const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
     "0000000000000000",
     "0000000000000000",
     "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
 ];
 
 /// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):
-/// two cars turn, the one on the handbrake further; both steerings come home when let go;
-/// both stop; the hashes are those of the day the scene was written.
+/// two cars turn, the one on the handbrake further; the plain car's steering comes home when
+/// let go; both stop; the hashes are those of the day the scene was written.
 #[test]
 fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
     let o = outcome("handbrake-turn");
@@ -2794,11 +2796,11 @@ fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
     assert_eq!(
         readings,
         [
-            "speed after five seconds at full throttle, thousandths of a metre per second",
-            "heading the plain car turned in a second and a half, thousandths of a degree",
-            "heading the handbrake car turned in a second and a half, thousandths of a degree",
-            "steer of the plain car two seconds after it was let go, thousandths of a degree",
-            "steer of the handbrake car two seconds after it was let go, thousandths of a degree",
+            "speed after four and a half seconds at full throttle, thousandths of a metre per second",
+            "heading the plain car turned in the second and a half of the handbrake, thousandths of a degree",
+            "heading the handbrake car turned in its second and a half, thousandths of a degree",
+            "steer of the plain car three seconds after it was let go, thousandths of a degree",
+            "steer of the handbrake car three seconds after it was let go, thousandths of a degree",
             "speed of the plain car at the end of the braking, thousandths of a metre per second",
             "speed of the handbrake car at the end of the braking, thousandths of a metre per second",
             "problems",
@@ -2815,14 +2817,16 @@ fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
         "tick 300",
         "turning",
         "tick 360",
-        "let go",
         "tick 420",
+        "let go",
         "tick 480",
-        "braking",
         "tick 540",
         "tick 600",
+        "braking",
         "tick 660",
         "tick 720",
+        "tick 780",
+        "tick 840",
     ]
     .iter()
     .map(|label| (*label).to_owned())

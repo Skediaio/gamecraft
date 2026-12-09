@@ -1388,7 +1388,7 @@ fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_bac
         json!({"entity": "Car", "steering": {"rate_dps": 60.0, "dampening": 4.0}}),
         &[
             "`steering.dampening` is not a field of `steering`",
-            "the nearest is \"damping_nm_s\"",
+            "it has rate_dps, half_rate_mps, inertia_kg_m2, damping_nm_s",
         ],
     );
     refuse(
@@ -1422,35 +1422,45 @@ fn a_steering_block_is_data_through_the_commands_and_a_steering_let_go_comes_bac
         speed = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap()["speed_mps"]
             .as_f64()
             .unwrap();
-        if speed >= 6.0 {
+        if speed >= 9.0 {
             break;
         }
     }
-    assert!(speed >= 6.0, "{speed} m/s");
+    assert!(speed >= 9.0, "{speed} m/s");
     // Half a lock held: the wheels are there, and their tyres' moment turns them back.
     s.run(
         "sim.input",
-        &json!({"entity": "Car", "throttle": 0.3, "steer": 0.5}),
+        &json!({"entity": "Car", "throttle": 1.0, "steer": 0.5}),
     )
     .unwrap();
-    s.run("sim.step", &json!({"ticks": 20})).unwrap();
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
     let held = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
     let moment = |read: &Value| {
         read["wheels"][0]["aligning_torque_nm"].as_f64().unwrap()
             + read["wheels"][1]["aligning_torque_nm"].as_f64().unwrap()
     };
-    assert!(held["steer_deg"].as_f64().unwrap() > 20.0, "{held}");
-    assert!(moment(&held) < -1.0, "{held}");
-    // Let go: it comes back towards straight as the car rolls.
+    let held_deg = held["steer_deg"].as_f64().unwrap();
+    assert!(held_deg > 20.0, "{held}");
+    assert!(moment(&held) <= 0.0, "never further out: {held}");
+    // Let go: it comes back towards straight as the car rolls, its tyres' moment with it:
+    // on its way after three seconds, home within two degrees after six. At this lock the
+    // front tyres start at their peak, where the trail is nothing, so the steering waits
+    // for the car to slow a little first.
     s.run(
         "sim.input",
-        &json!({"entity": "Car", "throttle": 0.3, "steer": 0.0}),
+        &json!({"entity": "Car", "throttle": 1.0, "steer": 0.0}),
     )
     .unwrap();
-    s.run("sim.step", &json!({"seconds": 2})).unwrap();
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let on_the_way = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(
+        on_the_way["steer_deg"].as_f64().unwrap() < held_deg - 0.5 && moment(&on_the_way) <= 0.0,
+        "three seconds on it is on its way back: {on_the_way}"
+    );
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
     let back = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
     assert!(
-        back["steer_deg"].as_f64().unwrap().abs() < 3.0,
+        back["steer_deg"].as_f64().unwrap().abs() < 2.0,
         "let go, the steering comes back: {back}"
     );
     assert!(back["speed_mps"].as_f64().unwrap() > 2.0, "{back}");

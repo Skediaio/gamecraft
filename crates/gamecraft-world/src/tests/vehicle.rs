@@ -936,27 +936,25 @@ fn a_tyre_s_pneumatic_trail_and_the_steering_s_inertia_and_damping_are_written_o
     )))
     .unwrap();
     assert!(text.contains(r#""steering":{"rate_dps":60.0}"#), "{text}");
-    let given = with(steering(2.5, 0.0));
+    let read = |fields: &str| {
+        serde_json::from_str::<Component>(&format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3],"steer":true}}],"steering":{{"rate_dps":60.0{fields}}}}"#
+        ))
+        .unwrap()
+    };
+    let given = read(r#","inertia_kg_m2":2.5,"damping_nm_s":0.0"#);
     let text = serde_json::to_string(&given).unwrap();
     assert!(
         text.contains(r#""steering":{"rate_dps":60.0,"inertia_kg_m2":2.5,"damping_nm_s":0.0}"#),
         "{text}"
     );
-    let read = serde_json::from_str::<Component>(
-        r#"{"type":"vehicle","wheels":[{"position":[0.8,0.0,-1.3],"steer":true}],"steering":{"rate_dps":60.0,"inertia_kg_m2":2.5,"damping_nm_s":0.0}}"#,
-    )
-    .unwrap();
-    assert_eq!(read, given);
+    assert_eq!(serde_json::from_str::<Component>(&text).unwrap(), given);
     // Left out, the two are the defaults, as given explicitly.
-    let left_out = serde_json::from_str::<Component>(
-        r#"{"type":"vehicle","wheels":[{"position":[0.8,0.0,-1.3],"steer":true}],"steering":{"rate_dps":60.0}}"#,
-    )
-    .unwrap();
     assert_eq!(
-        left_out,
-        with(steering(
-            STEER_INERTIA_DEFAULT_KG_M2,
-            STEER_DAMPING_DEFAULT_NM_S
+        read(""),
+        read(&format!(
+            r#","inertia_kg_m2":{},"damping_nm_s":{}"#,
+            STEER_INERTIA_DEFAULT_KG_M2, STEER_DAMPING_DEFAULT_NM_S
         ))
     );
     // Out of range: by name, with the range.

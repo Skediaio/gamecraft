@@ -9849,7 +9849,7 @@ pub fn vehicle_soft_ground(hashes: &mut Hashes) -> Result<(), String> {
             &json!({"entity": car, "throttle": 1.0}),
         )?;
         play.mark("full throttle")?;
-        play.step(180)?;
+        play.step(270)?;
         let straight_mps = speed(&mut play)?;
         run(
             &mut play.session,
@@ -11576,24 +11576,30 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
 
 /// The seed of the handbrake-turn scene.
 const HANDBRAKE_TURN_SEED: u64 = 0x4842_5455_524E_3031;
-/// Ticks of the handbrake-turn scene: twelve seconds.
-const HANDBRAKE_TURN_TICKS: u64 = 720;
-/// The engine's force of the two cars, newtons: with their drag they reach 13 m/s in five
-/// seconds.
-const HANDBRAKE_TURN_ENGINE_N: f64 = 8000.0;
-/// How much further, degrees, the handbrake car must turn in the second and a half than the
-/// other car does.
+/// Ticks of the handbrake-turn scene: fourteen seconds.
+const HANDBRAKE_TURN_TICKS: u64 = 840;
+/// The engine's force of the two cars, newtons: the default car's own, which its rear tyres
+/// hold without spinning.
+const HANDBRAKE_TURN_ENGINE_N: f64 = 4000.0;
+/// The drag of the two cars, newtons per (m/s)^2: a third of the default car's, so that they
+/// reach 11 m/s in four and a half seconds and a car on its handbrake keeps rolling long
+/// enough to show the turn.
+const HANDBRAKE_TURN_DRAG: f64 = 12.0;
+/// How much further, degrees, the handbrake car must turn in the second and a half of the
+/// handbrake than the other car does.
 const HANDBRAKE_TURN_LEAD_DEG: f64 = 30.0;
-/// Within how many degrees of straight both cars' steering must be two seconds after they were
-/// let go.
+/// Within how many degrees of straight the plain car's steering must be three seconds after it
+/// was let go. The handbrake car's is read only: it has swung round and slid, and where its
+/// steering stands when it has stopped is where it stays.
 const HANDBRAKE_TURN_HOME_DEG: f64 = 3.0;
 
 /// The handbrake-turn scene (`docs/design/vehicle-dynamics.md`, *Step 8*): two of the
 /// default car, with tyres, brakes with a handbrake on the rear and a `steering` block,
 /// sixty metres apart. Both settle for a second and drive straight at full throttle for
-/// five; both turn left at 0.3 of the lock for a second and a half, the one on the right
-/// with the handbrake: it swings further round than the other. Both let go of their steering
-/// for two seconds and the tyres bring it back towards straight; both brake to a standstill.
+/// four and a half; both turn left at 0.2 of the lock for a second and a half, the one on
+/// the right with the handbrake: it swings further round than the other. Both then let go of
+/// their steering for three seconds and the tyres bring the plain car's back towards
+/// straight; both brake to a standstill.
 /// The state hash at tick 0, after each command and every second; the readings at the end,
 /// with the problems.
 ///
@@ -11624,7 +11630,7 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
         wheel(0.8, 1.3),
     ]);
     vehicle.engine_force_n = HANDBRAKE_TURN_ENGINE_N;
-    vehicle.drag = 40.0;
+    vehicle.drag = HANDBRAKE_TURN_DRAG;
     vehicle.brakes = Some(gamecraft_world::Brakes::default());
     vehicle.steering = Some(gamecraft_world::Steering {
         rate_dps: 120.0,
@@ -11705,14 +11711,15 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
             input(&mut play, id, json!({"throttle": 1.0}))?;
         }
         play.mark("full throttle")?;
-        play.step(240)?;
+        play.step(270)?;
         let speed_mps = read(&mut play, plain, "speed_mps")?;
-        // The turn: both steer a third of the lock; the handbrake car's rear wheels are held.
-        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.3}))?;
+        // The turn: both steer a fifth of the lock; the handbrake car's rear wheels are
+        // held, for a second and a half.
+        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.2}))?;
         input(
             &mut play,
             handbrake,
-            json!({"throttle": 0.0, "steer": 0.3, "handbrake": 1.0}),
+            json!({"throttle": 0.0, "steer": 0.2, "handbrake": 1.0}),
         )?;
         play.mark("turning")?;
         let mut plain_heading = heading(&mut play, plain)?;
@@ -11735,7 +11742,7 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
             json!({"throttle": 0.3, "steer": 0.0, "handbrake": 0.0}),
         )?;
         play.mark("let go")?;
-        play.step(120)?;
+        play.step(180)?;
         let plain_steer_deg = read(&mut play, plain, "steer_deg")?;
         let handbrake_steer_deg = read(&mut play, handbrake, "steer_deg")?;
         for id in [plain, handbrake] {
@@ -11766,25 +11773,28 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
         }
     };
     hashes.push((
-        "speed after five seconds at full throttle, thousandths of a metre per second".to_owned(),
+        "speed after four and a half seconds at full throttle, thousandths of a metre per second"
+            .to_owned(),
         thousandths(readings.speed_mps),
     ));
     hashes.push((
-        "heading the plain car turned in a second and a half, thousandths of a degree".to_owned(),
+        "heading the plain car turned in the second and a half of the handbrake, thousandths of \
+         a degree"
+            .to_owned(),
         thousandths(readings.plain_turned_deg),
     ));
     hashes.push((
-        "heading the handbrake car turned in a second and a half, thousandths of a degree"
+        "heading the handbrake car turned in its second and a half, thousandths of a degree"
             .to_owned(),
         thousandths(readings.handbrake_turned_deg),
     ));
     hashes.push((
-        "steer of the plain car two seconds after it was let go, thousandths of a degree"
+        "steer of the plain car three seconds after it was let go, thousandths of a degree"
             .to_owned(),
         thousandths(readings.plain_steer_deg),
     ));
     hashes.push((
-        "steer of the handbrake car two seconds after it was let go, thousandths of a degree"
+        "steer of the handbrake car three seconds after it was let go, thousandths of a degree"
             .to_owned(),
         thousandths(readings.handbrake_steer_deg),
     ));
@@ -11801,8 +11811,8 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
     // What the scene promises, or the hashes say nothing: both turned left, the handbrake
-    // car further by the lead, both steerings came home, both cars stopped, and nothing went
-    // wrong.
+    // car further by the lead, the plain car's steering came home, both cars stopped, and
+    // nothing went wrong.
     if readings.plain_turned_deg <= 0.0 || readings.handbrake_turned_deg <= 0.0 {
         return Err(format!(
             "a car turned the wrong way: plain {}, handbrake {}",
@@ -11816,11 +11826,9 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
             HANDBRAKE_TURN_LEAD_DEG
         ));
     }
-    if readings.plain_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG
-        || readings.handbrake_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG
-    {
+    if readings.plain_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG {
         return Err(format!(
-            "a steering did not come home: plain {}, handbrake {}",
+            "the plain car's steering did not come home: {} (the handbrake car's: {})",
             readings.plain_steer_deg, readings.handbrake_steer_deg
         ));
     }

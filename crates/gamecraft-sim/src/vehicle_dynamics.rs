@@ -28,8 +28,9 @@
 //! wheel sinks is state, [`SoftState`], hashed only while there is any: a world on firm
 //! ground steps to the bit as it did. The tyre's moment about its steering axis from its
 //! pneumatic trail is read ([`WheelTick::aligning_torque_nm`]), and it moves the steering of
-//! a vehicle with a `steering` block once its driver lets go of it ([`SteeringModel`]): the
-//! angle and its rate are the steering's state, hashed with it.
+//! a vehicle with a `steering` block once its driver lets go of it, while the vehicle rolls
+//! ([`SteeringModel`], [`STEERING_STILL_MPS`]): the angle and its rate are the steering's
+//! state, hashed with it.
 //!
 //! The module is pure: it names no type of the physics library and touches no body. Once a
 //! tick the adapter ([`crate::physics`]) casts each wheel's shape and hands over the plane it
@@ -294,6 +295,14 @@ pub const STEERING_STICTION_NM: f64 = 5.0;
 /// How slowly a steering must turn, radians per second, to count as still for the stiction:
 /// a twentieth of a degree a second.
 pub const STEERING_STILL_RAD_S: f64 = 1.0e-3;
+/// How fast, metres per second over the ground, a vehicle must roll for its tyres' moment
+/// to move a steering its driver has let go of: walking pace. Under it the steering stands
+/// where it is and is still, as a parked car's does. The moment grows with the lateral
+/// force, and that with the square of the speed, so it is little at a crawl, where a driver
+/// turns the wheel by hand; and a tyre that settled keeps whatever it wound up while its
+/// body bounced until it has rolled a relaxation length or two, which is no moment to steer
+/// by.
+pub const STEERING_STILL_MPS: f64 = 2.0;
 
 /// What is asked of a vehicle's steering over a tick, for [`VehicleModel::step_driven`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3106,11 +3115,15 @@ impl VehicleModel {
             // A steering the driver has let go of takes a substep under the moment of its
             // tyres ([`SteeringModel::after`]). Held, or without the block, it stays where the
             // adapter put it.
+            // Under [`STEERING_STILL_MPS`] over the ground it stands, and is still.
+            let [over_x, _, over_z] = chassis.velocity;
+            let over = (over_x * over_x + over_z * over_z).sqrt();
+            let rolling = over.is_finite() && over >= STEERING_STILL_MPS;
             if let (Some(model), true) = (self.steering.as_ref(), released) {
                 match model.after(steering_rad, steering_rate, steering_moment, h) {
                     Some((angle, rate)) => {
-                        state.steer_rad = angle;
-                        state.steer_rate_rad_s = rate;
+                        state.steer_rad = if rolling { angle } else { steering_rad };
+                        state.steer_rate_rad_s = if rolling { rate } else { 0.0 };
                     }
                     None => return Err(DynamicsError::NotFinite),
                 }
@@ -4677,6 +4690,9 @@ mod tests {
             200.0,
         );
         front.steer = true;
+        // Heavy enough for the wheel's own fence to stand at one substep, so that only the
+        // steering's is left to refuse.
+        front.wheel_mass_kg = Some(1000.0);
         let mut spec = vehicle(vec![front], substeps, Vec::new());
         spec.steering = Some(gamecraft_world::Steering {
             rate_dps: 60.0,
@@ -4859,6 +4875,56 @@ mod tests {
             ..steering
         };
         assert_eq!(broken.after(0.1, 0.0, 0.0, h), None);
+    }
+
+    #[test]
+    fn a_steering_let_go_of_stands_while_the_vehicle_does() {
+        let model = steered(4.0, 200.0, 8);
+        let (mut state, mut body) = resting(&model);
+        // The tyre wound up sideways as its body settled, and pushes: rolling, the steering
+        // would give way to its moment.
+        state.steer_rad = 0.1;
+        state.wheels[0].slip_lateral = 0.02;
+        let ground = [flat(0.0)];
+        let mut asks = [TyreAsk::FREE];
+        asks[0].steer = 0.1;
+        let step = |state: &mut Dynamics, body: &Chassis| {
+            model.step_driven(
+                state,
+                body,
+                &ground,
+                &asks,
+                &crate::drivetrain::Drive::COAST,
+                SteeringAsk::RELEASED,
+                GRAVITY,
+                DT,
+            )
+        };
+        let tick = step(&mut state, &body).unwrap();
+        let wheel = &tick.wheels[0];
+        assert!(
+            wheel.lateral_force_n.abs() > 100.0 && wheel.aligning_torque_nm > STEERING_STICTION_NM,
+            "{} newton, {} newton-metres",
+            wheel.lateral_force_n,
+            wheel.aligning_torque_nm
+        );
+        assert_eq!((state.steer_rad, state.steer_rate_rad_s), (0.1, 0.0));
+        // One still turning when its vehicle came to rest is still too.
+        state.steer_rate_rad_s = 0.3;
+        step(&mut state, &body).unwrap();
+        assert_eq!((state.steer_rad, state.steer_rate_rad_s), (0.1, 0.0));
+        // Rolling on, over [`STEERING_STILL_MPS`], the same wind-up turns it: the wheel rolls
+        // freely, at the speed of its contact.
+        let speed = STEERING_STILL_MPS + 1.0;
+        body.velocity = [0.0, 0.0, -speed];
+        state.wheels[0].spin_rad_s = speed / RADIUS;
+        step(&mut state, &body).unwrap();
+        assert!(
+            state.steer_rad > 0.1 && state.steer_rate_rad_s > 0.0,
+            "{} {}",
+            state.steer_rad,
+            state.steer_rate_rad_s
+        );
     }
 }
 

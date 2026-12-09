@@ -1530,7 +1530,10 @@ impl Vehicle {
     ///
     /// With a `steering` block, nothing asked of the steering (`steer` 0): the driver has
     /// let go, the angle stands with the rate it had, and the step moves it by the tyres'
-    /// self-aligning moment. Else the block's rate moves the wheels towards the angle asked.
+    /// self-aligning moment while the vehicle rolls
+    /// ([`gamecraft_sim::vehicle_dynamics::STEERING_STILL_MPS`] over the ground); under
+    /// that it stands, and is still, as a parked car's does. Else the block's rate moves the
+    /// wheels towards the angle asked.
     fn feed(&mut self, input: &VehicleInput, speed_mps: f64, dt: f64) {
         // The brake and a throttle the other way: the brake while it still moves ([`pedals`]).
         let asked = pedals(*input, speed_mps);

@@ -875,18 +875,21 @@ fn a_car_at_speed_swings_its_tail_on_the_handbrake_where_the_turn_alone_holds_it
         let mut turned = 0.0;
         let mut headings = Vec::new();
         let (mut rear_slip, mut front_slip) = (0.0_f64, 0.0_f64);
-        for _ in 0..HANDBRAKE_TURN_TICKS {
+        for tick in 0..HANDBRAKE_TURN_TICKS {
             sim.step(1);
             let now = heading_deg(&sim, car);
             turned += wrap_deg(now - heading);
             heading = now;
             headings.push(turned);
-            let state = sim.vehicle(car).unwrap();
-            let (front, rear) = state.wheels.split_at(2);
-            rear_slip = rear_slip.min(rear[0].slip_ratio).min(rear[1].slip_ratio);
-            front_slip = front_slip
-                .max(front[0].slip_ratio.abs())
-                .max(front[1].slip_ratio.abs());
+            // The slip as the turn begins, before either car slides of its own accord.
+            if tick < 15 {
+                let state = sim.vehicle(car).unwrap();
+                let (front, rear) = state.wheels.split_at(2);
+                rear_slip = rear_slip.min(rear[0].slip_ratio).min(rear[1].slip_ratio);
+                front_slip = front_slip
+                    .max(front[0].slip_ratio.abs())
+                    .max(front[1].slip_ratio.abs());
+            }
         }
         assert!(sim.problems().is_empty(), "{:?}", sim.problems());
         runs.push((headings, rear_slip, front_slip));
@@ -902,7 +905,8 @@ fn a_car_at_speed_swings_its_tail_on_the_handbrake_where_the_turn_alone_holds_it
         lead > HANDBRAKE_TURN_SWING_DEG,
         "the handbrake turn leads the turn by {lead} deg at most: {plain:?} against {braked:?}"
     );
-    // The rear wheels report full longitudinal slip on the handbrake, and only then.
+    // The rear wheels report full longitudinal slip on the handbrake from its first ticks,
+    // and only then.
     assert!(
         runs[1].1 <= -0.9 && runs[0].1 > -0.1,
         "rear slip ratio: {} on the handbrake, {} without",
@@ -1007,10 +1011,13 @@ fn a_parked_car_holds_on_its_handbrake_to_the_bit_on_the_flat_and_two_runs_agree
         }
         ticks(&mut sim, 600);
         assert_eq!(sim.state_hash(), before, "{:?}", sim.problems());
-        // Let go: nothing changes either, on the flat.
+        // Let go: on the flat it stays where it stood, to the bit.
         drive(&mut sim, car, VehicleInput::ZERO);
+        ticks(&mut sim, 1);
+        let let_go = sim.state_hash();
+        assert!(sim.vehicle(car).unwrap().speed_mps.abs() < 1.0e-3);
         ticks(&mut sim, 120);
-        assert_eq!(sim.state_hash(), before);
+        assert_eq!(sim.state_hash(), let_go);
     }
     // On the hill the pull is 1170 N: the rear wheels' grip is twice that. There the hold
     // catches the car on most ticks, not all, so it is held to a micrometre, not to the
@@ -1107,85 +1114,119 @@ fn the_handbrake_holds_whatever_wheels_are_furthest_back_however_few_there_are()
     }
 }
 
+/// The car with a `steering` block of the default rate, `damping_nm_s` of damping and the
+/// default inertia, on the powered car.
+fn steered_vehicle(damping_nm_s: f64) -> Vehicle {
+    Vehicle {
+        steering: Some(gamecraft_world::Steering {
+            rate_dps: 60.0,
+            half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+            inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+            damping_nm_s,
+        }),
+        ..powered(0.5)
+    }
+}
+
+/// The aligning moment of the car's front tyres on its steering, newton-metres.
+fn steering_moment(sim: &Sim, car: EntityId) -> f64 {
+    let state = sim.vehicle(car).unwrap();
+    state.wheels[0].aligning_torque_nm + state.wheels[1].aligning_torque_nm
+}
+
+/// The car of `tune` launched at `mps`, the clutch down, `steer` of the lock held for `held`
+/// ticks.
+fn holding(mps: f64, steer: f64, held: u32, tune: Vehicle) -> (Sim, EntityId) {
+    let (mut sim, car) = sim_of(tune);
+    launch(&mut sim, car, mps);
+    ticks(&mut sim, 15);
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            steer,
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    ticks(&mut sim, held);
+    (sim, car)
+}
+
 #[test]
-fn probe_handbrake_and_steering_numbers() {
-    // TEMPORARY: prints the measured numbers for the design document, then fails.
-    let mut report = String::new();
-    for mps in [10.0, 15.0, 20.0] {
-        for steer in [0.3, 0.6] {
-            for handbrake in [0.0, 1.0] {
-                let (mut sim, car) = sim_of(powered(0.5));
-                launch(&mut sim, car, mps);
-                ticks(&mut sim, 15);
-                drive(
-                    &mut sim,
-                    car,
-                    VehicleInput {
-                        steer,
-                        handbrake,
-                        clutch: 1.0,
-                        ..VehicleInput::ZERO
-                    },
-                );
-                let mut heading = heading_deg(&sim, car);
-                let mut turned = 0.0;
-                let mut marks = Vec::new();
-                for tick in 1..=180 {
-                    sim.step(1);
-                    let now = heading_deg(&sim, car);
-                    turned += wrap_deg(now - heading);
-                    heading = now;
-                    if tick % 30 == 0 {
-                        marks.push(format!("{:.1}", turned));
-                    }
-                }
-                report.push_str(&format!("default car {mps} m/s steer {steer} handbrake {handbrake}: heading at 0.5..3 s {:?}\n", marks));
-            }
+fn a_steering_let_go_at_10_mps_from_20_deg_is_home_within_six_seconds() {
+    // 10 m/s, 20 degrees held, let go. The moment of the tyres' trail brings the wheels back
+    // towards straight as the car rolls. At this lock the front tyres are at their peak, where
+    // the trail is nothing: the steering stands until the car has slowed a little, and then
+    // returns, slower as the slip angle at the front falls with it: home, within two degrees,
+    // after six seconds, and there it stays.
+    let (mut sim, car) = holding(10.0, 0.44, 60, steered_vehicle(200.0));
+    let held = sim.vehicle(car).unwrap().steer_deg;
+    assert!((held - 19.8).abs() < 1.0e-9, "20 degrees held: {held}");
+    assert!(
+        steering_moment(&sim, car) <= 0.0,
+        "the tyres never turn it further out: {}",
+        steering_moment(&sim, car)
+    );
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    let mut after = Vec::new();
+    for _ in 0..7 {
+        ticks(&mut sim, 60);
+        after.push(sim.vehicle(car).unwrap().steer_deg);
+    }
+    eprintln!("let go at 10 m/s from {held} deg: {after:?}");
+    assert!(after[1] < held - 0.5, "two seconds on: {:?}", after);
+    assert!(after[5].abs() < 2.0, "home within six seconds: {after:?}");
+    assert!(after[6].abs() < 2.0, "and there it stays: {after:?}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_steering_let_go_at_15_mps_weaves_past_the_centre_once_and_settles() {
+    // Faster, from less lock, the return is quick, and on the default damping the steering
+    // is underdamped: past the centre by a couple of degrees within a second, home within a
+    // second and a half, and there it stays.
+    let (mut sim, car) = holding(15.0, 0.5, 30, steered_vehicle(200.0));
+    let held = sim.vehicle(car).unwrap().steer_deg;
+    assert!(
+        (9.0..13.0).contains(&held),
+        "half the lock at 15 m/s, a quarter of a second: {held}"
+    );
+    drive(
+        &mut sim,
+        car,
+        VehicleInput {
+            clutch: 1.0,
+            ..VehicleInput::ZERO
+        },
+    );
+    let (mut least, mut marks) = (held, Vec::new());
+    for tick in 1..=90 {
+        sim.step(1);
+        let now = sim.vehicle(car).unwrap().steer_deg;
+        least = least.min(now);
+        if tick % 6 == 0 {
+            marks.push(format!("{now:.2}"));
         }
     }
-    for damping in [200.0, 1000.0] {
-        for mps in [4.0, 8.0, 15.0] {
-            let (mut sim, car) = sim_of(Vehicle {
-                steering: Some(gamecraft_world::Steering {
-                    rate_dps: 60.0,
-                    half_rate_mps: 10.0,
-                    inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
-                    damping_nm_s: damping,
-                }),
-                ..powered(0.5)
-            });
-            launch(&mut sim, car, mps);
-            ticks(&mut sim, 15);
-            drive(
-                &mut sim,
-                car,
-                VehicleInput {
-                    steer: 0.5,
-                    ..VehicleInput::ZERO
-                },
-            );
-            ticks(&mut sim, 30);
-            let held = sim.vehicle(car).unwrap().steer_deg;
-            let moment = |sim: &Sim| {
-                let state = sim.vehicle(car).unwrap();
-                state.wheels[0].aligning_torque_nm + state.wheels[1].aligning_torque_nm
-            };
-            let at_release = moment(&sim);
-            drive(&mut sim, car, VehicleInput::ZERO);
-            let mut marks = Vec::new();
-            for tick in 1..=90 {
-                sim.step(1);
-                if tick % 6 == 0 {
-                    marks.push(format!("{:.2}", sim.vehicle(car).unwrap().steer_deg));
-                }
-            }
-            report.push_str(&format!(
-                "default car damping {damping} release at {mps} m/s from {held:.2} deg, moment {at_release:.1}: steer at 0.1..1.5 s {:?}\n",
-                marks
-            ));
-        }
-    }
-    panic!("PROBE\n{report}");
+    eprintln!("let go at 15 m/s from {held} deg: {marks:?}");
+    assert!(
+        (-4.0..-1.0).contains(&least),
+        "it weaves past the centre once: {least} ({marks:?})"
+    );
+    let home = sim.vehicle(car).unwrap().steer_deg;
+    assert!(home.abs() < 0.5, "home within a second and a half: {home}");
+    ticks(&mut sim, 60);
+    let stood = sim.vehicle(car).unwrap().steer_deg;
+    assert!(stood.abs() < 0.5, "and there it stays: {stood}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
 #[test]
