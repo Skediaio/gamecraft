@@ -44,7 +44,9 @@
 //! solid collider, each entity once, and the terrain once, found through the spatial index
 //! ([`solids_between`]). Spherical spreading is the 20 log10: 6 dB less per doubling of the
 //! distance. A character hears the sound when the level at its ear, where its posture puts
-//! its eye, is above `threshold_db`: a `heard` event with the kind and the level, and a
+//! its eye (the eyes themselves of one seated in a seat that says where they are, a `cushion`
+//! or an `eye`: `docs/design/physics.md`, *Seats*), is above `threshold_db`: a `heard` event
+//! with the kind and the level, and a
 //! behaviour that is not fighting searches towards it (a step of its own team it lets pass).
 //! The shooter never hears its own shot, nor its impact, nor the splash of its round; nobody
 //! hears their own steps; a character that is down hears nothing. A splash of a landing is
@@ -854,7 +856,8 @@ pub(crate) fn level_at_ear(
 
 /// The `heard` events of `source`, which starts at the end of tick `start_tick`, in a world
 /// with the settings `sound`, each with when it reaches the ear that hears it: every character
-/// of `field` but the source, not down, whose ear (where its posture puts its eye) is above
+/// of `field` but the source, not down, whose ear (where its posture puts its eye; the eyes
+/// themselves of one seated in a seat that says where they are, [`Field::ear`]) is above
 /// the threshold, in id order; then the host's ear `ear`, when the host listens there
 /// ([`crate::Sim::listen`]) and would hear it too. A shot is heard as a blast
 /// ([`SoundKind::Blast`], with its band). A sound that cannot arrive (a distance that is not
@@ -872,17 +875,14 @@ pub(crate) fn heard(
         let Some(e) = world.entity(id) else {
             continue;
         };
-        let Some(c) = e.character() else {
-            continue;
-        };
         // The shooter, the stepper and the one an impact came from do not hear their own; a
         // sound a command started is heard by the thing it came from too.
         if (e.id == source.source && !source.own_hears) || e.is_down() {
             continue;
         }
-        let [x, _, z] = e.position;
-        let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-        let at = [x, eye_y, z];
+        let Some(at) = field.ear(e) else {
+            continue;
+        };
         if let Some(reached) = reaches(field, source, sound, start_tick, at, Some(e.id)) {
             out.push(reached);
         }
@@ -1103,20 +1103,18 @@ pub(crate) fn echo_heard(
         let Some(e) = field.world.entity(id) else {
             continue;
         };
-        let Some(c) = e.character() else {
-            continue;
-        };
         if e.is_down() {
             continue;
         }
-        let [x, _, z] = e.position;
-        let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
+        let Some(at) = field.ear(e) else {
+            continue;
+        };
         echo_at(
             field,
             source,
             sound,
             surfaces,
-            ([x, eye_y, z], Some(id)),
+            (at, Some(id)),
             (at_1m, start_tick),
             &mut out,
         );

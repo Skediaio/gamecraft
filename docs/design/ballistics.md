@@ -537,13 +537,17 @@ down and alive on a clock, to be revived, instead of dead at once (*Down, revive
 Enough for enemies that patrol and react; navigation proper is M7.
 
 - **Seeing**: a character sees another when it is within its range, within its field of view,
-  and `query.line_of_sight` from eye to eye (or to the chest) is clear. The range shrinks with
+  and `query.line_of_sight` from eye to eye (or to the chest) is clear. The eyes are the
+  simulation's one point for them ([`physics.md`](physics.md), *Seats*, since 2026-12-09): of
+  a character in a seat that says where they are, where the seat puts them, and its chest as
+  far from them as a standing body's. The range shrinks with
   the light (night, sun elevation), with mist and rain (the same extinction the renderer uses
   for its fog, so what a player cannot see in the picture an enemy cannot see either) and with
   the leaves along the line; a moving target is seen farther, and for a while after its shot a
   shooter is seen whatever the leaves (*Cover in vegetation*, below).
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
-  with distance. In a world with `sound` settings the range is not a number but follows from
+  with distance, measured to its ear: where its posture puts its eye, and the eyes themselves
+  of a character in a seat that says where they are (`physics.md`, *Seats*, since 2026-12-09). In a world with `sound` settings the range is not a number but follows from
   the shot's level, the distance, the air and the solids between (`sound.md`).
 - **Behaviour** component: `behaviour {mode: "idle" | "patrol" | "guard", route: [[x, z], ...], team, engage_range_m, aim_error_mrad, reaction_s}`.
   A small state machine run by the simulation: patrol walks the route; on seeing a character

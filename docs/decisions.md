@@ -118,6 +118,15 @@ through the roof, and a gunner who should stand in his ring). Decisions:
   the seat's floor, so `stand` changes the picture only. An `eye` given wins over the
   cushion, for the camera and the shots alike. Every world written before the fields hashes as
   it did: the fields are written only when given, and nothing is read from a seat without them.
+- **Every reader of a character's eyes asks `Sim::eye` (the same day, later).** The open point
+  above is built: perception, cover and sound now take the eyes of the one in a seat with a
+  `cushion` or an `eye` from where the seat puts them, through that one function, and its
+  chest is as far from them as a standing body's (a rigid torso); a cover query hides from a
+  seated threat where its eyes are and weighs the place a seated character sits as it sits;
+  `entity.get` and `vehicle.inspect` report it as `eye_m`. Chosen: the one function over a
+  rule per reader, because three readers each held a copy of a standing eye. Still open in
+  *Seats*: its own shots in a seat with an `eye` and no `cushion`, what it throws, what
+  others aim at. No hash moves for a seat without the fields: nothing is read from one.
 - **The renderer gets the fit through the seat it already had.** `Seat::Fitted(SeatFit)` and
   `Seat::Stand` are variants of the render crate's `Seat` (and `SeatState` of the automation),
   so no body motion grew a field; the host makes them from `Sim::seat_pose`, which turns the

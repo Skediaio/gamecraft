@@ -84,6 +84,13 @@
 //! long). The place is weighed with that body, and a behaviour that takes it goes down into
 //! the stance when it hides there, and up again to fire.
 //!
+//! **A seated character** (since 2026-12-09) is asked with its body where it sits
+//! (`CoverAsk::seated`: the eyes and the chest its seat gives it, `docs/design/physics.md`,
+//! *Seats*): the candidate where it is is weighed as it sits, by those; every other candidate
+//! is a place it goes to on foot, weighed as its posture puts it. A threat that is an entity
+//! sees from where the simulation has its eyes, seated or not (`Sim::eye`), and a behaviour
+//! adds a seated enemy's rise to where it last knew it (`Sim::eye_rise`).
+//!
 //! The candidates come back best first (equal scores keep the order they were made in). A
 //! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
 //! the best reachable candidate that protects from any threat, and only without one the best
@@ -97,6 +104,7 @@ use gamecraft_math::Portable;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, ShapeKind, World};
 use serde::Serialize;
 
+use crate::SeatedBody;
 use crate::index::SpatialIndex;
 use crate::ray;
 use crate::solid::Solids;
@@ -218,6 +226,13 @@ pub struct CoverAsk<'a> {
     /// sizes, it says how tall it stands when it stands tall, as the place behind a fallen
     /// trunk asks ([`CoverAsk::standing_upright`]). 1 for a character asked for by `position`.
     pub upright: f64,
+    /// How its body is where it is, when it does not stand there as its posture says: the
+    /// eyes and the chest, world metres, of a character seated in a seat that says where its
+    /// eyes are ([`crate::Sim::seated_body`]). The candidate where it is (`CoverSource::Here`)
+    /// is weighed by them, as it sits; every other candidate is a place it goes to on foot,
+    /// weighed as its posture puts it. `None`: over `feet`, as `height_m`, `chest_m` and
+    /// `eye_m` say.
+    pub seated: Option<SeatedBody>,
 }
 
 impl CoverAsk<'_> {
@@ -420,6 +435,10 @@ pub(crate) fn evaluate(
         return Vec::new();
     }
     let solid_ids: BTreeSet<EntityId> = solids.with_owners().map(|(id, _)| id).collect();
+    // A seated body that is not numbers weighs nothing: the character is weighed as it stands.
+    let seated = ask
+        .seated
+        .filter(|body| body.eye.iter().chain(&body.chest).all(|v| v.is_finite()));
     let picker = Picker {
         world,
         heights,
@@ -429,6 +448,7 @@ pub(crate) fn evaluate(
         ask,
         threats: &threats,
         solid_ids,
+        seated,
     };
     picker.run()
 }
@@ -442,6 +462,8 @@ struct Picker<'a> {
     ask: &'a CoverAsk<'a>,
     threats: &'a [Threat],
     solid_ids: BTreeSet<EntityId>,
+    /// The character's body where it sits, for the candidate where it is ([`CoverAsk::seated`]).
+    seated: Option<SeatedBody>,
 }
 
 /// A candidate before it is weighed: a point to stand at, or the place along a lying trunk
@@ -473,6 +495,9 @@ struct Body {
     chest_ahead: f64,
     eye_ahead: f64,
     stance: Stance,
+    /// Where its eyes and chest are, world metres, when it is not a body over its feet
+    /// ([`CoverAsk::seated`]).
+    at: Option<SeatedBody>,
 }
 
 impl Body {
@@ -485,6 +510,21 @@ impl Body {
             chest_ahead: 0.0,
             eye_ahead: 0.0,
             stance: Stance::Stand,
+            at: None,
+        }
+    }
+
+    /// The character as it sits where it is: the body the simulation gives it in its seat
+    /// ([`CoverAsk::seated`]), as tall as `ask` says for what it overlaps.
+    fn as_seated(ask: &CoverAsk<'_>, seated: SeatedBody) -> Self {
+        Body {
+            height_m: ask.height_m,
+            chest_rise: 0.0,
+            eye_rise: 0.0,
+            chest_ahead: 0.0,
+            eye_ahead: 0.0,
+            stance: Stance::Stand,
+            at: Some(seated),
         }
     }
 
@@ -509,11 +549,16 @@ impl Body {
             chest_ahead: reach * 0.8,
             eye_ahead: reach,
             stance,
+            at: None,
         }
     }
 
-    /// Its chest over `feet`, looking along `face` (a unit vector on the ground).
+    /// Its chest over `feet`, looking along `face` (a unit vector on the ground); where it
+    /// sits when it is a seated body.
     fn chest(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        if let Some(at) = self.at {
+            return at.chest;
+        }
         [
             feet[0] + face[0] * self.chest_ahead,
             feet[1] + self.chest_rise,
@@ -521,8 +566,11 @@ impl Body {
         ]
     }
 
-    /// Its eyes over `feet`, looking along `face`.
+    /// Its eyes over `feet`, looking along `face`; where it sits when it is a seated body.
     fn eyes(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        if let Some(at) = self.at {
+            return at.eye;
+        }
         [
             feet[0] + face[0] * self.eye_ahead,
             feet[1] + self.eye_rise,
@@ -538,7 +586,12 @@ impl Picker<'_> {
             .into_iter()
             .filter_map(|seed| match seed {
                 Seed::Point { xz, source, around } => {
-                    self.weigh(xz, source, around, &Body::as_asked(self.ask))
+                    // Where it sits, it sits: a seated body is weighed as it sits there.
+                    let body = match (source, self.seated) {
+                        (CoverSource::Here, Some(seated)) => Body::as_seated(self.ask, seated),
+                        _ => Body::as_asked(self.ask),
+                    };
+                    self.weigh(xz, source, around, &body)
                 }
                 Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
             })

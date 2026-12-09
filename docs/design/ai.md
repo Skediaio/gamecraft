@@ -205,7 +205,11 @@ Where no such cover is in reach, the leaves of the plants are the next best thin
 
 `query.cover` is the same query, for a character or a point and threats of the caller's choice
 (`control-protocol.md`; an entity as a threat is judged from its eyes, where the simulation's
-sight starts, a point as given; a behaviour gives where it last knew each enemy). It is a position picker, deterministic and on a budget; the caps are
+sight starts, a point as given; a behaviour gives where it last knew each enemy, plus how far
+above that place the enemy's eyes are: a standing character's, and the seated eyes of one in a
+seat that says where they are, since 2026-12-09, `Sim::eye_rise`; [`physics.md`](physics.md),
+*Seats*). A character seated in such a seat is weighed where it sits as it sits, by its seated
+eyes and chest; every other candidate as the standing body it would be there. It is a position picker, deterministic and on a budget; the caps are
 named constants of `cover.rs`:
 
 1. **Candidates** (at most 64), in this order: where the character stands; eight points 0.3 m

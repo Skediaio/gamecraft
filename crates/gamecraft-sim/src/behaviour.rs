@@ -1330,6 +1330,8 @@ impl Mind<'_> {
             concealment_weight: self.behaviour.concealment_weight,
             towards,
             upright: posture.upright,
+            // In a seat that says where its eyes are, where it sits is weighed as it sits.
+            seated: crate::seats::seated_body_of(self.world, self.bodies, self.me.id),
         };
         cover::evaluate(
             self.world,
@@ -1791,18 +1793,14 @@ impl Mind<'_> {
         (input, steering)
     }
 
-    /// How far above where it last knew the enemy `id` (its chest) the enemy's eyes are, a
-    /// standing character's: what a behaviour adds to that place to judge its cover from
-    /// where the enemy sees ([`cover::Threat`]). The enemy seen crouched, its eyes are lower
-    /// than this; judged as standing, since a behaviour does not remember a posture.
+    /// How far above where it last knew the enemy `id` (its chest) the enemy's eyes are:
+    /// what a behaviour adds to that place to judge its cover from where the enemy sees
+    /// ([`cover::Threat`]). A standing character's ([`ai::eye_rise`]): the enemy seen
+    /// crouched, its eyes are lower than this; judged as standing, since a behaviour does not
+    /// remember a posture. Of one seated in a seat that says where its eyes are, its seated
+    /// eyes' ([`ai::eye_rise_in`]; since 2026-12-09).
     fn eye_rise(&self, id: EntityId) -> f64 {
-        self.world
-            .entity(id)
-            .and_then(Entity::character)
-            .map_or(0.0, |c| {
-                let standing = Posture::default();
-                standing.eye_height(c) - standing.chest([0.0; 3], 0.0, c)[1]
-            })
+        ai::eye_rise_in(self.world, self.bodies, id)
     }
 
     /// Whether a patrol on its route stands this tick to look, and which way (`Some(None)`
@@ -1822,10 +1820,20 @@ impl Mind<'_> {
         )
     }
 
+    /// Where its eyes are: as the simulation has them where its own weapon fires from
+    /// ([`crate::seats::fitted_seat_eye_of`], [`crate::Sim::bore`]): over the cushion of the
+    /// seat it sits in when it has one (since 2026-12-09), else where its posture puts them
+    /// over where it stands. Not [`crate::Sim::eye`]: in a seat with an `eye` and no
+    /// `cushion` its round still leaves from a standing body's eyes over the seat's base,
+    /// and it aims from nowhere else.
     fn eye(&self) -> [f64; 3] {
         self.me.character().map_or(self.me.position, |c| {
-            self.posture(self.me.id)
-                .eye(self.me.position, self.me.rotation_y_deg, c)
+            crate::seats::fitted_seat_eye_of(self.world, self.bodies, self.me.id).unwrap_or_else(
+                || {
+                    self.posture(self.me.id)
+                        .eye(self.me.position, self.me.rotation_y_deg, c)
+                },
+            )
         })
     }
 

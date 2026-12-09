@@ -158,6 +158,7 @@ fn ask(feet: [f64; 3], search_m: f64, threats: &[Threat]) -> CoverAsk<'_> {
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
         upright: 1.0,
+        seated: None,
     }
 }
 
