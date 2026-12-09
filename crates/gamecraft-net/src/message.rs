@@ -261,8 +261,10 @@ mod tests {
 
     #[test]
     fn every_message_comes_back_as_it_went() {
-        let mut environment = Environment::default();
-        environment.time_of_day_h = 17.25;
+        let environment = Environment {
+            time_of_day_h: 17.25,
+            ..Environment::default()
+        };
         let messages = [
             Message::Request {
                 id: 4,
