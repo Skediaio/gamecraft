@@ -6251,7 +6251,7 @@ impl Sim {
             // taken to change: a body with hit zones takes the loss on its legs, and a leg
             // with a boot is armour a landing meets ([`falls`]).
             let zones = entity.has_zones().then(|| entity.zones());
-            let legs = zones.as_deref().and_then(falls::legs);
+            let legs: Option<falls::Legs> = None;
             let boots = match (entity.plates(), legs.as_ref()) {
                 (Some(worn), Some(legs)) => {
                     worn.plates.iter().any(|plate| falls::is_boot(plate, legs))
@@ -6270,18 +6270,11 @@ impl Sim {
             // In deep water the rule is by the speed the body entered it with and all of it
             // goes from the water's fatal speed; on the ground, and in water too shallow to
             // soften the fall, by the speed of the landing.
-            let (speed_mps, fatal_mps, line) = match landing.entry_mps {
-                Some(entry_mps) => (
-                    entry_mps,
-                    falls::WATER_FATAL_ENTRY_MPS,
-                    falls::lost_in_water(health.current, entry_mps),
-                ),
-                None => (
-                    landing.speed_mps,
-                    FALL_FATAL_MPS,
-                    falls::lost(health.current, landing.speed_mps),
-                ),
-            };
+            let (speed_mps, fatal_mps, line) = (
+                landing.speed_mps,
+                FALL_FATAL_MPS,
+                falls::lost(health.current, landing.speed_mps),
+            );
             // The `armor` of the health comes off once, as off a round, when a leg wears a
             // boot; for no other landing, and from the fatal speed on for none.
             let at_once = speed_mps >= fatal_mps;
