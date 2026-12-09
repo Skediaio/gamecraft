@@ -249,32 +249,40 @@ fn on_diver(sim: &Sim, guard: EntityId, diver: EntityId) -> bool {
     )
 }
 
+/// Two seconds of play: the first tick at which the guard is on the diver, if it ever is.
+fn noticed_within_two_seconds(sim: &mut Sim, guard: EntityId, diver: EntityId) -> Option<u64> {
+    (0..120).find(|_| {
+        sim.step(1);
+        on_diver(sim, guard, diver)
+    })
+}
+
 #[test]
 fn a_behaviour_notices_a_diver_near_under_water_and_not_one_far_under() {
     // Fifteen metres under clear water: the guard never notices the diver.
     let (mut sim, guard, diver) = post(300.0, 15.0, 10.0);
     assert!(!sim.sees(guard, diver));
-    sim.step(120);
     assert!(
-        !on_diver(&sim, guard, diver),
+        noticed_within_two_seconds(&mut sim, guard, diver).is_none(),
         "15 m under: not noticed: {:?}",
         sim.brain(guard).map(|b| &b.state)
     );
     // Three metres under: noticed within two seconds, and it stays noticed.
     let (mut sim, guard, diver) = post(300.0, 3.0, 10.0);
     assert!(sim.sees(guard, diver));
-    sim.step(1);
     assert!(
-        on_diver(&sim, guard, diver),
-        "3 m under: noticed at once: {:?}",
+        noticed_within_two_seconds(&mut sim, guard, diver).is_some(),
+        "3 m under: noticed: {:?}",
         sim.brain(guard).map(|b| &b.state)
     );
     sim.step(120);
     assert!(on_diver(&sim, guard, diver), "and still");
     // Murky water of 2 m: three metres of it hides the diver from the behaviour too.
     let (mut sim, guard, diver) = post(300.0, 3.0, 2.0);
-    sim.step(120);
-    assert!(!on_diver(&sim, guard, diver), "murky: not noticed");
+    assert!(
+        noticed_within_two_seconds(&mut sim, guard, diver).is_none(),
+        "murky: not noticed"
+    );
 }
 
 #[test]

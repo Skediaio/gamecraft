@@ -786,7 +786,7 @@ fn meeting(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Option<f64> {
 /// (each `[x, z]`): from `t0` to `t1` of it (0 at `p`, 1 at `q`); `None` when it misses the
 /// box.
 fn box_span(p: [f64; 2], q: [f64; 2], (low, high): ([f64; 2], [f64; 2])) -> Option<(f64, f64)> {
-    let (mut t0, mut t1) = (0.0, 1.0);
+    let (mut t0, mut t1): (f64, f64) = (0.0, 1.0);
     for (((p, q), low), high) in p.iter().copied().zip(q).zip(low).zip(high) {
         let d = q - p;
         if d == 0.0 {

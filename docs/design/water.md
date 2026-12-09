@@ -34,7 +34,8 @@ strip along a course, with a level at each of its points and a current that runs
   (`WATER_VISIBILITY_MIN_M`, `WATER_VISIBILITY_MAX_M`): each metre of a line of sight under its
   surface takes `1 / visibility_m` of the range from the line (*Sight under water*). Default 10
   (`WATER_VISIBILITY_DEFAULT_M`), a clear pond; written only when it is not that. An area's and a
-  river's alike.
+  river's alike. Not the weather's `visibility_m` (`gm.sight`, the air): the same name for the
+  same question, asked of a water.
 
 `water.add {name, level_m, outline, river, flow, visibility_m, layer}` takes the level as a world
 height, the outline in world metres and the flow as it is, and places the entity at the outline's
