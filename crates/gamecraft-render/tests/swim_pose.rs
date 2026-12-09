@@ -462,7 +462,7 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
     // (where it lies, its middle at the surface, is the simulation's, and the lying placement
     // is as it always was).
     assert!(
-        palettes_apart(palette(drowned), &standing) < 2e-4,
+        palettes_apart(&palette(drowned), &standing) < 2e-4,
         "a body that is down takes no pose of the water"
     );
 
