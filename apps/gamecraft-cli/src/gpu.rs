@@ -267,6 +267,8 @@ impl GpuPictures {
                                 gamecraft_render::seated::Seat::Wheel
                             }
                         },
+                        swimming: state.swimming,
+                        under_water: state.under_water,
                     },
                 ))
             })

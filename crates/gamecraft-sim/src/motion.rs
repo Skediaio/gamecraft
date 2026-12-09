@@ -14,7 +14,9 @@
 //! ([`crate::water`] docs, *Flow*): a swimmer by the whole flow, a wader by a share of it that
 //! grows with the depth; still water leaves the very path it took. Below the level it floats
 //! at it is a diver: the water is ground to it from the bed up to that level, and it goes down
-//! or up by what its input asks ([`crate::dive`], *Diving and breath*).
+//! or up by what its input asks ([`crate::dive`], *Diving and breath*). A body that is down in
+//! deep water floats at the surface ([`dive::DROWNED_FLOAT_DEPTH_M`]), block or none, and rises
+//! to that level as a body without an input does.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -434,13 +436,14 @@ impl Surroundings<'_> {
             .filter(|d| refused(Some(*d)))
     }
 
-    /// Where a character with the `swim` block on floats over (`x`, `z`), the ground under
-    /// which is `ground`: the surface of the water there less its `float_depth_m`, when the
-    /// water is deeper than it wades; `None` on dry or wadeable ground. The water is ground to
-    /// it at that level: higher than the bed wherever the water is deeper than it hangs.
-    fn float_level(&self, x: f64, z: f64, ground: f64, swim: &Swim) -> Option<f64> {
+    /// Where a character floats over (`x`, `z`), the ground under which is `ground`, with its
+    /// body hanging `float_depth_m` under the surface: the surface of the water there less that
+    /// depth, when the water is deeper than it wades; `None` on dry or wadeable ground. The
+    /// water is ground to it at that level: higher than the bed wherever the water is deeper
+    /// than it hangs.
+    fn float_level(&self, x: f64, z: f64, ground: f64, float_depth_m: f64) -> Option<f64> {
         self.deep(x, z, ground)
-            .map(|depth| ground + depth - swim.float_depth_m)
+            .map(|depth| ground + depth - float_depth_m)
     }
 
     /// Whether the step from `from` to `to` (positions, feet on y) enters water too deep to
@@ -1053,7 +1056,9 @@ impl Surroundings<'_> {
     /// ([`crate::avoid`]); both empty for a character that does not steer, which moves exactly
     /// as it did before either existed. `diver` says whether the character is a diver
     /// ([`crate::dive`]): its eye was under water at the end of the last tick, so below the
-    /// level it floats at it goes where its input asks instead of floating up at once.
+    /// level it floats at it goes where its input asks instead of floating up at once. `down`
+    /// says whether it is down ([`gamecraft_world::Entity::is_down`]): in deep water it floats
+    /// at the surface as a body lying in the water does, block or none.
     pub(crate) fn step(
         &self,
         state: State,
@@ -1062,19 +1067,29 @@ impl Surroundings<'_> {
         course: Option<(f64, f64)>,
         discs: &[Disc],
         diver: bool,
+        down: bool,
     ) -> Stepped {
         let [x0, y0, z0] = state.position;
         // The `swim` block of the character, on: `None` for every character without one or
         // with it off, which never floats and is refused by deep water as it always was.
         let swim = character.swim.as_ref().filter(|s| s.enabled);
-        // The level the character's body hangs at where it stands (`x0`, `z0`), where the water
-        // over the ground under it is deeper than it wades: `None` on dry or wadeable ground
-        // and in a world without water. A look at the ground only a swimmer in a world with
-        // water pays for.
-        let floating = swim.filter(|_| !self.water.is_empty()).and_then(|swim| {
-            let ground = self.ground(x0, z0, y0 + STEP_HEIGHT_M);
-            self.float_level(x0, z0, ground, swim)
-        });
+        // How deep its body hangs under the surface where the water is deeper than it wades:
+        // the block's `float_depth_m`; and for a body that is down, in deep water, a body
+        // lying in the water's depth ([`dive::DROWNED_FLOAT_DEPTH_M`]), block or none: it
+        // floats with its chest at the surface, where a standing body's depth kept its head
+        // under. The level it floats at, `None` on dry or wadeable ground and in a world
+        // without water. A look at the ground only a body in a world with water pays for.
+        let float_depth_m = if down {
+            Some(dive::DROWNED_FLOAT_DEPTH_M)
+        } else {
+            swim.map(|s| s.float_depth_m)
+        };
+        let floating = float_depth_m
+            .filter(|_| !self.water.is_empty())
+            .and_then(|depth| {
+                let ground = self.ground(x0, z0, y0 + STEP_HEIGHT_M);
+                self.float_level(x0, z0, ground, depth)
+            });
         // In deep water, floating or about to land on it: its feet within a step above the
         // level it hangs at. Below that level it is a diver ([`crate::dive`]): the water is
         // ground to it from the bed up to the level, and it goes where its input asks.
@@ -1321,11 +1336,12 @@ impl Surroundings<'_> {
         };
         // A swimmer's water is ground to it: where the water is deeper than it wades, it
         // floats at the level its body hangs at, and from this tick on it is swimming. What
-        // was ground before the water took over is the bed under a diver (`bed`).
+        // was ground before the water took over is the bed under a diver (`bed`). A body that
+        // is down hangs as a body lying in the water does.
         let mut swimming = false;
         let bed = ground;
-        if let Some(swim) = swim
-            && let Some(float) = self.float_level(x, z, under, swim)
+        if let Some(depth) = float_depth_m
+            && let Some(float) = self.float_level(x, z, under, depth)
             && float > ground
         {
             ground = float;
@@ -1353,10 +1369,12 @@ impl Surroundings<'_> {
         // level, and it goes down or up by what its input asks ([`dive::way`]), at the bed and
         // no lower, at the level and no higher. A body that merely finds itself below the
         // level (placed or dropped under water, the water risen under it) floats up to it in
-        // the tick, as it always did.
+        // the tick, as it always did. A body that is down rises as any body without an input
+        // does, at the buoyancy speed and never in one tick: a drowned body does not leap from
+        // the bed to the surface.
         if swimming && grounded {
             let way = dive::way(input);
-            if way < 0.0 || (below && diver) {
+            if way < 0.0 || (below && (diver || down)) {
                 let float = ground;
                 y = (y0 + way * DT).clamp(bed, float);
                 vy = if y == y0 { 0.0 } else { way };

@@ -2275,6 +2275,15 @@ impl Game {
                         ))
                     })
                     .unwrap_or(still);
+                // In the water ([`gamecraft_render::swim`]): afloat, and its eye under.
+                let (swimming, under_water) = live
+                    .map(|sim| {
+                        (
+                            sim.swimming(id).unwrap_or(false),
+                            sim.diving(id).is_some_and(|d| d.under),
+                        )
+                    })
+                    .unwrap_or((false, false));
                 Some((
                     id,
                     BodyMotion {
@@ -2289,6 +2298,8 @@ impl Game {
                         run,
                         aiming,
                         seat,
+                        swimming,
+                        under_water,
                     },
                 ))
             })

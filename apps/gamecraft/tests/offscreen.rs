@@ -990,7 +990,8 @@ impl Pictures for SharedPictures {
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming,
-
+                        swimming: state.swimming,
+                        under_water: state.under_water,
                         seat: gamecraft_render::seated::Seat::None,
                     },
                 ))

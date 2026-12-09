@@ -198,8 +198,9 @@ pub struct Eye {
 
 /// What the running simulation has of a character's body when a picture is taken, for a
 /// renderer that poses the character's model (`docs/design/characters.md`): the posture, the
-/// velocity, whether the body is on the ground and whether its input asks to run, and how far
-/// the simulation puts a lying body's head end ahead of its feet. A renderer makes it a
+/// velocity, whether the body is on the ground and whether its input asks to run, how far
+/// the simulation puts a lying body's head end ahead of its feet, and whether it is in deep
+/// water, afloat or under (`docs/design/water.md`, *The pose in the water*). A renderer makes it a
 /// `gamecraft_render` motion with the character's measures and facing from the world. Plain
 /// numbers: nothing of it is kept in a document or hashed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,6 +226,11 @@ pub struct BodyState {
     /// Where the character sits: in no seat, in a seat that is not a driver's, or in the
     /// driver's ([`SeatState`]).
     pub seat: SeatState,
+    /// The character floats in deep water, as the simulation says of it
+    /// ([`gamecraft_sim::Sim::swimming`]).
+    pub swimming: bool,
+    /// Its eye is under the surface of the water: a diver below the level it floats at.
+    pub under_water: bool,
 }
 
 /// Where a character sits, as the simulation has it for a picture
