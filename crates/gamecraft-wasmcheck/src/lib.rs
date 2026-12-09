@@ -129,6 +129,16 @@
 //! the stops, the ball, the rounds and the rays. So the way the physics and the simulation's
 //! own maths meet a mesh is the same on every target.
 //!
+//! The convex parts (`decomposed-crate`, 2026-12-09): a crate open on top with the
+//! `decomposed` collider, whose triangles the host hands over and whose parts the simulation
+//! makes itself; one such crate is a body, and a ball dropped over it comes to rest on its
+//! floor, inside, where the hull of its mesh had a lid; a second is fixed and turned, and a
+//! character stops a radius from its wall, a ray through its open top meets its floor and one
+//! from the side its wall. The hash every second for ten seconds, then the parts each crate
+//! says it has, the ball, the stop and the rays. So the parts a platform splits a mesh into
+//! are the same on every target, and its physics meets them the same.
+
+//!
 //! The ring mount (`ring-mount`, 2026-12-07): a car with a gunner's seat that has a mount; the
 //! gunner looks 90 degrees to the left and the ring turns at its rate and stops there in three
 //! seconds; an order beyond the sector and one above the cradle's limit are refused by name; an
@@ -481,6 +491,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "trimesh-walls",
         run: scenarios::trimesh_walls,
+    },
+    Scenario {
+        name: "decomposed-crate",
+        run: scenarios::decomposed_crate,
     },
     Scenario {
         name: "save-resume",

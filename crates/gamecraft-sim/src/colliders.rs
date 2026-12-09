@@ -10,13 +10,14 @@
 //! `convex` collider, or what `auto` resolves to). A solid shape or model without a `body`
 //! component is a fixed collider; an entity with a `body` is a dynamic body: its shape's, or
 //! without a shape its model's box (or, for a `convex` collider with one hull for it, that
-//! hull: [`Shape::Convex`]), with the attachments' colliders mounted on it ([`Mounted`]),
-//! their mass its mass. A prism that stands still is met as the triangles of its
-//! surface are ([`Fixed::Prism`]), its walls taken down to the ground for one on the
-//! terrain; a rigid prism (a convex outline, no holes) is the hull of its extrusion, as
-//! a model's one hull is; the hulls of a `convex` collider are met as the convex
-//! polyhedra they are ([`Fixed::Hulls`]), and the triangles of a `trimesh` collider as
-//! a fixed triangle mesh is ([`Fixed::Meshes`]).
+//! hull: [`Shape::Convex`]; for a `decomposed` collider with its parts made, one collider per
+//! part: [`Shape::Decomposed`]), with the attachments' colliders mounted on it ([`Mounted`]),
+//! their mass its mass. A prism that stands still is met as the triangles of its surface are
+//! ([`Fixed::Prism`]), its walls taken down to the ground for one on the terrain; a rigid
+//! prism (a convex outline, no holes) is the hull of its extrusion, as a model's one hull is;
+//! the hulls of a `convex` collider are met as the convex polyhedra they are
+//! ([`Fixed::Hulls`]), and the triangles of a `trimesh` collider as a fixed triangle mesh is
+//! ([`Fixed::Meshes`]).
 
 use crate::SimError;
 use crate::physics::{Material, Mounted, Pose, Shape};
@@ -130,14 +131,15 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
         return Err(SimError::BadInput(format!(
             "entity {} (\"{}\") has a `body` component and a model with the `trimesh` collider; \
              a trimesh is a fixed collider, never a rigid body (the physics meets it as the \
-             triangles of its meshes). Take the `body` off, or give the model the `convex` \
-             collider",
+             triangles of its meshes). Take the `body` off, or give the model the `decomposed` \
+             collider (the convex parts of its meshes) or the `convex` collider",
             entity.id, entity.name
         )));
     }
     let (shape, at) = match shaped(entity) {
         Some(found) => found,
-        // A `convex` collider with one hull for it: that hull is the body's shape.
+        // A `convex` collider with one hull for it: that hull is the body's shape. A
+        // `decomposed` collider with its parts made: one collider per part.
         None => match hulled(world, entity) {
             Some(shape) => (shape, [0.0; 3]),
             None => match item_box(entity) {
@@ -218,6 +220,15 @@ pub(crate) fn bounding_radius(shape: &Shape) -> f64 {
             .iter()
             .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
             .fold(0.0, f64::max),
+        Shape::Decomposed { hulls } => hulls
+            .iter()
+            .map(|hull| {
+                hull.points()
+                    .iter()
+                    .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max),
     }
 }
 
@@ -296,25 +307,42 @@ pub(crate) fn fixed(world: &World, entity: &Entity, ground: Option<&HeightField>
     (!boxes.is_empty()).then_some(Fixed::Boxes { boxes, own })
 }
 
-/// The convex hull of an entity's `model` as the shape of its body, when the model's collider
-/// is `convex` and there is exactly one hull for it ([`World::model_parts_placed`]): the
-/// hull in the entity's own frame, its base at the origin, scaled by the entity and by the
-/// model's own scale, as [`boxed`] gives the bounding box. `None` in every other case (the
-/// box is the body's shape then), among which an entity with a scale of 0.
+/// The convex hulls of an entity's `model` as the shape of its body, when the model's
+/// collider is `convex` with exactly one hull for it ([`World::model_parts_placed`]), or
+/// `decomposed` with its parts made: each in the entity's own frame, its base at the origin,
+/// scaled by the entity and by the model's own scale, as [`boxed`] gives the bounding box.
+/// One hull is one collider ([`Shape::Convex`]), the parts of a decomposition one collider
+/// each ([`Shape::Decomposed`]). `None` in every other case (the box is the body's shape
+/// then): a `convex` model without exactly one hull, a `decomposed` model whose parts are
+/// not made or whose meshes have none ([`World::model_decomposition_trouble`] says which),
+/// and an entity with a scale of 0.
 fn hulled(world: &World, entity: &Entity) -> Option<Shape> {
+    let decomposed = matches!(
+        world.model_collider(entity),
+        Some(gamecraft_world::ModelCollider::Decomposed(_))
+    );
     let mut placed = Vec::new();
     world.model_parts_placed(entity, &mut |part, _| {
         if let ModelPart::Hull(hull) = part {
             placed.push(hull);
         }
     });
-    let [hull] = placed.as_slice() else {
+    if placed.is_empty() || (!decomposed && placed.len() != 1) {
         return None;
-    };
+    }
     let scale = entity.scale.times([entity.model()?.scale; 3]);
     let orientation = entity.orientation();
-    Some(Shape::Convex {
-        hull: Arc::new(hull.in_frame(scale, &orientation, entity.position)?),
+    let mut hulls = Vec::with_capacity(placed.len());
+    for hull in placed {
+        hulls.push(hull.in_frame(scale, &orientation, entity.position)?);
+    }
+    if let [hull] = hulls.as_slice() {
+        return Some(Shape::Convex {
+            hull: Arc::new(hull.clone()),
+        });
+    }
+    Some(Shape::Decomposed {
+        hulls: Arc::from(hulls),
     })
 }
 

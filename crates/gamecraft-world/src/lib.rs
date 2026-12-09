@@ -29,7 +29,9 @@
 //! that the host computes and hands over with [`World::set_model_bounds`] ([`ModelBounds`]).
 //! With the `trimesh` collider the model meets the triangles of its collision meshes, which
 //! the host reads from the same file and hands over the same way
-//! ([`World::set_model_meshes`]).
+//! ([`World::set_model_meshes`]). With the `decomposed` collider a model that moves meets
+//! the convex parts of those triangles, which the simulation makes from them and hands back
+//! to the world ([`decompose`], [`World::set_model_decompositions`]).
 //! Attachments, models mounted on a model's named sockets, are [`attachments`]: a tree on the
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
 //! What a character carries that way is held relative to the eye in a first-person view
@@ -116,6 +118,9 @@ mod component;
 pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
+/// The `decomposed` collider of a model: its settings, and a decomposition made with them
+/// ([`decompose`]).
+pub mod decompose;
 mod deformation;
 pub mod door;
 pub mod drivetrain;
@@ -229,6 +234,7 @@ pub use component::{
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
+pub use decompose::{Decompose, ModelDecomposition};
 pub use deformation::{Deformation, RutCell};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
@@ -299,9 +305,9 @@ pub use mixer::{
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES,
-    MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips, ModelCollider,
-    ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodeBounds, NodePart, NodeParts,
-    Nodes, is_asset_path, is_image_path, is_model_path,
+    MAX_MODEL_PARTS, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips,
+    ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodeBounds, NodePart,
+    NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};

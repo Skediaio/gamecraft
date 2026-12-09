@@ -140,6 +140,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "prism-body",
             "convex-hulls",
             "trimesh-walls",
+            "decomposed-crate",
             "save-resume",
             "barrel-velocity",
             "attachment-body",
@@ -378,6 +379,58 @@ fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the
     assert_eq!(labels, expected);
     let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
     if got != TRIMESH_HASHES {
+        let mut pins = String::new();
+        for h in got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The native checkpoints of `decomposed-crate`: a crate open on top met at the convex parts
+/// of its mesh, a ball at rest on its floor, a character stopped a radius from a second,
+/// turned crate's wall, and two rays. `cargo xtask wasm-hash` and CI's `wasm-hash` job
+/// compare them with wasm. Pinned from the native run in CI on 2026-12-09, with the
+/// eigensolver of the body's inertia through libm (`vendor/glamx/GAMECRAFT.md`; before that
+/// the native run took glibc's `acos` and gave `97b18f4b99bcbb44` at tick 60 where wasm gave
+/// `dd7134108e9b74f9`). A test that finds other values prints the pins to paste here.
+const DECOMPOSED_HASHES: [&str; 11] = [
+    "4a03d8d7568ec225",
+    "dd7134108e9b74f9",
+    "b6592766c93e0f76",
+    "cdd7c3182ee4880e",
+    "e4016c2c6d8c184a",
+    "1f89980918059f65",
+    "8e943cb4bef01071",
+    "989f248c3bf64b7d",
+    "6f7e65d3464b5ce9",
+    "66352ffa687edfc0",
+    "98330a2f76c6c76c",
+];
+
+/// The convex parts (`decomposed-crate`) hash every second for ten seconds, then the parts
+/// each crate says it has, the ball, where the character stopped and the rays, each checked
+/// against the crate by the scenario.
+#[test]
+fn the_decomposed_scenario_hashes_each_second_the_parts_the_ball_the_stop_and_the_rays() {
+    let o = outcome("decomposed-crate");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(12),
+        ["the parts", "the ball", "where it stopped", "the rays"],
+        "{labels:?}"
+    );
+    // The parts' corners come second, after tick 0, and say which parts every platform made.
+    assert_eq!(labels.remove(1), "the parts' corners", "{labels:?}");
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o
+        .hashes
+        .iter()
+        .filter(|(label, _)| label.starts_with("tick "))
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != DECOMPOSED_HASHES {
         let mut pins = String::new();
         for h in got {
             writeln!(&mut pins, "    \"{h}\",").unwrap();
@@ -1566,12 +1619,15 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 /// Repinned again 2026-12-08 for the attachment's collider and mass: `sim.state` lists each
 /// body with what it weighs with everything mounted on its model and where that weighs
 /// (`mass_kg`, `centre_of_mass`), and the crate is a body, so the text of the answer changed;
-/// the state hash at every second is what it was.
+/// the state hash at every second is what it was. Repinned 2026-12-09 for the `decomposed`
+/// collider: `sim.state` lists each body with how many colliders its own shape is made of
+/// (`parts`), so the text of the answer changed once more; the state hash at every second is
+/// what it was.
 /// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
 /// and the state hash when the second one's order failed at the gate: the finding, the tries
 /// and the failure are the same on every target (the browser's half is `cargo xtask
 /// wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "70067bff3c30d1d0";
+const HELD_BACK_ARRIVED: &str = "a4659d7838b5948d";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
