@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use gamecraft_world::EntityId;
 
+use crate::control::Check;
+use crate::interest::interest_hash;
 use crate::packet::{InputPacket, Record, RecordBody, StatePacket, is_acknowledged};
 use crate::replica::{Delta, Replica, quantise_mm};
 use crate::wire::{MAX_VARINT_BYTES, Writer};
@@ -269,6 +271,8 @@ struct Peer {
     next_seq: u64,
     /// The number of the newest input packet taken.
     input_seq: u64,
+    /// The newest state packet the client acknowledged.
+    acked_through: u64,
     stats: PeerStats,
 }
 
@@ -310,6 +314,7 @@ impl Peer {
             sent: VecDeque::new(),
             next_seq: 1,
             input_seq: 0,
+            acked_through: 0,
             stats: PeerStats::default(),
         }
     }
@@ -491,6 +496,7 @@ impl Peer {
         if ack == 0 {
             return;
         }
+        self.acked_through = self.acked_through.max(ack);
         let mut kept = VecDeque::with_capacity(self.sent.len());
         for sent in std::mem::take(&mut self.sent) {
             if !is_acknowledged(sent.seq, ack, mask) {
@@ -638,6 +644,38 @@ impl Server {
             .get(&id)
             .and_then(|peer| peer.baselines.get(&entity))
             .map(|(_, replica)| replica)
+    }
+
+    /// The interest hash of what the server believes the client holds
+    /// (`docs/design/networking.md`, *What determinism is still for*): every baseline, the
+    /// newest state of a relevant entity the client acknowledged, with its packet's number, as
+    /// of the newest packet it acknowledged. The client hashes the same of what it holds
+    /// ([`Client::interest`](crate::Client::interest)); a difference is a protocol bug.
+    pub fn interest(&self, id: ClientId) -> Result<Check, NetError> {
+        let peer = self.peers.get(&id).ok_or(NetError::UnknownClient(id.0))?;
+        let (count, hash) = interest_hash(
+            peer.baselines
+                .iter()
+                .map(|(entity, (seq, replica))| (*entity, *seq, replica)),
+        );
+        Ok(Check {
+            through: peer.acked_through,
+            count,
+            hash,
+        })
+    }
+
+    /// Forgets every baseline of a client and what is in flight to it, so that every entity
+    /// relevant to it is sent whole again, most urgent first: the repair of a difference the
+    /// interest hash found.
+    pub fn resend_whole(&mut self, id: ClientId) -> Result<(), NetError> {
+        let peer = self
+            .peers
+            .get_mut(&id)
+            .ok_or(NetError::UnknownClient(id.0))?;
+        peer.baselines.clear();
+        peer.in_flight.clear();
+        Ok(())
     }
 
     /// What was counted for a client.

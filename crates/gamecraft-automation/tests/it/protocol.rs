@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 40] = [
+const HOST_COMMANDS: [&str; 42] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -40,11 +40,13 @@ const HOST_COMMANDS: [&str; 40] = [
     "input.conflicts",
     "input.reset",
     "input.unbind",
+    "journal.epoch",
     "journal.save",
     "map.list",
     "model.check",
     "net.kick",
     "net.role",
+    "net.save",
     "net.state",
     "pack.add_dependency",
     "project.cells",
@@ -413,6 +415,8 @@ fn every_listed_example_runs() {
             || id.starts_with("pack.")
             || id.starts_with("asset.")
             || id == "journal.save"
+            || id == "journal.epoch"
+            || id == "net.save"
             || id == "map.list"
             || id == "terrain.import"
             || id.starts_with("geodata.")

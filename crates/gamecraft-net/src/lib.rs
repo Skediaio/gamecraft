@@ -45,6 +45,7 @@ pub mod client;
 pub mod control;
 mod error;
 pub mod input;
+pub mod interest;
 pub mod link;
 pub mod message;
 pub mod packet;
@@ -59,8 +60,9 @@ pub mod wire;
 pub mod ws;
 
 pub use client::{Client, ClientStats, Held};
-pub use control::{Clock, Hello, Refusal, Role, SessionPacket, Welcome};
+pub use control::{Check, Clock, Hello, Refusal, Role, SessionPacket, Welcome};
 pub use error::NetError;
+pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use link::{Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
@@ -68,8 +70,8 @@ pub use predict::{Exact, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
 pub use session::{
-    ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats, SessionConfig,
-    SessionStats,
+    AbsentRule, ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats,
+    SessionConfig, SessionStats, total_journal,
 };
 pub use view::{INTERP_TICKS, Pose, Timeline};
 

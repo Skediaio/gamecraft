@@ -35,6 +35,9 @@ use crate::{CliError, Res, commands, help};
 /// Ticks a second.
 const RATE: u64 = 60;
 
+/// How often a server with an epoch folder writes an epoch away, ticks: ten minutes.
+const EPOCH_TICKS: u64 = 36_000;
+
 /// The most connections a server takes; one more is refused at the handshake.
 const MAX_CONNECTIONS: u32 = 256;
 
@@ -224,13 +227,41 @@ fn read_stdin(notes: Sender<Note>) {
 
 /// The length of the host session's journal: where the document stream stands.
 fn journal_len(host: &Host) -> u64 {
-    host.session()
-        .journal()
-        .map_or(0, |journal| journal.entries.len() as u64)
+    gamecraft_net::total_journal(host.session())
+}
+
+/// Ends the journal's epoch when it is due: every [`EPOCH_TICKS`] with an epoch folder, and
+/// always before the journal fills (three quarters of its cap), so a run of hours never stops
+/// recording. With a folder the epoch is written there (`net.save`); without, it is dropped.
+fn epoch_due(host: &mut Host, epoch_dir: Option<&str>, since: &mut u64, now: u64) {
+    let entries = host.session().journal().map_or(0, |j| j.entries.len());
+    let full = entries >= host.session().journal_cap() / 4 * 3;
+    let timed = epoch_dir.is_some() && now.saturating_sub(*since) >= EPOCH_TICKS;
+    if !full && !timed {
+        return;
+    }
+    *since = now;
+    match epoch_dir {
+        Some(dir) => match host.execute("net.save", &json!({"dir": dir})) {
+            Ok(saved) => eprintln!(
+                "gamecraft-cli: saved {}",
+                saved.get("path").unwrap_or(&Value::Null)
+            ),
+            Err(e) => eprintln!("gamecraft-cli: the epoch was not saved: {e}"),
+        },
+        None => {
+            if host.session_mut().begin_epoch().is_ok() {
+                eprintln!(
+                    "gamecraft-cli: the journal was full; a new epoch starts and the old one is \
+                     dropped (give --epoch-dir to keep it)"
+                );
+            }
+        }
+    }
 }
 
 /// `gamecraft-cli serve --file WORLD --net ADDR [--ticks N]`: the world played and served.
-pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
+pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>, epoch_dir: Option<&str>) -> Res {
     let listener = TcpListener::bind(addr)
         .map_err(|e| CliError::Failed(format!("cannot listen on {addr}: {e}")))?;
     let bound = listener
@@ -266,6 +297,7 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
     let started = Instant::now();
     let mut now = host.session().live().map_or(0, |sim| sim.tick());
     let first = now;
+    let mut epoch_since = now;
     loop {
         now += 1;
         if ticks.is_some_and(|ticks| now - first > ticks) {
@@ -278,18 +310,24 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
         }
         clock.set(now);
         take_notes(&inbox, &mut host, &net, &mut writers, &mut out, now);
-        let Ok(mut net) = net.try_borrow_mut() else {
+        let Ok(mut served) = net.try_borrow_mut() else {
             continue;
         };
         // The seats' commands, in seat order, each checked against its right.
-        net.run_requests(now, host.session_mut());
-        for (_, entity, input) in net.take_inputs(now) {
+        served.run_requests(now, host.session_mut());
+        for (_, entity, input) in served.take_inputs(now) {
             let mut params = input;
             params.insert("entity".to_string(), json!(entity.0));
             // An input the engine refuses is the client's mistake: it is dropped.
             let _ = host.session_mut().run("sim.input", &Value::Object(params));
         }
         let _ = host.session_mut().run("sim.step", &json!({"ticks": 1}));
+        // `net.save` asks the network session whether it serves: it is let go meanwhile.
+        drop(served);
+        epoch_due(&mut host, epoch_dir, &mut epoch_since, now);
+        let Ok(mut net) = net.try_borrow_mut() else {
+            continue;
+        };
         let Some(sim) = host.session().live() else {
             return Err(CliError::Failed(
                 "the simulation stopped (sim.stop); the network server stops with it".into(),

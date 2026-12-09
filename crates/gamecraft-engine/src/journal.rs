@@ -149,6 +149,24 @@ pub struct Journal {
     pub end: Option<JournalEnd>,
     /// Commands were left out because the journal was full ([`MAX_JOURNAL_ENTRIES`]).
     pub truncated: bool,
+    /// Where this journal stands in a run cut into epochs ([`Session::begin_epoch`]); `None`
+    /// for the first, or only, journal of a run.
+    pub epoch: Option<JournalEpoch>,
+}
+
+/// Where a journal stands in a run cut into epochs (`docs/design/journal.md`, *Epochs*): a
+/// server that plays for hours starts a new journal now and then, so that none grows past
+/// [`MAX_JOURNAL_ENTRIES`] and each can be written away and dropped. The epochs of a run replay
+/// one after the other ([`Journal::replay_epochs`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalEpoch {
+    /// Its number: 0 is the journal `sim.start` began.
+    pub index: u64,
+    /// How many entries the epochs before it recorded.
+    pub first_entry: u64,
+    /// The tick and state hash the epoch before it ended on, where this one starts.
+    pub start: JournalEnd,
 }
 
 /// The exact command boundary of the save from which recording resumed.
@@ -183,6 +201,8 @@ struct JournalFile {
     end: Option<JournalEnd>,
     #[serde(default)]
     truncated: bool,
+    #[serde(default)]
+    epoch: Option<JournalEpoch>,
 }
 
 /// Reads only the format version of a journal, ignoring everything else, so a file of another
@@ -248,7 +268,126 @@ impl Journal {
             entries: Vec::new(),
             end: None,
             truncated: false,
+            epoch: None,
         }
+    }
+
+    /// How many entries the run recorded through this journal: those of the epochs before it
+    /// and its own.
+    pub fn total_entries(&self) -> u64 {
+        self.epoch
+            .as_ref()
+            .map_or(0, |epoch| epoch.first_entry)
+            .saturating_add(self.entries.len() as u64)
+    }
+
+    /// The journal that follows this one in a run cut into epochs, starting at `end` (where
+    /// this one ends): the same world and catalogs, no entries. `None` when this one was cut
+    /// short (truncated): it does not end where the run stands.
+    pub fn next_epoch(&self, end: JournalEnd) -> Option<Journal> {
+        if self.truncated {
+            return None;
+        }
+        Some(Journal {
+            started_from: None,
+            world: self.world.clone(),
+            ammo: self.ammo.clone(),
+            presets: self.presets.clone(),
+            entries: Vec::new(),
+            end: Some(end.clone()),
+            truncated: false,
+            epoch: Some(JournalEpoch {
+                index: self.epoch.as_ref().map_or(0, |e| e.index).saturating_add(1),
+                first_entry: self.total_entries(),
+                start: end,
+            }),
+        })
+    }
+
+    /// Replays the epochs of one run in order ([`Session::begin_epoch`]): the first from its
+    /// world, each next one from where the one before it ended, which must be the tick and
+    /// hash it says it starts on. The epochs must follow each other (numbers, entry counts and
+    /// worlds); the first difference is the [`Replay::divergence`], as for one journal. The
+    /// replaying session starts a new epoch at each boundary too, so its own journal stays
+    /// short.
+    pub fn replay_epochs(epochs: &[Journal]) -> Result<Replay, CommandError> {
+        let first = epochs
+            .first()
+            .ok_or_else(|| crate::error::bad("give at least one epoch to replay"))?;
+        let mut session = Session::new(first.world.clone());
+        session.set_ammo_catalog(first.ammo.clone());
+        session.set_effect_presets(first.presets.clone());
+        Journal::replay_epochs_in(session, epochs)
+    }
+
+    /// [`Journal::replay_epochs`] in `session`, set up as for [`Journal::replay_in`].
+    pub fn replay_epochs_in(session: Session, epochs: &[Journal]) -> Result<Replay, CommandError> {
+        let bad = |why: String| crate::error::bad(format!("the epochs do not follow: {why}"));
+        let first = epochs
+            .first()
+            .ok_or_else(|| crate::error::bad("give at least one epoch to replay"))?;
+        if first.epoch.as_ref().is_some_and(|e| e.index != 0) {
+            return Err(bad(
+                "the first journal is not epoch 0 of its run; give the epochs from the first"
+                    .into(),
+            ));
+        }
+        let world = first
+            .world
+            .to_json()
+            .map_err(|e| crate::error::bad(e.to_string()))?;
+        let mut replay = first.replay_in(session, None)?;
+        let (mut entries_run, mut hashes_checked) = (replay.entries_run, replay.hashes_checked);
+        for (pair, next) in epochs.windows(2).zip(1u64..) {
+            let [before, journal] = pair else {
+                continue;
+            };
+            let Some(epoch) = &journal.epoch else {
+                return Err(bad(format!("journal {next} is no later epoch of a run")));
+            };
+            if epoch.index != next || epoch.first_entry != before.total_entries() {
+                return Err(bad(format!(
+                    "journal {next} is epoch {} after {} entries; epoch {next} after {} was \
+                     expected",
+                    epoch.index,
+                    epoch.first_entry,
+                    before.total_entries()
+                )));
+            }
+            if journal
+                .world
+                .to_json()
+                .map_err(|e| crate::error::bad(e.to_string()))?
+                != world
+            {
+                return Err(bad(format!("epoch {next} is of another world")));
+            }
+            if replay.divergence.is_none()
+                && (replay.tick != epoch.start.tick || replay.hash != epoch.start.hash)
+            {
+                replay.divergence = Some(Divergence {
+                    entry: None,
+                    tick: replay.tick,
+                    message: format!(
+                        "epoch {next} starts at tick {} with hash {}; the replay of the epochs \
+                         before it ends at tick {} with hash {}",
+                        epoch.start.tick, epoch.start.hash, replay.tick, replay.hash
+                    ),
+                });
+            }
+            let mut session = replay.session;
+            let _ = session.begin_epoch();
+            let earlier = replay.divergence;
+            replay = journal.replay_entries(session, 0, None);
+            entries_run += replay.entries_run;
+            hashes_checked += replay.hashes_checked;
+            if earlier.is_some() {
+                replay.divergence = earlier;
+            }
+        }
+        replay.entries_run = entries_run;
+        replay.hashes_checked = hashes_checked;
+        Ok(replay)
     }
 
     /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], presets?: [...],
@@ -298,6 +437,10 @@ impl Journal {
         }
         if self.truncated {
             out.push_str(",\n\"truncated\": true");
+        }
+        if let Some(epoch) = &self.epoch {
+            let epoch = serde_json::to_string(epoch).map_err(|e| e.to_string())?;
+            out.push_str(&format!(",\n\"epoch\": {epoch}"));
         }
         out.push_str("\n}\n");
         Ok(out)
@@ -351,6 +494,7 @@ impl Journal {
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
+            epoch: file.epoch,
         })
     }
 

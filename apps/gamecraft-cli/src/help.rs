@@ -138,6 +138,7 @@ missing tile.";
 
 pub const REPLAY: &str = "\
 Usage: gamecraft-cli replay JOURNAL [--from SAVE] [--to-tick N] [--check]
+       gamecraft-cli replay EPOCH0 EPOCH1 ... [--check]
 
 Runs a journal (written by `play --journal` or the command journal.save) again from the world it
 embeds: sim.start, then every recorded command at its tick, comparing the state hash after each
@@ -145,6 +146,10 @@ with the recorded one. Prints one line of JSON: {tick, hash, entries, entries_ru
 final (the journal's), matches, caveat: null | \"ticks only, no state hashes checked...\" (when
 the journal has no hash), divergence: null | {entry, tick, message}}. The first divergence names
 the tick where the hash first differs.
+
+Several journals are the epochs of one run, in order (written by journal.epoch, net.save or
+`serve --epoch-dir`): each replays from where the one before it ended, which must be the tick and
+hash it says it starts on. The line adds `epochs`.
 
 Options:
   --from SAVE   Resume from a sim.save checkpoint in the journal and check the remaining entries
@@ -199,7 +204,7 @@ Options:
 
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]
-                        [--file FILE [--pack DIR]] [--net ADDR [--ticks N]]
+                        [--file FILE [--pack DIR]] [--net ADDR [--ticks N] [--epoch-dir DIR]]
 
 The JSON-lines protocol on stdin and stdout: one request per line, one reply per line
 ({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Without --net nothing listens on a
@@ -222,7 +227,12 @@ Options:
   --net ADDR                   Serve the world to network clients on ADDR (HOST:PORT, or a PORT
                                alone for 127.0.0.1; port 0 picks one). The address is printed on
                                stderr as ws://HOST:PORT/. Plain ws:// only: end TLS in a proxy
-  --ticks N                    With --net: stop after N ticks (else it serves until killed)";
+  --ticks N                    With --net: stop after N ticks (else it serves until killed)
+  --epoch-dir DIR              With --net: write the server's journal epochs (net.save) into DIR
+                               inside the write root, every ten minutes and before the journal
+                               is full; `gamecraft-cli replay` runs them again in order. Without
+                               it a journal that fills is cut into a new epoch and the old one
+                               dropped, so the run never stops recording";
 
 pub const JOIN: &str = "\
 Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]

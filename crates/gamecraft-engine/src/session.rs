@@ -362,6 +362,8 @@ pub struct Session {
     /// out when it is read or saved: the hash walks every entity that has health, which a
     /// window stepping every frame cannot afford.
     journal_hashes: bool,
+    /// The most entries one journal (one epoch) records ([`Session::set_journal_cap`]).
+    journal_cap: usize,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
     journal_stash: Option<Option<Journal>>,
@@ -454,6 +456,7 @@ impl Session {
             turns: Arc::default(),
             journal: None,
             journal_hashes: true,
+            journal_cap: MAX_JOURNAL_ENTRIES,
             journal_stash: None,
             depth: 0,
             validated: None,
@@ -600,6 +603,48 @@ impl Session {
         self.journal_hashes = on;
     }
 
+    /// The most entries one journal records before it is cut short (truncated): at most
+    /// [`MAX_JOURNAL_ENTRIES`], the default, and at least 1. A host that runs for hours starts
+    /// a new epoch before the cap ([`Session::begin_epoch`]); a test sets a small cap to show
+    /// it.
+    pub fn set_journal_cap(&mut self, cap: usize) {
+        self.journal_cap = cap.clamp(1, MAX_JOURNAL_ENTRIES);
+    }
+
+    /// The most entries one journal records ([`Session::set_journal_cap`]).
+    pub fn journal_cap(&self) -> usize {
+        self.journal_cap
+    }
+
+    /// Ends the journal's epoch and starts the next one where the run stands
+    /// (`docs/design/journal.md`, *Epochs*): the journal ended is handed back, with its final
+    /// tick and hash, for the host to write away (`journal.epoch`, `net.save`), and the
+    /// session's journal starts again empty, saying it follows that one. The epochs of a run
+    /// replay one after the other ([`Journal::replay_epochs`]). Not a command and not
+    /// journaled: nothing of the world changes. Refused while nothing plays and for a journal
+    /// already cut short, which does not end where the run stands.
+    pub fn begin_epoch(&mut self) -> Result<Journal, String> {
+        if self.live.is_none() {
+            return Err(
+                "no simulation runs, so its journal has no epoch to end; run sim.start".into(),
+            );
+        }
+        let end = self.journal_end().ok_or(
+            "the journal was cut short at its cap, so it cannot end an epoch; a run \
+                    starts epochs before its journal is full",
+        )?;
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or("the simulation has no journal")?;
+        let next = journal
+            .next_epoch(end.clone())
+            .ok_or("the journal was cut short at its cap, so it cannot end an epoch")?;
+        let mut ended = std::mem::replace(journal, next);
+        ended.end = Some(end);
+        Ok(ended)
+    }
+
     /// Whether the journal hashes the state after every entry ([`Session::set_journal_hashes`]).
     pub fn journal_hashes(&self) -> bool {
         self.journal_hashes
@@ -616,7 +661,7 @@ impl Session {
         if journal.truncated {
             return;
         }
-        if journal.entries.len() >= MAX_JOURNAL_ENTRIES {
+        if journal.entries.len() >= self.journal_cap {
             journal.truncated = true;
             return;
         }

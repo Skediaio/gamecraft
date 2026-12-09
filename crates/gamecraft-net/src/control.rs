@@ -7,6 +7,8 @@
 //! both sides send [`SessionPacket`]s besides the state and input packets: the units of the
 //! reliable channel ([`crate::reliable`]), the acknowledgement of the units received, and from
 //! the server the clock: its tick and how far ahead of it the seat's inputs are buffered.
+//! Every few seconds the server also asks a [`Check`] of the interest hash: what it believes the
+//! client holds, which the client answers with what it does hold (step 7).
 //!
 //! Reading takes any bytes and gives a packet or an error; every count and every text is
 //! capped.
@@ -139,8 +141,25 @@ pub struct SessionPacket {
     /// The exact states of the characters the seat plays, each with the tick it is of
     /// (`predict`); empty from a client. At most [`MAX_OWNED`].
     pub owners: Vec<(EntityId, u64, Exact)>,
+    /// The interest hash (step 7): from the server, what it believes the client holds; from
+    /// the client, its answer for the same packet number.
+    pub check: Option<Check>,
     /// Units of the channel, at most [`MAX_UNITS_PER_PACKET`].
     pub units: Vec<Unit>,
+}
+
+/// The interest hash of the replicas a client holds, as of the state packet `through`
+/// (`docs/design/networking.md`, *What determinism is still for*): for every entity, the newest
+/// state the client acknowledged from a packet up to `through`, hashed with its id and the
+/// packet's number ([`crate::interest_hash`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// The newest state packet whose acknowledgement the server had taken.
+    pub through: u64,
+    /// How many entities the hash covers.
+    pub count: u64,
+    /// The hash.
+    pub hash: u64,
 }
 
 /// Writes a text with its length.
@@ -326,7 +345,9 @@ impl SessionPacket {
         let mut w = Writer::new();
         header(&mut w, TYPE_SESSION);
         w.var_u64(self.ack);
-        let flags = u8::from(self.clock.is_some()) | (u8::from(!self.owners.is_empty()) << 1);
+        let flags = u8::from(self.clock.is_some())
+            | (u8::from(!self.owners.is_empty()) << 1)
+            | (u8::from(self.check.is_some()) << 2);
         w.u8(flags);
         if let Some(clock) = self.clock {
             w.var_u64(clock.tick);
@@ -339,6 +360,11 @@ impl SessionPacket {
                 w.var_u64(*tick);
                 exact.write(&mut w);
             }
+        }
+        if let Some(check) = self.check {
+            w.var_u64(check.through);
+            w.var_u64(check.count);
+            w.var_u64(check.hash);
         }
         w.var_u64(self.units.len() as u64);
         for unit in &self.units {
@@ -362,10 +388,12 @@ impl SessionPacket {
         let mut r = read_header(bytes, TYPE_SESSION)?;
         let ack = r.var_u64("channel acknowledgement")?;
         let flags = r.u8("session flags")?;
-        if flags > 3 {
+        if flags > 7 {
             return Err(NetError::Malformed {
                 what: "session flags",
-                detail: format!("{flags}; 1 is a clock, 2 owner states, 3 both"),
+                detail: format!(
+                    "{flags}; the bits are 1 a clock, 2 owner states and 4 an interest check"
+                ),
             });
         }
         let clock = if flags & 1 != 0 {
@@ -385,6 +413,15 @@ impl SessionPacket {
                 owners.push((id, tick, Exact::read(&mut r)?));
             }
         }
+        let check = if flags & 4 != 0 {
+            Some(Check {
+                through: r.var_u64("check packet")?,
+                count: r.var_u64("check count")?,
+                hash: r.var_u64("check hash")?,
+            })
+        } else {
+            None
+        };
         let count = r.count("units", MAX_UNITS_PER_PACKET)?;
         let mut units = Vec::with_capacity(count);
         for _ in 0..count {
@@ -414,6 +451,7 @@ impl SessionPacket {
             ack,
             clock,
             owners,
+            check,
             units,
         })
     }
@@ -466,6 +504,11 @@ mod tests {
                     flags: 1,
                 },
             )],
+            check: Some(Check {
+                through: 40,
+                count: 3,
+                hash: u64::MAX - 5,
+            }),
             units: vec![
                 Unit {
                     seq: 42,
@@ -500,6 +543,7 @@ mod tests {
             ack: 0,
             clock: None,
             owners: Vec::new(),
+            check: None,
             units: Vec::new(),
         };
         assert_eq!(
@@ -571,7 +615,7 @@ mod tests {
         let mut w = Writer::new();
         header(&mut w, TYPE_SESSION);
         w.var_u64(0);
-        w.u8(7);
+        w.u8(8);
         assert!(matches!(
             SessionPacket::decode(w.as_bytes()),
             Err(NetError::Malformed {

@@ -35,7 +35,10 @@ use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
-use crate::control::{Clock, Hello, MAX_UNITS_PER_PACKET, Refusal, Role, SessionPacket, Welcome};
+use crate::control::{
+    Check, Clock, Hello, MAX_UNITS_PER_PACKET, Refusal, Role, SessionPacket, Welcome,
+};
+use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::message::{DocEdit, Message};
 use crate::packet::{
     TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
@@ -93,6 +96,86 @@ pub struct SessionConfig {
     /// Whether a client may take a game master's seat by asking in its hello. Default false:
     /// a game master is made by the host (`net.role`), and a hello that asks is refused.
     pub open_game_master: bool,
+    /// What becomes of the characters of a seat that goes absent ([`AbsentRule`]). Default
+    /// `neutral`.
+    pub absent: AbsentRule,
+    /// How long an absent seat waits for its client to return with its token, ticks; then it
+    /// is given up and its token no longer returns it. 1 to 2,160,000; default 18,000, five
+    /// minutes.
+    pub absent_keep_ticks: u64,
+    /// How often the server checks the interest hash of each client, ticks
+    /// ([`crate::interest`]). 1 to 36,000; default 120, two seconds.
+    pub check_ticks: u64,
+}
+
+/// What becomes of the characters a seat plays when its client drops
+/// (`docs/design/networking.md`, *Joining late, dropping, coming back*). The server applies it
+/// in [`NetServer::run_requests`], as journaled commands of its session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AbsentRule {
+    /// A neutral input once (no walking, no running, no firing, no aiming): the character
+    /// stands where it stood.
+    #[default]
+    Neutral,
+    /// Nothing: the last input holds.
+    Hold,
+    /// The character goes back to its behaviour (`sim.release`).
+    Release,
+    /// The character is taken out of the world (`entity.remove`); a client that returns is
+    /// given a free character.
+    Remove,
+}
+
+impl AbsentRule {
+    /// Every rule, in the order of its names.
+    pub const ALL: [AbsentRule; 4] = [
+        AbsentRule::Neutral,
+        AbsentRule::Hold,
+        AbsentRule::Release,
+        AbsentRule::Remove,
+    ];
+
+    /// The rule's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            AbsentRule::Neutral => "neutral",
+            AbsentRule::Hold => "hold",
+            AbsentRule::Release => "release",
+            AbsentRule::Remove => "remove",
+        }
+    }
+
+    /// The rule of a name; an unknown one is an error that lists them.
+    pub fn parse(name: &str) -> Result<AbsentRule, NetError> {
+        AbsentRule::ALL
+            .into_iter()
+            .find(|rule| rule.name() == name)
+            .ok_or_else(|| {
+                config_error(
+                    "absent",
+                    format!("`{name}`; it is one of neutral, hold, release and remove"),
+                )
+            })
+    }
+
+    /// The commands the rule runs for an absent seat's characters, in order.
+    pub fn commands(self, owned: &[EntityId]) -> Vec<(&'static str, Value)> {
+        owned
+            .iter()
+            .filter_map(|id| match self {
+                AbsentRule::Neutral => Some((
+                    "sim.input",
+                    json!({
+                        "entity": id.0, "forward": 0.0, "right": 0.0, "run": false,
+                        "fire": false, "aiming": false, "jump": false,
+                    }),
+                )),
+                AbsentRule::Hold => None,
+                AbsentRule::Release => Some(("sim.release", json!({"entity": id.0}))),
+                AbsentRule::Remove => Some(("entity.remove", json!({"id": id.0}))),
+            })
+            .collect()
+    }
 }
 
 impl Default for SessionConfig {
@@ -109,6 +192,9 @@ impl Default for SessionConfig {
             session_budget_bytes: 1200,
             max_seats: 128,
             open_game_master: false,
+            absent: AbsentRule::Neutral,
+            absent_keep_ticks: 18_000,
+            check_ticks: 120,
         }
     }
 }
@@ -121,7 +207,9 @@ fn config_error(field: &'static str, detail: String) -> NetError {
 impl SessionConfig {
     /// Whether every field is within what it may be; the error names the field.
     pub fn validate(&self) -> Result<(), NetError> {
-        let ranges: [(&'static str, u64, u64, u64); 5] = [
+        let ranges: [(&'static str, u64, u64, u64); 7] = [
+            ("absent_keep_ticks", self.absent_keep_ticks, 1, 2_160_000),
+            ("check_ticks", self.check_ticks, 1, 36_000),
             ("timeout_ticks", self.timeout_ticks, 1, 2_160_000),
             ("input_target_ticks", self.input_target_ticks, 0, 60),
             ("max_input_ahead_ticks", self.max_input_ahead_ticks, 1, 600),
@@ -220,6 +308,14 @@ pub struct SeatStats {
     pub bad_packets: u64,
     /// Messages of the reliable channel that were malformed or not a client's.
     pub bad_messages: u64,
+    /// Interest checks sent ([`crate::interest`]).
+    pub checks_sent: u64,
+    /// Answers whose hash was the server's.
+    pub checks_matched: u64,
+    /// Answers whose hash differed.
+    pub checks_differed: u64,
+    /// Times every entity was sent whole again because checks in a row differed.
+    pub repairs: u64,
 }
 
 /// What the server counted besides its seats.
@@ -231,6 +327,10 @@ pub struct SessionStats {
     pub bad_packets: u64,
     /// Edits of the document made.
     pub doc_edits: u64,
+    /// Absent seats given up after `absent_keep_ticks`.
+    pub seats_given_up: u64,
+    /// Commands of the absent rule run.
+    pub absent_commands: u64,
 }
 
 /// One seat of the server.
@@ -257,6 +357,10 @@ struct Seat {
     first_input: Option<u64>,
     /// The record of each moving entity the client holds, as it was sent.
     records: BTreeMap<EntityId, Entity>,
+    /// The interest check sent last and not yet answered.
+    check: Option<Check>,
+    /// Checks in a row whose answer differed.
+    check_misses: u32,
     stats: SeatStats,
 }
 
@@ -285,8 +389,17 @@ pub enum Event {
         /// Its parameters.
         params: Value,
     },
-    /// A seat's client left or was not heard from: its characters no longer get its input.
+    /// A seat's client left or was not heard from: its characters no longer get its input,
+    /// and the absent rule ([`AbsentRule`]) is applied to them.
     Absent {
+        /// The seat.
+        seat: u32,
+        /// The entities it played.
+        owned: Vec<EntityId>,
+    },
+    /// An absent seat waited `absent_keep_ticks` and was given up: its token no longer
+    /// returns it.
+    Gone {
         /// The seat.
         seat: u32,
         /// The entities it played.
@@ -335,6 +448,14 @@ pub fn record(entity: &Entity) -> Entity {
     record.pitch_deg = 0.0;
     record.roll_deg = 0.0;
     record
+}
+
+/// How many entries the session's journal has recorded in all its epochs: where the document
+/// stream stands.
+pub fn total_journal(session: &gamecraft_engine::Session) -> u64 {
+    session
+        .journal()
+        .map_or(0, gamecraft_engine::journal::Journal::total_entries)
 }
 
 /// Adds to a counter without ever wrapping.
@@ -611,6 +732,18 @@ impl NetServer {
                 );
                 return Ok(());
             };
+            // A character the absent rule took out (or a master removed) is played no more;
+            // a player left with none is given a free one, if there is one.
+            let claim = self.claim(world);
+            if let Some(seat) = self.seats.get_mut(&seat_id) {
+                seat.owned.retain(|id| world.entity(*id).is_some());
+                if seat.owned.is_empty()
+                    && seat.role == Role::Player
+                    && let Some(id) = claim
+                {
+                    seat.owned.push(id);
+                }
+            }
             seat_id
         } else {
             let owned = match hello.role {
@@ -672,6 +805,8 @@ impl NetServer {
                     newest_input: None,
                     first_input: None,
                     records: BTreeMap::new(),
+                    check: None,
+                    check_misses: 0,
                     stats: SeatStats::default(),
                 },
             );
@@ -694,6 +829,8 @@ impl NetServer {
         seat.inputs.clear();
         seat.newest_input = None;
         seat.first_input = None;
+        seat.check = None;
+        seat.check_misses = 0;
         seat.outbox.push(&join)?;
         count(&mut seat.stats.doc_edits, 1);
         let (role, owned) = (seat.role, seat.owned.clone());
@@ -814,6 +951,25 @@ impl NetServer {
             return Err(NetError::UnknownClient(seat_id));
         };
         seat.last_heard = now;
+        if let (Some(answer), Some(asked)) = (packet.check, seat.check)
+            && answer.through == asked.through
+        {
+            seat.check = None;
+            if answer == asked {
+                count(&mut seat.stats.checks_matched, 1);
+                seat.check_misses = 0;
+            } else {
+                count(&mut seat.stats.checks_differed, 1);
+                seat.check_misses = seat.check_misses.saturating_add(1);
+                if seat.check_misses >= CHECK_MISSES_TO_REPAIR
+                    && let Some(conn) = seat.conn
+                    && self.replication.resend_whole(conn).is_ok()
+                {
+                    count(&mut seat.stats.repairs, 1);
+                    seat.check_misses = 0;
+                }
+            }
+        }
         seat.outbox.acknowledge(packet.ack);
         if !packet.units.is_empty() {
             seat.ack_due = true;
@@ -1084,7 +1240,26 @@ impl NetServer {
         for seat in silent {
             self.make_absent(seat);
         }
+        let keep = self.config.absent_keep_ticks;
+        let given_up: Vec<u32> = self
+            .seats
+            .iter()
+            .filter(|(_, seat)| {
+                seat.state == SeatState::Absent && now.saturating_sub(seat.last_heard) > keep
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for seat_id in given_up {
+            if let Some(seat) = self.seats.remove(&seat_id) {
+                count(&mut self.stats.seats_given_up, 1);
+                self.events.push(Event::Gone {
+                    seat: seat_id,
+                    owned: seat.owned,
+                });
+            }
+        }
         let mut out = std::mem::take(&mut self.direct);
+        let checking = now.checked_rem(self.config.check_ticks) == Some(0);
         let every = u64::from(self.replication.config().send_every_ticks);
         let cadence = now.checked_rem(every) == Some(0);
         if cadence {
@@ -1102,8 +1277,21 @@ impl NetServer {
                 continue;
             };
             let units = seat.outbox.due(now, resend, budget, MAX_UNITS_PER_PACKET);
-            if units.is_empty() && !seat.ack_due && !cadence {
+            // Nothing to check before the client acknowledged a state packet.
+            let check = if checking {
+                self.replication
+                    .interest(conn)
+                    .ok()
+                    .filter(|check| check.through > 0)
+            } else {
+                None
+            };
+            if units.is_empty() && !seat.ack_due && !cadence && check.is_none() {
                 continue;
+            }
+            if check.is_some() {
+                seat.check = check;
+                count(&mut seat.stats.checks_sent, 1);
             }
             let depth = seat.newest_input.map_or(0, |newest| {
                 let d = i128::from(newest) - i128::from(now);
@@ -1125,6 +1313,7 @@ impl NetServer {
                 ack: seat.inbox.through(),
                 clock: Some(Clock { tick: now, depth }),
                 owners,
+                check,
                 units,
             };
             let Ok(bytes) = packet.encode() else {
@@ -1161,6 +1350,23 @@ impl NetServer {
                     params,
                     ..
                 } => requests.push((seat, id, method, params)),
+                Event::Absent { seat, owned } => {
+                    // The absent rule, as the server's own commands: journaled like a
+                    // master's, so the clients see their result.
+                    for (method, params) in self.config.absent.commands(&owned) {
+                        if session.run(method, &params).is_ok() {
+                            count(&mut self.stats.absent_commands, 1);
+                            let journal = total_journal(session);
+                            let _ = self.sync_document(
+                                now,
+                                session.current_world(),
+                                Some(method),
+                                journal,
+                            );
+                        }
+                    }
+                    others.push(Event::Absent { seat, owned });
+                }
                 other => others.push(other),
             }
         }
@@ -1189,9 +1395,7 @@ impl NetServer {
             let ok = result.is_ok();
             let _ = self.reply(seat_id, id, result);
             if ok {
-                let journal = session
-                    .journal()
-                    .map_or(0, |journal| journal.entries.len() as u64);
+                let journal = total_journal(session);
                 let _ = self.sync_document(now, session.current_world(), Some(&method), journal);
             }
         }
@@ -1359,6 +1563,13 @@ impl NetServer {
                         "records_dropped": s.records_dropped,
                         "records_held": seat.records.len(),
                     },
+                    "interest": {
+                        "checks_sent": s.checks_sent,
+                        "matched": s.checks_matched,
+                        "differed": s.checks_differed,
+                        "repairs": s.repairs,
+                        "misses_in_a_row": seat.check_misses,
+                    },
                     "requests": s.requests,
                     "refused_requests": s.refused_requests,
                     "bad_packets": s.bad_packets,
@@ -1376,6 +1587,11 @@ impl NetServer {
             "connections": self.conns.len(),
             "journal": self.journal,
             "document_edits": self.stats.doc_edits,
+            "absent_rule": self.config.absent.name(),
+            "absent_keep_ticks": self.config.absent_keep_ticks,
+            "seats_given_up": self.stats.seats_given_up,
+            "absent_commands": self.stats.absent_commands,
+            "check_ticks": self.config.check_ticks,
             "refused": self.stats.refused,
             "bad_packets": self.stats.bad_packets,
         })
@@ -1425,6 +1641,10 @@ pub struct NetClientStats {
     pub bad_packets: u64,
     /// Messages of the reliable channel that were malformed or not a server's.
     pub bad_messages: u64,
+    /// Interest checks of the server answered.
+    pub checks_answered: u64,
+    /// Checks whose hash differed from the server's.
+    pub checks_differed: u64,
 }
 
 /// A client's side of a session.
@@ -1461,6 +1681,8 @@ pub struct NetClient {
     /// Counts the changes of the world the client holds (an edit, a record that came or
     /// went), so that a predictor knows when to take it again.
     world_version: u64,
+    /// The answer to the server's last interest check, sent with the next session packet.
+    check_answer: Option<Check>,
     stats: NetClientStats,
 }
 
@@ -1492,6 +1714,7 @@ impl NetClient {
             owner_states: Vec::new(),
             newest_owner_tick: 0,
             world_version: 0,
+            check_answer: None,
             stats: NetClientStats::default(),
         })
     }
@@ -1573,6 +1796,12 @@ impl NetClient {
     /// The replicas the client holds.
     pub fn replication(&self) -> &Client {
         &self.replication
+    }
+
+    /// The replicas the client holds, to change: for tests and tools that put a difference in
+    /// on purpose ([`Client::overwrite`]), which the interest hash finds.
+    pub fn replication_mut(&mut self) -> &mut Client {
+        &mut self.replication
     }
 
     /// The server's clock, as its newest session packet said.
@@ -1693,6 +1922,14 @@ impl NetClient {
             && self.clock.is_none_or(|held| held.tick <= clock.tick)
         {
             self.clock = Some(clock);
+        }
+        if let Some(asked) = packet.check {
+            let answer = self.replication.interest(asked.through);
+            count(&mut self.stats.checks_answered, 1);
+            if answer != asked {
+                count(&mut self.stats.checks_differed, 1);
+            }
+            self.check_answer = Some(answer);
         }
         if !packet.units.is_empty() {
             self.ack_due = true;
@@ -1842,11 +2079,12 @@ impl NetClient {
             self.last_sent = Some(now);
         }
         let units = self.outbox.due(now, 12, 1200, MAX_UNITS_PER_PACKET);
-        if !units.is_empty() || self.ack_due {
+        if !units.is_empty() || self.ack_due || self.check_answer.is_some() {
             let packet = SessionPacket {
                 ack: self.inbox.through(),
                 clock: None,
                 owners: Vec::new(),
+                check: self.check_answer.take(),
                 units,
             };
             out.push(packet.encode()?);
@@ -1900,6 +2138,10 @@ impl NetClient {
                 "missing_baselines": r.missing_baselines,
                 "packets_sent": r.packets_sent,
                 "bytes_sent": r.bytes_sent,
+            },
+            "interest": {
+                "checks_answered": self.stats.checks_answered,
+                "differed": self.stats.checks_differed,
             },
             "bad_packets": self.stats.bad_packets,
             "bad_messages": self.stats.bad_messages,

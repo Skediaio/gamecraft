@@ -96,7 +96,7 @@ state. Three smaller oracles replace it, all exact:
 - **A replica is equal, not close.** State is quantised to integers on the server before it
   is sent, so a client's replica of an entity is bit for bit the server's quantised state of
   the tick it is labelled with. The tests of step 1 check exactly that, in every tick.
-- **The interest hash** *(planned, step 7)*: every `check_ticks` the server hashes, per
+- **The interest hash** (built in step 7, *As built: step 7*): every `check_ticks` the server hashes, per
   client, the replicas that client has acknowledged, and the client hashes what it holds; a
   difference is a protocol bug, counted in `net.state` and repaired by sending that client's
   entities whole.
@@ -267,7 +267,7 @@ The price is Bernier's: a player who has just reached cover can still be hit by 
 them in the open a quarter of a second ago. The cap bounds it, and it favours the one who
 aimed well. A game changes the cap, or turns it off, in its `network` rule.
 
-## Joining late, dropping, coming back *(planned, steps 2 and 7)*
+## Joining late, dropping, coming back (built in steps 2 and 7, *As built: step 7*)
 
 **The handshake.** A client states its protocol version, its engine version and build, its
 target and the **fingerprint** of its project (the packs' files and what the host hands the
@@ -294,7 +294,7 @@ standing where it stood), `hold` (the input stays), `release` (its behaviour tak
 entities, in turn).
 
 **A persistent server** saves as a single player does (`sim.save`), every `epoch_s` (600),
-and starts a new journal at each save (`journal.epoch` *(planned)*), so its journal stays
+and starts a new journal at each save (`journal.epoch`, `net.save`), so its journal stays
 short and its saves are its history. That is the server's own recovery; no client depends
 on it.
 
@@ -637,6 +637,48 @@ a proxy in front.
 | `gamecraft-engine` `rights` | every command the lists name exists with the scope its list needs; every world command is `game_master`'s |
 | `gamecraft-automation` `protocol` | `net.role` and `net.kick` are disabled without a session, name their parameters, and are refused by a client's session; `engine.commands` gives `right` |
 
+## As built: step 7, late join, return and the long run (2026-12-09)
+
+- **A late join costs the document's difference.** The join edit was already the compacted
+  difference of step 2; step 7 measures it. A server whose master added 120 crates and turned
+  the weather, joined at tick 1,000 and at tick 100,000: the player's document equals the
+  server's after the same number of ticks and the same reliable bytes (the numbers are in the
+  report of the test, `a_join_at_tick_100000_costs_what_a_join_at_tick_1000_does`).
+- **The absent rule** (`SessionConfig::absent`, `AbsentRule`): `neutral` (default: one input
+  that stops walking, running, firing and aiming), `hold`, `release` (`sim.release`) or `remove`
+  (`entity.remove`), run by `NetServer::run_requests` as the server's own journaled commands,
+  so the clients see the result. A seat that waits longer than `absent_keep_ticks` (18,000,
+  five minutes) is given up (`Event::Gone`) and its token returns nobody. A seat that returns
+  with its token is seated on its own seat with its characters; one whose character was
+  removed is given a free one. The rule is the server's configuration, not yet a rule of the
+  document (`network` in the document is for a later step).
+- **Epochs** (`gamecraft-engine`: `Journal::epoch`, `Session::begin_epoch`,
+  `Journal::replay_epochs`; host commands `journal.epoch` and `net.save`;
+  `gamecraft-cli serve --epoch-dir DIR`; `gamecraft-cli replay EPOCH0 EPOCH1 ...`). A server
+  records every seat's input every tick, so its journal reached the old cap of a million
+  entries in minutes; it now ends an epoch every ten minutes and before the journal is three
+  quarters full, and its save is the folder of its epochs, which replay in order to the run's
+  hash (`design/journal.md`, *Epochs*). An epoch is not a snapshot: the solver's own state is
+  in no file, so recovery replays from tick 0.
+- **The interest hash** (`interest`, `Server::interest`, `Client::interest`,
+  `SessionPacket::check`): every `check_ticks` (120) the server hashes, per client, each
+  baseline (the newest acknowledged state of a relevant entity, with its packet's number) as
+  of the newest packet the client acknowledged, and sends the hash in that seat's session
+  packet; the client hashes the same of what it holds and answers. Replicas are integers, so
+  equal is bit for bit. An acknowledgement still on its way, or a leave not yet received, makes
+  one check differ for a moment, so two answers in a row that differ count as a difference
+  found, and the server repairs it by sending that client's entities whole
+  (`Server::resend_whole`). `net.state` counts the checks per seat.
+
+| Test | Oracle |
+|---|---|
+| `session` `a_join_at_tick_100000_costs_what_a_join_at_tick_1000_does` | the same ticks to a document equal to the server's and the same bytes at both ticks |
+| `session` `a_dropped_player_returns_by_its_token_to_its_standing_character` | a silent player goes absent; the neutral rule stops its character, journaled; a made-up token is refused; the player's own token seats it on its seat with its character, which walks again |
+| `session` `an_absent_seat_is_given_up_after_its_keep_and_the_remove_rule_frees_a_character` | the remove rule takes the character out on the server and on the other client; the returning player is given the free character; a seat past its keep is given up and its token refused |
+| `session` `the_interest_hash_finds_a_difference_nothing_else_would_and_repairs_it` | over clean links every check matches; a held state put five metres off by hand (of a character that stands, so no packet would ever correct it) is found by two checks and repaired once; the checks agree again |
+| `session` `over_lossy_links_the_interest_checks_agree_or_repair_without_harm` | with loss, jitter and duplicates most checks match; the counts are printed |
+| `gamecraft-automation` `journal` `a_run_past_the_journals_cap_is_cut_into_epochs_that_replay_to_its_hash` | with a cap of 8 the run is cut short and cannot be saved; cut into five epochs (four by `journal.epoch`, one by `net.save`) it replays to its hash; epochs out of order are refused and a tampered start is a divergence |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -675,7 +717,7 @@ nothing of a step keeps its file text and its hash.
    `net.kick`; an agent as game master over MCP. **Done when** two masters and a player direct
    and play one scenario with commands in the same tick, a player's world command is refused
    by its sentence, `engine.commands` shows the `right` and `panic_hunt` is green.
-7. **Late join, return and the long run.** The compacted document at join; tokens; the absent
+7. **Late join, return and the long run.** Built 2026-12-09, above. The compacted document at join; tokens; the absent
    rule; `journal.epoch`, epochs and `net.save`; the interest hash. **Done when** a client
    joins at tick 100,000 in a time that does not depend on the tick (both numbers in the
    report), a dropped client returns to its character, an injected difference is found by the

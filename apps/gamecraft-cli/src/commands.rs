@@ -597,6 +597,48 @@ fn read_journal(given: &str) -> Result<Journal, CliError> {
 const TICKS_ONLY: &str = "ticks only, no state hashes checked: the journal has none to compare";
 
 /// `replay`: runs a journal again and compares its hashes.
+/// `replay EPOCH0 EPOCH1 ...`: the epochs of one run, in order (`journal.epoch`, `net.save`).
+fn replay_epochs(a: &Args) -> Res {
+    if a.value("--from")?.is_some() || a.value("--to-tick")?.is_some() {
+        return Err(CliError::Usage(
+            "the epochs of a run replay whole, from the first: leave out --from and --to-tick"
+                .into(),
+        ));
+    }
+    let epochs = a
+        .positionals
+        .iter()
+        .map(|file| read_journal(file))
+        .collect::<Result<Vec<Journal>, CliError>>()?;
+    let replay = Journal::replay_epochs(&epochs)
+        .map_err(|e| CliError::Failed(format!("the epochs cannot be replayed: {e}")))?;
+    let divergence = replay
+        .divergence
+        .as_ref()
+        .map(|d| json!({"entry": d.entry, "tick": d.tick, "message": d.message}));
+    let last = epochs.last().and_then(|j| j.end.as_ref());
+    print_json(&json!({
+        "epochs": epochs.len(),
+        "tick": replay.tick,
+        "hash": replay.hash,
+        "entries": epochs.last().map_or(0, Journal::total_entries),
+        "entries_run": replay.entries_run,
+        "hashes_checked": replay.hashes_checked,
+        "final": last.map(|e| json!({"tick": e.tick, "hash": e.hash})),
+        "matches": replay.divergence.is_none(),
+        "divergence": divergence,
+    }))?;
+    if a.has("--check")
+        && let Some(d) = &replay.divergence
+    {
+        return Err(CliError::Failed(format!(
+            "the replay of the epochs diverges: {}",
+            d.message
+        )));
+    }
+    Ok(())
+}
+
 pub fn replay(raw: &[String]) -> Res {
     let a = Args::parse(
         raw,
@@ -605,6 +647,9 @@ pub fn replay(raw: &[String]) -> Res {
     )?;
     if a.help() {
         return print(help::REPLAY);
+    }
+    if a.positionals.len() > 1 {
+        return replay_epochs(&a);
     }
     let file = a.required_file("the JOURNAL to replay")?;
     let to_tick = match a.value("--to-tick")? {
@@ -719,6 +764,7 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--bridge",
             "--net",
             "--ticks",
+            "--epoch-dir",
         ],
         &[],
     )?;
@@ -738,6 +784,14 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
                 CliError::Usage(format!("`--ticks {text}`: a whole number of ticks"))
             })?),
         };
+    let epoch_dir = a.value("--epoch-dir")?.map(str::to_string);
+    if epoch_dir.is_some() && (net.is_none() || a.value("--automation-write-root")?.is_none()) {
+        return Err(CliError::Usage(
+            "`--epoch-dir` is where `--net` writes the server's epochs, inside the write root; \
+             give --net ADDR and --automation-write-root DIR"
+                .into(),
+        ));
+    }
     if ticks.is_some() && net.is_none() {
         return Err(CliError::Usage(
             "`--ticks` says how long `--net` serves; give --net ADDR".into(),
@@ -788,7 +842,7 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         } else {
             format!("127.0.0.1:{addr}")
         };
-        return crate::net::serve(host, &addr, ticks);
+        return crate::net::serve(host, &addr, ticks, epoch_dir.as_deref());
     }
     let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
     let served = if mcp_protocol {
