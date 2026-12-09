@@ -123,6 +123,12 @@ pub const DATE_YEAR_MIN: i32 = 1;
 pub const DATE_YEAR_MAX: i32 = 9999;
 /// Strongest wind, metres per second.
 pub const WIND_SPEED_MAX_MPS: f64 = 100.0;
+/// Fastest wetting of the ground (`environment.wetting_rate_per_s`), wetness a second: the
+/// whole range, dry to soaked, in one second.
+pub const WETTING_RATE_MAX_PER_S: f64 = 1.0;
+/// Fastest drying of the ground (`environment.drying_rate_per_s`), wetness a second: the
+/// whole range, soaked to dry, in one second.
+pub const DRYING_RATE_MAX_PER_S: f64 = 1.0;
 
 /// Smallest walkable slope limit of a character, degrees.
 pub const MAX_SLOPE_MIN_DEG: f64 = 1.0;

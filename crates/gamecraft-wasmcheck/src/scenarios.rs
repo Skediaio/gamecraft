@@ -12896,6 +12896,298 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the surface-dries scene.
+const SURFACE_DRIES_SEED: u64 = 0x5355_5246_4449_5231;
+/// How fast the ground of the scene wets while it rains, wetness a second: soaked in five
+/// seconds, where the default takes a minute.
+const SURFACE_DRIES_WETTING_PER_S: f64 = 0.2;
+/// How fast it dries once the rain is over: dry in ten seconds, where the default takes ten
+/// minutes.
+const SURFACE_DRIES_DRYING_PER_S: f64 = 0.1;
+/// The car's speed at the start of every stop, metres per second.
+const SURFACE_DRIES_SPEED_MPS: f64 = 5.0;
+/// The car's mass, kilograms: with the speed it gives the impulse of a launch.
+const SURFACE_DRIES_MASS_KG: f64 = 1200.0;
+/// The brakes of the car, newtons: enough to lock its wheels on soaked asphalt, so that a
+/// stop is the tyres' slide alone.
+const SURFACE_DRIES_BRAKE_N: f64 = 40_000.0;
+/// The ticks the car rolls after a launch before the brakes come on: the wheels spin with it.
+const SURFACE_DRIES_ROLL_TICKS: u64 = 90;
+/// How long a car may take to stop: it takes half a second.
+const SURFACE_DRIES_STOP_TICKS: u64 = 120;
+/// How much longer, at least, the stop on soaked ground must be than the one on dry ground.
+const SURFACE_DRIES_SOAKED_LONGER: f64 = 1.3;
+
+/// The surface-dries scene (`docs/design/vehicle-dynamics.md`, *Step 2*): a car on flat
+/// asphalt under no rain, in a world whose ground wets in five seconds and dries in ten.
+/// A second in, the rain comes on: a second later the ground is a fifth wet, and the car,
+/// launched at
+/// 5 m/s, is stopped by locked brakes while the ground wets under it (half wet when they
+/// come on). Five seconds after the rain came on the ground is soaked, and the car stops
+/// again: the furthest of the four. The rain stops; five seconds later the ground is half
+/// dry, and the car, launched then, stops again, between the other two; five seconds later
+/// it is dry, and the car stops the shortest. The state hash at tick 0, after each command
+/// and every second; the readings, with the problems.
+///
+/// This is the oracle that the ground's wetting and drying give the same bits on every
+/// target, and that a tyre's grip reads the wetness and not the rain: the step is a
+/// sum per tick, and the slide of a locked contact the oracle of the tyre scenes.
+/// `cargo xtask wasm-hash` and CI compare these hashes natively and in wasm; the native
+/// ones are pinned by the test of this crate.
+pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("surface-dries", SURFACE_DRIES_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some("asphalt".to_owned());
+    }
+    world.materials.insert(
+        "asphalt".to_owned(),
+        gamecraft_world::Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            spall: None,
+            wear: None,
+            effect: None,
+        },
+    );
+    world.environment.rain = 0.0;
+    world.environment.wetting_rate_per_s = Some(SURFACE_DRIES_WETTING_PER_S);
+    world.environment.drying_rate_per_s = Some(SURFACE_DRIES_DRYING_PER_S);
+    // The car starts with its wheels just touching the ground, as the cars of the
+    // handbrake-turn scene do: nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let vehicle = Vehicle {
+        brake_force_n: SURFACE_DRIES_BRAKE_N,
+        ..Vehicle::on(vec![
+            wheel(-0.8, -1.3),
+            wheel(0.8, -1.3),
+            wheel(-0.8, 1.3),
+            wheel(0.8, 1.3),
+        ])
+    };
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".to_owned(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(SURFACE_DRIES_MASS_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the surface-dries scene is not a valid world: {e}"))?;
+    // Everything the scene reads, before its hashes are written: the run owns the hashes
+    // while it plays.
+    struct Readings {
+        wetness_after_a_second: Option<f64>,
+        listed: Vec<String>,
+        stops: [(f64, f64, String); 4],
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(world, hashes)?;
+        let wetness = |play: &mut Play<'_>| -> Result<Option<f64>, String> {
+            let state = run(play.session_mut(), "sim.state", &json!({"hash": false}))?;
+            Ok(state.get("wetness").and_then(Value::as_f64))
+        };
+        let shown = |wetness: Option<f64>| match wetness {
+            Some(w) => thousandths(w),
+            None => "absent".to_owned(),
+        };
+        let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            number(&answer, "speed_mps")
+        };
+        // One stop: the car launched at the scene's speed and its wheels rolling, then the
+        // brakes. Says how far it slid, metres, the grip of its front-left tyre when they
+        // came on, and how `sim.state` listed the ground's wetness then.
+        let stop = |play: &mut Play<'_>, label: &str| -> Result<(f64, f64, String), String> {
+            run(
+                play.session_mut(),
+                "body.impulse",
+                &json!({"entity": car, "impulse_ns": [0.0, 0.0, -SURFACE_DRIES_MASS_KG * SURFACE_DRIES_SPEED_MPS]}),
+            )?;
+            play.step(SURFACE_DRIES_ROLL_TICKS)?;
+            let listed = shown(wetness(play)?);
+            let before = car_position(play, car)?;
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            let grip = answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .and_then(|wheels| wheels.first())
+                .and_then(|wheel| wheel.get("grip"))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    "vehicle.inspect does not say the grip of the first wheel".to_owned()
+                })?;
+            run(
+                play.session_mut(),
+                "sim.input",
+                &json!({"entity": car, "brake": 1.0}),
+            )?;
+            play.mark(label)?;
+            let mut ticks = 0u64;
+            while speed(play)? > 0.3 && ticks < SURFACE_DRIES_STOP_TICKS {
+                play.step(1)?;
+                ticks += 1;
+            }
+            if ticks == SURFACE_DRIES_STOP_TICKS {
+                return Err(format!("the car did not stop: {label}"));
+            }
+            run(
+                play.session_mut(),
+                "sim.input",
+                &json!({"entity": car, "brake": 0.0}),
+            )?;
+            let after = car_position(play, car)?;
+            Ok((before[2] - after[2], grip, listed))
+        };
+        let mut listed = Vec::new();
+        // A second of the world before the rain comes on: a rain set before the first tick
+        // would be the weather the world starts in, the ground soaked at once.
+        play.step(60)?;
+        run(play.session_mut(), "environment.set", &json!({"rain": 1.0}))?;
+        play.mark("rain on")?;
+        play.step(60)?;
+        let wetness_after_a_second = wetness(&mut play)?;
+        listed.push(shown(wetness_after_a_second));
+        let wetting = stop(&mut play, "braking while it wets")?;
+        play.play_to(360)?;
+        let soaked = stop(&mut play, "braking soaked")?;
+        listed.push(soaked.2.clone());
+        play.play_to(660)?;
+        run(play.session_mut(), "environment.set", &json!({"rain": 0.0}))?;
+        play.mark("rain off")?;
+        play.play_to(960)?;
+        listed.push(shown(wetness(&mut play)?));
+        let half_dry = stop(&mut play, "braking half dry")?;
+        play.play_to(1320)?;
+        listed.push(shown(wetness(&mut play)?));
+        let dry = stop(&mut play, "braking dry")?;
+        play.play_to(1500)?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            wetness_after_a_second,
+            listed,
+            stops: [wetting, soaked, half_dry, dry],
+            problems,
+        }
+    };
+    let Some(wetness_after_a_second) = readings.wetness_after_a_second else {
+        return Err(
+            "sim.state does not say the wetness a second after the rain came on".to_owned(),
+        );
+    };
+    hashes.push((
+        "wetness of the ground a second after the rain came on, thousandths".to_owned(),
+        thousandths(wetness_after_a_second),
+    ));
+    hashes.push((
+        "wetness in sim.state at tick 120, when the brakes came on soaked, and at ticks 960 \
+         and 1320, thousandths or absent"
+            .to_owned(),
+        readings.listed.join(" | "),
+    ));
+    const STOPS: [&str; 4] = ["while it wets", "soaked", "half dry", "dry"];
+    for (name, (distance_m, grip, _)) in STOPS.into_iter().zip(readings.stops.iter()) {
+        hashes.push((
+            format!(
+                "grip of the car's front-left tyre at the start of the stop {name}, thousandths"
+            ),
+            thousandths(*grip),
+        ));
+        hashes.push((
+            format!("distance of the stop {name}, thousandths of a metre"),
+            thousandths(*distance_m),
+        ));
+    }
+    hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the ground wetted by a fifth in a
+    // second, was listed only where it was not as wet as the rain, gave a dry tyre all its
+    // grip and a soaked one seven tenths, stopped the car furthest on soaked ground, least on
+    // dry ground and in between while it wets and half dry, and nothing went wrong.
+    if (wetness_after_a_second - 0.2).abs() >= 1e-9 {
+        return Err(format!(
+            "the ground is {wetness_after_a_second} wet a second after the rain came on, not 0.2"
+        ));
+    }
+    if readings.listed != ["200", "absent", "500", "absent"] {
+        return Err(format!(
+            "the wetness is listed as {:?}, not as it wets, is soaked, dries and is dry",
+            readings.listed
+        ));
+    }
+    let [wetting, soaked, half_dry, dry] = readings.stops;
+    if (dry.1 - 1.0).abs() >= 1e-9 {
+        return Err(format!("a tyre on dry ground has grip {}, not 1", dry.1));
+    }
+    if (soaked.1 - 0.7).abs() >= 1e-9 {
+        return Err(format!(
+            "a tyre on soaked ground has grip {}, not 0.7",
+            soaked.1
+        ));
+    }
+    if soaked.0 < SURFACE_DRIES_SOAKED_LONGER * dry.0 {
+        return Err(format!(
+            "the soaked stop is {} m and the dry stop {} m: not {} times further",
+            soaked.0, dry.0, SURFACE_DRIES_SOAKED_LONGER
+        ));
+    }
+    if !(dry.0 < half_dry.0 && half_dry.0 < soaked.0) {
+        return Err(format!(
+            "the stop half dry is {} m: not between the dry stop {} m and the soaked stop {} m",
+            half_dry.0, dry.0, soaked.0
+        ));
+    }
+    if !(dry.0 < wetting.0 && wetting.0 < soaked.0) {
+        return Err(format!(
+            "the stop while it wets is {} m: not between the dry stop {} m and the soaked \
+             stop {} m",
+            wetting.0, dry.0, soaked.0
+        ));
+    }
+    if !readings.problems.is_empty() {
+        return Err(format!(
+            "the surface-dries scene has problems: {:?}",
+            readings.problems
+        ));
+    }
+    Ok(())
+}
+
 /// The seed of the vehicle damage scene.
 const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
 

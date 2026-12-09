@@ -3923,8 +3923,9 @@ impl Physics {
             // What a tyre finds under each wheel: the material of the entity it stands on
             // (its `material` component), else the ground's where the wheel stands, by the
             // layer painted there since 2026-12-07 (`World::ground_material_at`), as the
-            // world's `surfaces` and the rain give it.
-            let rain = world.environment.rain;
+            // world's `surfaces` and the wetness of the ground give it (the rain in a world of
+            // steady rain; less while a shower wets it, more while it dries: `wetness`).
+            let wetness = world.environment.ground_wetness();
             let terrain = self.terrain;
             let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
                 .iter()
@@ -3951,7 +3952,7 @@ impl Physics {
                             });
                         Some((
                             material.map(str::to_owned),
-                            world.surface(material).wet(rain),
+                            world.surface(material).wet(wetness),
                         ))
                     })
                 })

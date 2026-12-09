@@ -121,6 +121,14 @@
 //! after each command, then the headings, the steerings, the speeds and the problems. So the
 //! steering's own step and the slide of a locked contact are the same on every target.
 //!
+//! The surface that dries (`surface-dries`, 2026-12-09): a car on asphalt in a world whose
+//! ground wets in five seconds and dries in ten. The rain comes on, and the car is stopped
+//! by locked brakes four times: while the ground wets, once it is soaked, when it is half
+//! dry after the rain, and when it is dry. The hash every second and after each command,
+//! then the wetness, the grip of a tyre at the start of each stop, how far each one slid
+//! and the problems. So the ground's wetting and drying are the same on every target, and a
+//! tyre reads the wetness and not the rain.
+//!
 //! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
 //! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
 //! inner corner, where the box around it had no room, and one walks through the arch's
@@ -543,6 +551,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "centre-of-mass",
         run: scenarios::centre_of_mass,
+    },
+    Scenario {
+        name: "surface-dries",
+        run: scenarios::surface_dries,
     },
 ];
 

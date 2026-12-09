@@ -63,6 +63,7 @@ mod vehicle;
 mod vehicle_sound;
 mod view;
 mod water;
+mod wetness;
 
 use crate::{
     Character, Component, EntityDraft, Environment, Plant, Shape, ShapeKind, Terrain,

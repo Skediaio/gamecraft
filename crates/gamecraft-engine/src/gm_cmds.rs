@@ -401,6 +401,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "cloud_cover": env.cloud_cover,
         "mist": env.mist,
         "rain": env.rain,
+        "wetness": env.ground_wetness(),
         "wind_direction_deg": env.wind_direction_deg,
         "wind_speed_mps": env.wind_speed_mps,
         "temperature_c": env.temperature_c,

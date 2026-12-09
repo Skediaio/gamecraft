@@ -246,7 +246,10 @@ our own measurements, never from another engine's code, files or numbers.
     terrain names `ice` slides without an entry; an entry of the world's replaces the engine's. A wheel reads the material of the entity it stands on, else
     the ground's; a material of neither keeps the whole of its grip. On a surface of the share
     `s` the tyre's whole curve is `s` times itself, so it slides at the same slip and gives
-    `s` of everything. Rain wets every surface at once: the share times `1 - 0.3 rain`. The
+    `s` of everything. How wet the ground is wets every surface: the share times
+    `1 - 0.3 wetness`, the same 0.7 at 1 (until 2026-12-09 the rain itself wetted it at once;
+    since then the ground's wetness follows the rain while the world plays: below, *As built*
+    of that date). The
     rolling resistance is the mean, over the wheels on the ground, of what their surfaces
     name, the vehicle's own for a wheel whose surface names none. As with `materials`, a
     pack's `world.json` is where the table is edited; no command edits it.
@@ -261,13 +264,57 @@ our own measurements, never from another engine's code, files or numbers.
     slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
     1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
     on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
-    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle, and a
-    wet surface that dries. Closed since: the handbrake turn as an oracle (the handbrake came
-    with step 3, the swing of the tail with step 8, 2026-12-09) and the self-aligning moment
-    for a steering that is itself a state (step 8).
+    full rain stopping 1.39 times longer at 0.7 of its grip (a world of steady rain, whose
+    ground loads soaked). Open: the limit circle.
+    Closed since: the handbrake turn as an oracle (the handbrake came with step 3, the swing
+    of the tail with step 8, 2026-12-09), the self-aligning moment for a steering that is
+    itself a state (step 8), and a wet surface that dries (2026-12-09, below).
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
     `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.
+  - **As built (2026-12-09): a wet surface that dries.** One number for the whole world, the
+    `wetness` of the ground in `environment` (0 dry, 1 soaked), which every wheel's share of
+    its grip reads in place of the rain: the share times `1 - 0.3 wetness`, the same 0.7 at
+    1. On the fixed tick it moves in a straight line towards the rain: up by
+    `wetting_rate_per_s` while the rain is heavier than the ground is wet, down by
+    `drying_rate_per_s` once it is lighter, and it stops exactly at the rain. The rates are
+    the world's data (above 0 and at most 1 a second; the defaults 1/60 and 1/600: a minute
+    from dry to soaked, ten minutes from soaked to dry), written only when set and refused
+    out of range naming the field.
+    - **A world loads as wet as it rains.** A document that says nothing (`wetness` null) is
+      as wet as its rain from the first tick, so every world of steady rain drives as it did,
+      to the bit. A document may say otherwise (a road still dry under a shower that has just
+      begun: `"wetness": 0.0`), and a run a session keeps writes the wetness only while the
+      ground is not as wet as it rains.
+    - **The rain is followed, not copied.** While the world plays, a change of `rain`
+      (`environment.set`, a script, a game master) leaves the ground where it stood, and it
+      wets or dries towards the new rain over the minutes the rates say: a shower that stops
+      leaves a road slippery for a while. The rain a world is given before its first tick is
+      the weather it starts in: the ground is as wet as that rain, at once. `wetness` given
+      soaks or dries the ground at once,
+      and `wetness` null together with a new rain is that rain's value at once. A document
+      that is not played keeps only what it says.
+    - **In the hash only where it differs.** The tick writes `wetness` into the running
+      world only while the ground is not as wet as it rains; the state hash writes it then
+      and only then, and the text the static hash is taken of leaves it out altogether, so a
+      world of steady rain hashes as before, and two runs whose grounds start differently
+      hash alike once both are as wet as the rain. `sim.state` lists `wetness` on the same
+      condition; `world.inspect`, `environment.set` and `gm.overview` always say how wet
+      the ground is, with the rates in force.
+    - **Oracles, as tests** (`gamecraft-sim`: `tests/it/wetness.rs` and the module
+      `wetness`'s; `gamecraft-engine`: `tests/it/wetness.rs`; `gamecraft-world`: the
+      validation's): the rise and the fall in closed form, by the engine's rates and by a
+      world's own; the car of `tyre_grip.rs` launched at 5 m/s and stopped on locked brakes
+      right after the rain stops (the soaked stop, 0.7 of the grip) and ten minutes later
+      (the dry one: the soaked stop 1.3 to 1.6 times further), half dry in between; every
+      run twice, to the bit; a world that says nothing and one that says the rain's value
+      equal; the hash apart only while the wetness is; the refusals naming the field; a
+      rain turned on over a dry world read `0.0` the same tick and a sixth of the way in ten
+      seconds. The scene `surface-dries` of `gamecraft-wasmcheck` (a car stopped four times:
+      while the ground wets, soaked, half dry and dry) pins the bits natively and in wasm.
+    - **Not yet:** the picture, which draws the rain's own wet look and no puddles that
+      follow the wetness; and the wetness is one number for the world, not per surface or
+      per place (a road under trees is as wet as the open field).
 
 ## Step 3: the drivetrain
 

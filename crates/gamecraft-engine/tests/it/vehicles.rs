@@ -1334,8 +1334,10 @@ fn a_tyre_reads_the_surface_under_it_and_the_rain() {
         "{} on ice",
         driving["speed_mps"]
     );
-    // The rain wets the ice further: a tenth of the grip less 30 percent of it.
-    s.run("environment.set", &json!({"rain": 1.0})).unwrap();
+    // The rain wets the ice further: a tenth of the grip less 30 percent of it. The ground
+    // is soaked at once (`wetness`; the rain alone is followed over a minute: `wetness.rs`).
+    s.run("environment.set", &json!({"rain": 1.0, "wetness": 1.0}))
+        .unwrap();
     s.run("sim.step", &json!({"ticks": 2})).unwrap();
     let wet = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
     for wheel in wet["wheels"].as_array().unwrap() {
