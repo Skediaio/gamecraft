@@ -11722,10 +11722,12 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
 }
 
 /// A hedge as a wall and a fallen trunk as cover (`docs/design/ai.md`, *Cover*, 2026-12-08):
-/// a row of nine hedge segments (hornbeam, 1 m apart) 3 m north of a red guard with the AI
-/// numbers and no launcher, a log (a solid cylinder 0.5 m wide and 6 m long) lying east to
-/// west 3 m north of a red guard with a rifle, and 47 m north of each a blue guard that
-/// sees well but reacts only after 100 s and takes a thousand hits. On the document
+/// a row of nine hedge segments (hornbeam, 1 m apart, from x -16 to -8) 3 m north of the
+/// line the guards start on, its east end 2 m west of a red guard with the AI numbers and no
+/// launcher; a log (a solid cylinder 0.5 m wide and 6 m long) lying east to west 3 m north of
+/// a red guard with a rifle; and 47 m north of each a blue guard that sees well but reacts
+/// only after 100 s and takes a thousand hits. Neither guard is hidden where it starts. On
+/// the document
 /// `query.cover` is asked at each guard's place: the places behind the hedge and what the
 /// best of them conceals, the log's places, the stance of the best and where it lies. Then
 /// the world plays for 15 s: the hash every 30 ticks; the tick each guard took its cover,
@@ -11758,7 +11760,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     run(
         &mut session,
         "entity.add",
-        &json!({"name": "Hider", "at": [-12, 0], "components": [
+        &json!({"name": "Hider", "at": [-6, 0], "components": [
             {"type": "character"}, {"type": "health"}, behaviour.clone(),
             {"type": "tags", "tags": ["team:red"]}]}),
     )?;
@@ -11769,7 +11771,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
             {"type": "character"}, {"type": "health"}, rifle, behaviour,
             {"type": "tags", "tags": ["team:red"]}]}),
     )?;
-    for (name, x) in [("Blue west", -12.0), ("Blue east", 12.0)] {
+    for (name, x) in [("Blue west", -6.0), ("Blue east", 12.0)] {
         run(
             &mut session,
             "entity.add",
@@ -11841,7 +11843,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     let v = run(
         &mut session,
         "query.cover",
-        &json!({"position": [-12, 0, 0], "threat": [-12, 1.6, -50], "radius_m": 10}),
+        &json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 10}),
     )?;
     let (source, _, protection, concealment) = best(&v)?;
     if source != "hedge" || protection != 0.0 || concealment < 0.9 {

@@ -918,7 +918,7 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
     ok(
         &mut s,
         "entity.add",
-        json!({"name": "Hider", "at": [-12, 0], "components": [
+        json!({"name": "Hider", "at": [-6, 0], "components": [
             {"type": "character"}, {"type": "health"}, behaviour.clone(),
             {"type": "tags", "tags": ["team:red"]}]}),
     );
@@ -930,7 +930,7 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
             {"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1}, behaviour,
             {"type": "tags", "tags": ["team:red"]}]}),
     );
-    for (name, x) in [("Blue west", -12), ("Blue east", 12)] {
+    for (name, x) in [("Blue west", -6), ("Blue east", 12)] {
         ok(
             &mut s,
             "entity.add",
@@ -941,7 +941,7 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
     }
     // The hedge: one place behind every segment, all of the hedge, concealed by the leaves
     // and protected by nothing; none of the segments on its own.
-    let at_hedge = json!({"position": [-12, 0, 0], "threat": [-12, 1.6, -50], "radius_m": 10});
+    let at_hedge = json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 10});
     let v = ok(&mut s, "query.cover", at_hedge.clone());
     let all = v["candidates"].as_array().unwrap();
     let hedge: Vec<&Value> = all.iter().filter(|c| c["source"] == "hedge").collect();
