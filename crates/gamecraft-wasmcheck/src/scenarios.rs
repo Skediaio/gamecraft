@@ -12535,3 +12535,346 @@ pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// A hedge as a wall and a fallen trunk as cover (`docs/design/ai.md`, *Cover*, 2026-12-08):
+/// a row of nine hedge segments (hornbeam, 1 m apart, from x -16 to -8) 3 m north of the
+/// line the guards start on, its east end 2 m west of a red guard with the AI numbers and no
+/// launcher; a log (a solid cylinder 0.5 m wide and 6 m long) lying east to west 3 m north of
+/// a red guard with a rifle; and 47 m north of each a blue guard that sees well but reacts
+/// only after 100 s and takes a thousand hits. Neither guard is hidden where it starts. On
+/// the document
+/// `query.cover` is asked at each guard's place: the places behind the hedge and what the
+/// best of them conceals, the log's places, the stance of the best and where it lies. Then
+/// the world plays for 15 s: the hash every 30 ticks; the tick each guard took its cover,
+/// the tick the first was hidden behind the hedge and the tick the second lay behind the
+/// log; both stances at 6 s and at the end; the rounds of the second that reached its blue
+/// (at least one) and of the first (none: hidden, it holds its fire); and the best the blue
+/// soldier facing the hedge came to know of the guard behind it (never enough to react).
+pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 900;
+    const HEDGE: &str = "carpinus-hedge";
+    let mut session = Session::new(World::new("ai-hedge-trunk", 3));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let behaviour = json!({"type": "behaviour", "mode": "guard", "team": "red",
+                           "view_range_m": 100, "reaction_s": 0, "spot_time_s": 0,
+                           "cover_search_m": 12, "engage_range_m": 200, "calm_s": 600});
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let watcher = json!({"type": "behaviour", "mode": "guard", "team": "blue",
+                         "spot_time_s": 30, "reaction_s": 100, "calm_s": 10});
+    let tough = json!({"type": "health", "max": 1000000, "current": 1000000});
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Hider", "at": [-6, 0], "components": [
+            {"type": "character"}, {"type": "health"}, behaviour.clone(),
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Lier", "at": [12, 0], "components": [
+            {"type": "character"}, {"type": "health"}, rifle, behaviour,
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    for (name, x) in [("Blue west", -6.0), ("Blue east", 12.0)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, -50], "rotation_y_deg": 180, "components": [
+                {"type": "character"}, tough, watcher.clone(),
+                {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    for i in 0..9 {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Hedge {i}"), "at": [f64::from(i) - 16.0, -3],
+                    "components": [{"type": "plant", "species": HEDGE}]}),
+        )?;
+    }
+    // Roll 90 tips the cylinder's top to the west: its axis runs from x = 15 to x = 9.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Log", "position": [15, 0.25, -3], "roll_deg": 90, "components": [
+            {"type": "shape", "kind": "cylinder", "size": [0.5, 6, 0.5], "solid": true}]}),
+    )?;
+    let named = |name: &str| -> Result<u64, String> {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (hider, lier, blue_east) = (named("Hider")?, named("Lier")?, named("Blue east")?);
+    // Three decimals of a number, as text.
+    let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
+    // The best candidate of an answer: its source, stance, protection and concealment.
+    fn best(v: &Value) -> Result<(&str, &str, f64, f64), String> {
+        let c = v
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .ok_or_else(|| format!("query.cover lists no candidate: {v}"))?;
+        let word = |key: &str| {
+            c.get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("the best candidate says no {key}: {c}"))
+        };
+        let number = |key: &str| -> Result<f64, String> {
+            c.get(key)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("the best candidate says no {key}: {c}"))
+        };
+        Ok((
+            word("source")?,
+            word("stance")?,
+            number("protection")?,
+            number("concealment")?,
+        ))
+    }
+    fn places(v: &Value, source: &str) -> usize {
+        v.get("candidates")
+            .and_then(Value::as_array)
+            .map_or(0, |a| {
+                a.iter()
+                    .filter(|c| c.get("source").and_then(Value::as_str) == Some(source))
+                    .count()
+            })
+    }
+    // On the document: the hedge is one wall of leaves, the log a cover for a lying body.
+    let v = run(
+        &mut session,
+        "query.cover",
+        &json!({"position": [-6, 0, 0], "threat": [-6, 1.6, -50], "radius_m": 12}),
+    )?;
+    let (source, _, protection, concealment) = best(&v)?;
+    if source != "hedge" || protection != 0.0 || concealment < 0.9 {
+        return Err(format!(
+            "on the document the best cover at the hedge is not a place of the hedge that \
+             conceals: {v}"
+        ));
+    }
+    let hedge_places = places(&v, "hedge");
+    if hedge_places < 9 {
+        return Err(format!(
+            "on the document the hedge offers {hedge_places} places, one behind every segment \
+             at least: {v}"
+        ));
+    }
+    hashes.push((
+        "hedge places on the document".to_owned(),
+        hash_text(&hedge_places.to_string()),
+    ));
+    hashes.push((
+        "the hedge's concealment on the document".to_owned(),
+        hash_text(&millis(concealment)),
+    ));
+    let v = run(
+        &mut session,
+        "query.cover",
+        &json!({"position": [12, 0, 0], "threat": [12, 1.6, -50], "radius_m": 10}),
+    )?;
+    let (source, stance, protection, _) = best(&v)?;
+    if source != "trunk" || stance != "prone" || protection != 1.0 {
+        return Err(format!(
+            "on the document the best cover at the log is not a trunk's place for a lying \
+             body: {v}"
+        ));
+    }
+    let z = v
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("point"))
+        .and_then(Value::as_array)
+        .and_then(|p| p.get(2))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("the best candidate says where it lies: {v}"))?;
+    if !(-1.0..=-0.9).contains(&z) {
+        return Err(format!(
+            "on the document the trunk's place is {z} m north: its feet as far behind the \
+             wood as the body is long"
+        ));
+    }
+    hashes.push((
+        "trunk places on the document".to_owned(),
+        hash_text(&places(&v, "trunk").to_string()),
+    ));
+    hashes.push((
+        "the trunk's stance on the document".to_owned(),
+        hash_text(stance),
+    ));
+    hashes.push((
+        "where the trunk's place lies on the document".to_owned(),
+        hash_text(&millis(z)),
+    ));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let (mut hedge_at, mut hidden_at, mut trunk_at, mut lay_at): (
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+    ) = (None, None, None, None);
+    let (mut hits_east, mut hits_west) = (0usize, 0usize);
+    let mut best_known: f64 = 0.0;
+    fn ground_z(state: &Value, name: &str) -> Result<f64, String> {
+        who(state, name)?
+            .get("position")
+            .and_then(Value::as_array)
+            .and_then(|p| p.get(2))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no z for {name} in sim.state"))
+    }
+
+    fn stance_of<'a>(state: &'a Value, name: &str) -> Result<&'a str, String> {
+        who(state, name)?
+            .get("stance")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("no stance for {name} in sim.state"))
+    }
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        checkpoint(&play, hashes)?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let hit = event.get("event").and_then(Value::as_str) == Some("hit");
+            let shooter = event.get("shooter").and_then(Value::as_u64);
+            let target = event.get("target").and_then(Value::as_u64);
+            if hit && shooter == Some(lier) && target == Some(blue_east) {
+                hits_east += 1;
+            }
+            if hit && shooter == Some(hider) {
+                hits_west += 1;
+            }
+        }
+        let state = run(&mut play, "sim.state", &json!({}))?;
+        let v = run(&mut play, "ai.inspect", &json!({"entity": "Hider"}))?;
+        let cover = v.get("cover").cloned().unwrap_or(Value::Null);
+        if hedge_at.is_none() && cover.get("source").and_then(Value::as_str) == Some("hedge") {
+            hedge_at = Some(tick);
+        }
+        if hidden_at.is_none()
+            && cover
+                .get("concealment")
+                .and_then(Value::as_f64)
+                .is_some_and(|c| c >= 0.5)
+            && ground_z(&state, "Hider")? < -1.5
+        {
+            hidden_at = Some(tick);
+        }
+        let v = run(&mut play, "ai.inspect", &json!({"entity": "Blue west"}))?;
+        // What the blue soldier facing the hedge knows of the hider (it also comes to know
+        // the lier across the field whenever that one stands up to fire).
+        let known = v
+            .get("knowledge")
+            .and_then(Value::as_array)
+            .and_then(|known| {
+                known
+                    .iter()
+                    .find(|k| k.get("entity").and_then(Value::as_u64) == Some(hider))
+            })
+            .and_then(|k| k.get("knowledge"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        best_known = best_known.max(known);
+        let v = run(&mut play, "ai.inspect", &json!({"entity": "Lier"}))?;
+        let cover = v.get("cover").cloned().unwrap_or(Value::Null);
+        if trunk_at.is_none()
+            && cover.get("source").and_then(Value::as_str) == Some("trunk")
+            && cover.get("stance").and_then(Value::as_str) == Some("prone")
+        {
+            trunk_at = Some(tick);
+        }
+        let lying_z = ground_z(&state, "Lier")?;
+        if lay_at.is_none()
+            && stance_of(&state, "Lier")? == "prone"
+            && (-1.3..=0.0).contains(&lying_z)
+        {
+            lay_at = Some(tick);
+        }
+        if tick == 360 || tick == END_TICK {
+            hashes.push((
+                format!("the hider's stance at tick {tick}"),
+                hash_text(stance_of(&state, "Hider")?),
+            ));
+            hashes.push((
+                format!("the lier's stance at tick {tick}"),
+                hash_text(stance_of(&state, "Lier")?),
+            ));
+        }
+    }
+    let hedge_at = hedge_at.ok_or_else(|| "the hider never took the hedge".to_owned())?;
+    if hedge_at > 120 {
+        return Err(format!("the hider took the hedge only at tick {hedge_at}"));
+    }
+    let hidden_at =
+        hidden_at.ok_or_else(|| "the hider was never hidden behind the hedge".to_owned())?;
+    let trunk_at = trunk_at.ok_or_else(|| "the lier never took the trunk".to_owned())?;
+    if trunk_at > 120 {
+        return Err(format!("the lier took the trunk only at tick {trunk_at}"));
+    }
+    let lay_at = lay_at.ok_or_else(|| "the lier never lay behind the log".to_owned())?;
+    if hits_east == 0 {
+        return Err("no round of the lier reached its blue soldier in 15 s".to_owned());
+    }
+    if hits_west != 0 {
+        return Err(format!(
+            "hidden behind the hedge the hider fired: {hits_west} of its rounds hit home"
+        ));
+    }
+    if best_known >= gamecraft_sim::ai::REACT_KNOWLEDGE {
+        return Err(format!(
+            "the blue soldier facing the hedge came to know the hider well enough to react: \
+             {best_known}"
+        ));
+    }
+    hashes.push((
+        "the hider took the hedge at tick".to_owned(),
+        hash_text(&hedge_at.to_string()),
+    ));
+    hashes.push((
+        "the hider was hidden behind the hedge at tick".to_owned(),
+        hash_text(&hidden_at.to_string()),
+    ));
+    hashes.push((
+        "the lier took the trunk at tick".to_owned(),
+        hash_text(&trunk_at.to_string()),
+    ));
+    hashes.push((
+        "the lier lay behind the log at tick".to_owned(),
+        hash_text(&lay_at.to_string()),
+    ));
+    hashes.push((
+        "the lier's rounds that reached its blue".to_owned(),
+        hash_text(&hits_east.to_string()),
+    ));
+    hashes.push((
+        "the hider's rounds that hit home".to_owned(),
+        hash_text(&hits_west.to_string()),
+    ));
+    hashes.push((
+        "blue's best knowledge of the hider".to_owned(),
+        hash_text(&millis(best_known)),
+    ));
+    Ok(())
+}

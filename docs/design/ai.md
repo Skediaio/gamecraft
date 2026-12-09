@@ -219,11 +219,20 @@ named constants of `cover.rs`:
    ahead, took the whole cap, and the cover to bound to was never a candidate); for the 16
    nearest plants of a species the table knows whose crown covers a standing
    chest, the plant's own place and the point behind it, away from the first threat, just
-   clear of the leaves (`source: "plant"`; none with a `concealment_weight` of 0); and two
+   clear of the leaves (`source: "plant"`; none with a `concealment_weight` of 0; a plant
+   that stands in a hedge is left out here, it has its places just below); for at most 16
+   places behind every lying trunk within the radius (a solid cylinder shape tipped within
+   45° of the ground), a metre apart along it (`source: "trunk"`, *A fallen trunk*); for at
+   most 24 places behind every hedge within the radius (plants of a species the library
+   grows as a hedge, each within 2 m of the next): the point behind every plant of the row
+   and, where the gap to the next one is over a metre, the middle of the gap (the next one:
+   a row planted tighter than a metre has no such gap, and a plant two along is not the next
+   one where one stands between them; until 2026-12-09 those gaps gave every second place
+   twice) (`source: "hedge"`, *A hedge is a wall*; none with a weight of 0); and two
    rings of 12 points at half and at all of the search radius, which find the relief of the
    terrain. A point counts when it lies within the radius, its circle overlaps no solid, and
-   it stands on the terrain. A trunk hides nobody; the leaves hide (*Concealment*, the
-   decision of 2026-12-04, which replaces that of 2026-11-28).
+   it stands on the terrain. A standing trunk hides nobody; the leaves hide (*Concealment*,
+   the decision of 2026-12-04, which replaces that of 2026-11-28).
 2. **Protection**: the share of the threats (the four it knows best) that cannot see the
    point, as a character is seen ([`ballistics.md`](ballistics.md), *Perception*): the lines
    of sight from the threat to the point's eyes **and** to its chest are both blocked, by the
@@ -268,6 +277,40 @@ of the query is in the state hash. A character on its own takes the best reachab
 protects (*The cycle*); a member of a team that bounds chooses by what bounding needs
 (*Teams*).
 
+### A hedge is a wall
+
+Plants of a species the library grows as a hedge (`species.list` says the category `hedge`;
+`PlantSpecies::hedge` in the table the engine hands the simulation) that stand within
+`HEDGE_GAP_M` (2 m) of the next are one hedge (2026-12-08). The library's hedge segments are
+1 m long and tile end to end; two planted a little loose are still one line of leaves, and
+three apart are two shrubs with a way between them. To a line of sight the hedge is a wall of
+leaves, from the ground to the top of the crown and as thick as the crown is wide, from each
+plant half way to the next ([`ballistics.md`](ballistics.md), *Cover in vegetation*): the
+ellipsoid of a crown thins towards its ends, and between two segments it left a chest in
+view. To the query the places behind the row are one cover, as the places behind a wall are:
+scored as concealment, never as protection (the leaves take the sight away; a round goes
+through), and the place behind the gap between two segments hides as fully as the one behind
+a segment. A plant of a hedge kind that stands on its own is a bush like any other. A world
+whose table lists no hedge kind sees what it always saw.
+
+### A fallen trunk
+
+A solid cylinder shape tipped so that its axis lies within `TRUNK_TILT_MAX_DEG` (45°) of the
+ground is a fallen trunk (2026-12-08); an upright cylinder is a post, a box on its side is a
+crate. It stops a round, but only up to its height, so the query weighs the places behind it
+with the body that fits under it, and each says which in `stance`: standing where the trunk
+hides a standing character (taller than a man: a wall); else the better of **crouch**, close
+behind the wood, and **prone**, with its head end at the wood and its feet as far behind it
+as the body is long (`height - 2 * radius`). The body is the one the simulation puts there:
+`stance.rs`'s chest, eyes and head end of the notch a name asks for. A behaviour that takes
+the place goes down into that stance when it hides there, keeps it on its way to the peek
+and rises at the peek to fire: it rises to look before it sees, for from down behind the wood
+nothing is in view (until 2026-12-09 it rose only for an enemy it saw, and so never rose); a
+body that was ordered lower (`gm.order` with a `stance`) stays where it was ordered, at the
+peek too, and the crouch of a wary patrol (`crouch_when_wary`) does not stand up a body a
+cover asked to lie. Every other candidate says `stance: "stand"`. A low wall is still no
+cover for a standing soldier: its places are weighed standing (*What is not here yet*).
+
 ### The cycle
 
 The behaviour asks for the best **reachable** candidate with some protection every 30 ticks
@@ -306,7 +349,8 @@ out took a second: with the regular's numbers (known in 2 s at half the range, r
 A place is cover only where the threats see neither its eyes nor its chest (2026-12-06): a
 soldier that stands behind a wall of 1.5 m is seen over it, so that is no cover, and a
 behaviour that finds none in reach holds and fires where it is. Crouching behind a low wall
-is not built (*What is not here yet*).
+is not built (*What is not here yet*); behind a fallen trunk the place is weighed with the
+body that fits under it, and the behaviour takes that stance there (*A fallen trunk*).
 
 From a stress of 0.6 it does not peek at all: it stays down while the rounds keep coming, and
 comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
@@ -332,7 +376,10 @@ least; `ai.inspect` says `concealment`) is **concealed**, and acts differently:
 
 Without the numbers of concealment (all at their defaults, or a weight of 0 for the query
 and the choice) a behaviour takes cover exactly as before: a world without plants, or with
-behaviours that set none of the numbers, hashes as it did.
+behaviours that set none of the numbers, hashes as it did. A hedge is concealment too: its
+places are scored with what the leaves of the slab between two plants leave, so a line of
+riflemen behind a hedge row is hidden wherever it stands along the row, and not only behind
+every second segment.
 
 ## A patrol and its alertness
 
@@ -694,6 +741,17 @@ last press of `fire`. A world without rules keeps every hash.
   against an exposed enemy 150 m away, at the same tick every run (2026-12-06).
 - `gamecraft-sim/src/ai.rs` (`peek_s`): the step out, the spotting at range and light, the
   reaction and the fire, with the cap on the sighting.
+- `gamecraft-sim/tests/it/cover_lines.rs` (2026-12-08): two hedge plants close together hide
+  a chest in the gap between them and three apart do not, the top of the crown included; the
+  places behind a hedge are one cover, concealed and protecting nothing, behind every segment
+  and every gap of a row planted 1.6 m apart and behind every segment only of one planted
+  0.8 m apart (none twice), the same on the document and in the running world; a lying
+  trunk's places are for a lying body (a thicker one for a crouched body, a tall one
+  standing), a post is no trunk; a guard takes a log from the alert, engages once it has
+  spotted its enemy, lies down behind the wood, is out of sight there, rises at its peek,
+  fires standing and hits, the same fight the same hash; an order to stay prone wins over
+  the crouch a trunk asks for, at the peek too; a guard that starts in the open in front of a
+  hedge goes behind it and is never known well enough to be reacted to from 54 m.
 - `gamecraft-engine/tests/it/queries.rs`: a truss of upright and rolled bars is the same to
   `query.line_of_sight`, to the shooter's behaviour and to its round (a line through a gap is
   clear for all three, a line into a bar is blocked for all three and is cover); a wall to the
@@ -782,11 +840,14 @@ last press of `fire`. A world without rules keeps every hash.
 - **Alertness that changes behaviour** beyond the patrol: a stance from alertness for a guard
   and a behaviour that ducks behind a low wall (below). A stance from alertness for a patrol
   is built (2026-12-08).
-- **Crouching in cover**: a behaviour that ducks behind a low wall and stands up to fire, so
-  that a wall of 1.5 m is cover (now a place is cover only where nothing sees a standing
-  soldier's eyes).
-- **Cover that knows more of vegetation** (a hedge as a wall, a fallen trunk) and **peeking
-  by a lean** ([`stance.md`](stance.md)) instead of a sidestep.
+- **Crouching in cover behind a wall**: a behaviour that ducks behind a low wall and stands
+  up to fire, so that a wall of 1.5 m is cover (now the places around a solid are weighed
+  for a standing body only; behind a fallen trunk it goes down into the stance the place
+  needs, 2026-12-08).
+- **Peeking by a lean** ([`stance.md`](stance.md)) instead of a sidestep. A hedge as a wall
+  and a fallen trunk are built (2026-12-08, *Cover*); a round that goes through leaves and
+  loses its way, a log shape kind of the plant library, and a hedge that is not of the
+  library's hedge kinds (a pack's own species marked so) are not.
 - **Moving on under fire**: a grenade thrown back, smoke, and a bound that uses the relief
   where there is no cover (now a member without a cover ahead holds behind the one it has).
   Holding the fire while a friend bounds across the line is built (2026-12-07, *Teams*).

@@ -41,6 +41,7 @@ fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
                         crown_base_m: 0.0,
                         density_per_m: *density_per_m,
                         deciduous: false,
+                        hedge: false,
                     },
                 )
             })
@@ -232,6 +233,7 @@ fn ask(threats: &[gamecraft_sim::cover::Threat]) -> CoverAsk<'_> {
         friends: &[],
         concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
         towards: None,
+        upright: 1.0,
     }
 }
 

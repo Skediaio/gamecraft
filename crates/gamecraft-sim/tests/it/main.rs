@@ -21,6 +21,7 @@ mod concealment;
 mod contact;
 mod convex;
 mod cover;
+mod cover_lines;
 mod cover_plants;
 mod determinism;
 mod dive;
