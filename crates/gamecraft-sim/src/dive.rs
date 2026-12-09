@@ -60,6 +60,18 @@ pub const DROWN_DAMAGE_PER_S: f64 = 10.0;
 /// character's `radius_m`).
 pub const DROWNED_FLOAT_DEPTH_M: f64 = 0.3;
 
+/// What keeps a character that finds itself below the level it floats at from floating up to
+/// it in the tick ([`crate::motion::Surroundings::step`]): it is a diver, or it is down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Under {
+    /// Its eye was under water at the end of the last tick: a diver, which goes where its
+    /// input asks.
+    pub diver: bool,
+    /// It is down: it rises at [`DIVE_BUOYANCY_MPS`] from wherever it went down, never in a
+    /// tick, and floats where a body lying in the water does.
+    pub down: bool,
+}
+
 /// The mark of the divers in the state hash: written only where there is any.
 pub(crate) const HASH_MARK_DIVER: u64 = 0xD17E_D17E_B0EA_7001;
 

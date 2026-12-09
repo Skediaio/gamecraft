@@ -336,7 +336,7 @@ pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
-    Diving,
+    Diving, Under,
 };
 pub use doors::DoorState;
 pub use drive::{
@@ -5530,11 +5530,13 @@ impl Sim {
                     input.as_ref(),
                     course,
                     &discs,
-                    // A diver: its eye was under water at the end of the last tick
-                    // ([`dive`]).
-                    self.divers.get(&id).is_some_and(|diver| diver.under),
-                    // Down, dead or alive: in deep water it floats at the surface.
-                    entity.is_down(),
+                    dive::Under {
+                        // A diver: its eye was under water at the end of the last tick
+                        // ([`dive`]).
+                        diver: self.divers.get(&id).is_some_and(|diver| diver.under),
+                        // Down, dead or alive: in deep water it floats at the surface.
+                        down: entity.is_down(),
+                    },
                 );
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read before its place moves, after every character did.

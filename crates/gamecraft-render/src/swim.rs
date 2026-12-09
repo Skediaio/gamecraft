@@ -291,14 +291,14 @@ impl WaterState {
         } else {
             towards(self.tilt_deg, wanted, (TILT_RATE_DPS * dt) as f32)
         };
+        // Where each clip that plays is among the model's, and where its clock is.
+        let playing =
+            |name: &str, t: f64| clips.iter().position(|c| c.name == name).map(|at| (at, t));
         Played {
             pose,
-            clip: self.clip.as_ref().map(|_| found),
+            clip: self.clip.as_ref().and_then(|(name, t)| playing(name, *t)),
             share: self.share,
-            before: self
-                .before
-                .as_ref()
-                .and_then(|(name, _)| clips.iter().position(|c| c.name == *name)),
+            before: self.before.as_ref().and_then(|(name, t)| playing(name, *t)),
             left: self.left,
             tilt_deg: self.tilt_deg,
         }

@@ -1054,11 +1054,11 @@ impl Surroundings<'_> {
     /// `course` is the way it walks instead of along its input, when it gives way this tick,
     /// and `discs` the characters with the right of way over it that it is kept out of
     /// ([`crate::avoid`]); both empty for a character that does not steer, which moves exactly
-    /// as it did before either existed. `diver` says whether the character is a diver
-    /// ([`crate::dive`]): its eye was under water at the end of the last tick, so below the
-    /// level it floats at it goes where its input asks instead of floating up at once. `down`
-    /// says whether it is down ([`gamecraft_world::Entity::is_down`]): in deep water it floats
-    /// at the surface as a body lying in the water does, block or none.
+    /// as it did before either existed. `under_by` says why the character is under water
+    /// ([`crate::dive::Under`]): a diver's eye was under at the end of the last tick, so below
+    /// the level it floats at it goes where its input asks instead of floating up at once; a
+    /// body that is down floats in deep water at the surface as a body lying in the water
+    /// does, block or none, and rises to there slowly.
     pub(crate) fn step(
         &self,
         state: State,
@@ -1066,9 +1066,9 @@ impl Surroundings<'_> {
         input: Option<&Input>,
         course: Option<(f64, f64)>,
         discs: &[Disc],
-        diver: bool,
-        down: bool,
+        under_by: dive::Under,
     ) -> Stepped {
+        let dive::Under { diver, down } = under_by;
         let [x0, y0, z0] = state.position;
         // The `swim` block of the character, on: `None` for every character without one or
         // with it off, which never floats and is refused by deep water as it always was.
