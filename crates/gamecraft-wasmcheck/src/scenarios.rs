@@ -11695,7 +11695,9 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
         };
         let input = |play: &mut Play<'_>, id: EntityId, input: Value| -> Result<(), String> {
             let mut params = input;
-            params["entity"] = json!(id);
+            if let Value::Object(fields) = &mut params {
+                fields.insert("entity".to_owned(), json!(id));
+            }
             run(play.session_mut(), "sim.input", &params).map(|_| ())
         };
         play.step(60)?;

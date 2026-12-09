@@ -1664,9 +1664,9 @@ fn one_wheel_in_the_air_an_open_differential_gives_little_and_a_locked_axle_pull
                         throttle: 1.0,
                         ..Drive::COAST
                     },
+                    SteeringAsk::HELD,
                     gravity,
                     DT,
-                    SteeringAsk::HELD,
                 )
                 .expect("the tick solves");
             chassis.position = tick.copy_position;

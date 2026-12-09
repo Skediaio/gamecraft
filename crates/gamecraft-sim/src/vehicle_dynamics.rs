@@ -5323,6 +5323,17 @@ mod grip_tests {
                 pneumatic_trail_m: 0.06,
             }
         );
+        // Left out, the trail is the share of the radius; none given is none, a tyre whose
+        // steering does not align itself, and not an error.
+        assert!(
+            (grip_of(&resolved(bare(&[]), 8)).pneumatic_trail_m - PNEUMATIC_TRAIL_SHARE * 0.35)
+                .abs()
+                < 1.0e-12
+        );
+        assert_eq!(
+            grip_of(&resolved(bare(&[("pneumatic_trail_m", Some(0.0))]), 8)).pneumatic_trail_m,
+            0.0
+        );
     }
 
     #[test]
