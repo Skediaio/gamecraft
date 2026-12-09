@@ -1148,3 +1148,147 @@ fn the_fragmentation_block_is_written_only_when_set_and_checked() {
     );
     assert!(bad.is_err(), "an unknown field of the block is refused");
 }
+
+#[test]
+fn a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back() {
+    // A SAPI 24.1 cm wide, and a high-cut helmet cut over the ears.
+    let sapi: Plate = serde_json::from_str(
+        r#"{"zone":"thorax","material":"sheet_steel","thickness_m":0.006,"width_m":0.241}"#,
+    )
+    .unwrap();
+    assert_eq!(sapi.width_m, Some(0.241));
+    assert!(sapi.bands.is_empty());
+    let helmet: Plate = serde_json::from_str(
+        r#"{"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.002,
+            "from":0.6,"bands":{"right":{"from":0.8},"left":{"from":0.8,"to":0.95}}}"#,
+    )
+    .unwrap();
+    assert_eq!(helmet.band(PlateFacing::Front), (0.6, 1.0));
+    assert_eq!(helmet.band(PlateFacing::Right), (0.8, 1.0));
+    assert_eq!(helmet.band(PlateFacing::Left), (0.8, 0.95));
+    // Written in the sides' own order, each value only when given.
+    assert_eq!(
+        serde_json::to_value(&helmet).unwrap(),
+        serde_json::json!({"zone":"head","facing":"all","material":"sheet_steel",
+            "thickness_m":0.002,"from":0.6,
+            "bands":{"left":{"from":0.8,"to":0.95},"right":{"from":0.8}}})
+    );
+    let mut w = world();
+    w.add_entity(soldier(
+        None,
+        Some(Plates {
+            plates: vec![sapi.clone(), helmet.clone()],
+        }),
+    ))
+    .unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(flat(&text).contains(r#""width_m": 0.241"#), "{text}");
+    assert_eq!(World::from_json(&text).unwrap(), w);
+    // Without them nothing is written: a plate's text is what it always was.
+    let bare = whole_plate("thorax", PlateFacing::Front, 0.006);
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"zone":"thorax","facing":"front","material":"sheet_steel",
+            "thickness_m":0.006})
+    );
+}
+
+#[test]
+fn a_bad_width_or_band_per_side_names_the_field() {
+    let msg = |plates: Vec<Plate>| refusing(vec![Component::Plates(Plates { plates })]);
+    let front = whole_plate("thorax", PlateFacing::Front, 0.006);
+    for bad in [0.0, -0.2, 2.5, f64::NAN, f64::INFINITY] {
+        let m = msg(vec![Plate {
+            width_m: Some(bad),
+            ..front.clone()
+        }]);
+        assert!(
+            m.contains("plates[0].width_m") && m.contains("at most 2"),
+            "{bad}: {m}"
+        );
+    }
+    // A plate all around has no side to be centred on.
+    let m = msg(vec![Plate {
+        width_m: Some(0.24),
+        ..whole_plate("head", PlateFacing::All, 0.002)
+    }]);
+    assert!(
+        m.contains("plates[0].width_m") && m.contains("`all`"),
+        "{m}"
+    );
+    let banded = |side: PlateFacing, from: Option<f64>, to: Option<f64>, facing: PlateFacing| {
+        let mut plate = whole_plate("head", facing, 0.002);
+        plate.from = 0.6;
+        plate.bands.insert(side, crate::PlateBand { from, to });
+        plate
+    };
+    // A band for `all`, or for a side the plate does not lie on.
+    let m = msg(vec![banded(
+        PlateFacing::All,
+        Some(0.5),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.all"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        Some(0.5),
+        None,
+        PlateFacing::Front,
+    )]);
+    assert!(
+        m.contains("plates[0].bands.left") && m.contains("`facing` is front"),
+        "{m}"
+    );
+    // Out of range, and a band whose `to` is not above its `from` (the plate's own, when the
+    // band leaves it out).
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        Some(-0.1),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.left.from"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        None,
+        Some(1.5),
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.left.to"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Back,
+        None,
+        Some(0.5),
+        PlateFacing::All,
+    )]);
+    assert!(
+        m.contains("plates[0].bands.back.to") && m.contains("0.6"),
+        "{m}"
+    );
+    let m = msg(vec![banded(
+        PlateFacing::Right,
+        Some(f64::NAN),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.right.from"), "{m}");
+    // A file with a side that is none, or a field a band does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "bands": {"top": {"from": 0.5}}}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("top") && e.contains("front"), "{e}");
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "bands": {"left": {"start": 0.5}}}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("start") && e.contains("from"), "{e}");
+}

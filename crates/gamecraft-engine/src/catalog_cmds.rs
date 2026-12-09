@@ -3054,7 +3054,7 @@ const TREATMENT_FIELDS: &[Field] = &[
 
 const PLATES_FIELDS: &[Field] = &[field(
     "plates",
-    "[{zone, facing?, material, thickness_m, from?, to?}, ...]",
+    "[{zone, facing?, material, thickness_m, from?, to?, width_m?, bands?}, ...]",
     Some("m"),
     "The plates worn, at most 16. Each: `zone`, a zone of this character's body by name; \
      `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all`, or \
@@ -3068,6 +3068,13 @@ const PLATES_FIELDS: &[Field] = &[field(
      `from` and at most 1: left out, the whole zone. A combat helmet on the default `head` is \
      two plates: `front` from 0.6 (its rim at the brow, 1.70 m on a 1.8 m body: the eyes and the \
      face open) and `[back, left, right]` from 0.45 (the openings of the ears and the occiput). \
+     `width_m` (since 2026-12-09), above 0 and at most 2: how wide the plate is across the \
+     zone's axis, centred on each side it lies on (a medium SAPI 0.241 on the thorax: 10 cm \
+     beside the axis is under it, 15 cm is the open flank); left out, the quadrant of each \
+     side; not with `all`. `bands` (since 2026-12-09): a band per side, `{side: {from?, to?}}` \
+     for sides the plate lies on (with `all`, any of front, back, left, right), each value left \
+     out the plate's own: a high-cut helmet is `all` from 0.6 with `{\"left\": {\"from\": \
+     0.8}, \"right\": {\"from\": 0.8}}`, the ears open. \
      Where a plate does not cover, the round meets the zone as if it wore nothing; plates may \
      share a zone (a helmet and a visor below it, from 0.2 to 0.6) \
      (design/ballistics.md, Bodies).",

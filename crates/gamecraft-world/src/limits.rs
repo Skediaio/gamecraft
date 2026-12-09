@@ -293,6 +293,8 @@ pub const INCAPACITATION_DAMAGE_MAX: f64 = HEALTH_MAX;
 pub const MAX_PLATES: usize = 16;
 /// Thickest plate (`thickness_m`), metres.
 pub const PLATE_THICKNESS_MAX_M: f64 = 0.2;
+/// Widest plate (`width_m`), metres: more than any zone of a body is wide.
+pub const PLATE_WIDTH_MAX_M: f64 = 2.0;
 /// Most materials a world defines.
 pub const MAX_MATERIALS: usize = 256;
 /// Most surfaces a world defines in its `surfaces` table (`docs/design/vehicle-dynamics.md`,

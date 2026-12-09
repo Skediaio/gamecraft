@@ -70,6 +70,11 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! A plate's width and a band per side (`plate-width`, 2026-12-09): a plate 24 cm wide over a
+//! thorax stops a round 10 cm beside the axis and leaves one 12.5 cm beside it to the zone; a
+//! high-cut helmet stops a round at the brow and lets one to the temple through, hashing after
+//! each shot and the events at the end.
+//!
 //! The materials table while the world plays (`material-live`, 2026-12-07): a board, a plate
 //! and the ground take a round each, `material.set` changes each of their materials between
 //! two shots, and `material.remove` is refused while the board names its material and takes
@@ -508,6 +513,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "drowned-float",
         run: scenarios::drowned_float,
+    },
+    Scenario {
+        name: "plate-width",
+        run: scenarios::plate_width,
     },
 ];
 

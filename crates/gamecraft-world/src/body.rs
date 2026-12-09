@@ -37,12 +37,13 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX,
-    ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
+    MAX_ZONES, PLATE_THICKNESS_MAX_M, PLATE_WIDTH_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN,
+    ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
 };
 use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
@@ -521,7 +522,9 @@ impl HitZones {
 
 /// The sides of a zone a [`Plate`] covers, by the body's own frame: `front` is the way the
 /// character faces, `right` its right hand, whichever way it stands or lies.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PlateFacing {
     /// The front of the zone: the chest side.
@@ -751,6 +754,48 @@ pub struct Plate {
     /// not 1.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub to: f64,
+    /// How wide the plate is across the zone's axis, metres, centred on each side it lies on
+    /// (since 2026-12-09): a point of the zone's surface is under it when it lies on that
+    /// side's half of the zone and no further than half of it from the plane through the
+    /// zone's axis and that side's axis, measured square to both (a front plate's width is
+    /// along the body's right, a side plate's along its front). Above 0 and at most 2. Left
+    /// out, the plate covers the quadrant of each of its sides, as it always did. A medium
+    /// SAPI is 0.241 wide; a plate wider than its quadrant wraps round into the flank. Not
+    /// with `all` (it has no side to be centred on): give the sides one by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_m: Option<f64>,
+    /// A band per side (since 2026-12-09): for a side named here the plate covers from this
+    /// band's `from` to its `to` instead of the plate's own, each left out being the plate's
+    /// (a high-cut helmet: `all` from 0.6, `{"left": {"from": 0.8}, "right": {"from": 0.8}}`
+    /// over the ears). Each key is a side the plate lies on (`front`, `back`, `left` or
+    /// `right`; with `all`, any of the four). Default none: every side has the plate's band,
+    /// and nothing is written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bands: BTreeMap<PlateFacing, PlateBand>,
+}
+
+/// The band a [`Plate`] covers on one side of its zone ([`Plate::bands`]): shares of the
+/// zone's own band, as the plate's own `from` and `to`; each left out is the plate's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlateBand {
+    /// Where the plate starts on this side, 0 to 1. Left out: the plate's `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    /// Where it ends on this side, above `from` and at most 1. Left out: the plate's `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+}
+
+impl Plate {
+    /// The band the plate covers on `side`: its [`bands`](Self::bands) entry for that side,
+    /// each value it leaves out the plate's own `from` or `to`.
+    pub fn band(&self, side: PlateFacing) -> (f64, f64) {
+        match self.bands.get(&side) {
+            Some(band) => (band.from.unwrap_or(self.from), band.to.unwrap_or(self.to)),
+            None => (self.from, self.to),
+        }
+    }
 }
 
 impl Default for Plate {
@@ -764,6 +809,8 @@ impl Default for Plate {
             thickness_m: 0.0,
             from: 0.0,
             to: one(),
+            width_m: None,
+            bands: BTreeMap::new(),
         }
     }
 }
@@ -842,6 +889,64 @@ impl Plates {
                 ));
             }
             plate.facing.validate(ctx, format!("{at}.facing"))?;
+            let all = plate.facing.sides() == [PlateFacing::All];
+            if let Some(width) = plate.width_m {
+                if !(width.is_finite() && width > 0.0) || width > PLATE_WIDTH_MAX_M {
+                    return Err(ctx.invalid(
+                        format!("{at}.width_m"),
+                        width,
+                        format!(
+                            "it must be a finite number above 0 and at most {PLATE_WIDTH_MAX_M} \
+                             metres (a medium rifle plate is 0.241 wide)"
+                        ),
+                    ));
+                }
+                if all {
+                    return Err(ctx.invalid(
+                        format!("{at}.width_m"),
+                        width,
+                        "a plate `all` around its zone has no side to be centred on: leave \
+                         `width_m` out, or name the sides one by one such as `[\"front\", \
+                         \"back\"]`",
+                    ));
+                }
+            }
+            for (side, band) in &plate.bands {
+                let key = format!("{at}.bands.{}", side.name());
+                if *side == PlateFacing::All {
+                    return Err(ctx.invalid(
+                        key,
+                        "all",
+                        "a band is given per side: `front`, `back`, `left` or `right`; the \
+                         plate's own `from` and `to` are its band everywhere else",
+                    ));
+                }
+                if !all && !plate.facing.sides().contains(side) {
+                    return Err(ctx.invalid(
+                        key,
+                        side.name(),
+                        format!(
+                            "the plate does not lie on that side: its `facing` is {}; give a \
+                             band only for a side it lies on",
+                            plate.facing
+                        ),
+                    ));
+                }
+                let (from, to) = plate.band(*side);
+                ctx.range(format!("{key}.from"), from, 0.0, 1.0, "")?;
+                ctx.range(format!("{key}.to"), to, 0.0, 1.0, "")?;
+                if to <= from {
+                    return Err(ctx.invalid(
+                        format!("{key}.to"),
+                        to,
+                        format!(
+                            "it must be above this side's `from` {from} (a band of the zone, \
+                             from its lower end at 0 to its upper end at 1; a value left out \
+                             is the plate's own)"
+                        ),
+                    ));
+                }
+            }
         }
         Ok(())
     }

@@ -148,6 +148,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "river-carry",
             "fall-into-water",
             "drowned-float",
+            "plate-width",
         ]
     );
 }
@@ -3016,4 +3017,29 @@ fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyr
     let went: i64 = values[2].parse().unwrap();
     assert!(went < -1000, "it drives once the engine is mended: {went}");
     assert_eq!(values[3], "true", "{}", values[3]);
+}
+
+/// A plate's width and a band per side (`plate-width`): a hash after each of the four shots
+/// and the events at the end; the story (stopped, beside, stopped, under) is checked by the
+/// scenario itself.
+#[test]
+fn the_plate_width_scenario_stops_on_the_plate_and_the_brow_and_not_beside_them() {
+    let o = outcome("plate-width");
+    let mut found = labels(&o);
+    let events = found.pop();
+    assert_eq!(
+        found,
+        [
+            "tick 0",
+            "plate stopped",
+            "thorax beside the plate",
+            "helmet stopped",
+            "temple open",
+        ]
+    );
+    assert!(
+        events.is_some_and(|l| l.ends_with(" events")),
+        "{:?}",
+        labels(&o)
+    );
 }

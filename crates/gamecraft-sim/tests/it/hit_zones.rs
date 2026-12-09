@@ -1543,3 +1543,215 @@ fn an_oblique_round_at_a_vest_of_three_plates_is_read_by_sides_and_not_from_the_
     let h = health(&sim, target);
     assert!(h > 85.0 && h < 100.0, "{h}");
 }
+
+/// The height of the default thorax's centre on a 1.8 m body: the zone is a sphere of 18.9 cm
+/// centred there (0.70 to 0.86 of the body, 1.26 to 1.548 m), and a round level with it meets
+/// the surface at its full width, beside the arms (they hang from 16.2 cm out).
+const THORAX_CENTRE_M: f64 = 1.404;
+
+/// One round from in front, `x_m` beside the axis at the thorax's centre, at a soldier who
+/// faces the gun and wears `plates`.
+fn at_the_chest(x_m: f64, plates: Plates) -> (Sim, Vec<Event>, EntityId) {
+    fire_at(
+        [x_m, 0.0, 0.0],
+        0.0,
+        THORAX_CENTRE_M + DROP_100_M,
+        180.0,
+        plates,
+    )
+}
+
+/// A front plate of 6.35 mm of steel over the thorax, `width_m` wide (`None`: its quadrant).
+fn chest_plate(width_m: Option<f64>) -> Plates {
+    Plates {
+        plates: vec![Plate {
+            width_m,
+            ..a_plate("thorax", PlateFacing::Front, "sheet_steel", 0.00635)
+        }],
+    }
+}
+
+/// The zone and the plate of the one `hit` of `events` on `target`.
+fn met(events: &[Event], target: EntityId) -> (Option<String>, Option<String>) {
+    let (hit, zone, plate, _) = the_hit(events);
+    assert_eq!(hit, Some(target), "{:?}", names(events));
+    (zone, plate)
+}
+
+#[test]
+fn a_plate_24_cm_wide_covers_10_cm_beside_the_axis_and_leaves_the_flank_open() {
+    let thorax = Some("thorax".to_owned());
+    let steel = Some("sheet_steel".to_owned());
+    // 10 cm beside the axis: under a plate 24 cm wide (12 either way), and the plate stops it.
+    let (_, events, target) = at_the_chest(0.10, chest_plate(Some(0.24)));
+    assert_eq!(met(&events, target), (thorax.clone(), steel.clone()));
+    assert_eq!(names(&events), ["hit"]);
+    // 12.5 cm beside it the surface still faces forward more than sideways (the quadrant ends
+    // at 13.4 cm on a sphere of 18.9): a plate without a width covers it, as it always did; a
+    // plate 24 cm wide does not reach, and the round meets the zone.
+    let (_, events, target) = at_the_chest(0.125, chest_plate(None));
+    assert_eq!(met(&events, target), (thorax.clone(), steel.clone()));
+    let (sim, events, target) = at_the_chest(0.125, chest_plate(Some(0.24)));
+    assert_eq!(met(&events, target), (thorax.clone(), None));
+    assert!(health(&sim, target) < 50.0);
+    // 15 cm beside it: the flank, open beside a plate of 24 cm.
+    let (_, events, target) = at_the_chest(0.15, chest_plate(Some(0.24)));
+    assert_eq!(met(&events, target), (thorax.clone(), None));
+    // ... and beside the quadrant of a plate without a width. A plate 36 cm wide reaches
+    // round into it, past its quadrant: 15 cm is within its 18.
+    let (_, events, target) = at_the_chest(0.15, chest_plate(None));
+    assert_eq!(met(&events, target), (thorax.clone(), None));
+    let (_, events, target) = at_the_chest(0.15, chest_plate(Some(0.36)));
+    assert_eq!(met(&events, target), (thorax.clone(), steel.clone()));
+    // The other side of the axis, 10 and 15 cm: the width is centred on the front.
+    let (_, events, target) = at_the_chest(-0.10, chest_plate(Some(0.24)));
+    assert_eq!(met(&events, target), (thorax.clone(), steel));
+    let (_, events, target) = at_the_chest(-0.15, chest_plate(Some(0.24)));
+    assert_eq!(met(&events, target), (thorax, None));
+}
+
+#[test]
+fn side_plates_with_a_width_cover_the_middle_of_the_flank() {
+    // Side plates 15 cm wide (an ESBI): a round from the side at 1.50 m (above the arms, where
+    // the thorax's sphere is 16.3 cm across its axis) 5 cm before the axis meets the plate;
+    // one 10 cm before it lies beyond its 7.5 cm and meets the zone, where a side plate
+    // without a width (its quadrant: up to 11.5 cm at that height) covers it.
+    let side_plates = |width_m: Option<f64>| Plates {
+        plates: vec![Plate {
+            width_m,
+            ..a_plate(
+                "thorax",
+                [PlateFacing::Left, PlateFacing::Right],
+                "sheet_steel",
+                0.00635,
+            )
+        }],
+    };
+    // The soldier faces south (180), the round comes from the east at its side, and `z`
+    // beside the axis is along its front.
+    let side_on = |ahead_m: f64, plates: Plates| {
+        fire_at(
+            [100.0, 0.0, -100.0 + ahead_m],
+            90.0,
+            1.50 + DROP_100_M,
+            180.0,
+            plates,
+        )
+    };
+    let thorax = Some("thorax".to_owned());
+    let steel = Some("sheet_steel".to_owned());
+    let (_, events, target) = side_on(0.05, side_plates(Some(0.15)));
+    assert_eq!(met(&events, target), (thorax.clone(), steel.clone()));
+    let (_, events, target) = side_on(0.10, side_plates(Some(0.15)));
+    assert_eq!(met(&events, target), (thorax.clone(), None));
+    let (_, events, target) = side_on(0.10, side_plates(None));
+    assert_eq!(met(&events, target), (thorax, steel));
+}
+
+/// A high-cut helmet of 6.35 mm of steel all around the head: from 0.6 of the head's band
+/// (1.699 m, the brow) and over the ears from `sides_from` (`None`: the helmet's own band).
+fn high_cut(sides_from: Option<f64>) -> Plates {
+    let mut helmet = banded("head", PlateFacing::All, "sheet_steel", 0.00635, 0.6, 1.0);
+    if let Some(from) = sides_from {
+        for side in [PlateFacing::Left, PlateFacing::Right] {
+            helmet.bands.insert(
+                side,
+                gamecraft_world::PlateBand {
+                    from: Some(from),
+                    to: None,
+                },
+            );
+        }
+    }
+    Plates {
+        plates: vec![helmet],
+    }
+}
+
+#[test]
+fn a_high_cut_helmet_stops_a_round_at_the_brow_and_lets_one_to_the_temple_through() {
+    let head = Some("head".to_owned());
+    let steel = Some("sheet_steel".to_owned());
+    // The brow, from in front at 1.72 m: 0.68 of the head's band, above the front's 0.6.
+    let (sim, events, target) = fire_at(
+        [0.0, 0.0, 0.0],
+        0.0,
+        1.72 + DROP_100_M,
+        180.0,
+        high_cut(Some(0.8)),
+    );
+    assert_eq!(met(&events, target), (head.clone(), steel.clone()));
+    assert_eq!(names(&events), ["hit"]);
+    assert!(health(&sim, target) > 71.0);
+    // The temple, from the side at the same height: the sides start at 0.8 (1.75 m), so the
+    // round enters the head as if it wore nothing there, and the head's rule downs at once.
+    let temple =
+        |plates: Plates| fire_at([100.0, 0.0, -100.0], 90.0, 1.72 + DROP_100_M, 180.0, plates);
+    let (sim, events, target) = temple(high_cut(Some(0.8)));
+    assert_eq!(met(&events, target), (head.clone(), None));
+    assert_eq!(names(&events), ["hit", "down"]);
+    assert_eq!(health(&sim, target), 0.0);
+    // The same helmet without a band per side covers the temple.
+    let (_, events, target) = temple(high_cut(None));
+    assert_eq!(met(&events, target), (head.clone(), steel.clone()));
+    // The back keeps the helmet's own band: from behind at 1.72 m it is covered.
+    let (_, events, target) = fire_at(
+        [0.0, 0.0, 0.0],
+        0.0,
+        1.72 + DROP_100_M,
+        0.0,
+        high_cut(Some(0.8)),
+    );
+    assert_eq!(met(&events, target), (head, steel));
+}
+
+#[test]
+fn the_same_shots_at_a_plate_with_a_width_and_a_band_per_side_give_the_same_hash() {
+    let play = || {
+        let mut w = range();
+        let chest = add_gun(
+            &mut w,
+            [0.125, 0.0, 0.0],
+            m855(Some(0.15)),
+            THORAX_CENTRE_M + DROP_100_M,
+        );
+        let temple = add_gun(
+            &mut w,
+            [100.0, 0.0, -100.0],
+            m855(Some(0.15)),
+            1.72 + DROP_100_M,
+        );
+        let mut plates = chest_plate(Some(0.24));
+        plates.plates.extend(high_cut(Some(0.8)).plates);
+        let target = add_body_facing(&mut w, [0.0, 0.0, -100.0], 180.0, None, Some(plates));
+        let mut sim = Sim::new(w).unwrap();
+        let mut hashes = Vec::new();
+        let mut events = Vec::new();
+        for i in 0..150u64 {
+            if i == 3 {
+                sim.fire(chest, Some(0.0), Some(0.0)).unwrap();
+            }
+            if i == 40 {
+                sim.fire(temple, Some(90.0), Some(0.0)).unwrap();
+            }
+            sim.step(1);
+            events.extend(sim.take_events());
+            hashes.push(sim.state_hash());
+        }
+        (hashes, health(&sim, target), events)
+    };
+    let (a, h_a, events_a) = play();
+    let (b, h_b, events_b) = play();
+    assert_eq!(a, b);
+    assert_eq!(h_a, h_b);
+    assert_eq!(events_a, events_b);
+    let plates: Vec<_> = of_kind(&events_a, "hit")
+        .iter()
+        .map(|e| match &e.kind {
+            EventKind::Hit { plate, .. } => plate.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plates, [None, None], "both rounds beside the plates");
+    assert_eq!(h_a, 0.0, "the temple shot downs");
+}

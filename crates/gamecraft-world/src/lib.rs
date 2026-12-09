@@ -212,8 +212,8 @@ pub use bake::Baked;
 pub use barrel::velocity_at_barrel;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
-    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateFacing,
-    PlateSides, Plates,
+    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateBand,
+    PlateFacing, PlateSides, Plates,
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
