@@ -1267,6 +1267,15 @@ impl Session {
         &self.play.marks
     }
 
+    /// What the launchers did in the ticks stepped since the last call, in order and each
+    /// once, for the window, which plays a shot as it comes (as it read them from each step's
+    /// answer before 2026-12-08). It is the same list a host without a window takes its
+    /// pictures from ([`Session::shots`]): one source, so a picture and the window show the
+    /// same shot. Empty while nothing plays and after a start. Never hashed.
+    pub fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
+        self.play_mut().take_shots()
+    }
+
     /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty
     /// while nothing plays.
     pub fn effects(&self) -> &crate::effects::EffectRing {
