@@ -11857,16 +11857,6 @@ fn diag_play(
     ticks: u64,
     deep: bool,
 ) -> Result<(), String> {
-    if deep {
-        hashes.push((
-            "the platform's own trigonometry".to_owned(),
-            hash_text(&json!(own_trigonometry()).to_string()),
-        ));
-        hashes.push((
-            "the portable trigonometry".to_owned(),
-            hash_text(&json!(portable_trigonometry()).to_string()),
-        ));
-    }
     let mut session = Session::new(World::new("diag", 52));
     let meshes = diag_ground(&mut session)?;
     if let Some(hulls) = kind.hulls()? {
@@ -11976,6 +11966,17 @@ fn diag_play(
         loupe(&mut play, &rigids, &characters, deep)?;
     }
     drop(play);
+    if deep {
+        // Last, so that a difference in what the physics holds is named first.
+        hashes.push((
+            "the platform's own trigonometry".to_owned(),
+            hash_text(&json!(own_trigonometry()).to_string()),
+        ));
+        hashes.push((
+            "the portable trigonometry".to_owned(),
+            hash_text(&json!(portable_trigonometry()).to_string()),
+        ));
+    }
     Ok(())
 }
 

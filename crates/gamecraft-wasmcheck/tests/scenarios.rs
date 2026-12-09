@@ -490,10 +490,11 @@ fn the_diagnostic_plays_name_every_number_of_sixty_ticks() {
     }
 }
 
-/// The deep diagnostic plays (temporary, 2026-12-09) say first whether the platform's own
-/// maths library and the portable one give the same bits for a thousand arguments, then the
-/// hash of tick 0 and two ticks under the deep loupe: the mass properties of every body,
-/// every contact pair as the narrow phase kept it, and then the numbers of the play.
+/// The deep diagnostic plays (temporary, 2026-12-09) give the hash of tick 0 and two ticks
+/// under the deep loupe: the parts of the running world, the mass properties of every body,
+/// every contact pair as the narrow phase kept it, and then the numbers of the play; last
+/// whether the platform's own maths library and the portable one give the same bits for a
+/// thousand arguments.
 #[test]
 fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
     for name in [
@@ -511,26 +512,18 @@ fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
     ] {
         let o = outcome(name);
         let labels = labels(&o);
-        assert_eq!(
-            &labels[..3],
-            [
-                "the platform's own trigonometry",
-                "the portable trigonometry",
-                "tick 0",
-            ],
-            "{name}"
-        );
+        assert_eq!(labels[0], "tick 0", "{name}");
         // Tick 1, under the deep loupe: first the parts the crate is made of, then the mass
         // properties of the body, those of its colliders, the contact pairs, the play.
         assert!(
-            labels[3].starts_with("diag 1 the crate's parts "),
+            labels[1].starts_with("diag 1 the crate's parts "),
             "{name}: {:?}",
-            labels[3]
+            labels[1]
         );
         assert!(
-            labels[4].starts_with("diag 1 Crate mass properties "),
+            labels[2].starts_with("diag 1 Crate mass properties "),
             "{name}: {:?}",
-            labels[4]
+            labels[2]
         );
         assert!(
             labels
@@ -546,11 +539,11 @@ fn the_deep_diagnostic_plays_name_what_the_physics_holds() {
                 "{name}: {prefix}"
             );
         }
-        let last = labels.last().copied();
-        assert!(
-            last.is_some_and(|label| label.starts_with("diag 2 state ")),
-            "{name}: the last label is {last:?}"
-        );
+        // Last the two trigonometries: a difference in what the physics holds is named first.
+        let n = labels.len();
+        assert!(labels[n - 3].starts_with("diag 2 state "), "{name}");
+        assert_eq!(labels[n - 2], "the platform's own trigonometry", "{name}");
+        assert_eq!(labels[n - 1], "the portable trigonometry", "{name}");
     }
 }
 
