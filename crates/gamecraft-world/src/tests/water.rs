@@ -82,7 +82,10 @@ fn an_area_covers_and_measures_depth() {
     assert!(areas[1].covers(1e5, -1e5));
     assert_eq!(depth_at(&areas, 20.0, -3.0, -1.0), Some(1.0));
     // The highest surface counts where two overlap.
-    assert_eq!(surface_at(&areas, 10.0, -3.0).map(|a| a.entity), Some(id));
+    assert_eq!(
+        surface_at(&areas, 10.0, -3.0).map(|s| s.area.entity),
+        Some(id)
+    );
     assert_eq!(depth_at(&areas, 10.0, -3.0, 0.0), Some(2.5));
 }
 
@@ -225,6 +228,7 @@ fn an_area_of_water_is_read_from_its_entity_s_frame() {
         level: 0.0,
         outline: vec![[0.0, 0.0], [1.0, 0.0]],
         flow: [0.0; 2],
+        river: None,
     };
     assert!(!odd.covers(0.5, 0.0));
 }
@@ -289,7 +293,7 @@ fn a_flow_is_two_finite_speeds_within_the_maximum_and_shows_in_the_areas() {
     let lake = w.add_entity(flowing([0.0, 0.0], 2.0, 0.0)).unwrap();
     let areas = water_areas(&w);
     assert_eq!(
-        surface_at(&areas, 0.0, 0.0).map(|a| a.entity),
+        surface_at(&areas, 0.0, 0.0).map(|s| s.area.entity),
         Some(lake),
         "the lake is the highest surface"
     );

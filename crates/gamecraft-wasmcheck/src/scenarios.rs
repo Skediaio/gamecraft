@@ -3935,6 +3935,159 @@ pub fn water_flow(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A river along a line (`docs/design/water.md`, *Rivers*): a brook 8 m wide from (-40, -6)
+/// through (0, 6) to (30, 26), its surface falling from 2 m to 1.9 m to 1.8 m over flat ground,
+/// running at 1 m/s in mid-stream. Two swimmers lie in it halfway along its first piece: one in
+/// mid-stream, carried at the whole of the current, round the bend and on; one 3 m from the
+/// bank, carried at the share the rule names, still before the bend after 30 s. Nobody gives
+/// input: the water does the moving. Hashes: what the ground says at three places, every second
+/// for 30 s, then where the two ended.
+pub fn river_carry(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("river-carry", 49));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({
+            "name": "Brook",
+            "level_m": 2,
+            "river": {
+                "points": [[-40, -6], [0, 6], [30, 26]],
+                "levels_m": [0, -0.1, -0.2],
+                "width_m": 8,
+                "speed_mps": 1,
+            },
+        }),
+    )?;
+    // Halfway along the first piece: its centre line at (-20, 0), its direction (40, 12) over
+    // its length, and the normal that leads 3 m towards the bank from it.
+    let first = (40.0f64 * 40.0 + 12.0 * 12.0).sqrt();
+    let (dir, normal) = ([40.0 / first, 12.0 / first], [-12.0 / first, 40.0 / first]);
+    let (mid, bank) = (
+        [-20.0, 0.0, 0.0],
+        [-20.0 + 3.0 * normal[0], 0.0, 3.0 * normal[1]],
+    );
+    for (name, at) in [("Floater", mid), ("NearBank", bank)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": at,
+                "components": [{"type": "character", "swim": {"enabled": true}}],
+            }),
+        )?;
+    }
+    // What the ground says: in mid-stream the whole of the current along the course; at 3 m
+    // from the centre line the share of the rule (0.578125 of it); 4.1 m from it, nothing.
+    let share = |across: f64| 0.25 + 0.75 * (1.0 - (across / 4.0) * (across / 4.0));
+    let mut said = Vec::new();
+    for (x, z) in [
+        (mid[0], mid[2]),
+        (bank[0], bank[2]),
+        (-20.0 + 4.1 * normal[0], 4.1 * normal[1]),
+    ] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": z}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
+        ]));
+    }
+    let flows = Value::Array(said);
+    let number = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    let mid_flow = [dir[0], dir[1]];
+    let bank_flow = [dir[0] * share(3.0), dir[1] * share(3.0)];
+    let rows = flows.as_array().ok_or("the ground said nothing")?;
+    let said_mid = rows.first().ok_or("no first place")?;
+    let said_bank = rows.get(1).ok_or("no second place")?;
+    let said_dry = rows.get(2).ok_or("no third place")?;
+    if said_mid.get(0) != Some(&json!("water"))
+        || !near(number(said_mid.get(1)), 1.95)
+        || !near(number(said_mid.get(2).and_then(|f| f.get(0))), mid_flow[0])
+        || !near(number(said_mid.get(2).and_then(|f| f.get(1))), mid_flow[1])
+        || said_bank.get(0) != Some(&json!("water"))
+        || !near(number(said_bank.get(1)), 1.95)
+        || !near(
+            number(said_bank.get(2).and_then(|f| f.get(0))),
+            bank_flow[0],
+        )
+        || !near(
+            number(said_bank.get(2).and_then(|f| f.get(1))),
+            bank_flow[1],
+        )
+        || said_dry.get(0) != Some(&json!("ground"))
+        || said_dry.get(1).is_some_and(|v| !v.is_null())
+    {
+        return Err(format!(
+            "the ground does not read the river as designed: {flows}"
+        ));
+    }
+    hashes.push(("the ground".to_owned(), hash_text(&flows.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..30 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 30 s: both afloat and in the river still. The one in mid-stream
+    // (30 m at 1 m/s, 20.9 m of them to the bend) is 9 m past it; the one near the bank
+    // (17.3 m) has not reached it.
+    let mut ended = Vec::new();
+    for name in ["Floater", "NearBank"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        let position = e.get("position").cloned().unwrap_or(Value::Null);
+        let ground = run(
+            &mut play,
+            "query.ground_height",
+            &json!({"x": position.get(0), "z": position.get(2)}),
+        )?;
+        ended.push(json!([name, position, ground.get("surface")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let z_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(2))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no z in {ended:?}"))
+    };
+    let [mid_x, mid_z, bank_x] = [x_of(0)?, z_of(0)?, x_of(1)?];
+    let afloat = ended.iter().all(|one| one.get(2) == Some(&json!("water")));
+    if !afloat
+        || !(5.0..9.5).contains(&mid_x)
+        || !(9.0..12.5).contains(&mid_z)
+        || !(-6.0..-2.0).contains(&bank_x)
+    {
+        return Err(format!(
+            "the river did not carry them as designed: {ended:?}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
+    Ok(())
+}
+
 /// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
 /// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
 /// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where

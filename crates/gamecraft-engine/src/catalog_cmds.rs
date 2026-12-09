@@ -1061,6 +1061,23 @@ const WATER_FIELDS: &[Field] = &[
          a share that grows with the depth, a loose rigid body by drag. Left out (or [0, 0]): \
          still water, which carries nothing.",
     ),
+    field(
+        "river",
+        "{points, levels_m, width_m?, speed_mps?}|null",
+        None,
+        "A river instead of an area. points: the course, [[x, z], ...] offsets from the entity's \
+         position (turned by its rotation_y_deg, times its scale along x and z), 2 to 256 \
+         points from the source to the mouth, consecutive points at least 0.01 m apart. \
+         levels_m: the height of the surface above the entity's position (times its scale along \
+         y) at each point of the course, one per point, each at most the one before it (a river \
+         falls or stays level). width_m: 0.1 to 500 metres, default 6 (times the middle of the \
+         scale). speed_mps: how fast the water runs in mid-stream, 0 to 20 metres per second, \
+         default 0 (still water); a quarter of it at the banks. Water lies within half the width \
+         of the course, and its level and flow there follow the nearest piece of the course. \
+         With a river, level_m is 0, the outline is empty and the flow is [0, 0]: a water is an \
+         area or a river, never both. water.add takes world points and makes the offsets. Left \
+         out: the water is an area.",
+    ),
 ];
 
 const CABLE_FIELDS: &[Field] = &[
@@ -2275,11 +2292,13 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "water",
         summary: "An area covered by a flat water surface at one level, over an outline of the \
-                  ground plane or everywhere (the sea). A character whose feet are under it \
-                  wades, slower by the depth, and water deeper than 1.5 m is refused; rays and \
-                  projectiles pass through it. A `flow` makes it carry what is in it: a \
-                  swimmer, a wader, a loose body. Drawn as the renderer's water: one surface, \
-                  the sea or the largest area.",
+                  ground plane or everywhere (the sea); or, with `river`, a strip of water along \
+                  a course whose surface falls from point to point and whose water runs along \
+                  it. A character whose feet are under it wades, slower by the depth, and water \
+                  deeper than 1.5 m is refused (or swum); rays pass through it and rounds are \
+                  slowed in it. A `flow`, or a river's `speed_mps`, makes it carry what is in it: \
+                  a swimmer, a wader, a loose body. Drawn as the renderer's water: the sea, each \
+                  area as a pond and each river as a strip along its course.",
         fields: WATER_FIELDS,
         minimal: || json!({"type": "water"}),
         example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]], "flow": [0.5, 0]}),
@@ -2710,6 +2729,21 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
+    ),
+    // A water is an area or a river: the example shows an area, this one a river.
+    (
+        "water",
+        &[|| {
+            json!({
+                "type": "water",
+                "river": {
+                    "points": [[0.0, 0.0], [40.0, -2.0], [90.0, 4.0]],
+                    "levels_m": [0.0, -0.6, -1.5],
+                    "width_m": 5.0,
+                    "speed_mps": 1.2,
+                },
+            })
+        }],
     ),
 ];
 

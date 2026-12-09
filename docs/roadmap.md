@@ -391,7 +391,7 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
-  a line, and several surfaces in one picture, are open.
+  a line since 2026-12-08 (`design/water.md`, *Rivers*); several surfaces in one picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -641,8 +641,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
     wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
     `sim.state`: done 2026-12-08. Swimming 2026-12-05 and diving, breath under water and drowning
-    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). Open: several surfaces in
-    one picture, a river along a line.
+    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). A river along a line, a
+    `river` on the `water` component: a strip along a course with a level per point and a current
+    that runs along it, read by every rule that reads an area, drawn as a sloped strip: done
+    2026-12-08 (`design/water.md`, *Rivers*). Open: several surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
