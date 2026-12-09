@@ -119,9 +119,10 @@ means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::
   and from there it wades ashore. A bank more than a step (0.35 m) above the level it floats at
   is a wall to it: it swims on along the bank to where the shore is low enough to get out, as
   the slope limit holds a walker on a steep bank.
-- **A fall into deep water lands on it**: the body lands at the level it floats at, at the speed
-  of the fall, and nobody is hurt: a fall is stopped by the ground, and the water there is not
-  the ground it hit. Water that is not deep enough to swim in does not catch it.
+- **A fall into deep water lands on it**: the body lands at the level it floats at, and the
+  landing costs by the speed the body entered the water with: nothing up to
+  `WATER_SAFE_ENTRY_MPS` (16 m/s, a 13 m drop), and over that the line of a fall on land
+  (`falls.md`, *In water*). Water that is not deep enough to swim in does not catch it.
 - **It shows.** `sim.state` and `sim.step` say `swimming: true` of it (and `false` while the block
   is there and it is not in deep water); a character without the block has no `swimming` at all.
   The state hash writes who swims, only while the document has the block: every world without
@@ -320,7 +321,8 @@ surface came first, and not at all when the round stopped before it came that fa
 water then does to the round is *Rounds in water*; the surface of a river slopes, and the splash
 is where its level is at that point of its course), and a character that lands in water faster
 than 1 m/s
-(`SPLASH_MIN_MPS`), on the surface it floats at or on the bed under it (said with its `fall`).
+(`SPLASH_MIN_MPS`), on the surface it floats at or on the bed under it (said with its `fall`
+when the landing costs health: `falls.md`, *In water*).
 Of several waters that cover the point, the highest surface counts, as for the depth. A rigid
 body meets no water: it falls through and nothing is said.
 

@@ -1,6 +1,6 @@
 //! Swimming (`docs/design/water.md`, *Swimming*): a character with the `swim` block on
 //! crosses deep water at its swimming speed, floats with its feet a `float_depth_m` under the
-//! surface (and follows the surface, not the bed), lands in it after a fall without a
+//! surface (and follows the surface, not the bed), lands in it after a slow fall without a
 //! scratch, does not crouch, lie down, sprint, jump or fire while it swims, and walks out
 //! where the water is wadeable; a character without the block, or with it off, is refused as
 //! before, to the bit.
@@ -16,8 +16,7 @@ use crate::common;
 
 use common::{flat_world, pos, settle, walk};
 use gamecraft_sim::{
-    DIVE_SPEED_MPS, DT, EventKind, FALL_DAMAGE_PER_MPS, FALL_SAFE_MPS, GRAVITY_MPS2, Input, Sim,
-    Stance, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE,
+    DIVE_SPEED_MPS, DT, EventKind, Input, Sim, Stance, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE,
 };
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, GridHeights, Health, Launcher, Swim, Terrain,
@@ -593,8 +592,9 @@ fn a_fall_into_deep_water_lands_on_the_surface_without_a_scratch() {
             .any(|e| matches!(e.kind, EventKind::Fall { .. })),
         "no fall: {events:?}"
     );
-    // The same fall without the block lands on the bed, 5 m down, and hurts: linear over
-    // the safe speed.
+    // The same fall without the block goes under and lands on the bed, 5 m down: the water
+    // it fell through caught it as the surface caught the swimmer (since 2026-12-09,
+    // `docs/design/falls.md`, *In water*; `falls_water.rs` says by what speed).
     let mut world = pond(2.0);
     let plain = faller(&mut world, [7.0, 5.0, 0.0], None);
     let mut sim = Sim::new(world).unwrap();
@@ -602,18 +602,12 @@ fn a_fall_into_deep_water_lands_on_the_surface_without_a_scratch() {
     let [_, y, _] = pos(&sim, plain);
     assert!(y.abs() < 1e-9, "y {y}: on the bed");
     assert_eq!(sim.swimming(plain), None, "no block: it never swims");
-    let impact = (2.0 * GRAVITY_MPS2 * 5.0).sqrt();
-    let hurt = FALL_DAMAGE_PER_MPS * (impact - FALL_SAFE_MPS);
+    assert_eq!(health(&sim, plain), 100.0, "the water carried it in");
     assert!(
-        health(&sim, plain) < 100.0 - hurt * 0.9 && health(&sim, plain) > 0.0,
-        "hurt {hurt}: {:?}",
-        sim.world().entity(plain).unwrap().health()
-    );
-    assert!(
-        events
+        !events
             .iter()
             .any(|e| matches!(e.kind, EventKind::Fall { .. })),
-        "a fall: {events:?}"
+        "no fall: {events:?}"
     );
     // Water that is not deep enough to swim in does not catch it: a 1 m pond is waded, and
     // the fall is stopped by its bed.

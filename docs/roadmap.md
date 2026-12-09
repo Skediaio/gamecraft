@@ -1248,7 +1248,10 @@ downs the character is computed where the rate changes and goes through the same
   keeps the walk over every character as the reference the battle oracles compare against), and
   the work is counted (`Sim::character_tests`, `Sim::layers_crossed`). What still walks the
   characters once per tick, not per substep: hearing (once per shot) and a behaviour's search
-  for an enemy.
+  for an enemy. 2026-12-09: the list holds a body's capsule as it lies where a round that
+  breaks its leg drops it in the tick too, and a substep tests the posture of the moment, so
+  the cells give the walk's hit wherever a body falls while rounds fly; the last line of
+  *Open* in `design/ballistics.md` is closed (*As built: the cells cover the whole tick*).
 
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
@@ -1967,8 +1970,13 @@ Pulled forward in part (2026-11-28, play tests):
   done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
   6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
   storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
-  document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
-  water that softens a landing.
+  document field and no pinned hash moved. Water and hit zones done 2026-12-09
+  (`design/falls.md`, *In water* and *Hit zones*): a fall into water deep enough to swim in
+  costs by the speed of the entry (nothing up to 16 m/s, a 13 m drop; all of it from 30.5 m/s,
+  100 ft/s), shallow water stays ground; a body with hit zones takes a landing on its legs, and
+  boots are the one armour it meets; a trigger waits for `fall` by `who`; the entry speed is
+  state, hashed only while somebody is in such a fall. Open: what a hurt leg does to walking
+  (a pack's).
 - ~~**A held item's view of its own: binoculars, a compass**~~ (a game's request): done
   2026-12-01 (`design/held-weapon.md`, *Held view*). An attachment declares a `held_view`:
   `fov_deg` or `zoom`, an `overlay` image over the picture, `raise_s`, a compass `needle` that

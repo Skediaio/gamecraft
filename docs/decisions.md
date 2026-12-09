@@ -8,6 +8,42 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The cells of a tick hold every capsule a substep can test, and a substep tests the posture of the moment
+
+M5 step 4, the last line of `design/ballistics.md`, *Open* (the cells themselves date from
+2026-11-29). Auditing them against that line found that a round changes a body while the
+tick's rounds still fly: a wound that breaks a leg drops it at once, and from the next substep
+on the walk over every character tested the lying body where the cells tested the standing one.
+The two lookups gave different hits, and a different hash. Decisions:
+
+- **The list is a list of capsules, not of characters.** Each character is in it with the
+  capsule of its posture where it stands, and with the capsule of where `Posture::dropped`
+  puts it when that is another capsule; each in the cells of its own footprint, with its own
+  heights. Those two are every capsule a substep of the tick can test: the characters move
+  before the projectiles fly, nothing writes a position while they fly, and the one thing a
+  round writes is that posture, of which `dropped` is idempotent. A third posture would need
+  a third capsule: whoever adds one to the flight adds it to `cells::rebuild`, where the
+  oracle of the tick (`tests/projectile_cells.rs`) will say so.
+- **Both lookups go through one test, on the posture of the moment.** `combat::impact` computes
+  the capsule from the posture the body has when the substep tests it, as the walk always did;
+  the cells only have to offer the walk's candidates, a superset in id order. The walk was not
+  frozen at the rebuild instead: what a run did before the cells existed is what the walk does,
+  and no hash may move.
+- **No new cap and no new constant.** A lying capsule touches one to four cells beside the
+  standing one's, so `MAX_CHARACTER_CELLS` and the margin serve each capsule as they served
+  one. That the footprint grows is paid for with a per-capsule height: a round at the height
+  of a standing body's chest is not offered the body that lies where it crossed a cell, so
+  the count of the scene below did not move.
+- **The work is counted, not timed.** The scene is 200 characters with 50 rounds in flight,
+  counted after the shooters' grace: by the walk 250 characters on every ask (the 250 of the
+  world: a multiple of the count is the oracle), through the cells 0.016 tests per substep,
+  the day before the change and the day itself alike (`design/ballistics.md`, *As built: the
+  cells cover the whole tick*). A release timing was not taken: no build server for this
+  change.
+
+Why: the walk is the reference by design, so the cells must give its hit wherever the two can
+meet (`CharacterLookup`), and the state hash is the oracle of that (AGENTS.md rules 3 and 11);
+and the engine keeps counting what it does (rule 18).
 ### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
 
 Roadmap M4, step 8, vehicles (`design/physics.md`, *Seats*; a game's request: a passenger
@@ -46,6 +82,46 @@ seat from which nobody shoots, without taking the weapon away). Decisions:
   nothing. Rejected: a `can_fire` field of the character (true for a hundred reasons and false
   for a hundred more, and this one is a document's), and a command to holster (a command
   causes something; here the document does).
+
+### 2026-12-09: A fall into deep water hurts by the speed of the entry, a body with hit zones takes it on the legs, and a trigger waits for `fall`
+
+Roadmap, *A fall hurts* (`design/falls.md`, *In water*, *Hit zones* and *The event*): the three
+items it left open. Decisions:
+
+- **Water deep enough to swim in costs by the speed of the entry**, not of the landing: the
+  vertical speed at the end of the tick the feet cross the surface going down. Nothing up to
+  `WATER_SAFE_ENTRY_MPS` (16, a 13 m drop: the speed at which ground kills outright, so the fall
+  that kills on land costs nothing in water); `FALL_DAMAGE_PER_MPS` * (`v` - 16) from there; all
+  of it from `WATER_FATAL_ENTRY_MPS` (30.5, 100 ft/s: the critical velocity for surviving a
+  feet-first impact on water, Snyder, FAA report AM 65-12, 1965). Chosen over "the bed is
+  ground" and over "deep water never hurts": the first killed by the speed of a bottom that may
+  be tens of metres down, the second made water a safe way down from any height. It supersedes
+  the sentence "a fall into deep water lands on the surface and nobody is hurt" of 2026-12-05,
+  and since today a non-swimmer is judged by the entry speed too.
+- **Shallow water stays ground.** Up to `WADE_MAX_DEPTH_M` (1.5 m) the landing is on the bed at
+  the bed's speed, as before.
+- **The entry speed is state, hashed only while it is kept.** `Sim::water_entries` holds it per
+  character from the surface to the landing, and drops it when the body leaves the surface or a
+  command writes the character; the hash writes it only while anybody is in such a fall, so no
+  pinned hash moved, and `sim.state` lists `water_entry_mps` only then.
+- **A body with hit zones takes a landing on its legs.** The loss is spread over the leg zones
+  by what a hit there counts (`damage`: half each by default), and each leg loses that share of
+  its function over the health's maximum. A plate from the sole over a leg zone is a boot: the
+  `armor` of the health comes off once, as off a round, and only for a boot, never from the
+  fatal speed on. From the fatal speed the `down` names `head`; under it the leg that took
+  most. A character without hit zones is hurt as it always was. `Sim::landed` stays the one
+  place a landing hurts. No limb is broken by a fall: a broken leg is a round's, and a pack
+  that wants one asks on `fall`.
+- **The trigger on `fall` fires for every landing that costs health, and for no other.** The
+  event exists only for those, and a landing nobody feels changes nothing a scenario reacts to.
+  Chosen over "every landing over a named speed": that is a second rule beside the event's own,
+  for a filter no pack has asked for (rule 16), and the event says the speed and the damage. It
+  is about `$who` alone, like `action` and `clip_ended`.
+
+Why: what an agent can see and hash it can test (rules 4 and 11); the mechanism is the
+engine's and its numbers are named constants until a pack measures them (rule 16); the
+`fall-into-water` scenario of `gamecraft-wasmcheck` plays it natively and as wasm.
+
 
 ### 2026-12-08: A hedge is a species flag and a slab of leaves; a fallen trunk is a lying cylinder, and a cover says the stance its place was weighed in
 
