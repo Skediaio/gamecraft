@@ -13,10 +13,13 @@
 //! - a hole persists: the same picture an hour later;
 //! - where a round came out, seen from the far side, the hole is wider than the entry's;
 //! - a mark with a number that is not finite draws nothing, and the same marks give the same
-//!   picture twice.
+//!   picture twice;
+//! - a scuff, where a round glanced off, is long along the round's way and narrow across it,
+//!   covers fewer pixels than a hole, is darker than the wall and lighter than a hole, and has
+//!   no dust.
 //!
-//! The stills are `out/impact-marks.png` and, from 3 m on a plaster wall,
-//! `out/impact-marks-wall.png`. The tests skip with one printed line when
+//! The stills are `out/impact-marks.png`, from 3 m on a plaster wall
+//! `out/impact-marks-wall.png`, and of scuffs beside a hole `out/impact-marks-scuff.png`. The tests skip with one printed line when
 //! `headless_gpu()` finds no adapter, and fail instead when `GAMECRAFT_REQUIRE_GPU=1`.
 
 // Integration tests are compiled as their own crate, outside `cfg(test)`, so clippy.toml's
@@ -29,7 +32,9 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_render::marks::{DUST_LIFE_S, EXIT_HOLE_SCALE, Mark};
+use gamecraft_render::marks::{
+    DUST_LIFE_S, EXIT_HOLE_SCALE, Mark, SCUFF_LENGTH_PER_CALIBRE, SCUFF_WIDTH_PER_CALIBRE,
+};
 use gamecraft_render::{
     Camera, Effects, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
 };
@@ -112,7 +117,16 @@ fn mark(point: [f64; 3], normal: [f64; 3], exit: bool, age_s: f64) -> Mark {
         material: Some("drywall".into()),
         calibre_mm: 7.62,
         exit,
+        along: None,
         age_s,
+    }
+}
+
+/// A scuff on the wall's face: a round glanced off at `point` and went on along `way`.
+fn scuff(point: [f64; 3], way: [f64; 3], age_s: f64) -> Mark {
+    Mark {
+        along: Some(way),
+        ..mark(point, [0.0, 0.0, 1.0], false, age_s)
     }
 }
 
@@ -487,4 +501,111 @@ fn the_still_of_a_burst_into_a_plaster_wall_from_three_metres() {
     println!("plaster wall still: {changed} changed px in {bbox:?}");
     assert!(changed > 100);
     save("impact-marks-wall.png", &still);
+}
+
+#[test]
+fn a_scuff_is_long_along_the_path_smaller_and_lighter_than_a_hole_and_has_no_dust() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = scene();
+    r.sync(&world, Some(&hf));
+    let plain = picture(&mut r, front(), Vec::new());
+    let hole = picture(&mut r, front(), vec![mark(AT, [0.0, 0.0, 1.0], false, 1e6)]);
+    let (cx, cy) = (i64::from(WIDTH) / 2, i64::from(HEIGHT) / 2);
+
+    // The round went on to +x, a little off the wall: the scuff lies across the picture.
+    let level = picture(&mut r, front(), vec![scuff(AT, [1.0, 0.0, 0.2], 1e6)]);
+    assert_eq!(r.scuffs_drawn(), 1);
+    assert_eq!(r.marks_drawn(), (0, 0), "no hole and no dust for a scuff");
+    let (bbox, scuff_px) = difference(&level, &plain, 25).expect("a scuff is drawn");
+    let (wide, tall) = (bbox[2] - bbox[0] + 1, bbox[3] - bbox[1] + 1);
+    println!("scuff along x: {scuff_px} px, {wide} x {tall}, bbox {bbox:?}");
+    assert!((bbox[0]..=bbox[2]).contains(&cx) && (bbox[1]..=bbox[3]).contains(&cy));
+    assert!(
+        wide >= 2 * tall,
+        "long along the path ({SCUFF_LENGTH_PER_CALIBRE} to {SCUFF_WIDTH_PER_CALIBRE}): {bbox:?}"
+    );
+    assert!(wide < 40 && scuff_px >= 12, "small, and there: {bbox:?}");
+
+    // Up the wall: the same scuff turned.
+    let upright = picture(&mut r, front(), vec![scuff(AT, [0.0, 1.0, 0.2], 1e6)]);
+    let (bbox, upright_px) = difference(&upright, &plain, 25).expect("a scuff is drawn");
+    let (wide, tall) = (bbox[2] - bbox[0] + 1, bbox[3] - bbox[1] + 1);
+    println!("scuff along y: {upright_px} px, {wide} x {tall}, bbox {bbox:?}");
+    assert!(tall >= 2 * wide, "long up the wall: {bbox:?}");
+
+    // Smaller than a hole, darker than the wall, lighter than a hole.
+    let hole_px = count(&hole, &plain, 25);
+    println!("a hole: {hole_px} px");
+    assert!(scuff_px < hole_px, "{scuff_px} against a hole's {hole_px}");
+    let (wall_l, hole_l, scuff_l) = (
+        luminance(pixel_at(&plain, cx, cy)),
+        luminance(pixel_at(&hole, cx, cy)),
+        luminance(pixel_at(&level, cx, cy)),
+    );
+    println!("luminance: wall {wall_l:.1}, scuff {scuff_l:.1}, hole {hole_l:.1}");
+    assert!(scuff_l < 0.85 * wall_l, "{scuff_l} against {wall_l}");
+    assert!(scuff_l > 1.3 * hole_l, "{scuff_l} against {hole_l}");
+
+    // No dust: a fresh scuff is the old one, pixel for pixel, and the same again.
+    let fresh = picture(&mut r, front(), vec![scuff(AT, [1.0, 0.0, 0.2], 0.1)]);
+    assert_eq!(
+        difference(&fresh, &level, 0),
+        None,
+        "a scuff raises no dust"
+    );
+    assert_eq!(r.marks_drawn(), (0, 0));
+
+    // A way with no direction along the wall, or one that is not a number, draws nothing.
+    let bad = vec![
+        scuff(AT, [0.0, 0.0, 1.0], 0.1),
+        scuff(AT, [0.0; 3], 0.1),
+        scuff(AT, [f64::NAN, 1.0, 0.0], 0.1),
+        scuff([f64::INFINITY, 1.5, FACE_Z], [1.0, 0.0, 0.0], 0.1),
+    ];
+    let skipped = picture(&mut r, front(), bad);
+    assert_eq!(r.scuffs_drawn(), 0);
+    assert_eq!(difference(&skipped, &plain, 0), None);
+}
+
+#[test]
+fn the_still_of_scuffs_beside_a_hole_on_a_wall() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    // Plaster, pale: a grey scuff and a black hole both show on it.
+    let (world, hf) = scene_of([0.80, 0.77, 0.70]);
+    r.sync(&world, Some(&hf));
+    // From 60 cm: a pixel is about a millimetre on the wall.
+    let camera = Camera {
+        position: [0.0, 1.5, FACE_Z + 0.6],
+        target: [0.0, 1.5, FACE_Z],
+        fov_y_deg: 50.0,
+    };
+    let plain = picture(&mut r, camera, Vec::new());
+    // Left to right: a scuff level along the wall, one rising, one steep, a hole of the same
+    // round for the size, and the scuff of a 12.7 mm round.
+    let marks = vec![
+        scuff([-0.30, 1.5, FACE_Z], [1.0, 0.0, 0.15], 3.0),
+        scuff([-0.15, 1.5, FACE_Z], [1.0, 0.6, 0.15], 3.0),
+        scuff([0.0, 1.5, FACE_Z], [0.2, 1.0, 0.15], 3.0),
+        mark([0.15, 1.5, FACE_Z], [0.0, 0.0, 1.0], false, 3.0),
+        Mark {
+            calibre_mm: 12.7,
+            ..scuff([0.30, 1.5, FACE_Z], [1.0, -0.3, 0.15], 3.0)
+        },
+    ];
+    let still = picture(&mut r, camera, marks);
+    assert_eq!(r.scuffs_drawn(), 4);
+    assert_eq!(r.marks_drawn(), (1, 0));
+    let (bbox, changed) = difference(&still, &plain, 25).unwrap();
+    println!("scuff still: {changed} changed px in {bbox:?}");
+    // The five marks span the 60 cm they are laid over (a pixel is about 1 mm), in a low band.
+    assert!(
+        bbox[2] - bbox[0] > 400 && bbox[3] - bbox[1] < 120,
+        "{bbox:?}"
+    );
+    assert!(changed > 5 * 40, "{changed}");
+    save("impact-marks-scuff.png", &still);
 }

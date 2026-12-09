@@ -35,6 +35,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 | L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, visioncraft-core (the particles), gamecraft-engine (the runs), wgpu, glam, png |
 | L4 | `gamecraft-automation` | `Host` (session, files, pictures), JSON lines, MCP | serde, serde_json |
 | L4 | `gamecraft-gm` | an extension: the game master's mode of the window (the free camera, the picking, the selection, the orders and spawns as commands, the panel's text); only the window depends on it, through its cargo feature `game-master` | none of its own |
+| L4 | `gamecraft-net` | many players (`design/networking.md`): quantised replicas read off a running `Sim`, relevancy per client, acknowledged differences within a byte budget, the two packets of the protocol and a loopback link whose latency and loss are data; no socket yet | none |
 | L5 | `gamecraft-cli` | the command line; wires the renderer into the host | pollster |
 | L5 | `gamecraft` | the window, native and wasm: the game loop, input to input records, cameras | winit, wgpu |
 
