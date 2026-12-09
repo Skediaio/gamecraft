@@ -147,8 +147,12 @@ found these gaps, now part of the milestones named:
   and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
-  asphalt to ice, wet under rain, read by every wheel. Open of it: the limit circle, and a
-  wet surface that dries. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  asphalt to ice, wet under rain, read by every wheel. Open of it: ~~the limit circle~~ (an
+  oracle since 2026-12-09: on ice the car ends at its tyres' circle within 1 per cent and a
+  stop in a turn stays inside it; on asphalt it lifts its inside wheels at 0.74 g and reaches
+  0.71 of the closed form, a limitation of the step as built that the test keeps on record;
+  `design/vehicle-dynamics.md`, *Step 2*, *As built*), and a wet surface that dries. Steps 3
+  and 4 are done (2026-12-06: the M4 row above).
   **Vehicle dynamics step 8, the steering's own state and the handbrake turn, is done
   (2026-12-09)**: the two items step 2 left open. With a `steering` block, `steer` 0 lets the
   steering go and the self-aligning moment of its tyres (`pneumatic_trail_m`, a wheel's field)

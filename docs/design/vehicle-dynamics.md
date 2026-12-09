@@ -235,10 +235,41 @@ our own measurements, never from another engine's code, files or numbers.
     slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
     1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
     on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
-    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle, and a
-    wet surface that dries. Closed since: the handbrake turn as an oracle (the handbrake came
-    with step 3, the swing of the tail with step 8, 2026-12-09) and the self-aligning moment
-    for a steering that is itself a state (step 8).
+    full rain stopping 1.39 times longer at 0.7 of its grip. Open: ~~the limit circle~~ (an
+    oracle since 2026-12-09, the next bullet), and a wet surface that dries. Closed since: the
+    handbrake turn as an oracle (the handbrake came with step 3, the swing of the tail with
+    step 8, 2026-12-09) and the self-aligning moment for a steering that is itself a state
+    (step 8).
+  - **The limit circle, as an oracle** (`gamecraft-sim`: `tests/it/limit_circle.rs`,
+    2026-12-09). The default car is towed along the way it goes, as a cable would, so that
+    no tyre force is spent on gaining speed: its steering held at 5 degrees on a flat pad,
+    its speed raised by 2 per cent of its circle a second until it no longer holds the
+    radius. The closed form of the limit is in the test: the four tyres' peaks under the load
+    transfer `m a h / (2 t)`, which give `A a^2 + m a - 4 p(F0) = 0`. A tick under a metre a
+    second is not counted: a tyre reads its slip at no less (`SLIP_SPEED_MIN_MPS`).
+    - **On ice the car reaches it.** The highest steady lateral acceleration is 1.12 m/s^2
+      (0.11 g) with the default wheels and 1.03 m/s^2 with wheels of 8 kg, where the closed
+      form gives 1.11 and 1.03; the radius held is 29.9 m where the steering gives 29.7 m; no
+      tick at speed asks more than 1.7 per cent over the circle; the limit is the surface's
+      share (0.1) of the same wheels' circle on asphalt within 1 per cent.
+    - **On asphalt it does not: a limitation of the step as built.** The car never leaves the
+      circle (the most any tick asks of it is 0.72 with the default wheels, 0.82 with 8 kg
+      ones), but it runs wide at 7.26 m/s^2 (0.74 g, 15.1 m/s on 31.4 m) where the closed form
+      gives 10.25 m/s^2 (1.05 g): 0.71 of its tyres' limit (0.81 with the light wheels). As
+      measured, from 0.26 g on the suspension moves 1.42 times the load the rigid form moves
+      to the outer wheels (at 0.60 g the inside wheels carry 687 and 557 N and the outside
+      ones 6009 and 5878 N, of 3286 N at rest), so at 0.74 g the rear inside wheel is in the
+      air and the front one carries 60 N, where the rigid form keeps them loaded up to
+      1.04 g. The cause is not
+      established; the test keeps the band (0.68 to 0.74 of the limit, 0.78 to 0.84 with
+      light wheels) so that a change either way is seen, and the oracle of ice then holds for
+      asphalt once the step no longer lifts them.
+    - **Braking in a turn stays inside it.** From 0.7 of the pad's limit, braked at full pedal
+      with a third of the circle's force, with the default brakes (10 kN) and with four times
+      those, the steering kept, on asphalt and on ice: no tick at speed asks more than 0.6 per
+      cent over the circle, and the lateral part drops as the braking rises. The share of the
+      turn kept, from 0.2 to 0.6 s after the brake: on asphalt 1.01, 0.79 and 0.61; on ice
+      0.95, then 0.91 for both, which lock the wheels.
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
     `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.

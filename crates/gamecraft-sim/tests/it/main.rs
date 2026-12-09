@@ -47,6 +47,7 @@ mod hostile;
 mod index;
 mod joints;
 mod jump;
+mod limit_circle;
 mod links;
 mod lower;
 mod models;
