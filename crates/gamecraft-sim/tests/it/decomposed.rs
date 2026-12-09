@@ -240,15 +240,18 @@ fn beam_mesh() -> TriMesh {
     let at = |x: f64, p: [f64; 2]| [x, p[0], p[1]];
     // The two ends, each a fan from the first corner (which lies inside the L's angle).
     for (x, out) in [(0.0, [-1.0, 0.0, 0.0]), (3.0, [1.0, 0.0, 0.0])] {
-        for i in 1..section.len() - 1 {
-            let (a, b) = (section[i], section[i + 1]);
+        for edge in section[1..].windows(2) {
+            let (a, b) = (edge[0], edge[1]);
             mesh.tri(at(x, section[0]), at(x, a), at(x, b), out);
         }
     }
     // The six faces along the beam: each faces away from a point inside the L's material,
     // in (y, z).
-    for i in 0..section.len() {
-        let (a, b) = (section[i], section[(i + 1) % section.len()]);
+    for (a, b) in section
+        .iter()
+        .copied()
+        .zip(section.iter().cycle().skip(1).copied())
+    {
         let edge = [b[0] - a[0], b[1] - a[1]];
         let mut normal = [-edge[1], edge[0]];
         let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -432,7 +435,7 @@ fn around(parts: &[ConvexHull]) -> ModelBounds {
     let mut max = [f64::NEG_INFINITY; 3];
     for hull in parts {
         let b = hull.bounds().expect("a hull has corners");
-        for k in 0..3 {
+        for k in [0, 1, 2] {
             min[k] = min[k].min(b.min[k]);
             max[k] = max[k].max(b.max[k]);
         }
@@ -452,7 +455,7 @@ fn shown(parts: &[ConvexHull]) -> String {
 /// The box around the parts lies within half a voxel of the mesh outside and reaches to
 /// within a voxel of it inside, on every side.
 fn hugs(all: &ModelBounds, min: [f64; 3], max: [f64; 3], voxel: f64, what: &str) {
-    for k in 0..3 {
+    for k in [0, 1, 2] {
         assert!(
             (min[k] - voxel / 2.0 - 1e-9..=min[k] + 1e-9).contains(&all.min[k]),
             "{what}: the parts reach from {:?}, the mesh from {min:?}",
