@@ -353,11 +353,12 @@ fn a_trigger_on_plate_failed_fires_once_at_the_limit() {
     assert!(fired(&second, "by_centre").is_empty(), "{second}");
     assert!(fired(&second, "elsewhere").is_empty(), "{second}");
 
-    // The third round meets the thorax as if the soldier wore nothing there: a plate that
-    // failed is said once.
+    // The third round meets the thorax as if the soldier wore nothing there (it takes the
+    // whole round and goes down by it): a plate that failed is said once.
     let third = shoot(&mut s, further, 10);
-    assert_eq!(names(&third), ["hit"], "{third}");
+    assert_eq!(names(&third), ["hit", "down"], "{third}");
     assert!(events(&third, "hit")[0].get("plate").is_none(), "{third}");
+    assert!(fired(&third, "failed").is_empty(), "{third}");
     let inspect = run(&mut s, "scenario.inspect", json!({}));
     assert_eq!(inspect["vars"]["failed"], json!(1.0));
     assert_eq!(inspect["vars"]["by_beside"], json!(1.0));
