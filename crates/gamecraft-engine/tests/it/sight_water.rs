@@ -128,15 +128,16 @@ fn a_line_of_sight_says_how_far_it_lies_under_water_and_what_the_water_leaves() 
     assert_eq!(r["under_water_m"], json!(0.0), "{r}");
     assert_eq!(r["visibility"], json!(1.0));
     assert_eq!(r["water"], json!([]));
-    // From the air into the pond: under its surface from the pond's edge (x = 10) to the end,
-    // half of the way: sqrt(20^2 + 6^2) / 2 = 10.44 m, more than the 10 m the water is clear.
+    // From the air down to half a metre above the pond's bed: under its surface from x = 10
+    // (the middle of the way, where it crosses the level 3 m up: 2.5 m of 4.5 m) to the end:
+    // sqrt(10^2 + 2.25^2) = 10.25 m, more than the 10 m the water is clear.
     let r = ok(
         &mut s,
         "query.line_of_sight",
-        &json!({"from": [0, 5, 0], "to": [20, -1, 0]}),
+        &json!({"from": [0, 5, 0], "to": [20, 0.5, 0]}),
     );
     assert_eq!(r["clear"], json!(true), "{r}");
-    assert!(near(num(&r["under_water_m"]), 436.0f64.sqrt() / 2.0), "{r}");
+    assert!(near(num(&r["under_water_m"]), 106.0625f64.sqrt()), "{r}");
     assert_eq!(r["visibility"], json!(0.0), "{r}");
     // Across the shallow pond of the next one (1.2 m deep): the eyes are above its surface.
     let mut shallow = field();

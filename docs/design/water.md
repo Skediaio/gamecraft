@@ -398,7 +398,10 @@ surface of a water shorten it**.
   the river's box, at 0.5 m stations (`WATER_SIGHT_STATION_M`, 4096 at the most) and the stretch
   between the last dry station and the first wet one is halved 32 times (`WATER_SIGHT_HALVINGS`):
   a stretch of a river shorter than a station that lies between two stations is missed. All of
-  it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only.
+  it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only. A way that misses the box around an
+  area's outline, or never comes within half the width of a river's course or lies above its
+  highest surface all along, is in none of it by one look at the area: a sight costs the waters
+  it can cross, and a world without water pays nothing.
 - **The eyes above a shallow pond see across it**: only the metres under the surface count, and a
   line at or above the surface meets no water.
 - **A shot reveals its shooter through the murk** as through the leaves, while the water leaves

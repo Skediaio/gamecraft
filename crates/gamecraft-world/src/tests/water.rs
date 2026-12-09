@@ -525,9 +525,11 @@ fn a_way_is_under_the_sea_from_the_surface_down_and_the_same_both_ways() {
         under_water(&areas, [-3.0, 0.5, 0.0], [3.0, 0.5, 0.0], None),
         UnderWater::DRY
     );
-    // A diagonal from the air into the sea: the half of it below the surface.
+    // A diagonal from the air into the sea: the half of it below the surface, 3 m down and
+    // 2 m along for each: half of sqrt(6^2 + 4^2).
     let way = under_water(&areas, [0.0, 3.0, 0.0], [4.0, -3.0, 0.0], None);
-    assert!(close(way.length_m, 2.5), "{way:?}");
+    assert!(close(way.length_m, 52.0f64.sqrt() / 2.0), "{way:?}");
+    assert!(close(way.murk, way.length_m / 10.0), "{way:?}");
     // Murkier water takes more of the sight per metre, the same metres.
     let murky = [sea(0.0, 2.0)];
     assert_eq!(

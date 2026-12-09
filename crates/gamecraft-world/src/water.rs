@@ -823,7 +823,22 @@ fn area_spans(
         [way.from[0], way.from[2]],
         [way.from[0] + way.delta[0], way.from[2] + way.delta[2]],
     );
+    // The box around the outline says most ways at once: one that misses it on the ground
+    // plane is never over this area.
     let n = area.outline.len();
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for point in &area.outline {
+        low = [low[0].min(point[0]), low[1].min(point[1])];
+        high = [high[0].max(point[0]), high[1].max(point[1])];
+    }
+    // A hair beyond the box, so that rounding never turns a way along its side away.
+    let beyond = (
+        [low[0] - 1e-9, low[1] - 1e-9],
+        [high[0] + 1e-9, high[1] + 1e-9],
+    );
+    if n > 0 && box_span(p, q, beyond).is_none() {
+        return;
+    }
     for i in 0..n {
         let (Some(a), Some(b)) = (area.outline.get(i), area.outline.get((i + 1) % n)) else {
             continue;

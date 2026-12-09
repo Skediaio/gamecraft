@@ -689,9 +689,12 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         water
     };
-    // How far the eye reaches through it: said, or as it was.
+    // How far the eye reaches through it: said, or as it was (a water that becomes a river
+    // keeps it too: it is the same water).
     if let Some(visibility) = visibility {
         water.visibility_m = visibility;
+    } else if let Some(old) = old {
+        water.visibility_m = old.visibility_m;
     }
     let e = edit
         .world
