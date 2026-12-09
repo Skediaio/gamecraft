@@ -596,8 +596,10 @@ fn a_prism_on_the_terrain_needs_a_terrain_and_is_written_only_when_set() {
     assert!(text.contains("shape.base"), "{text}");
     w.terrain = before.terrain.clone();
     // Only a prism has a base.
-    let mut box_ = Shape::default();
-    box_.base = prism::Base::Terrain;
+    let box_ = Shape {
+        base: prism::Base::Terrain,
+        ..Shape::default()
+    };
     let text = refused(draft("Box", box_));
     assert!(text.contains("shape.base is \"terrain\""), "{text}");
     assert!(text.contains("only a prism has a base"), "{text}");
