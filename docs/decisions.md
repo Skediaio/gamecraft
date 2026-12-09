@@ -49,6 +49,44 @@ Open after this: a stroke and a dive on the models, and where a diver's eye is i
 (the simulation has a diver standing in the water; a first-person camera is not in the drawn
 head while it dives).
 
+### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
+
+Two open points of the inventory screen (a rucksack of forty items showed a handful and
+nothing else; a stack of sixty rounds could not be halved to give some away). Decisions:
+
+- **No second command: `inventory.move {item, count}` without `to` splits a stack in its own
+  slot.** A command of its own (`item.split {item, count}`) was considered and dropped: a
+  split already was a move with `count`; only the place was missing. Without `to` the units
+  become a new item beside the stack, for the game master's hand at once and, with `who`, as
+  the character's timed move, checked and landed by the same code (`World::split_in_place`
+  names the slot; the slot must hold the stack whole, which a split leaves as it was in units,
+  volume and mass). One rule for the three callers: the engine's hand, `plan_transfer` and
+  the screen. Refused naming `count` and the nearest valid value: the whole stack, none, more
+  than it has, a single unit, an item on the ground, and a stack out of endless stock (a copy
+  would land and grow the stock).
+- **The screen's count entry is window state, the split is the command.** A press on a stack
+  (`ui.act {op: "split", item}`, the key `inventory_split`, Shift with the left button) opens
+  the entry at half; its plus, minus, the wheel over it and `split_count` only move a number
+  in the session; a second press, the entry's button or the key makes the split, which is
+  journaled as `inventory.move {who, item, count}`, entry for entry what an agent sends. Text
+  input is open, so the entry is half with a plus and a minus, not a field. It lies on the band
+  of the moves under way (one move row fewer while it is open): the refusal's line below it is
+  at 0.935 of the picture, where a second row would not fit at a text size of 2.
+- **A slot the layout draws in a box is a list of its own, by one rule.** `box_rows` counts the
+  rows of a box from its height, the layout's text size and the player's, as `rows_shown` does
+  for a pane; the engine keeps a scroll per box (`ui.act {op: "scroll", pane, slot, by}`, the
+  wheel over the box), bounded to the slot's items, and says it in `ui.state` as
+  `window: {first, total, fits}`; the picture draws from it and shows a sign with a count above
+  and below the box's name. Chosen over counting a box's items in the pane's list (the pane's
+  scroll is kept to its own rows, 2026-12-08) because a box is where a long slot *is*: the pane
+  cannot show it, and the box can scroll inside itself without moving anything else.
+
+Why: rule 1 (what the screen does is a command first, so an agent can do the same) and rule 4
+(nothing hidden: the scroll of a box and the count of an entry are in `ui.state`, never only
+in pixels). The state hash of a world nobody splits in does not move: nothing in the document
+or the simulation changed, `to` only became optional, and `ui.state` and `ui.act` gained
+fields (`window`, `split`) beside the ones they had.
+
 ### 2026-12-08: A prism with a convex outline is a rigid body as the hull of its extrusion, and a prism on the terrain has its walls taken down to the ground
 
 Roadmap M3, item 22, the open line *a prism that is a rigid body, a prism tilted or swept

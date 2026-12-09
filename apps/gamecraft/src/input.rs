@@ -315,6 +315,9 @@ pub enum Action {
     InventoryDrop,
     /// On the inventory screen: unfold the container under the pointer, or fold it again.
     InventoryFold,
+    /// On the inventory screen: split the stack under the pointer (its count entry, or the
+    /// split when the entry is open).
+    InventorySplit,
 }
 
 impl Action {
@@ -338,6 +341,7 @@ impl Action {
             "inventory_take_all" => Action::InventoryTakeAll,
             "inventory_drop" => Action::InventoryDrop,
             "inventory_fold" => Action::InventoryFold,
+            "inventory_split" => Action::InventorySplit,
             _ => return None,
         })
     }

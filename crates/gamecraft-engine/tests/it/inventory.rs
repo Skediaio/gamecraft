@@ -990,3 +990,281 @@ fn an_item_in_a_slot_is_met_by_no_ray_and_found_by_no_query() {
     .unwrap();
     assert_ne!(hit(&mut s)["kind"], json!("entity"));
 }
+
+/// A stack splits in its own slot (2026-12-08): `inventory.move` with `count` and without
+/// `to` takes units off a stack into a new item beside it. For the game master's hand: at
+/// once, and undo puts the stack together again. Everything else is refused naming `count`
+/// and the nearest valid value, and nothing changes.
+#[test]
+fn a_stack_splits_in_its_own_slot_by_count_without_to() {
+    let mut s = kit_session();
+    s.run(
+        "prefab.add",
+        &json!({"id": "bandage_a", "components": [
+            {"type": "item", "mass_kg": 0.05, "volume_l": 0.1, "tags": ["medical"],
+             "stack_max": 20}]}),
+    )
+    .unwrap();
+    let (vest, _) = rifleman(&mut s);
+    // The vest's ifak slot: the kit's ifak and a stack of two bandages beside it (three units,
+    // the most the slot holds).
+    let stack = put_count(&mut s, "bandage_a", 2, json!(vest), "ifak");
+    let count = |s: &mut Session, id: u64| {
+        s.run("entity.get", &json!({"id": id})).unwrap()["components"][0]["count"].clone()
+    };
+    assert_eq!(count(&mut s, stack), json!(2));
+
+    // One unit off: a new item beside the stack, in the same slot, and the stack keeps one.
+    let r = s
+        .run("inventory.move", &json!({"item": stack, "count": 1}))
+        .unwrap();
+    let new = r["item"].as_u64().unwrap();
+    assert_ne!(new, stack, "a split makes a new item");
+    assert_eq!(
+        r["from"],
+        json!({"container": vest, "slot": "ifak", "index": 1}),
+        "{r}"
+    );
+    assert_eq!(
+        r["to"],
+        json!({"container": vest, "slot": "ifak", "index": 2}),
+        "{r}"
+    );
+    assert_eq!(r["done_at_s"], json!(0.0));
+    assert!(r.get("copied").is_none());
+    assert_eq!(count(&mut s, stack), json!(1));
+    assert_eq!(count(&mut s, new), json!(1));
+    let part = s.run("entity.get", &json!({"id": new})).unwrap();
+    assert_eq!(part["inside"]["slot"], json!("ifak"));
+    assert_eq!(
+        part["components"][0]["type"],
+        json!("item"),
+        "a copy of the stack"
+    );
+    // A slot that fit the stack fits its two halves: nothing else moved.
+    let r = s.run("inventory.get", &json!({"entity": vest})).unwrap();
+    let ifak = &r["slots"][5];
+    assert_eq!(ifak["items"].as_array().unwrap().len(), 3, "{ifak}");
+    // Undo puts the stack together again, and the new item is gone; redo splits again.
+    s.undo().unwrap();
+    assert_eq!(count(&mut s, stack), json!(2));
+    assert!(s.run("entity.get", &json!({"id": new})).is_err());
+    s.redo().unwrap();
+    assert_eq!(
+        (count(&mut s, stack), count(&mut s, new)),
+        (json!(1), json!(1))
+    );
+
+    // Refused, naming `count` and the nearest valid value: none, a single unit, the whole
+    // stack, more than it has, a number past u32, a fraction, one that is no item and an
+    // item on the ground; nothing changes.
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": stack, "count": 0}),
+        &["`count` is 0", "from 1 to 1"],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": stack, "count": 1}),
+        &["`count` is 1", "is one unit, not a stack"],
+    );
+    let pack = put(&mut s, "pack_a", json!("Rifleman"), "back");
+    let whole = put_count(&mut s, "bandage_a", 5, json!(pack), "main");
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": whole, "count": 5}),
+        &[
+            "`count` is 5",
+            "is a stack of 5",
+            "takes 1 to 4 units off it (give `to` to move the whole stack)",
+        ],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": whole, "count": 6}),
+        &["`count` is 6", "from 1 to 5"],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": whole, "count": u64::from(u32::MAX) + 1}),
+        &["`count` is 4294967296", "from 1 to 5"],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": whole, "count": -1}),
+        &["count"],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": whole, "count": 2.5}),
+        &["count"],
+    );
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": "Rifleman", "count": 1}),
+        &["no `item` component"],
+    );
+    let gone = s
+        .run("entity.add", &json!({"name": "Cup", "at": [1, 1]}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.run("entity.remove", &json!({"id": gone})).unwrap();
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": gone, "count": 1}),
+        &["no entity has the id"],
+    );
+    // The kit's own ifak in the vest is one unit: there is nothing to split.
+    let single = s.run("inventory.get", &json!({"entity": vest})).unwrap()["slots"][5]["items"][0]
+        ["id"]
+        .as_u64()
+        .unwrap();
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": single, "count": 1}),
+        &["`count` is 1", "is one unit, not a stack"],
+    );
+    let on_ground = s
+        .run(
+            "inventory.spawn",
+            &json!({"prefab": "bandage_a", "count": 5, "at": [2, 2]}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    refuse(
+        &mut s,
+        "inventory.move",
+        json!({"item": on_ground, "count": 2}),
+        &["is on the ground; a split takes units off a stack in a slot"],
+    );
+    // With `to`, part of it moves off the ground as before.
+    s.run(
+        "inventory.move",
+        &json!({"item": on_ground, "count": 2, "to": {"container": "Bin", "slot": "in"}}),
+    )
+    .unwrap();
+    assert_eq!(count(&mut s, on_ground), json!(3));
+}
+
+/// While the simulation runs the split is the character's own move (2026-12-08): accepted at
+/// once, landed after the slot's access time, journaled, and the state hash moves with it. A
+/// stack removed before the move lands fails as `missing` and leaves the world be.
+#[test]
+fn a_split_in_its_own_slot_is_the_character_s_timed_move_while_playing() {
+    let mut s = kit_session();
+    s.run(
+        "prefab.add",
+        &json!({"id": "bandage_a", "components": [
+            {"type": "item", "mass_kg": 0.05, "volume_l": 0.1, "tags": ["medical"],
+             "stack_max": 20}]}),
+    )
+    .unwrap();
+    rifleman(&mut s);
+    let pack = put(&mut s, "pack_a", json!("Rifleman"), "back");
+    let stack = put_count(&mut s, "bandage_a", 10, json!(pack), "main");
+    let count = |s: &mut Session, id: u64| {
+        s.run("entity.get", &json!({"id": id})).unwrap()["components"][0]["count"].clone()
+    };
+    s.run("sim.start", &json!({})).unwrap();
+    let hash_before = s.run("sim.state", &json!({"hash": true})).unwrap()["hash"].clone();
+
+    // Out of the pack and into it again: 4 s plus 4 s of access, in whole ticks.
+    let r = s
+        .run(
+            "inventory.move",
+            &json!({"who": "Rifleman", "item": stack, "count": 3}),
+        )
+        .unwrap();
+    assert_eq!(r["moving"], json!(true), "{r}");
+    assert_eq!(r["to"]["container"], json!(pack));
+    assert_eq!(r["to"]["slot"], json!("main"));
+    assert_eq!(r["done_at_s"], json!(8.0), "{r}");
+    assert_eq!(count(&mut s, stack), json!(10), "nothing moved yet");
+    s.run("sim.step", &json!({"ticks": 479})).unwrap();
+    assert_eq!(count(&mut s, stack), json!(10), "not landed a tick early");
+    let answer = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let moved: Vec<&Value> = answer["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "item_moved")
+        .collect();
+    assert_eq!(moved.len(), 1, "{answer}");
+    let new = moved[0]["item"].as_u64().unwrap();
+    assert_ne!(new, stack, "the split is a new entity");
+    assert_eq!(moved[0]["to"]["container"], json!(pack));
+    assert_eq!(
+        (count(&mut s, stack), count(&mut s, new)),
+        (json!(7), json!(3))
+    );
+    let part = s.run("entity.get", &json!({"id": new})).unwrap();
+    assert_eq!(part["inside"]["container"], json!(pack));
+    assert_eq!(part["inside"]["slot"], json!("main"));
+    assert!(s.run("sim.state", &json!({"hash": true})).unwrap()["hash"] != hash_before);
+
+    // The same refusal as the hand's, before anything is queued.
+    let e = s
+        .run(
+            "inventory.move",
+            &json!({"who": "Rifleman", "item": stack, "count": 7}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("`count` is 7") && e.contains("takes 1 to 6 units"),
+        "{e}"
+    );
+    let e = s
+        .run(
+            "inventory.move",
+            &json!({"who": "Rifleman", "item": stack, "count": 8}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("`count` is 8") && e.contains("from 1 to 7"),
+        "{e}"
+    );
+
+    // A stack removed before its split lands: the move fails as `missing`, and nothing is
+    // made.
+    let r = s
+        .run(
+            "inventory.move",
+            &json!({"who": "Rifleman", "item": stack, "count": 2}),
+        )
+        .unwrap();
+    assert_eq!(r["moving"], json!(true));
+    s.run("entity.remove", &json!({"id": stack})).unwrap();
+    let lands = (r["done_at_s"].as_f64().unwrap() * 60.0) as u64;
+    let answer = s.run("sim.step", &json!({"ticks": lands + 2})).unwrap();
+    let failed: Vec<&Value> = answer["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "inventory_failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "{answer}");
+    assert_eq!(failed[0]["reason"], json!("missing"), "{answer}");
+    assert!(
+        answer["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["event"] != "item_moved")
+    );
+    assert!(s.run("entity.get", &json!({"id": stack})).is_err());
+    assert_eq!(count(&mut s, new), json!(3));
+}
