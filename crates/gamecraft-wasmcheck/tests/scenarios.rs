@@ -2764,25 +2764,25 @@ const HANDBRAKE_TURN_HASHES: usize = 19;
 
 /// The native hashes of the handbrake-turn scene (`handbrake-turn`).
 const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
+    "898e8da9e32a8719",
+    "7e6131779b211105",
+    "eaf4f1db111d0a2e",
+    "a779a59572151656",
+    "c674c11e2721a180",
+    "0558aa1dee63f559",
+    "b86a35fdfb61587a",
+    "4ba63cb7e9bbcabb",
+    "897eb7ca57fda155",
+    "19a701ab37c35133",
+    "ad8dd8f55a8820ae",
+    "1fd3f43f76de23b1",
+    "c13ceb30c4ed7d50",
+    "53e998b99f2c9c25",
+    "50f186e7b9398f19",
+    "0a9af7c25e932113",
+    "9707e8d2dcff948d",
+    "8d70fa5e3d6e998c",
+    "1fc2c438482d8d94",
 ];
 
 /// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):
@@ -2837,27 +2837,6 @@ fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
         &got[..HANDBRAKE_TURN_HASHES],
         &HANDBRAKE_TURN_PINS,
         "{got:?}"
-    );
-}
-
-/// TEMPORARY: prints the native hashes of the handbrake-turn scene to pin, then fails.
-#[test]
-fn probe_handbrake_turn_pins() {
-    let scenario = SCENARIOS
-        .iter()
-        .find(|s| s.name == "handbrake-turn")
-        .unwrap_or_else(|| panic!("no scenario handbrake-turn"));
-    let o = run_scenario(scenario);
-    let pins: Vec<String> = o
-        .hashes
-        .iter()
-        .map(|(label, hash)| format!("{label}: \"{hash}\","))
-        .collect();
-    panic!(
-        "PROBE {} hashes, error {:?}\n{}",
-        o.hashes.len(),
-        o.error,
-        pins.join("\n")
     );
 }
 
