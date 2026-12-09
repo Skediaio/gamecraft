@@ -6,8 +6,10 @@
 //! speed). Water deeper than [`WADE_MAX_DEPTH_M`] is refused, as most engines refuse deep
 //! water without swimming: a character does not step into it (the step is not taken, as a
 //! wall blocks it); one that is in it (placed there, or dropped into it) wades at the slowest
-//! share until it is out. Rays and lines of sight pass through water unchanged. A projectile
-//! does not, since 2026-12-08: where it lies under the surface it flies through water, which
+//! share until it is out. Rays pass through water unchanged (a raycast is not stopped by the
+//! surface); lines of sight do not, since 2026-12-09: the length of their way under the
+//! surface shortens them (*Sight under water*, below). A projectile does not either, since
+//! 2026-12-08: where it lies under the surface it flies through water, which
 //! slows it by the drag of its own numbers times the density of water, spends it below
 //! [`gamecraft_sim::ballistics::WATER_SPENT_MPS`] and throws a grazing one off its surface
 //! ([`gamecraft_sim::ballistics`], *In water*; `docs/design/ballistics.md`).
@@ -116,8 +118,21 @@
 //! is under the surface that counts there, over ground that lies below it, as [`Waters::crossing`]
 //! does for a way that comes down through it. The flight in water is
 //! `gamecraft_sim::ballistics`' (*In water*).
+//!
+//! # Sight under water
+//!
+//! A line of sight is shorter under water ([`crate::perception`], `query.line_of_sight`):
+//! each metre of its way under the surface of a water takes `1 / visibility_m` of the range
+//! from it (`visibility_m` of the `water` component, 10 by default: a clear pond), added over
+//! every stretch of the way under water, from either side of the surface, and through several
+//! waters one after the other ([`Waters::sight`]). Where the way lies under water is read by
+//! the rule of [`Waters::submerged`] at every point of it, in
+//! [`gamecraft_world::under_water`]: exact for the flat surface of an area, looked for along
+//! the way for the sloped surface of a river. Nothing is seen through `visibility_m` metres of
+//! a water, whatever the range. A world without water sees as it did, to the bit.
+//! `docs/design/water.md`, *Sight under water*.
 
-use gamecraft_world::{EntityId, WaterArea, World, depth_at};
+use gamecraft_world::{EntityId, UnderWater, WaterArea, World, depth_at, under_water};
 
 /// Up to this depth of water, metres, a character walks as fast as on dry land (knee-deep).
 pub const WADE_FREE_DEPTH_M: f64 = 0.5;
@@ -270,6 +285,23 @@ impl Waters {
         Some((best.0.entity, best.1))
     }
 
+    /// What of the straight way from `from` to `to` lies under water
+    /// ([`gamecraft_world::under_water`]): the metres under the surface of the waters of the
+    /// running world and the murk of the way, what it takes from a sight (*Sight under
+    /// water*). `heights` is the ground, where there is a terrain: without one the whole area
+    /// is water, as for [`Waters::crossing`]. Nothing without water.
+    pub(crate) fn sight(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        heights: Option<&gamecraft_world::HeightField>,
+    ) -> UnderWater {
+        if self.areas.is_empty() {
+            return UnderWater::DRY;
+        }
+        under_water(&self.areas, from, to, heights)
+    }
+
     /// The water a character landing with its feet at `feet` splashes in: the surface that
     /// counts at (`x`, `z`) when it lies above the feet, with its level. `None` on dry land.
     /// Said too of the feet of a falling body that are under a surface, crossing it or not:
@@ -352,8 +384,41 @@ mod tests {
             level,
             outline,
             flow: [0.0, 0.0],
+            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
             river: None,
         }
+    }
+
+    #[test]
+    fn a_sight_is_measured_through_the_waters_that_count() {
+        // The pond and the sea of the test below.
+        let waters = Waters {
+            areas: vec![
+                area(1, 0.3, Vec::new()),
+                area(
+                    2,
+                    1.0,
+                    vec![[2.0, -20.0], [12.0, -20.0], [12.0, 20.0], [2.0, 20.0]],
+                ),
+            ],
+        };
+        // In the pond, from above its surface to a metre under the sea's: the two metres
+        // under the pond's surface, 10 m clear.
+        assert_eq!(
+            waters.sight([7.0, 2.0, 0.0], [7.0, -1.0, 0.0], None),
+            UnderWater {
+                length_m: 2.0,
+                murk: 0.2
+            }
+        );
+        // Outside the pond: the sea's water from 0.3 down.
+        let under = waters.sight([20.0, 2.0, 0.0], [20.0, -1.0, 0.0], None);
+        assert!((under.length_m - 1.3).abs() < 1e-9, "{under:?}");
+        // Without water, nothing.
+        assert_eq!(
+            Waters::default().sight([0.0, 5.0, 0.0], [0.0, -5.0, 0.0], None),
+            UnderWater::DRY
+        );
     }
 
     #[test]

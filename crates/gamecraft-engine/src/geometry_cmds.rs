@@ -664,14 +664,20 @@ fn line_of_sight_spec() -> CommandSpec {
              with plants: true the plants too, as query.raycast hits them). \
              A hit within 1 mm of `to` does not block, so a point on the ground or on a shape \
              can be seen. A `from` inside a shape is blocked at distance 0. `visibility` is \
-             what the leaves of the plants along the line leave of it, 0 to 1, as a \
-             character's sight counts them (design/ballistics.md, Perception): 1 with none, \
+             what the leaves of the plants along the line and the water under its surface \
+             leave of it, 0 to 1, as a character's sight counts them (design/ballistics.md, \
+             Perception; design/water.md, Sight under water): 1 with none, \
              exp(-sum of a plant's leaf density times the length inside its crown), the \
              plant's own density where it has one (the plant component's leaf_density_per_m), \
              thinned when its crown is out of leaf (environment.set, leaf_fraction); a line \
              that starts inside a crown does not count its first metre in it, so a character \
-             in a bush sees out. What a character sees is its range times this, farther for a \
-             moving target. {NOT_HIT}"
+             in a bush sees out. Water counts the same way: under_water_m is how many metres \
+             of the line lie under the surface of a water, from either side of the surface, \
+             and each of them takes 1 / visibility_m of the range from the line (the water \
+             component's visibility_m, 10 by default: a clear pond); water names each water \
+             the line is under, with its metres and its visibility. Nothing is seen through \
+             visibility_m metres of a water. What a character sees is its range times this, \
+             farther for a moving target. {NOT_HIT}"
         ),
         vec![
             param("from", T::Point3, "Where the line starts (an eye, say).")
@@ -687,9 +693,10 @@ fn line_of_sight_spec() -> CommandSpec {
             )
             .default(json!(false)),
         ],
-        "{clear: bool, distance_m (from `from` to `to`), visibility (0 to 1), blocked_by (when \
-         not clear): {kind, entity, name (for an entity), plant (for a plant), point, \
-         distance_m}}",
+        "{clear: bool, distance_m (from `from` to `to`), visibility (0 to 1: the leaves and \
+         the water), under_water_m, water: [{entity, name, length_m, visibility_m}] (each \
+         water the line is under, in the order of the way), blocked_by (when not clear): \
+         {kind, entity, name (for an entity), plant (for a plant), point, distance_m}}",
         json!({"from": [0, 3, 0], "to": [8, 3, -10]}),
     )
     .query()
@@ -699,9 +706,9 @@ fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError
     let from = p.point3("from")?.ok_or_else(|| bad("missing `from`"))?;
     let to = p.point3("to")?.ok_or_else(|| bad("missing `to`"))?;
     let plants = p.bool("plants")?.unwrap_or(false);
-    // What the leaves leave of the line, as a character's sight counts it: whether it asks
-    // for plants to block or not.
-    let (sight, visibility) = session.with_index(|index| {
+    // What the leaves and the water leave of the line, as a character's sight counts them:
+    // whether it asks for plants to block or not.
+    let (sight, visibility, under, stretches) = session.with_index(|index| {
         let (world, heights) = (session.current_world(), session.current_heights());
         let sight = if plants {
             ray::line_of_sight_counted_with_plants(
@@ -716,9 +723,18 @@ fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError
         } else {
             ray::line_of_sight_in(world, heights, Some(index), from, to, |_| false)
         };
+        let leaves = vegetation::visibility(world, Some(index), &session.plant_species(), from, to);
+        let (under, stretches) = gamecraft_world::under_water_through(
+            &gamecraft_world::water_areas(world),
+            from,
+            to,
+            heights,
+        );
         (
             sight,
-            vegetation::visibility(world, Some(index), &session.plant_species(), from, to),
+            leaves * gamecraft_world::sight_share(under.murk),
+            under,
+            stretches,
         )
     });
     let sight = sight.ok_or_else(|| {
@@ -726,19 +742,30 @@ fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError
             "`from` {from:?} and `to` {to:?} are too far apart to measure"
         ))
     })?;
-    let Some(found) = sight.blocked_by else {
-        return Ok(json!({
-            "clear": true,
-            "distance_m": sight.distance_m,
-            "visibility": visibility,
-        }));
-    };
-    let mut b = describe(session, &found, from, sight.direction);
-    b.remove("normal");
-    Ok(json!({
-        "clear": false,
-        "distance_m": sight.distance_m,
-        "visibility": visibility,
-        "blocked_by": Value::Object(b),
-    }))
+    let water: Vec<Value> = stretches
+        .iter()
+        .map(|stretch| {
+            json!({
+                "entity": stretch.entity.0,
+                "name": session
+                    .current_world()
+                    .entity(stretch.entity)
+                    .map_or_else(String::new, |e| e.name.clone()),
+                "length_m": stretch.length_m,
+                "visibility_m": stretch.visibility_m,
+            })
+        })
+        .collect();
+    let mut out = Map::new();
+    out.insert("clear".into(), json!(sight.blocked_by.is_none()));
+    out.insert("distance_m".into(), json!(sight.distance_m));
+    out.insert("visibility".into(), json!(visibility));
+    out.insert("under_water_m".into(), json!(under.length_m));
+    out.insert("water".into(), Value::Array(water));
+    if let Some(found) = sight.blocked_by {
+        let mut b = describe(session, &found, from, sight.direction);
+        b.remove("normal");
+        out.insert("blocked_by".into(), Value::Object(b));
+    }
+    Ok(Value::Object(out))
 }

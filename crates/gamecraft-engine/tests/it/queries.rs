@@ -567,7 +567,7 @@ fn line_of_sight_clear_and_blocked() {
         .unwrap();
     assert_eq!(
         r,
-        json!({"clear": true, "distance_m": 0.0, "visibility": 1.0})
+        json!({"clear": true, "distance_m": 0.0, "visibility": 1.0, "under_water_m": 0.0, "water": []})
     );
 }
 
