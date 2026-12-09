@@ -4375,7 +4375,7 @@ pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    if seen_ids.contains(&far) || seen_ids.iter().any(|id| *id != &near) || listed(&sight).len() > 1
+    if seen_ids.contains(&far) || seen_ids.iter().any(|id| id != &near) || listed(&sight).len() > 1
     {
         return Err(format!(
             "the guard sees a diver under too much water: {knowledge}"
