@@ -32,6 +32,8 @@ mod drivetrain;
 mod events;
 mod face;
 mod falls;
+mod falls_water;
+mod falls_zones;
 mod flight_table;
 mod format;
 mod fracture;

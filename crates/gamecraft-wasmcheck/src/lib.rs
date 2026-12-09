@@ -502,6 +502,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::river_carry,
     },
     Scenario {
+        name: "fall-into-water",
+        run: scenarios::fall_into_water,
+    },
+    Scenario {
         name: "sight-water",
         run: scenarios::sight_water,
     },

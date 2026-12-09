@@ -389,6 +389,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
             | (Happening::Sim(EventKind::Splash { .. }), When::Splash { .. })
+            | (Happening::Sim(EventKind::Fall { .. }), When::Fall { .. })
             | (Happening::Sim(EventKind::Dived { .. }), When::Dived { .. })
             | (Happening::Sim(EventKind::Surfaced { .. }), When::Surfaced { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
@@ -1024,9 +1025,10 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
     let (wanted, filter, field) = match when {
         When::Enter { zone, who } | When::Leave { zone, who } => (Some(zone), who.as_ref(), "zone"),
         When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
-        When::Action { who, .. } | When::Weapon { who, .. } | When::ClipEnded { who, .. } => {
-            (None, who.as_ref(), "who")
-        }
+        When::Action { who, .. }
+        | When::Weapon { who, .. }
+        | When::ClipEnded { who, .. }
+        | When::Fall { who } => (None, who.as_ref(), "who"),
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }

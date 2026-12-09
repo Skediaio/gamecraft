@@ -146,6 +146,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "water-flow",
             "ai-hedge-trunk",
             "river-carry",
+            "fall-into-water",
             "sight-water",
         ]
     );
@@ -1001,6 +1002,17 @@ fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
             "tick 0", "tick 60", "tick 120", "tick 180", "landings", "health"
         ]
     );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The `fall-into-water` scenario (`docs/design/falls.md`, *In water*): tick 0 and every
+/// second for 5 s, then the landings and where their health and legs ended.
+#[test]
+fn the_fall_into_water_scenario_hashes_its_ticks_its_landings_and_their_health() {
+    let o = outcome("fall-into-water");
+    let mut expected: Vec<String> = (0..=5).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["landings", "health and legs"].map(String::from));
+    assert_eq!(labels(&o), expected);
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
