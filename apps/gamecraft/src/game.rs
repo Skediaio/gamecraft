@@ -3439,6 +3439,7 @@ impl Game {
                 material: m.material.clone(),
                 calibre_mm: m.calibre_mm,
                 exit: m.exit,
+                along: m.along,
                 age_s: m.age_s(tick),
             })
             .collect();

@@ -457,9 +457,12 @@ fn sight_spec() -> CommandSpec {
              (a behaviour's `fov_deg`, else {DEFAULT_FOV_DEG} degrees) around where its head \
              looks (its facing turned by its free look: `looking_deg`), from the eye its stance \
              and lean put it (`eye`), and a clear line of sight. What it sees of a character is \
-             its range times what the leaves along the line leave of it (`visibility`, \
-             design/ballistics.md, Perception); a target that moves is seen farther (1.5 times \
-             as far walking, twice running), and one whose own shot was fired less than two \
+             its range times what the leaves along the line and the water under its surface \
+             leave of it (`visibility`, design/ballistics.md, Perception; design/water.md, \
+             Sight under water: `under_water_m` is how many metres of the line lie under \
+             water, each of them taking 1 / visibility_m of the range); a target that moves is \
+             seen farther (1.5 times as far walking, twice running), and one whose own shot \
+             was fired less than two \
              seconds ago within 300 m, whatever the light and the leaves (`revealed` says \
              whether the looker is so shown now). `characters` are the characters it sees, each \
              with the `visibility` of its best line; `entities` the \
@@ -477,7 +480,7 @@ fn sight_spec() -> CommandSpec {
         ],
         "{from, name, eye: [x, y, z], facing_deg, looking_deg, range_m, fov_deg, light, \
          visibility_m (null in clear air), revealed, characters: [{id, name, team, enemy, down, \
-         distance_m, visibility}], entities: \
+         distance_m, visibility, under_water_m}], entities: \
          [{id, name, kind, distance_m}], entities_omitted?}",
         json!({"from": "Scout"}),
     )
@@ -545,6 +548,13 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         .filter(|o| o.id != id && sim.sees(id, o.id))
         .map(|o| {
             let theirs = team_of(o);
+            // The sight says None only when one of the two is no character.
+            let line = sim
+                .sight_line(id, o.id)
+                .unwrap_or(gamecraft_sim::perception::SightLine {
+                    visibility: 1.0,
+                    under_water_m: 0.0,
+                });
             json!({
                 "id": o.id.0,
                 "name": o.name,
@@ -553,7 +563,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "down": o.is_down(),
                 "distance_m": distance(me.position, o.position),
                 // Rounded to a ten-thousandth: the answer rounds numbers to centimetres.
-                "visibility": sim.visibility(id, o.id).map_or(1.0, |v| (v * 10_000.0).round() / 10_000.0),
+                "visibility": (line.visibility * 10_000.0).round() / 10_000.0,
+                // The metres of that line under water (design/water.md, Sight under water).
+                "under_water_m": line.under_water_m,
             })
         })
         .collect();

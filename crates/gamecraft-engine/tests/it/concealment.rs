@@ -204,7 +204,7 @@ fn a_line_of_sight_says_what_the_leaves_leave() {
     );
     assert_eq!(
         r,
-        json!({"clear": true, "distance_m": 0.0, "visibility": 1.0})
+        json!({"clear": true, "distance_m": 0.0, "visibility": 1.0, "under_water_m": 0.0, "water": []})
     );
     // The same while playing.
     ok(&mut s, "sim.start", &json!({}));

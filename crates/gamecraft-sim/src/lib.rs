@@ -152,8 +152,9 @@
 //!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
 //!    by drag towards the flow's velocity. The crouch input takes a swimmer under and the jump
 //!    brings it up, and under water it spends its breath and drowns when it is spent
-//!    ([`dive`]). Rays and lines of sight pass through water unchanged; projectiles do not
-//!    since 2026-12-08 ([`ballistics`], *In water*).
+//!    ([`dive`]). Rays pass through water; projectiles do not since 2026-12-08
+//!    ([`ballistics`], *In water*), and lines of sight are shortened by the metres of their way
+//!    under the surface since 2026-12-09 ([`perception`], *Sight under water*).
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
 //!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
@@ -3334,6 +3335,7 @@ impl Sim {
             index: &self.index,
             bodies: &self.bodies,
             plants: &self.plants,
+            waters: &self.water,
             revealed: &self.revealed,
             tick: self.tick,
         }
@@ -3362,21 +3364,30 @@ impl Sim {
         }
     }
 
-    /// The visibility the plants leave on the best of the lines from the eyes of the character
-    /// `a` to those of the character `b` and to its chest, 0 to 1: 1 with no leaf in the way,
-    /// the share of `a`'s range within which `b` can then be seen
-    /// ([`vegetation::visibility`]). It does not say whether the line is clear: `None` when
-    /// either is not a character.
-    pub fn visibility(&self, a: EntityId, b: EntityId) -> Option<f64> {
+    /// What the sight of the character `a` leaves of its best line to the character `b` (the
+    /// clearest of the line from its eyes to those of `b` and the line to `b`'s chest): the
+    /// visibility, 0 to 1, 1 with no leaf and no water in the way, the share of `a`'s range
+    /// within which `b` can then be seen ([`vegetation::visibility`], shortened by the metres
+    /// of the line under water, [`perception`], *Sight under water*), and those metres. It
+    /// does not say whether the line is clear: `None` when either is not a character.
+    pub fn sight_line(&self, a: EntityId, b: EntityId) -> Option<perception::SightLine> {
         match (self.world.entity(a), self.world.entity(b)) {
-            (Some(a), Some(b)) => perception::visibility(&self.sight(), a, b),
+            (Some(a), Some(b)) => perception::best_line(&self.sight(), a, b),
             _ => None,
         }
     }
 
+    /// The visibility of [`Sim::sight_line`]: what the plants and the water leave on the best
+    /// of the lines from the eyes of the character `a` to those of the character `b` and to
+    /// its chest, 0 to 1.
+    pub fn visibility(&self, a: EntityId, b: EntityId) -> Option<f64> {
+        self.sight_line(a, b).map(|line| line.visibility)
+    }
+
     /// Whether a shot of the entity `id` was fired less than [`perception::REVEAL_S`] ago:
     /// until then it is seen within [`perception::REVEAL_RANGE_M`] where the line is clear,
-    /// whatever the light and the leaves.
+    /// whatever the light and the leaves, and through water while the water leaves anything
+    /// of the line.
     pub fn is_revealed(&self, id: EntityId) -> bool {
         self.revealed
             .get(&id)
@@ -4538,6 +4549,7 @@ impl Sim {
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
+                water: &self.water,
                 revealed: &self.revealed,
                 inputs: &self.inputs,
                 solids: &self.solids,
