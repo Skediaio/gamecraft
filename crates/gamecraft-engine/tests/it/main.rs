@@ -4,6 +4,7 @@ mod aim;
 mod aiming;
 mod ambience;
 mod anim_cmds;
+mod attachment_effects;
 mod attachments;
 mod audio_mixer;
 mod barrel_velocity;

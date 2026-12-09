@@ -166,6 +166,56 @@ clips and blends*). Decisions:
   already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
   change nothing the second time. One second, because the kick is over in half a second and a
   picture is taken within that of the steps it draws.
+### 2026-12-08: A team reports contact as an event, its leader waits for a follower left behind, a patrol takes a stance from alertness, and a team has a formation
+
+M7's three open items of `design/ai.md` (*What is not here yet*), built in one go. Decisions:
+
+- **Contact is an event, said once, by the rule of the team's contact.** `contact` is raised
+  the tick a team, or a behaviour on its own, first reacts to an enemy it can name (alert,
+  engaging or searching: `teams::in_contact`, the rule that starts the bounding overwatch),
+  as `{tick, event, team?, entity, enemy, position}`: the member that sees the enemy it reacts
+  to (equals: the lower id), else the first that reacts, the enemy and where it last knew it.
+  `contact_lost` follows once nobody knows any enemy for `CONTACT_LOST_S` (10 s), naming the
+  member, the enemy and the place of the last knowing. Chosen over a per-member "spotted"
+  event (the event says *the team* met the enemy, which is what a game master and a script
+  need, and `$who`/`$target` fit the triggers as they are) and over a shorter loss (what is
+  known fades over `calm_s` first, and a search counts as knowing: a peek, a bound and a
+  search are one fight, not three contacts). A contact that returns within the time is the
+  same contact. A contact nobody can name an enemy of (a behaviour without the numbers that
+  only heard a shot) says nothing. What is kept to say it is a report of the state, in no
+  hash: the event is a consequence of the simulation, never an input.
+- **A leader waits for a follower further than 15 m behind its place, for at most 30 s.**
+  Counted along the leader's facing, so a follower beside its place is not behind; the leader
+  goes on at 5 m, or when the follower is no one to wait for (down, gone, taken over, a guard
+  on its post), and after the time it waits for that follower no more until it has been near
+  its place once. The bound keeps a stuck member from freezing a team, which was the point:
+  without it a follower behind a wall would have held its leader for ever. A leader without a
+  behaviour that decides (a player's) waits for nobody. `WAIT_FOR_M`, `WAIT_UNTIL_M` and
+  `WAIT_MAX_S` are the engine's constants, not data of the team: nothing in a world's file
+  moves. What a leader waits for is hashed, only while it waits, under the teams' mark.
+- **The stance from alertness is a flag of the behaviour, `crouch_when_wary`, and it counts as
+  one of the AI numbers.** A patrol's mode is derived from what it knows, which needs the
+  knowledge; a behaviour that set only the flag and kept no numbers would never be wary. The
+  crouch is what the input asks for, in any state the patrol is in while wary or alert (a
+  wary patrol walking on crouches, so does one fighting from cover); nothing is kept, so a
+  world where nobody sets the flag hashes as it did, and so does one where nobody is ever
+  wary. An order of `gm.order` (`stance:<name>`) wins, as an order should over a habit.
+- **A formation is one field of the team, with the file as the default.** `formation` is
+  `file`, `wedge` or `line`; the place of a follower is `teams::offsets` (how far back, how
+  far out), a wedge of 45 degrees in pairs (the lower id of a pair on the leader's right, as
+  the wedge of `gm.order` has it) and a line centred on the leader. Written only when it is
+  not the file, so no document changes; `column` is taken as the file, the game master's
+  word. One field rather than a table of offsets per rank: three shapes cover what a squad
+  does on the move, and a table would be data nobody can read. The bounding overwatch leaves
+  the formation, as it left the file.
+
+Why: a game's scripts and a game master must know when a team meets the enemy without reading
+every brain; a team that walks round a wall loses a member for good if nobody waits; and a
+wary patrol that walks upright was the most visible gap between the alertness a patrol has
+and what it does with it. Every hash of a world that sets none of it holds: nothing of it is
+written unless a flag is set, a leader waits or a formation is named.
+
+
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
 Picture parity, two gaps found on 2026-12-08 ("a picture shows what the window shows").
@@ -9205,3 +9255,51 @@ and a capability belongs in the engine, in its general form (rule 16): no round 
 Out, on purpose: sight under water (rays and lines of sight pass through it unchanged), a
 spent round that sinks or rises by its buoyancy, a round that yaws in water by a number of its
 own card, the sound of a round under water, and a mark where one skipped off.
+
+### 2026-12-08: An attachment declares three factors of its weapon (recoil, sway, aim zoom); they multiply in the order of the tree, a world without them keeps its hashes, and the zoom goes through the tangent
+
+Roadmap M3 item 14 (`design/attachments.md`, *What an attachment changes about its weapon*).
+Decisions:
+
+- **Three factors, each where the simulation already computes one thing.** `recoil_scale`
+  (0.1 to 10: the kick of each shot of the launcher of the entity it is mounted on),
+  `sway_scale` (0.1 to 10: the wander of the sight line of whoever shoots that launcher) and
+  `aim_zoom` (1 to 50, a lens's range: the magnification of the aim while the shooter aims).
+  Why no more: anything else a mount changes (its accuracy, its zero, a bipod's stance rule)
+  has no single place in the simulation yet and would be a second mechanism per mount; each
+  comes when a pack needs it, built there.
+- **Factors multiply, in a fixed order.** Each mount, then what is mounted on it, in the order
+  of the file, starting from 1 (`gamecraft_world::Factors::of`): the bits of a product depend
+  on its order, and the state hash is the oracle (rule 3). `silences_db` stays a sum of
+  decibels, as it was. A declared number that is not finite or not above 0 is skipped, so a
+  world built in code cannot poison a shot; the document refuses it by field name, the
+  commands by parameter.
+- **Scaled after the draw, in the amplitude, never below 5 degrees.** The kick is multiplied
+  where it is stacked, after the draw of `kick_of`, and the sway in its amplitude: `x * 1.0`
+  is `x`, so no pinned hash of a world without such a mount moves and the recovery stays the
+  launcher's. The zoom narrows the aimed field through the tangent (`2 atan(tan(half) / (1 +
+  (zoom - 1) x aim))`), as a lens's magnification does (2026-12-04), over the field the aim, a
+  lens and the focus left, and never under `FOV_MIN_DEG`. "A quarter as wide" is a quarter of
+  the tangent (16.95 degrees of the 61.6 an aim leaves: an object four times the pixels), not
+  a quarter of the degrees (15.4 would magnify 4.55x at the centre).
+- **Whose weapon.** The tree is that of the launcher that acts (`Sim::launcher_of`'s rule):
+  the mounts on the shooter's own `model`, those on the `weapons` slot in its hands, or those
+  on the `model` of the kit item it holds; a gunner serving a ring mount has none.
+  `Sim::weapon_factors` reads the document every time it is asked: a mount added, swapped or
+  taken off while the world plays counts from the next shot, the next tick's sway and the next
+  frame. No state, nothing to hash.
+- **Answers.** `sim.state` and `entity.get` carry `attachment_factors {recoil_scale,
+  sway_scale, aim_zoom}` only while a mount declares a factor; `entity.get` says of a weapon
+  asked by its own id what the mounts on its model declare, combined, playing or not.
+  `attachment.add` and `attachment.set` take the three (`null` on `.set` takes one off), every
+  answer about a mount says what it declares, and the file writes them only when set.
+
+Why: rule 3 (the same world and inputs give the same bits: the order is fixed and a factor of
+1 changes none), rule 4 (whatever the engine knows an agent can ask for: the combined factors
+are in `sim.state` and `entity.get`), rule 6 (the same commands on a running world: read
+live), rule 8 (shares and a magnification, named with their ranges), rule 11 (each behaviour
+has a test, red before green).
+
+Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
+`weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
+only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.

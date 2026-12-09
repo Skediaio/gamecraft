@@ -3,7 +3,7 @@
 //! the tree, the file format with and without attachments, and what gives no place.
 
 use crate::attachments::{
-    Attachment, Attachment as A, AttachmentCollider, DrawDistance, MAX_ATTACHMENT_DEPTH,
+    Attachment, Attachment as A, AttachmentCollider, DrawDistance, Factors, MAX_ATTACHMENT_DEPTH,
     MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets,
     collider, collider_below, collider_orientation, entity_frame, frame_below, hidden_nodes,
     hidden_nodes_in, in_the_way, is_node_name, is_socket_name, list_sockets, place, shown,
@@ -72,6 +72,9 @@ fn chain() -> Model {
             held_view: None,
             collider: None,
             mass_kg: None,
+            recoil_scale: None,
+            sway_scale: None,
+            aim_zoom: None,
             attachments: vec![Attachment {
                 socket: "top".to_string(),
                 asset: "models/optic.glb".to_string(),
@@ -82,6 +85,9 @@ fn chain() -> Model {
                 held_view: None,
                 collider: None,
                 mass_kg: None,
+                recoil_scale: None,
+                sway_scale: None,
+                aim_zoom: None,
             }],
         }],
         ..Model::of("models/base.glb")
@@ -1201,6 +1207,190 @@ fn a_collider_and_a_mass_are_written_only_when_set_and_checked_by_name() {
     assert!(
         serde_json::from_str::<Component>(
             r#"{"type":"model","asset":"models/a.glb","attachments":[{"socket":"a","asset":"models/b.glb","collider":{"size":[1,1,1],"kind":"sphere"}}]}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_mount_s_factors_are_written_only_when_set_checked_by_name_and_multiply_in_the_order_of_the_tree()
+ {
+    // The file: each factor only when declared, and round-trip as it reads.
+    let text = r#"{"type":"model","asset":"models/base.glb","scale":1.0,"solid":false,"collider":"box","attachments":[{"socket":"rail_top","asset":"models/adapter.glb","attachments":[{"socket":"top","asset":"models/optic.glb","aim_zoom":4.0}],"recoil_scale":0.7,"sway_scale":0.8},{"socket":"muzzle","asset":"models/suppressor.glb"}]}"#;
+    let read: Component = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    let Component::Model(model) = read else {
+        panic!()
+    };
+    // The same, built: a mount that declares nothing and one that declares a factor of 1.
+    let built = Model {
+        attachments: vec![
+            Attachment {
+                recoil_scale: Some(0.7),
+                sway_scale: Some(0.8),
+                attachments: vec![Attachment {
+                    aim_zoom: Some(4.0),
+                    ..Attachment::new("top", "models/optic.glb")
+                }],
+                ..Attachment::new("rail_top", "models/adapter.glb")
+            },
+            Attachment::new("muzzle", "models/suppressor.glb"),
+        ],
+        ..Model::of("models/base.glb")
+    };
+    assert_eq!(built, model);
+    // Nothing declared: every factor 1, nothing to say.
+    let bare = Factors::of(&[]);
+    assert_eq!(bare, Factors::NONE);
+    assert!(bare.changes_nothing() && !bare.declared);
+    assert_eq!(
+        Factors::of(&[Attachment::new("muzzle", "models/suppressor.glb")]),
+        Factors::NONE
+    );
+    // The tree: the optic's zoom on its own, and the adapter's scales; a mount that declares
+    // nothing counts for one.
+    let factors = Factors::of(&built.attachments);
+    assert_eq!(
+        factors,
+        Factors {
+            recoil_scale: 0.7,
+            sway_scale: 0.8,
+            aim_zoom: 4.0,
+            declared: true,
+        }
+    );
+    // Factors of several mounts multiply in the fixed order of the tree: each mount, then
+    // what is mounted on it, then the next mount, as the file lists them, one factor into the
+    // next from 1 (the bits of a product are its order's: 0.17 x 0.7 x 0.91 left to right is
+    // not 0.17 x (0.7 x 0.91)). The recoil and the zoom stay 1: nothing says them.
+    let tree = Model {
+        attachments: vec![
+            Attachment {
+                sway_scale: Some(0.17),
+                attachments: vec![Attachment {
+                    sway_scale: Some(0.7),
+                    ..Attachment::new("top", "models/optic.glb")
+                }],
+                ..Attachment::new("rail_top", "models/adapter.glb")
+            },
+            Attachment {
+                sway_scale: Some(0.91),
+                ..Attachment::new("muzzle", "models/suppressor.glb")
+            },
+        ],
+        ..Model::of("models/base.glb")
+    };
+    let factors = Factors::of(&tree.attachments);
+    assert_eq!(factors.sway_scale, (0.17f64 * 0.7) * 0.91);
+    assert_ne!(factors.sway_scale, 0.17f64 * (0.7 * 0.91));
+    assert_eq!((factors.recoil_scale, factors.aim_zoom), (1.0, 1.0));
+    assert!(factors.declared);
+    // A declared 1 is declared (something to say) and changes nothing.
+    let one = Factors::of(&[Attachment {
+        recoil_scale: Some(1.0),
+        ..Attachment::new("muzzle", "models/suppressor.glb")
+    }]);
+    assert!(one.declared && one.changes_nothing());
+    assert_eq!(one.recoil_scale, 1.0);
+    // A number that is not a factor (not finite, zero or negative: a world built in code, not
+    // one the file checked) is left out, as if never declared, and poisons nothing.
+    let mut in_code = Model::of("models/base.glb");
+    in_code.attachments.push(Attachment {
+        recoil_scale: Some(f64::NAN),
+        sway_scale: Some(0.0),
+        aim_zoom: Some(-4.0),
+        ..Attachment::new("muzzle", "models/suppressor.glb")
+    });
+    assert_eq!(Factors::of(&in_code.attachments), Factors::NONE);
+    // What is broken names the field, at every level of the tree.
+    let mut w = World::new("w", 1);
+    let model = |attachments: Vec<Attachment>| Model {
+        attachments,
+        ..Model::of("models/base.glb")
+    };
+    let cases: Vec<(Model, &str)> = vec![
+        (
+            model(vec![Attachment {
+                recoil_scale: Some(0.0),
+                ..Attachment::new("muzzle", "models/suppressor.glb")
+            }]),
+            "model.attachments[0].recoil_scale",
+        ),
+        (
+            model(vec![Attachment {
+                recoil_scale: Some(11.0),
+                ..Attachment::new("muzzle", "models/suppressor.glb")
+            }]),
+            "model.attachments[0].recoil_scale",
+        ),
+        (
+            model(vec![Attachment {
+                sway_scale: Some(-0.5),
+                ..Attachment::new("muzzle", "models/suppressor.glb")
+            }]),
+            "model.attachments[0].sway_scale",
+        ),
+        (
+            model(vec![Attachment {
+                sway_scale: Some(f64::INFINITY),
+                ..Attachment::new("muzzle", "models/suppressor.glb")
+            }]),
+            "model.attachments[0].sway_scale",
+        ),
+        (
+            model(vec![Attachment::new("rail_top", "models/adapter.glb").tap(
+                |m| {
+                    m.attachments.push(Attachment {
+                        aim_zoom: Some(0.5),
+                        ..Attachment::new("top", "models/optic.glb")
+                    })
+                },
+            )]),
+            "model.attachments[0].attachments[0].aim_zoom",
+        ),
+        (
+            model(vec![Attachment::new("rail_top", "models/adapter.glb").tap(
+                |m| {
+                    m.attachments.push(Attachment {
+                        aim_zoom: Some(51.0),
+                        ..Attachment::new("top", "models/optic.glb")
+                    })
+                },
+            )]),
+            "model.attachments[0].attachments[0].aim_zoom",
+        ),
+    ];
+    for (model, field) in cases {
+        let e = w
+            .add_entity(EntityDraft {
+                name: "Rifle".to_string(),
+                components: vec![Component::Model(model)],
+                ..EntityDraft::default()
+            })
+            .unwrap_err();
+        assert!(e.to_string().contains(field), "{e}");
+    }
+    // The ends of the ranges are taken, and an unknown key is refused by the file's reader.
+    let ends = Model {
+        attachments: vec![Attachment {
+            recoil_scale: Some(0.1),
+            sway_scale: Some(10.0),
+            aim_zoom: Some(50.0),
+            ..Attachment::new("muzzle", "models/suppressor.glb")
+        }],
+        ..Model::of("models/base.glb")
+    };
+    let mut w = World::new("w", 1);
+    w.add_entity(EntityDraft {
+        name: "Rifle".to_string(),
+        components: vec![Component::Model(ends)],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    w.validate().unwrap();
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type":"model","asset":"models/a.glb","attachments":[{"socket":"a","asset":"models/b.glb","recoil":1.5}]}"#
         )
         .is_err()
     );

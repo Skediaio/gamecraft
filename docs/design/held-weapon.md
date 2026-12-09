@@ -443,6 +443,26 @@ the polygon's 48 sides; the corners of the picture are black; the centre of the 
 target through the gap of the cross. The same through a scope on a slot's rifle
 (`crates/gamecraft-render/tests/slots.rs`, `a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope`).
 
+**A mount's zoom** (2026-12-08). An attachment may declare `aim_zoom`, 1 to 50, without a
+lens's reticle: the magnification the mount gives the aim, the `aim_zoom` of every mount of
+the weapon's tree combined by the simulation (`Sim::aim_zoom`;
+[`attachments.md`](attachments.md), *What an attachment changes about its weapon*). Over the
+field the aim, a lens and the focus left, `gamecraft_render::held::fov_zoomed_deg` divides the
+tangent of half of it by the zoom, met along the aim's way as a lens's magnification is: a 4x
+mount alone gives 16.95 degrees of the 61.6 an aim leaves (a 4x lens's number without the
+focus), and with a 4x lens the two multiply, 8x. Never narrower than the 5 degrees a camera
+has. The window and `view.render` do it from what the simulation says of the player and of the
+character followed in the first person (`RenderRequest::aim_zoom`), read every frame: a mount
+taken off while aiming widens the view at once. The eyepiece's picture (the black edge, the
+reticle image, the viewer's own weapon left out) stays with the reticle's declaration: an
+`aim_zoom` mount whose model declares no lens narrows the view and draws nothing over it
+(`attachments.md`, *Open*). At the hip nothing is magnified, in the third person never, and a
+held view raised sends no `aiming`, so it is not met then either. Measured
+(`apps/gamecraft/tests/held.rs`, `a_mount_that_declares_an_aim_zoom_magnifies_the_aimed_view_through_the_tangent`;
+`gamecraft-render/src/held.rs`): a click of aim through a 4x mount narrows the view to 16.95
+degrees and a second click brings back 70; through a mount of 1 it stays at 61.6; 50x stops at
+5.
+
 ## An aperture sight
 
 Built 2026-12-04 for the same request (the M249's rear aperture and the RPG-7's leaf were a

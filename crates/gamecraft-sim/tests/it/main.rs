@@ -2,6 +2,7 @@ mod ai;
 mod aim;
 mod aiming;
 mod at_scale;
+mod attachment_effects;
 mod ballistics;
 mod ballistics_rounds;
 mod barrel;
@@ -17,6 +18,7 @@ mod combat;
 #[path = "../common/mod.rs"]
 mod common;
 mod concealment;
+mod contact;
 mod convex;
 mod cover;
 mod cover_plants;

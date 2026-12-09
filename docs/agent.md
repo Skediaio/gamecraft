@@ -812,12 +812,16 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   what it was fed (`design/state-machines.md`, *A behaviour's graph*).
 - **A squad that acts together** is a `team` component on an entity of its own:
   `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
-  bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the
-  first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
+  bound_s?, formation?}`. Out of contact the members keep their places `spacing_m` apart
+  behind their leader (the first member, or `leader`), in a `file` (the default), a `wedge` or
+  a `line` abreast, over the navigation mesh when their behaviour walks it, and the leader
+  waits for a follower more than 15 m behind its place until it is within 5 m (for at most
+  30 s; `team.inspect` says `waiting_for`); what one
   member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
   (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
   moves from cover to cover for `bound_s` while the other holds its cover and fires
-  from its peeks, and they swap.
+  from its peeks, and they swap. A patrol crouches while it is wary or alert when its
+  behaviour sets `crouch_when_wary` (`ai.set`).
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
 - **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
@@ -828,7 +832,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `task.set` changes a task (open again), `task.remove` ends it, `task.inspect` says who holds
   what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
-  `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
+  `heard`, `contact` and `contact_lost` (a team, or a behaviour on its own, first reacts to an
+  enemy, and knows none any more for ten seconds: once each; `$who` the member, `$target` the
+  enemy), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names) and `splash` (something met the surface of water: `max_speed_mps` 50 waits
   for a body that falls in and not for a round; the splash is a sound too in a world with
