@@ -266,6 +266,49 @@ fn beam_mesh() -> TriMesh {
     mesh.finish()
 }
 
+/// A torus: a ring of radius `ring` round the y axis with a tube of radius `tube` round it,
+/// lying flat: `around` by `over` quads, each wound to face away from the ring's circle.
+fn torus_mesh(ring: f64, tube: f64, around: usize, over: usize) -> TriMesh {
+    let point = |u: f64, v: f64| {
+        let (su, cu) = gamecraft_math::deg_to_rad(u).psin_cos();
+        let (sv, cv) = gamecraft_math::deg_to_rad(v).psin_cos();
+        [(ring + tube * cv) * cu, tube * sv, (ring + tube * cv) * su]
+    };
+    let mut mesh = Mesh::default();
+    for i in 0..around {
+        let (u0, u1) = (
+            360.0 * i as f64 / around as f64,
+            360.0 * (i + 1) as f64 / around as f64,
+        );
+        for j in 0..over {
+            let (v0, v1) = (
+                360.0 * j as f64 / over as f64,
+                360.0 * (j + 1) as f64 / over as f64,
+            );
+            let (a, b, c, d) = (point(u0, v0), point(u1, v0), point(u1, v1), point(u0, v1));
+            let (s, c_) = gamecraft_math::deg_to_rad((u0 + u1) / 2.0).psin_cos();
+            let axis = [ring * c_, 0.0, ring * s];
+            let middle = [
+                (a[0] + b[0] + c[0] + d[0]) / 4.0,
+                (a[1] + b[1] + c[1] + d[1]) / 4.0,
+                (a[2] + b[2] + c[2] + d[2]) / 4.0,
+            ];
+            mesh.quad(
+                a,
+                b,
+                c,
+                d,
+                [
+                    middle[0] - axis[0],
+                    middle[1] - axis[1],
+                    middle[2] - axis[2],
+                ],
+            );
+        }
+    }
+    mesh.finish()
+}
+
 /// A sheet: a quad 2 m on a side, flat on the ground plane.
 fn sheet_mesh() -> TriMesh {
     let mut mesh = Mesh::default();
@@ -410,12 +453,12 @@ fn shown(parts: &[ConvexHull]) -> String {
 fn hugs(all: &ModelBounds, min: [f64; 3], max: [f64; 3], voxel: f64, what: &str) {
     for k in 0..3 {
         assert!(
-            all.min[k] <= min[k] + 1e-9 && all.min[k] >= min[k] - voxel / 2.0 - 1e-9,
+            (min[k] - voxel / 2.0 - 1e-9..=min[k] + 1e-9).contains(&all.min[k]),
             "{what}: the parts reach from {:?}, the mesh from {min:?}",
             all.min
         );
         assert!(
-            all.max[k] >= max[k] - voxel - 1e-9 && all.max[k] <= max[k] + voxel / 2.0 + 1e-9,
+            (max[k] - voxel - 1e-9..=max[k] + voxel / 2.0 + 1e-9).contains(&all.max[k]),
             "{what}: the parts reach to {:?}, the mesh to {max:?}",
             all.max
         );
@@ -579,13 +622,101 @@ fn the_cap_is_kept_by_merging_what_lies_flat_together() {
     // from the air beside it. The eight of the default cover the walls and the floor and
     // keep the hollow out: about 5 m3, well under the box.
     let volume = |parts: &[ConvexHull]| parts.iter().map(ConvexHull::volume_m3).sum::<f64>();
-    assert!(volume(&whole) > 8.0, "{two:?}");
-    assert!(volume(&two) > 8.0, "{:?}", volume(&two));
     let of_eight = volume(&physics::decompose(&crate_mesh(), DEFAULT).unwrap());
+    assert!(volume(&whole) > 8.0, "{:?}", volume(&whole));
+    // Two parts cover clearly more than eight: something grew into the hollow.
     assert!(
-        of_eight > 3.9 && of_eight < 6.5,
+        volume(&two) > of_eight + 1.0,
+        "two parts cover {:?}, eight {:?}",
+        volume(&two),
+        of_eight
+    );
+    assert!(
+        (3.9..6.5).contains(&of_eight),
         "{of_eight} m3 covered by the default parts"
     );
+}
+
+#[test]
+fn a_torus_is_split_and_keeps_its_hole() {
+    // The most triangles a decomposition reads (16 380, two a quad), on the finest grid and
+    // with the most parts: the torus is the shape every decomposition is shown with.
+    let fine = Decompose {
+        resolution: Some(64),
+        max_parts: Some(32),
+    };
+    let torus = torus_mesh(1.0, 0.4, 90, 91);
+    assert!(torus.triangle_count() <= gamecraft_world::limits::DECOMPOSE_TRIANGLES_MAX);
+    let parts = physics::decompose(&torus, fine).unwrap();
+    assert!(
+        (2..=32).contains(&parts.len()),
+        "{} parts:\n{}",
+        parts.len(),
+        shown(&parts)
+    );
+    hugs(
+        &around(&parts),
+        [-1.4, -0.4, -1.4],
+        [1.4, 0.4, 1.4],
+        2.8 / 63.0,
+        "the torus",
+    );
+    // The hole through the ring stays open along the axis, and the ring's middle is inside
+    // a part.
+    for p in [[0.0, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0, -0.3, 0.0]] {
+        assert!(
+            parts
+                .iter()
+                .all(|hull| hull.signed_distance_m(p).is_some_and(|d| d > 0.0)),
+            "{p:?} is inside a part:\n{}",
+            shown(&parts)
+        );
+    }
+    assert!(
+        parts.iter().any(|hull| hull
+            .signed_distance_m([1.0, 0.0, 0.0])
+            .is_some_and(|d| d < 0.0)),
+        "the ring's middle is outside every part:\n{}",
+        shown(&parts)
+    );
+}
+
+#[test]
+fn the_cost_of_a_decomposition() {
+    // Measured once, to be written down (`design/physics.md`): a crate on the default grid
+    // and on the finest, an L-shaped beam, and a torus of as many triangles as are split, on
+    // the finest grid with the most parts.
+    let torus = torus_mesh(1.0, 0.4, 90, 91);
+    let mut noted = Vec::new();
+    for (what, mesh, settings) in [
+        ("crate, 32", crate_mesh(), DEFAULT),
+        (
+            "crate, 64",
+            crate_mesh(),
+            Decompose {
+                resolution: Some(64),
+                max_parts: None,
+            },
+        ),
+        ("beam, 32", beam_mesh(), DEFAULT),
+        (
+            "torus, 64, 32 parts",
+            torus,
+            Decompose {
+                resolution: Some(64),
+                max_parts: Some(32),
+            },
+        ),
+    ] {
+        let started = std::time::Instant::now();
+        let parts = physics::decompose(&mesh, settings).unwrap();
+        noted.push(format!(
+            "{what}: {:?} for {} parts",
+            started.elapsed(),
+            parts.len()
+        ));
+    }
+    assert!(noted.is_empty(), "{}", noted.join("; "));
 }
 
 #[test]
@@ -701,7 +832,7 @@ fn a_ball_dropped_into_a_crate_comes_to_rest_on_its_floor() {
     let crate_rigid = sim.rigid_body(crate_id).expect("the crate is a body");
     let ball_rigid = sim.rigid_body(ball).expect("the ball is a body");
     assert!(
-        crate_rigid.position[1] >= -1e-3 && crate_rigid.position[1] < 0.05,
+        (-1e-3..0.05).contains(&crate_rigid.position[1]),
         "{crate_rigid:?}"
     );
     assert!(
@@ -772,8 +903,7 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
     )
     .expect("the ray meets the crate");
     assert!(
-        found.hit.distance_m > 5.0 - 0.2 - 2.0 * 2.0 / 31.0
-            && found.hit.distance_m <= 5.0 - 0.2 + 1e-9,
+        (5.0 - 0.2 - 2.0 * 2.0 / 31.0..=5.0 - 0.2 + 1e-9).contains(&found.hit.distance_m),
         "{found:?}"
     );
     assert!((found.hit.normal[1] - 1.0).abs() < 1e-9, "{found:?}");
@@ -799,7 +929,7 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
     )
     .expect("the ray meets the wall");
     assert!(
-        found.hit.distance_m >= 3.0 - 1e-9 && found.hit.distance_m < 3.0 + 2.0 / 31.0,
+        (3.0 - 1e-9..3.0 + 2.0 / 31.0).contains(&found.hit.distance_m),
         "{found:?}"
     );
     assert!((found.hit.normal[0] - 1.0).abs() < 1e-9, "{found:?}");

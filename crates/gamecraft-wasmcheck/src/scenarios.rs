@@ -11110,8 +11110,7 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
         );
         let good = match (found.0.as_deref(), found.1, found.2.as_deref()) {
             (Some("Turned"), Some(distance), Some(found_normal)) => {
-                distance >= nearest - 1e-9
-                    && distance <= farthest + 1e-9
+                (nearest - 1e-9..=farthest + 1e-9).contains(&distance)
                     && found_normal
                         .iter()
                         .zip(normal)

@@ -96,6 +96,7 @@ fn collider_of<'a>(world: &'a World, e: &'a Entity) -> Option<&'a ModelCollider>
 /// collides as the hulls of its asset (with the mesh its collider names, if any), as the
 /// triangles of its asset, as the convex parts of its asset (with the settings its collider
 /// names), and the entity whose collider follows its asset's file.
+#[allow(clippy::too_many_arguments)]
 fn enter(
     world: &World,
     used: &mut BTreeMap<String, usize>,
@@ -147,6 +148,7 @@ fn enter(
 }
 
 /// Takes back what [`enter`] entered for `e` (as it was in `world`).
+#[allow(clippy::too_many_arguments)]
 fn leave(
     world: &World,
     used: &mut BTreeMap<String, usize>,

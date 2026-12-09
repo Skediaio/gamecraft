@@ -8214,12 +8214,8 @@ impl Sim {
                 Some(gamecraft_world::ModelCollider::Decomposed(_))
             )
         };
-        if (decomposed(&self.world) || decomposed(before))
-            && before.model_decompositions(asset) != self.world.model_decompositions(asset)
-        {
-            return false;
-        }
-        true
+        !((decomposed(&self.world) || decomposed(before))
+            && before.model_decompositions(asset) != self.world.model_decompositions(asset))
     }
 
     /// Makes the convex parts of every model of `world` that takes the `decomposed`
@@ -8254,7 +8250,7 @@ impl Sim {
             };
             if world
                 .model_decomposition(&asset, settings)
-                .is_some_and(|made| same_triangles(made))
+                .is_some_and(&same_triangles)
             {
                 continue;
             }
@@ -8262,7 +8258,7 @@ impl Sim {
             if let Some(made) = self
                 .world
                 .model_decomposition(&asset, settings)
-                .filter(|made| same_triangles(made))
+                .filter(&same_triangles)
             {
                 fresh.push((asset, made.clone()));
                 continue;
