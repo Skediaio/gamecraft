@@ -824,7 +824,7 @@ fn zz_diagnostics() {
         counts(&merged),
         shown(&merged)
     );
-    let reboxed = merged
+    let reboxed: Vec<ConvexHull> = merged
         .iter()
         .map(|h| {
             let b = h.bounds().unwrap();
@@ -927,20 +927,19 @@ fn zz_diagnostics() {
         300,
         30,
     );
+    let leaves_boxed: Vec<ConvexHull> = loose
+        .iter()
+        .map(|h| {
+            let b = h.bounds().unwrap();
+            box_hull(b.min, b.max)
+        })
+        .collect();
     text += &scene(
         "leaves re-boxed, dropped from 0.5",
         DEFAULT,
         [0.0, 0.5, 0.0],
         None,
-        Some(
-            loose
-                .iter()
-                .map(|h| {
-                    let b = h.bounds().unwrap();
-                    box_hull(b.min, b.max)
-                })
-                .collect(),
-        ),
+        Some(leaves_boxed),
         300,
         30,
     );
