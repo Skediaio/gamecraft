@@ -158,6 +158,35 @@ clips and blends*). Decisions:
   already (`Shots`). The same flash twice is one (`Playback::flash`), so pictures in a row
   change nothing the second time. One second, because the kick is over in half a second and a
   picture is taken within that of the steps it draws.
+
+### 2026-12-08: A picture's answer says what it showed of the shots; the window takes its shots from the engine's list; a shot fired in the standing tick shows before its step
+
+Three additions to the day's entry above (a host without a window is handed the steps' shots):
+
+- **The window takes its shots from the same list** (`Session::take_shots`), each once, read
+  by the function a host reads a report with (`ShotState::of`). Before, the window parsed
+  each step's answer itself while the engine kept a list of its own for the pictures: two
+  readings of one shot, free to drift apart. One list serves the window, `view.render` and
+  MCP, so a picture and the window play the same shot with the same clip fitted to the same
+  numbers. Chosen over the window keeping its way: a second reading is a second place to be
+  wrong.
+- **A shot by command (`sim.fire`) shows from the moment it is fired.** It fires in the tick
+  the world stands on and the next `sim.step` reports it; a picture taken between the two is
+  handed what the simulation still holds (`Sim::shots_pending`). An agent's `sim.fire` then
+  `view.render` is the plainest way to look at a shot, and it showed nothing before. The
+  window hears it with the step, as before; nothing is kept twice (the pending shot is the
+  one the step reports, and it is in one list only until then).
+- **`view.render`'s `stats.shots` is `{flashes, kicks, clips}`**: what the picture shows at
+  its clock of the shots it was handed (`Playback::shots_drawn`), in the style of
+  `stats.marks`. A flash lives two frames: an agent that stepped too far to see one is told,
+  instead of reading a still and guessing.
+- The list is bounded by age and by count: a second ([`SHOTS_KEPT_S`], the window's own
+  window) and at most 256 shots (`SHOTS_MAX`), the oldest going first.
+
+No state hash moved: nothing of it is simulation state. Open, and written down
+(`design/animation.md`): the first-person camera of a picture does not take the picture's
+spring kick of the player's own shot; the weapon's kick, the flash and the clips do.
+
 ### 2026-12-08: A team reports contact as an event, its leader waits for a follower left behind, a patrol takes a stance from alertness, and a team has a formation
 
 M7's three open items of `design/ai.md` (*What is not here yet*), built in one go. Decisions:
@@ -206,7 +235,6 @@ every brain; a team that walks round a wall loses a member for good if nobody wa
 wary patrol that walks upright was the most visible gap between the alertness a patrol has
 and what it does with it. Every hash of a world that sets none of it holds: nothing of it is
 written unless a flag is set, a leader waits or a formation is named.
-
 
 ### 2026-12-08: A picture rests a lying body's weapon by the simulation's own lie share, as the window does; and the built-in HUD's magazine is full only when it is
 
@@ -2099,7 +2127,6 @@ Decisions:
 - **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
   the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
   try, not for the command's success (`Edit::raise_even_when_failed`).
-
 
 ### 2026-12-04: A tyre's force comes from its slip by the Magic Formula over a stored slip, and the library's grip is retired
 
@@ -7794,7 +7821,6 @@ project was open.
   local storage, as before: it has no files. The command line's own file arguments (`--file`,
   `--from`, a journal's path) stay relative to the folder it runs in.
 
-
 ## Open
 
 ### Brakes and tyres: the default brake locks the rear wheels
@@ -8054,7 +8080,6 @@ release, and the zips were never made on a Windows system. Decisions:
 Why: the build hosts have no linker for Windows, and a cross-build on mingw was never tried
 on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
 command that runs there as on Linux. The job is complete but untested: no release has run it.
-
 
 ### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
 
@@ -8847,7 +8872,6 @@ mechanism (`AGENTS.md`, rule 16): a card and a launcher say numbers, no weapon i
   says it while a launcher acts (`recoil-and-sway`: its "kick and sway" checkpoints). The
   other scenarios' checkpoints are state hashes and stand.
 
-
 ### 2026-12-06: A character held back by what the mesh does not know says so after a second, is got round by a sidestep and then a new way, and its order fails naming what held it
 
 M7's last open point of the mesh (`design/navigation.md`, *Held back by what the mesh does
@@ -9067,7 +9091,6 @@ standing in the car where a head should be was worse than no driver in the pictu
 - **No hash moves**: a document that hides nobody keeps its text, and the flag is not state the
   simulation hashes.
 
-
 ### 2026-12-08: Any entity can belong to another; a body and a character carry their children, and below them a child holds no collider
 
 **Decided 2026-12-08 by the orchestrator** (roadmap item *any entity can belong to another,
@@ -9247,3 +9270,51 @@ and a capability belongs in the engine, in its general form (rule 16): no round 
 Out, on purpose: sight under water (rays and lines of sight pass through it unchanged), a
 spent round that sinks or rises by its buoyancy, a round that yaws in water by a number of its
 own card, the sound of a round under water, and a mark where one skipped off.
+
+### 2026-12-08: An attachment declares three factors of its weapon (recoil, sway, aim zoom); they multiply in the order of the tree, a world without them keeps its hashes, and the zoom goes through the tangent
+
+Roadmap M3 item 14 (`design/attachments.md`, *What an attachment changes about its weapon*).
+Decisions:
+
+- **Three factors, each where the simulation already computes one thing.** `recoil_scale`
+  (0.1 to 10: the kick of each shot of the launcher of the entity it is mounted on),
+  `sway_scale` (0.1 to 10: the wander of the sight line of whoever shoots that launcher) and
+  `aim_zoom` (1 to 50, a lens's range: the magnification of the aim while the shooter aims).
+  Why no more: anything else a mount changes (its accuracy, its zero, a bipod's stance rule)
+  has no single place in the simulation yet and would be a second mechanism per mount; each
+  comes when a pack needs it, built there.
+- **Factors multiply, in a fixed order.** Each mount, then what is mounted on it, in the order
+  of the file, starting from 1 (`gamecraft_world::Factors::of`): the bits of a product depend
+  on its order, and the state hash is the oracle (rule 3). `silences_db` stays a sum of
+  decibels, as it was. A declared number that is not finite or not above 0 is skipped, so a
+  world built in code cannot poison a shot; the document refuses it by field name, the
+  commands by parameter.
+- **Scaled after the draw, in the amplitude, never below 5 degrees.** The kick is multiplied
+  where it is stacked, after the draw of `kick_of`, and the sway in its amplitude: `x * 1.0`
+  is `x`, so no pinned hash of a world without such a mount moves and the recovery stays the
+  launcher's. The zoom narrows the aimed field through the tangent (`2 atan(tan(half) / (1 +
+  (zoom - 1) x aim))`), as a lens's magnification does (2026-12-04), over the field the aim, a
+  lens and the focus left, and never under `FOV_MIN_DEG`. "A quarter as wide" is a quarter of
+  the tangent (16.95 degrees of the 61.6 an aim leaves: an object four times the pixels), not
+  a quarter of the degrees (15.4 would magnify 4.55x at the centre).
+- **Whose weapon.** The tree is that of the launcher that acts (`Sim::launcher_of`'s rule):
+  the mounts on the shooter's own `model`, those on the `weapons` slot in its hands, or those
+  on the `model` of the kit item it holds; a gunner serving a ring mount has none.
+  `Sim::weapon_factors` reads the document every time it is asked: a mount added, swapped or
+  taken off while the world plays counts from the next shot, the next tick's sway and the next
+  frame. No state, nothing to hash.
+- **Answers.** `sim.state` and `entity.get` carry `attachment_factors {recoil_scale,
+  sway_scale, aim_zoom}` only while a mount declares a factor; `entity.get` says of a weapon
+  asked by its own id what the mounts on its model declare, combined, playing or not.
+  `attachment.add` and `attachment.set` take the three (`null` on `.set` takes one off), every
+  answer about a mount says what it declares, and the file writes them only when set.
+
+Why: rule 3 (the same world and inputs give the same bits: the order is fixed and a factor of
+1 changes none), rule 4 (whatever the engine knows an agent can ask for: the combined factors
+are in `sim.state` and `entity.get`), rule 6 (the same commands on a running world: read
+live), rule 8 (shares and a magnification, named with their ranges), rule 11 (each behaviour
+has a test, red before green).
+
+Out, and left open (`attachments.md`, *Open*): a suppressor on a kit weapon's model or on a
+`weapons` slot does not silence today (`sound::shot_level_db` reads the shooter's own `model`
+only); the eyepiece's picture through an `aim_zoom` mount whose model declares no lens.

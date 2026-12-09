@@ -441,6 +441,12 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// The magnification the mounts of the weapon of the character the camera follows in the
+    /// first person give its aim, while the world plays: the `aim_zoom` of every mount of the
+    /// weapon's tree combined (`gamecraft_sim::Sim::aim_zoom`), 1 without such a mount and
+    /// while nothing plays. A renderer narrows the aimed field of view through the tangent by
+    /// it, met along the aim's way (`gamecraft_render::held::fov_zoomed_deg`).
+    pub aim_zoom: f64,
     /// The reload under way for the character the camera follows in the first person, as the
     /// simulation says ([`ReloadState`]): what it carries tilts by it. A renderer applies it
     /// to `gamecraft_render::WorldRenderer::set_held`'s pose. `None` otherwise.
@@ -536,10 +542,13 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
     /// `set_out_nodes`. Empty when nothing plays.
     pub parts: gamecraft_engine::PartsState,
-    /// What the launchers did in the last second of steps ([`ShotState`]), as the window
-    /// hands each step's `shots` to `gamecraft_render::WorldRenderer::shot`: a weapon's clip
-    /// plays, what fired is kicked and a muzzle flash shows. The same shot in two pictures
-    /// changes nothing the second time. Empty when nothing plays or nothing was fired.
+    /// What the launchers did in the last second of steps ([`ShotState`]), oldest first, as
+    /// the window plays each step's `shots`: a weapon's clip plays, what fired is kicked and
+    /// a muzzle flash shows. A renderer is handed them with every picture
+    /// (`gamecraft_render::WorldRenderer::shot`): the same shot again changes nothing the
+    /// second time. With them what the simulation holds that no step reported yet, the shots
+    /// `sim.fire` fired in the tick the world stands on. Empty when nothing plays or nothing
+    /// was fired.
     pub shots: Vec<ShotState>,
     /// The streaks of the projectiles in flight ([`gamecraft_sim::Projectile::streak`]): a
     /// round's tracer between its ignition and its burnout, the ordinary streak of a shot

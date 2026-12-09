@@ -387,8 +387,11 @@ pub struct WeaponSlot {
     pub stowed_socket: Option<String>,
     /// What is mounted on the slot's model's own sockets, in the order given, exactly as a
     /// `model` component's `attachments` ([`crate::attachments`]): the slot's model is drawn as
-    /// a model with its attachments, in the hands and stowed. Picture only: nothing of it
-    /// reaches the simulation or the state hash. Default none; written only when there is one.
+    /// a model with its attachments, in the hands and stowed, and what its mounts declare of
+    /// `recoil_scale`, `sway_scale` and `aim_zoom` changes the shots fired from this slot and
+    /// the view that aims them, as a `model`'s do (`design/attachments.md`, *What an
+    /// attachment changes about its weapon*). What they silence is not read from here yet
+    /// (`design/attachments.md`, *Open*). Default none; written only when there is one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     /// How long switching to this slot takes, seconds, above 0 and at most

@@ -408,7 +408,12 @@ dispersion the character's breath leaves ([`Breath::spread`](#hold-breath): 0.4 
 is held, 1.6 once it is spent), times what the load it carries does to its aim
 ([`inventory.md`](inventory.md)), times the run's factor in the share of it the character
 still carries: the share rises by a `fade_s`'s worth a tick while it moves on the ground
-faster than it walks and falls by the same once it stops.
+faster than it walks and falls by the same once it stops. Since 2026-12-08 it is also
+multiplied by what the mounts of the weapon in its hands leave of it (`sway_scale` on an
+attachment, [`attachments.md`](attachments.md), *What an attachment changes about its
+weapon*): a 0.5 mount halves the wander exactly, and without such a mount, or with one of 1,
+the amplitude is what it was, to the bit. The offset follows the amplitude, so the window's
+camera is on the narrowed line as the rounds are.
 
 **Nothing of the wander is kept**: the offset follows from the tick, so no state hash moves
 but through the rounds that fly along it; only the run's share is state, and it is hashed only
@@ -446,7 +451,13 @@ what is left** of the kicks before it, and the whole comes back to nothing linea
 `recovery_s` from the latest shot: a burst climbs, and fire faster than the recovery climbs to
 a steady kick (a shot every 0.1 s, each kicking 2 mrad back over 0.25 s: a shot reads 0, 1.2,
 1.92, 2.352 ... mrad and settles at 3, one and a half kicks). A stacked kick never takes an
-axis past `RECOIL_MAX_MRAD`.
+axis past `RECOIL_MAX_MRAD`. Since 2026-12-08 the kick of a shot is multiplied by what the
+mounts of the shooter's weapon leave of it (`recoil_scale` on an attachment,
+[`attachments.md`](attachments.md), *What an attachment changes about its weapon*) where it is
+stacked, after the draw: the same shot of the same world is drawn the same, a 0.7 mount
+leaves 70 % of every kick to the bit and a burst climbs by the same closed form with the
+smaller kick, the recovery stays the launcher's, and without such a mount, or with one of 1,
+every kick and every hash is what it was.
 
 The kick is simulation state, in the state hash only while any is left (`HASH_MARK_KICK`): a
 world whose launchers declare no `recoil` hashes as before. `sim.state` says it as `kick_mrad:

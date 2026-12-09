@@ -677,9 +677,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     autoplays a clip (`asset.extras.gamecraft.autoplay`), a play starting over another on the
     same node blends in from the pose that showed over 0.15 s (per clip in the file), and a
     host without a window (`view.render`, MCP) is handed the steps' shots by the session
-    (`Session::shots`); no pinned hash moved. Open: a play seen in a cell's far level; a
-    play's own blend time from a host (today the file's or the engine's); skinned characters
-    stay in M6.
+    (`Session::shots`), from the list the window takes them from too (`Session::take_shots`),
+    a shot `sim.fire` fired in the standing tick included; the answer's `stats.shots` says
+    what the picture showed (`decisions.md`); no pinned hash moved. Open: the first-person
+    camera of a picture does not take the picture's spring kick of the player's own shot
+    (`Game::camera_kicked`, with reduced motion); a play seen in a cell's far level; a play's
+    own blend time from a host (today the file's or the engine's); skinned characters stay in
+    M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a
@@ -693,8 +697,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `query.raycast` name the mount they hit, `attachment`), its body's mass and centre of mass
     (a 200 kg rack tips a car), and what a character carries; merged into its cell's far level
     with its root when it is drawn as far (`design/attachments.md`, *A mount's collider and
-    mass*). Open: what else an attachment changes (a suppressor's `silences_db` is built,
-    2026-11-29: `design/sound.md`).
+    mass*). A suppressor's `silences_db` is built (2026-11-29: `design/sound.md`), and since
+    2026-12-08 a mount declares what it changes about its weapon: `recoil_scale`, `sway_scale`
+    and `aim_zoom` (a share of the kick of its shots, of the sway of its sight line, and a
+    magnification of the aim while the shooter aims), the factors of the weapon's tree
+    multiplying in the order of the tree, read live by the simulation, by the window and by
+    `view.render`, and said combined by `sim.state` and `entity.get`
+    (`design/attachments.md`, *What an attachment changes about its weapon*). Open: what else
+    an attachment changes besides its silencing, its collider, its mass and its factors (its
+    accuracy, its zero, a bipod's stance rule), when the first pack needs it.
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)

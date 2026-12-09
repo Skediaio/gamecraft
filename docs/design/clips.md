@@ -102,9 +102,11 @@ and the middle of `fire` (33 px of travel for 10 cm at 1 m, `out/render-example-
 ## The API
 
 - `gamecraft_render::playback::{Clip, Cycle, Fit, Play, Shot, fit}`; `WorldRenderer::shot(entity,
-  shot, at_s, muzzle, cycle)` starts a play of what a launcher did, fitted to `cycle`; `WorldRenderer::play(Play)`
-  plays any clip by name. The window reads the launcher's numbers when it keeps a step's
-  `shots` (`Game::note_shots`) and hands them over with each.
+  shot, at_s, muzzle, cycle)` starts a play of what a launcher did, fitted to `cycle`;
+  `WorldRenderer::play(Play)` plays any clip by name. The engine keeps a step's `shots` a
+  second (`Session::shots`); the window takes each once (`Session::take_shots`,
+  `Game::note_shots`) and `view.render` hands the last second's over with every picture
+  (`RenderRequest.shots`, *A host without a window*).
 - A play starts at the event's time (the tick times the step), never "now", and the picture
   at that time shows what a live frame shows then (`animation.md`).
 - The separable parts of a picture come from one place, `gamecraft_engine::parts_state(sim)`
@@ -403,8 +405,23 @@ the shots the steps reported (`Session::shots()`, never hashed), the host puts t
 `RenderRequest::shots` with the launcher's numbers (`ShotState`), and whoever draws hands each
 to `WorldRenderer::shot` with every picture, as the window does (`gamecraft-cli`'s `gpu`). A
 flash that is kept already is not kept twice (`Playback::flash`), so the same shot in two
-pictures changes nothing the second time. A shot by command (`sim.fire`) is told by the step
-after it, as the window hears it.
+pictures changes nothing the second time.
+
+- **The window takes its shots from the same list** (`Session::take_shots`, 2026-12-08): each
+  once, read by the function a host reads a report with (`ShotState::of`). Before, the window
+  parsed each step's answer itself and the engine kept a list of its own beside it: two
+  readings of one shot that could drift apart. A step reported and a shot taken are one list,
+  however many windows and hosts ask.
+- **A shot by command (`sim.fire`) shows from the moment it is fired.** It fires in the tick
+  the world stands on, and the next step reports it; a picture taken between the two is handed
+  what the simulation still holds (`Sim::shots_pending`), so `sim.fire` then `view.render`
+  shows the flash. The window hears it with the step, as before.
+- **The list is bounded**: a second old ([`SHOTS_KEPT_S`]) and at most `SHOTS_MAX` (256), the
+  oldest going first.
+- **The answer says what was shown**: `view.render`'s `stats.shots` is `{flashes, kicks,
+  clips}`, counted on the picture's clock (`Playback::shots_drawn`): the muzzle flashes that
+  show, the kicks that hold what fired, the clips of the shots that play. An agent sees a
+  still was taken too late without reading the picture.
 
 ## Open
 
