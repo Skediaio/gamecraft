@@ -360,6 +360,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "drywall".into(),
                 Material {
+                    spall: None,
                     effect: None,
                     resistance_mpa: 270.0,
                     hard: false,
@@ -396,6 +397,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "drywall".into(),
                 Material {
+                    spall: None,
                     effect: None,
                     resistance_mpa: 270.0,
                     hard: false,
@@ -853,6 +855,7 @@ fn every_listed_example_runs() {
             world.materials.insert(
                 "ceramic".into(),
                 gamecraft_world::Material {
+                    spall: None,
                     effect: None,
                     resistance_mpa: 5000.0,
                     hard: true,

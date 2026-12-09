@@ -22,7 +22,9 @@ time, carried weight and the screens are later slices; a dropped item as a rigid
 - `container {slots, lootable?, stock?}`: each slot has a name, an accept rule `{all, any, none}`
   over tags, limits `max_count`, `max_volume_l`, `max_mass_kg`, `access_s`, `worn`, `weapon_key`,
   `hidden`, and `items`, the ordered ids of what is in it. `stock` is `limited` (the default) or
-  `endless` (*Endless stock*).
+  `endless` (*Endless stock*). `access_s` is the seconds a character needs to take an item out of
+  the slot or to put one in: a transfer, a reload from it and, since 2026-12-09, a treatment with
+  an item out of it take that time (`design/ballistics.md`, *Treatment and healing*).
 - An ammunition card may give `cartridge_mass_kg` (0 to 1 kg).
 
 Every number and string is validated when read; errors name the field and the nearest valid

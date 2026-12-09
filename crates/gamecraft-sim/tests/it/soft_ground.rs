@@ -40,6 +40,7 @@ fn ground(material: Option<&str>) -> gamecraft_world::World {
         world.materials.insert(
             material.to_owned(),
             gamecraft_world::Material {
+                spall: None,
                 effect: None,
                 resistance_mpa: 2.0,
                 hard: false,

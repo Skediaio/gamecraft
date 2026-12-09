@@ -471,6 +471,7 @@ fn an_effect_is_one_component_of_its_entity() {
 #[test]
 fn a_material_may_say_what_it_raises() {
     let base = Material {
+        spall: None,
         effect: None,
         resistance_mpa: 5400.0,
         hard: true,

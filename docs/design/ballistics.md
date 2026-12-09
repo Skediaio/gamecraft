@@ -7,7 +7,8 @@ vegetation, the range a moving target is seen at and the flash of a shot were ad
 (see *Cover in vegetation*); materials, penetration and ricochet built 2026-11-29 (*Materials*);
 hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
 breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and can fail built
-2026-12-03 (*Plates wear*); treatment as data (dressings, splints, heals, a tourniquet taken
+2026-12-03 (*Plates wear*); the spall of a plate and a trigger on `plate_failed` built
+2026-12-09 (*Spall*); treatment as data (dressings, splints, heals, a tourniquet taken
 off, applications that take time and are interrupted) built 2026-12-05 (*Treatment and
 healing*). The rifle, its cartridge and the enemies are
 pack data; everything here names no weapon (AGENTS.md rule 16).
@@ -692,11 +693,12 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   | `deflect_mrad_per_m` | How much a round that goes through is turned: the half-angle of the cone it leaves in, per metre of its path through the material (at most 10 degrees whatever the path). Default 0. | 0 to 10000 |
   | `density_kg_m3` | Its density, for what a pack weighs by it (a sandbag, a plate). The simulation does not read it. | above 0, at most 30000 |
   | `wear` | How a plate of it degrades with the hits it takes, written only when present: a block `{radius_m, loss_m_per_j, fails_after_j?}` (*Plates wear*). A material without it stops every round the same way, as it always did. | |
+  | `spall` | What a plate of it throws off its back face when a round stops in it or goes through it, written only when present (since 2026-12-09): a block `{fragments, mass_kg, speed_mps, cone_deg, depth_m}` (*Spall*). A material without it throws nothing. | |
 
   A starting table for a pack (tuning: the figures the sources give, and rules of thumb where
   they give none; `docs/decisions.md`, *A round goes through a material by its energy per front*).
-  None of it declares `wear`: *Plates wear* gives the blocks a pack adds to let its plates
-  degrade, beside these names or as its own.
+  None of it declares `wear` or `spall`: *Plates wear* and *Spall* give the blocks a pack
+  adds to let its plates degrade and throw fragments, beside these names or as its own.
 
   | Name | `resistance_mpa` | `hard` | `ricochet_deg` | `deflect_mrad_per_m` | `density_kg_m3` | Basis |
   |---|---|---|---|---|---|---|
@@ -713,8 +715,8 @@ always did, keeps its hash, and every round stops at the first thing it meets.
 
 - **The commands** (2026-12-07, *As built: the table while the world plays*): `material.set
   {name, resistance_mpa?, hard?, ricochet_deg?, deflect_mrad_per_m?, density_kg_m3?, wear?,
-  effect?}` adds a material by name or changes the one that has it (only the fields given change;
-  a null takes `density_kg_m3`, `wear` or `effect` off; `resistance_mpa` is required for a
+  spall?, effect?}` adds a material by name or changes the one that has it (only the fields
+  given change; a null takes `density_kg_m3`, `wear`, `spall` or `effect` off; `resistance_mpa` is required for a
   material the world does not have), and `material.remove {name}` takes one out, refused while
   the ground, an entity's `material` component, a plate or a model's collider part still names
   it. Both work on a running world: from the next tick a round meets the new numbers.
@@ -1233,9 +1235,21 @@ pack's, and applying any of them takes time during which the treater is busy.
    stops them in time. `component.list` documents it as the other components.
 2. **Applying.** `sim.input {entity, treat: {target, zone?, item}}`: the item, by its
    prefab's id or its name, is one the treater carries (in a slot of a container it carries);
-   when the application is done one unit of it is used up. The by-kind form `{target, zone,
+   when the application is done one unit of it is used up. **The item is got out of its slot
+   first** (2026-12-09): the application takes the slot's `access_s` (the seconds a character
+   needs to take one item out of it; 0 when left out), in whole ticks rounded up, and then its
+   own `duration_s`, so the whole takes the two added. A slot without `access_s` takes the
+   item's time only, as before, and such a world plays and hashes as it did. Until the item is
+   out it must still be where it was found, within what the treater carries: gone from there
+   before then (taken out, moved or removed, by a command or a change of the running world),
+   the application is **dropped** (`treatment_dropped`, reason `item`) and nothing is used;
+   from the tick it is out the item is not looked at any more, and one unit is used up wherever
+   it is then. The item is not moved in the document when it comes out: it stays in its slot
+   until it is used up, so an application that ends before then leaves everything as it was.
+   The by-kind form `{target, zone,
    kind: "tourniquet", duration_s}` stays as it was (2026-12-01), for a game that keeps no
-   items; `remove: true` with it **takes a tourniquet off**, in the seconds given. The two
+   items, and takes no access time; `remove: true` with it **takes a tourniquet off**, in the
+   seconds given. The two
    forms are not mixed. Self-aid needs no reach; another character is treated within the
    treater's `reach_m` (2 m by default) of its eye to the treated body's axis. A treater
    whose input moves, jumps, vaults or fires, or that is in the air, treats nobody: the
@@ -1255,29 +1269,37 @@ pack's, and applying any of them takes time during which the treater is busy.
    keeps what it has (nothing to splint). The bone is not mended: `broken` still names it. But
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
    unsplinted broken leg keeps it prone (*A broken bone*).
-5. **A heal** needs no zone. From the tick after it is asked for to its last it restores a
+5. **A heal** needs no zone. From the tick after it is asked for (after the item is out of its
+   slot, for an item in a slot that has an `access_s`) to its last it restores a
    tick's worth at a time: health by a closed form from where the heal started (so the cap is
    reached on the tick the numbers say, whatever they are; when anything else moved the health
    meanwhile, a round or a command, it restores from what there is now), up to `up_to` of
    `max` and never beyond `max`; blood never beyond what the character lost. The down tick of
    its bleeding counts at the rate that remains after the heal, and at the whole rate again
    when the heal is done. It is done early, with `treated`, when the health is at its cap and
-   no blood is left to give back.
+   no blood is left to give back, and not before the item is out.
 6. **Interrupted.** At the end of a tick in which the treater moved (its stored input moves,
    jumps or vaults, or it left the ground), fired, was hit (a round that stopped in it or went
    through it) or hurt by a fall, or the treated got out of its reach, the application ends: a `treatment_interrupted` event says why
    (`moved`, `fired`, `hit`, `reach`) and **the progress is lost**: nothing is applied, the
    item is not used up, and the next `treat` starts over. A trigger waits for it with
    `{"event": "treatment_interrupted", "who"?, "target"?}`. The treated may be moved: only
-   losing it ends the application.
+   losing it ends the application. The same holds for the access part: an application ended
+   while the item is still in its slot, interrupted or dropped, uses nothing and leaves the item
+   and the wound as they were, and the next `treat` gets the item out from the beginning.
 7. **The state.** `sim.state` lists, while a character keeps a record of blood, its `wounds`
    (`[{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}]`: what each zone bleeds
    now, 0 under a tourniquet and the part a dressing leaves under one, and `splinted: true`
    while its limb is), its `dressings` (`[zone, ...]`, while it has one), under its `limbs`
    the `splinted` limbs (while any), and `treating` as
-   `{treater, zone, kind, started_tick, done_at_tick, progress}` (`progress` 0 to 1 by the end
-   of the last tick; `remove: true` for a tourniquet being taken off), and on the treater
-   itself what it applies as `applying` (`{target, ...}` the same). A heal's `zone` is `""`.
+   `{treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase,
+   remove?}`: `out_at_tick` is the tick the item is out of its slot at the start of
+   (`started_tick` at once when there is nothing to get out), `phase` is `"access"` until then
+   and `"application"` from that tick, `left_s` the seconds until it is done, and `progress`
+   0 to 1 by the end of the last tick, the access part included; `remove: true` for a
+   tourniquet being taken off. On the treater itself what it applies is `applying`
+   (`{target, ...}` the same), and since 2026-12-09 `entity.get` of either character says the
+   same two. A heal's `zone` is `""`.
 8. **The arithmetic** of the tests (`gamecraft-sim/tests/it/healing.rs`). A dressing: the
    thigh at 200 mL/min from tick 1, nine tenths stopped by a dressing done at the start of
    tick 841. The minute after costs 20.000 mL where the undressed minute costs 200.000 mL, to
@@ -1293,9 +1315,19 @@ pack's, and applying any of them takes time during which the treater is busy.
    601, and is done there (it could have run to 1201); its 100 mL/s gives the thigh's blood
    back from the first tick (31.777 mL lost by the end of tick 602: the tick's own 0.055
    again), so the line after it runs from 0. And one does not get beyond the maximum: 95 at
-   10 a second is 100.0 after 30 ticks and done.
+   10 a second is 100.0 after 30 ticks and done. The access part (2026-12-09): the same
+   dressing in a slot of 1.5 s, asked for at tick 601, is out of the slot at the start of 691
+   and done at the start of 931; by the end of tick 930, 930 * 200,000 = 186,000,000 were lost,
+   and the down moves to 306,631 ((6,300,000,000 - 186,000,000) / 20,000 = 305,700 after 931).
+   In a slot of 2 s, the medic asked to walk at tick 661 with 60 of the 420 ticks gone: nothing
+   is used, the wound bleeds on and the down stays at 31,501. A heal with no cap in a slot of
+   1.5 s, from 40 of 100 at 10 a second: the health stands at 40.0 through tick 691 and is
+   100.0 at the start of 1051 (601 + 90 + 360), where it is done; in a slot without `access_s`
+   it would be done at 961.
 9. **The same inputs give the same events and hashes**; a world where nobody treats writes
-   nothing new and hashes as it did (*Determinism, hash and cost*).
+   nothing new and hashes as it did (*Determinism, hash and cost*), and so does a world where
+   no slot says `access_s`: the tick the item is out is written only where there is one to get
+   out.
 
 ### Down, revive and die
 
@@ -1409,7 +1441,9 @@ taken enough, and a game wants that said once (`plate_failed`). A fourth field w
 the brief, `spall` of a steel plate (fragments forward of the plate into the zone behind it):
 the fragment mechanism breaks a round's base up *in* a body and gives each fragment a depth in
 tissue from a point, while spall is material of the plate leaving its back with the round's
-energy; it is left for *Open* rather than made a field nothing would read.
+energy. It was left for *Open* rather than made a field nothing would read; since 2026-12-09
+it is the material's own block, not a field of `wear` (*Spall*), because a plate throws
+whether or not it wears.
 
 A starting block for a pack (tuning: the sources give the mechanisms, not these numbers):
 
@@ -1469,6 +1503,60 @@ world without a `wear` block, and one whose plates were never hit, hashes as it 
 wasmcheck scenario `plate-worn` (a plate worn through at one spot, stopped beside it, failed,
 unprotected: *As built*) is bit-identical natively and in Node.
 
+### Spall
+
+Built 2026-12-09 (the brief's fourth plate request, left open by *Plates wear*): behind-armour
+debris. A steel plate does it: one that stops a rifle round bulges and petals at the back, and
+one that is gone through throws a spray of its own around the hole, into the body the plate
+covers. A ceramic tile in a composite with a fabric backing does not: the backing catches what
+the strike loosens. So a material says in data whether and how it spalls, and a plate of it
+throws fragments off its back face when a round stops in it or goes through it. The numbers
+below are tuning, not measurements: the standards limit the debris of a certified plate by
+what reaches a witness panel behind the clay, not by a count.
+
+**The data.** A block `spall` on a material of the table (*Materials*), written only when
+present, its own block and not a field of `wear`:
+
+  | Field | Meaning | Range |
+  |---|---|---|
+  | `fragments` | How many fragments the plate throws | 1 to 16 |
+  | `mass_kg` | The mass of one fragment | above 0, at most 1 |
+  | `speed_mps` | The speed of a fragment where it leaves the back of the plate | above 0, at most 2000 |
+  | `cone_deg` | The half-angle of the cone the fragments leave in, about the round's direction (90: a hemisphere forward of the plate) | above 0, at most 90 |
+  | `depth_m` | How far a fragment goes through tissue | above 0, at most 5 |
+
+**The mechanism.** A round stops in a plate or goes through it, and so leaves energy in it. If
+the plate's material declares `spall`, `fragments` pieces leave the back of the plate at the
+point where the round's way meets it, each with the mass and the speed of the block, so the
+energy `1/2 m v^2`; **never more in all than the round left in the plate**: where the block
+says more than the round spent there, the pieces share what it spent (a round that barely
+slowed, through a thin plate, takes little material with it, and `speed_mps` on the event is
+under the block's). Each piece is turned by its own draw in the cone, about the round's
+direction, and is walked from the back of the plate through the zones of the body for
+`depth_m` of tissue **as a fragment of a round that broke up is** (*Bodies*): the zone behind
+the plate takes its share, and so does whatever lies further along its way, by every rule of a
+zone (a limb's function, a wound's clock, bleeding, a bone), and it meets no plate. The wound
+is the round's: what the fragments left is added to the damage of the same round's hit, by the
+launcher's `damage_per_joule`, so the body loses it and the state hash moves through that.
+Nothing is kept of it.
+
+**A game master.** `material.set` with a `spall` block (or `null`) makes a plate spall from
+the next round on, or stop throwing, while the world plays (*As built: the table while the
+world plays*).
+
+**Determinism, hash and cost.** One stream of its own (`LABEL_SPALL`), forked by the round's
+id and its turns and then per fragment: the same function class as a break-up, an arc sine and
+a tangent per fragment. At most 16 fragments a round, each meeting at most 16 zones. No state
+of its own: a world without a `spall` block hashes as it did, and the spall is in the hash
+only through the health, the limbs, the clocks and the bleeding it caused.
+
+A starting block for a pack (tuning: a count, a mass and a speed that the tests can see, a
+fortieth of what a stopped rifle round leaves in a body):
+
+| Material | `fragments` | `mass_kg` | `speed_mps` | `cone_deg` | `depth_m` |
+|---|---|---|---|---|---|
+| a steel plate that spalls (a face-hardened plate without a catching backing) | 8 | 0.0005 | 150 | 20 | 0.05 |
+
 ### Events
 
 - `hit` gains `zone` (the zone it stopped in) and `plate` (the material of the plate it stopped
@@ -1480,7 +1568,9 @@ unprotected: *As built*) is bit-identical natively and in Node.
   shooter), target (the character), zone, plate (its material), absorbed_j (all the plate took
   in its life), fails_after_j}` when a hit made a plate take the last of the energy its
   material names (*Plates wear*): before the `hit` of a round it stopped, after the
-  `penetrate` of one it let through. No trigger waits for it.
+  `penetrate` of one it let through. Said once a plate, until a game master replaces it.
+  Since 2026-12-09 a trigger waits for it with `{"event": "plate_failed", "who"?, "target"?}`
+  (`$who` the shooter of the round that made it fail, `$target` the character).
 - `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
   body is not a material) or the zone a plate it went through covers.
 - `down` gains `zone`: the zone of the hit that downed the character; and `delayed: true`
@@ -1541,6 +1631,15 @@ unprotected: *As built*) is bit-identical natively and in Node.
   spare used to keep that energy to itself).
   One event per break, so the volume stays bounded: at most `fragments` lists of at most 16
   names.
+- `spall` (2026-12-09): a plate threw fragments off its back face into the body behind it
+  (*Spall*). `projectile`, `shooter` (`$who`), `target` (the character, `$target`), `point`
+  (on the back of the plate, where the round's way meets it), `zone` (the zone the plate
+  covers), `plate` (its material), `stopped` (the round stopped in the plate; false: it went
+  through), `fragments`, `mass_kg`, `speed_mps`, `energy_j` (of one fragment: never more than
+  its share of what the round left in the plate), and `zones` and `exit_j` as on a `fragment`
+  event. Before the `hit` of a round the plate stopped, after the `penetrate` of one it let
+  through. One event a round that met a plate whose material declares `spall`, and none for
+  any other plate. A trigger waits for it with `{"event": "spall", "who"?, "target"?}`.
 
 Triggers take them as ever (`$target` is the character). The bodies a round went through lose
 their health and limbs before the final `hit` is listed; their `down` events come before it too.
@@ -1548,11 +1647,11 @@ their health and limbs before the final `hit` is listed; their `down` events com
 ### Determinism, hash and cost
 
 - No new function class: the frame is square roots (through `ray::normalize`), the walk is
-  additions and comparisons; the draws are a plate's deflection, a ricochet, and (since
-  2026-12-01) whether a round breaks up and where its fragments go, from the streams
-  *Materials* uses (their own label for fragmentation), forked by the round's id and its
-  `turns`. A round meets at most 16 zones and plates in one body, and so does each of its
-  fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
+  additions and comparisons; the draws are a plate's deflection, a ricochet, (since
+  2026-12-01) whether a round breaks up and where its fragments go, and (since 2026-12-09)
+  where the spall of a plate goes, from the streams *Materials* uses (their own labels for
+  fragmentation and for spall), forked by the round's id and its `turns`. A round meets at
+  most 16 zones and plates in one body, and so does each of its fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
   sides are read from the same way made unit. A zone a round is inside already when it leaves
   another (2026-12-01) is found by two comparisons per zone on the same cuts; only its entry's
@@ -1607,6 +1706,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   haemostatic kind nearer 1), a splint (`function_share` 0.5), a medkit (`health_per_s`,
   `blood_ml_per_s`, `up_to`); and `junctional: true` on the zones that are a junction (the
   defaults' `pelvis` stands in for the groin until a pack splits it).
+- `spall` on the materials of the plates that throw fragments off their back (a steel plate
+  without a catching backing), and on no other (*Spall*): `ceramic_plate` and `sheet_steel`
+  of the starting table declare none.
 - `fragmentation` on the launchers whose round breaks up in a body, and on no other. The
   recommended blocks (the speeds and the 12 cm are the literature's, the rest is tuning):
 
@@ -1766,9 +1868,11 @@ is the source of what a helmet and a plate cover.
   4)~~: done 2026-11-29 (*As built*, *Who a substep tests*); closed for good 2026-12-09, when
   a body that a round dropped while the tick's rounds fly was found to lie outside the list
   (*As built: the cells cover the whole tick*).
-- Spall of a steel plate that a round goes through or stops in (fragments forward of the
-  plate into the zone behind it), and a trigger on `plate_failed`: the brief's fourth wear
-  field, left out of *Plates wear* until the fragment mechanism can start at a plate's back.
+- ~~Spall of a steel plate that a round goes through or stops in (fragments forward of the
+  plate into the zone behind it), and a trigger on `plate_failed`~~ (done 2026-12-09: the
+  material's own `spall` block, walked by the fragment mechanism from the plate's back, and
+  `{"event": "plate_failed"}` as a trigger; *Spall*, *As built: spall, and a trigger on
+  `plate_failed`*).
 - A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
   in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
   than in front): both need a plate to be more than a band of its zone.
@@ -1784,8 +1888,6 @@ is the source of what a helmet and a plate cover.
 - What a character down and alive looks like (it lies as one that fell; nothing shows that
   it breathes, and getting up after a revive is a change of stance from one tick to the
   next): animation, M6. Built otherwise: *Down, revive and die* (2026-12-05).
-- Taking an item out of its slot before treating with it (a slot's `access_s`): today the
-  application's `duration_s` is all the time it takes.
 - A launcher or a round card that says which standard projectile its `ballistic_coefficient` is
   a figure of. Most sporting bullets are published with a G1 figure, and no one number turns
   it into a G7 one (the form factor changes with the Mach number). The engine has the G1 table
@@ -2041,6 +2143,42 @@ is the source of what a helmet and a plate cover.
   commands through a session: the examples, `entity.get` and `sim.state`, the ordinal, every
   refusal names its parameter and changes nothing, a journal replays the wear to the same
   hash), and the wasmcheck scenario `plate-worn`.
+
+## As built: spall, and a trigger on `plate_failed` (2026-12-09)
+
+- `spall` on a material (`gamecraft-world/src/material.rs`: `Spall`): `fragments`,
+  `mass_kg`, `speed_mps`, `cone_deg` and `depth_m`, all five required and no other field
+  taken, validated by the world (as `materials.<name>.spall.<field>`), not written when
+  absent, so no file text moves and every pinned hash stays: the wasmcheck scenarios
+  `hit-zones`, `penetration-burst`, `zeroed-shot` and `plate-worn` are at their hashes of
+  before, natively and in Node. No new maths: the fragments are turned by the cone a
+  break-up uses, so there is no wasmcheck scenario of its own.
+- `gamecraft-sim/src/zones.rs`: where a round stops in a plate or goes through it
+  (`zones::meet`), a plate whose material declares `spall` throws its fragments from the
+  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's id and
+  turns, the fragment's number) in the cone about the round's way and walked by
+  `walk_fragment` from just past the plate's back: the existing fragment path, so the zone
+  behind the plate and what lies beyond it along the way take their share by every rule of a
+  zone. The energy of one is `1/2 m v^2` of the block or its share of what the round left in
+  the plate, whichever is less. A `spall` event (`EventKind::Spall`) says it, before the
+  `hit` of a round that stopped, after the `penetrate` of one that went through.
+- `When::PlateFailed` and `When::Spall` (`gamecraft-world/src/scenario.rs`,
+  `gamecraft-engine/src/triggers.rs`): a trigger waits for `{"event": "plate_failed", "who"?,
+  "target"?}` as for any other event. `plate_failed` was said once a plate already
+  (*Plates wear*); the trigger fires once with it.
+- `material.set` gains `spall` (a block; `null` takes it off; left out, what it was) and
+  answers it; `material.list` lists it. Works on a running world: a plate can be made to
+  spall, or to stop, between two shots.
+- Tests: `gamecraft-sim/tests/it/spall.rs` (closed form: a steel plate that spalls wounds the
+  zone behind it when a round stops in it, by eight times 5.625 J on top of the blow; one
+  whose material says nothing does not; a round that goes through throws spall from where it
+  came out; the spall never carries more than the round left in the plate; the same shots give
+  the same hash; a bad block is refused by name), `gamecraft-engine/tests/it/spall.rs` (the
+  commands through a session: the block is data, a trigger on `spall` and on `plate_failed`
+  fire once, by character or by shooter; the block taken off between two shots; every refusal
+  names its parameter; a journal replays the shot to the same hash), and the world's
+  (`gamecraft-world/src/tests/`: the block round-trips, each field's range, no unknown
+  field; the triggers round-trip).
 
 ## As built: a hole and dust where a round hit or went through (2026-12-03)
 
@@ -2421,3 +2559,34 @@ random scenes (72,000 segments, a shooter left out of one in three, a character 
 world in one scene in three), with a share of the bodies dropped where they stand between one
 round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
 every character but the one left out.
+
+## As built: an item is got out of its slot before it is used (2026-12-09)
+
+- `gamecraft-sim/src/treat.rs`: `Treatment.out_at_tick` (`started_tick` plus the slot's
+  `access_s` in whole ticks) and `found_in` (the container and the slot the item was found in);
+  `Treating.out_at_tick`, `Treating::phase` (`TreatPhase::Access` until that tick,
+  `TreatPhase::Application` from it) and `Treating::left_s`; `DropReason::Item` for an
+  application whose item is gone from the slot it was found in before it is out
+  (`Sim::item_gone`, looked at where the broken ones are dropped). A heal's point of departure
+  is the tick the item is out.
+- `hash_treatments` writes `out_at_tick` after a treatment's record, only where it differs from
+  `started_tick`.
+- The engine: `treating` and `applying` in `sim.state` say `out_at_tick`, `left_s` and `phase`
+  (`play_cmds::treating_json`), and `entity.get` of the one treated and of the treater says
+  the same.
+- The events are as they were: the `treating` event's `done_at_tick` includes the access part.
+- Tests, red before green (`crates/gamecraft-sim/tests/it/healing.rs`; the red is the run
+  48286627750 of the pull request, on the code before the change):
+  `a_treatment_with_an_item_takes_the_access_time_of_its_slot_first_and_then_its_own` (the
+  arithmetic above, the phases and the time left, the same hashes twice),
+  `an_item_in_a_slot_without_access_s_takes_the_time_it_always_took` (left out, and 0; a
+  tourniquet by kind),
+  `an_application_interrupted_while_the_item_is_in_its_slot_uses_nothing_and_leaves_the_wound`,
+  `the_item_gone_before_the_treater_got_it_out_ends_the_application_and_nothing_is_used`
+  (taken out, removed, put in another slot; and once out: no look at the item any more),
+  `a_heal_with_an_item_restores_nothing_until_the_item_is_out_of_its_slot`, and
+  `a_world_whose_slot_has_no_access_s_hashes_as_it_did`: two checkpoints of a dressing in
+  progress out of a slot without `access_s`, hashed on the code of before the change (printed
+  by the red run) and pinned. `crates/gamecraft-engine/tests/it/healing.rs`:
+  `the_state_shows_the_phase_of_an_application_and_the_time_left` (`sim.state`, `entity.get`,
+  a journal replay to the same hash).
