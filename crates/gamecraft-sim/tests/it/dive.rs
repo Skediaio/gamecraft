@@ -632,19 +632,20 @@ fn a_short_character_wading_with_its_head_under_water_drowns_and_a_tall_one_does
             "ten seconds of health, less the five that went by: {ticks}"
         );
         hashes.push(sim.state_hash());
-        // Ten seconds of breath with the block on: ten seconds more.
+        // Ten seconds of breath with the block on: twenty seconds under water in all, ten of
+        // breath and ten of health, so five seconds after the other one.
         let (ticks, more) = until(&mut sim, 1200, |s| s.world().entity(on).unwrap().is_down());
         events.extend(more);
-        assert!((894..=906).contains(&ticks), "ten seconds more: {ticks}");
+        assert!((294..=306).contains(&ticks), "five seconds more: {ticks}");
         hashes.push(sim.state_hash());
-        // The engine's thirty seconds without a block: fifteen seconds more.
+        // The engine's thirty seconds without a block: forty seconds in all, twenty more.
         let (ticks, more) = until(&mut sim, 1800, |s| {
             s.world().entity(bare).unwrap().is_down()
         });
         events.extend(more);
         assert!(
-            (594..=606).contains(&ticks),
-            "fifteen seconds more: {ticks}"
+            (1194..=1206).contains(&ticks),
+            "twenty seconds more: {ticks}"
         );
         hashes.push(sim.state_hash());
         // Down, they stay down: no breath is spent for a body that is down, and no second
@@ -761,13 +762,13 @@ fn crouching_in_waist_deep_water_spends_breath_and_standing_up_brings_it_back() 
         let (went, more) = until(&mut sim, 120, |s| s.diving(wet).is_some_and(|d| d.under));
         events.extend(more);
         assert!(
-            (10..=30).contains(&went),
-            "under as the body sinks, in less than half a second: {went}"
+            (6..=14).contains(&went),
+            "under as the body sinks, in a quarter of a second: {went}"
         );
         assert_eq!(dived_of(&events, wet), 1, "{events:?}");
         assert!(sim.diving(dry).is_none(), "a crouch on dry land is no dive");
-        // Three seconds crouched: 0.29 m under the surface, that time of breath spent, and no
-        // health lost.
+        // Three seconds crouched: 0.29 m under the surface, the tick it went under and the 180
+        // since spent of its breath, and no health lost.
         events.extend(run(&mut sim, 180));
         let diving = sim.diving(wet).unwrap();
         assert!(diving.under, "{diving:?}");
@@ -775,38 +776,61 @@ fn crouching_in_waist_deep_water_spends_breath_and_standing_up_brings_it_back() 
             (diving.eye_depth_m - (LEVEL - 0.55 * EYE)).abs() < 1e-3,
             "{diving:?}"
         );
-        let under = f64::from(went + 180);
         assert!(
-            (diving.left_s - (SWIM_BREATH_DEFAULT_S - under * DT)).abs() < 1e-9,
+            (diving.left_s - (SWIM_BREATH_DEFAULT_S - 181.0 * DT)).abs() < 1e-9,
             "{diving:?}"
         );
         assert_eq!(diving.breath_s, SWIM_BREATH_DEFAULT_S);
         assert_eq!(sim.posture(wet).unwrap().stance(), Stance::Crouch);
         assert_eq!(health(&sim, wet), 100.0);
         hashes.push(sim.state_hash());
-        // Standing up: `surfaced`, once, and from that tick the breath comes back.
+        // Standing up: every tick until its eye is out spends its breath, `surfaced` says the
+        // tick it comes out, and from that tick the breath comes back.
         for id in [wet, dry] {
             sim.set_input(id, Input::default()).unwrap();
         }
-        let (came, more) = until(&mut sim, 120, |s| s.diving(wet).is_some_and(|d| !d.under));
-        events.extend(more);
+        let spent_before = sim.diving(wet).unwrap().left_s;
+        let mut came = 0;
+        let out;
+        loop {
+            came += 1;
+            events.extend(tick(&mut sim));
+            let d = sim.diving(wet).unwrap();
+            if !d.under {
+                out = d.left_s;
+                assert_eq!(d.eye_depth_m, 0.0, "{d:?}");
+                break;
+            }
+            assert!(
+                (d.left_s - (spent_before - f64::from(came) * DT)).abs() < 1e-9,
+                "every tick under spends its breath: {d:?}"
+            );
+            assert!(came < 120, "still under after {came} ticks");
+        }
         assert!(
-            (15..=35).contains(&came),
-            "out as the body rises, in less than a second: {came}"
+            (13..=22).contains(&came),
+            "out as the body rises, in a third of a second: {came}"
         );
+        // `surfaced` says the tick it comes out; that tick spends nothing and is the first to
+        // bring breath back.
         assert_eq!(surfaced_of(&events, wet), 1, "{events:?}");
-        let diving = sim.diving(wet).unwrap();
-        assert!(!diving.under && diving.eye_depth_m == 0.0, "{diving:?}");
         assert!(
-            diving.left_s > SWIM_BREATH_DEFAULT_S - under * DT
-                && diving.left_s < SWIM_BREATH_DEFAULT_S,
-            "{diving:?}"
+            (out - (spent_before - f64::from(came - 1) * DT
+                + SWIM_BREATH_DEFAULT_S / BREATH_RECOVER_S * DT))
+                .abs()
+                < 1e-9,
+            "the tick it came out spent nothing and already brought some back: {out} after {came} ticks"
         );
         hashes.push(sim.state_hash());
-        // Whole again within six seconds of coming out, and then nothing is kept. Nothing was
-        // lost.
+        // The rest comes back at the same rate, the whole of it within six seconds, and then
+        // nothing is kept. Nothing was lost.
+        let per_tick = SWIM_BREATH_DEFAULT_S / BREATH_RECOVER_S * DT;
         let (whole, more) = until(&mut sim, 400, |s| s.diving(wet).is_none());
         events.extend(more);
+        assert!(
+            (f64::from(whole) - (SWIM_BREATH_DEFAULT_S - out) / per_tick).abs() <= 1.5,
+            "what is left comes back at {per_tick} a tick: {whole} ticks"
+        );
         assert!(
             whole <= (BREATH_RECOVER_S / DT) as u32,
             "whole again within six seconds: {whole}"

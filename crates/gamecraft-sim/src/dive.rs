@@ -1,5 +1,7 @@
 //! Diving and breath (`docs/design/water.md`, *Diving and breath*): a swimmer goes under the
-//! surface, spends its breath there and drowns when it is spent. Built 2026-12-08.
+//! surface, spends its breath there and drowns when it is spent. Built 2026-12-08. Since
+//! 2026-12-09 the breath is every character's whose head is under water, a wader's as a
+//! diver's, with the `swim` block or without.
 //!
 //! - **A diver is a swimmer whose feet are below the level it floats at.** There the water is
 //!   ground to it from the bed up to that level: it goes down while it holds the crouch input
@@ -7,18 +9,21 @@
 //!   slowly with neither, a body full of air being buoyant ([`way`]); never below the bed and
 //!   never above the level, where it floats as before. The motion is the motion's own
 //!   ([`crate::motion`]): where a diver is, is its position alone.
-//! - **Its eye going under the surface starts the breath** ([`Diver`]). A record is kept from
-//!   the tick the eye of a swimming character goes under ([`crate::EventKind::Dived`]) until
-//!   the breath is whole again: how much is left and whether the eye is under. A character
-//!   that only wades drowns not, block or none, whatever its head is under: the breath is a
-//!   diver's. Under water and on its feet, the character spends [`crate::DT`] seconds of
-//!   breath a tick, `breath_s` in all (the block's number,
-//!   [`gamecraft_world::SWIM_BREATH_DEFAULT_S`] where it says nothing); with none left it
-//!   loses [`DROWN_DAMAGE_PER_S`] health a second by the health every wound goes through, and
-//!   when its health is used up it goes down with `cause: drowning`. Out of the water
-//!   ([`crate::EventKind::Surfaced`]) the breath comes back, the whole of it in
+//! - **A head under water starts the breath** ([`Diver`]): the head is where the eye is by
+//!   the character's stance and size ([`Sim::eye`]). A record is kept from the tick the eye
+//!   of a character on its feet goes under the surface ([`crate::EventKind::Dived`]) until
+//!   the breath is whole again: how much is left and whether the eye is under. It wades,
+//!   swims or dives: a short character in its deepest wading water and a tall one crouched
+//!   in waist-deep water drown as a diver does. Under water and on its feet, the character
+//!   spends [`crate::DT`] seconds of breath a tick, `breath_s` in all (the block's number,
+//!   the block on or off; [`gamecraft_world::SWIM_BREATH_DEFAULT_S`] without one); with none
+//!   left it loses [`DROWN_DAMAGE_PER_S`] health a second by the health every wound goes
+//!   through, and when its health is used up it goes down by drowning, as a diver does. Out
+//!   of the water ([`crate::EventKind::Surfaced`]) the breath comes back, the whole of it in
 //!   [`BREATH_RECOVER_S`]. A character that is down spends none and drowns not: it rises as
-//!   any body without an input and lives on its clock.
+//!   any body without an input and lives on its clock. The water is asked of every character
+//!   on its feet and of every one that keeps a breath, never of a body that was down before
+//!   its head went under ([`Sim::dive_tick`]).
 //! - **A body that is down floats at the surface** ([`DROWNED_FLOAT_DEPTH_M`], built
 //!   2026-12-09). In deep water the water is ground to it at the surface less that depth,
 //!   block or none: it lies there with its chest at the surface, where a body hanging at its
@@ -27,7 +32,8 @@
 //!   it along as it carries a swimmer. Only a body that is down: every other character in
 //!   the water moves as it did, and a world without one keeps its hashes.
 //! - **It shows, and it hashes only where it is.** `sim.state` and `entity.get` say of a
-//!   diver how deep its eye is and how much breath it has left ([`Sim::diving`]), the HUD
+//!   character under water how deep its eye is and how much breath it has left
+//!   ([`Sim::diving`]), the HUD
 //!   reads `breath.share` and `breath.under`, and the state hash writes the record only
 //!   while there is one ([`Sim::hash_divers`]): every world where nobody goes under water
 //!   hashes as it did.
@@ -75,8 +81,9 @@ pub(crate) struct Under {
 /// The mark of the divers in the state hash: written only where there is any.
 pub(crate) const HASH_MARK_DIVER: u64 = 0xD17E_D17E_B0EA_7001;
 
-/// The breath of a diver: state of the simulation, not of the document, kept from the tick
-/// its eye went under water until its breath is whole again ([`Sim::divers`]).
+/// The breath of a character under water, a diver's or a wader's: state of the simulation,
+/// not of the document, kept from the tick its eye went under water until its breath is
+/// whole again ([`Sim::divers`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Diver {
     /// The breath left, seconds, 0 to the character's breath.
@@ -87,7 +94,8 @@ pub(crate) struct Diver {
     pub(crate) water: EntityId,
 }
 
-/// What is said of a diver ([`Sim::diving`]): how deep its eye is and how much breath it has.
+/// What is said of a character under water, a diver's or a wader's ([`Sim::diving`]): how
+/// deep its eye is and how much breath it has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diving {
     /// How deep its eye is under the surface, metres: 0 at the surface and out of the water.
@@ -96,7 +104,8 @@ pub struct Diving {
     pub under: bool,
     /// The breath it has left, seconds.
     pub left_s: f64,
-    /// How long its breath is, seconds: the block's `breath_s`, or the engine's.
+    /// How long its breath is, seconds: the block's `breath_s`, the block on or off, or the
+    /// engine's without one.
     pub breath_s: f64,
     /// The share of its breath it has left, 0 to 1: what the HUD's `breath.share` reads.
     pub share: f64,
@@ -127,7 +136,8 @@ pub(crate) fn way(input: Option<&Input>) -> f64 {
     }
 }
 
-/// One tick of the breath of a diver. `was` is its record (none: it was not under water
+/// One tick of the breath of a character under water. `was` is its record (none: it was not
+/// under water
 /// with a breath to get back), `capacity` its breath in seconds, `water` the area its eye is
 /// under now (none: its eye is out of the water) and `down` whether the character is down.
 /// What came of the tick, with the edges: the water the eye went under or came out of.
@@ -177,20 +187,22 @@ pub(crate) fn tick(
 }
 
 impl Sim {
-    /// The `swim` block of the character `id`, on: `None` without the block, with it off,
-    /// and for anything that is not a character.
-    pub(crate) fn swim_block(&self, id: EntityId) -> Option<&Swim> {
-        self.world
-            .entity(id)?
-            .character()?
-            .swim
-            .as_ref()
-            .filter(|swim| swim.enabled)
+    /// How long the character `id` holds its breath under water, seconds: the `breath_s` of
+    /// its `swim` block, the block on or off (the block is where the number lives, and
+    /// `enabled` only says whether it swims), and [`gamecraft_world::SWIM_BREATH_DEFAULT_S`]
+    /// without one ([`dive`] docs). `None` for anything that is not a character.
+    pub(crate) fn breath_capacity(&self, id: EntityId) -> Option<f64> {
+        let character = self.world.entity(id)?.character()?;
+        Some(character.swim.as_ref().map_or(
+            gamecraft_world::SWIM_BREATH_DEFAULT_S,
+            Swim::breath_capacity,
+        ))
     }
 
-    /// The water area the eye of the character `id` is under: the surface that counts at
-    /// its eye lies at or above it, over ground that lies below it ([`crate::water::Waters::submerged`]).
-    /// `None` in the air and for anything that is not a character.
+    /// The water area the head of the character `id` is under: where its eye is by its stance
+    /// and size ([`Sim::eye`]), and the surface that counts at its eye lies at or above it,
+    /// over ground that lies below it ([`crate::water::Waters::submerged`]). `None` in the
+    /// air and for anything that is not a character.
     pub(crate) fn eye_under(&self, id: EntityId) -> Option<EntityId> {
         let eye = self.eye(id)?;
         self.water
@@ -198,16 +210,15 @@ impl Sim {
             .map(|area| area.entity)
     }
 
-    /// What is said of the diver `id`: how deep its eye is under the surface and how much
-    /// breath it has left, from the tick its eye went under water until its breath is whole
-    /// again ([`dive`] docs). `None` while it keeps no breath: a character whose eye did not
-    /// go under, one whose breath is back, and one without a `swim` block that is on.
+    /// What is said of the character `id` under water, a diver's or a wader's: how deep its
+    /// eye is under the surface and how much breath it has left, from the tick its head went
+    /// under water until its breath is whole again ([`dive`] docs). `None` while it keeps no
+    /// breath: a character whose head did not go under, and one whose breath is back.
     pub fn diving(&self, id: EntityId) -> Option<Diving> {
         let record = self.divers.get(&id)?;
-        let breath_s = self.swim_block(id).map_or(
-            gamecraft_world::SWIM_BREATH_DEFAULT_S,
-            Swim::breath_capacity,
-        );
+        let breath_s = self
+            .breath_capacity(id)
+            .unwrap_or(gamecraft_world::SWIM_BREATH_DEFAULT_S);
         // How deep its eye is under the surface that counts there: nothing out of the water.
         let under = self.eye(id).and_then(|eye| {
             let [_, eye_y, _] = eye;
@@ -224,34 +235,43 @@ impl Sim {
         })
     }
 
-    /// One tick of every character whose `swim` block is on ([`dive`] docs), in id order,
-    /// after they moved: whose eye went under water or came out, and what a spent breath
-    /// cost through the health. The events of it. Only a swimmer's eye is asked of the water,
-    /// and that of a character with a breath to get back; a character that is down spends no
-    /// breath and drowns not. Nothing in a world without water and without a breath to get
-    /// back.
+    /// One tick of the breath of every character ([`dive`] docs), in id order, after they
+    /// moved: whose head went under water or came out, and what a spent breath cost through
+    /// the health. The events of it.
+    ///
+    /// **The water is asked of the head of every character on its feet**, wading, swimming or
+    /// diving, with the `swim` block or without, **and of every character that keeps a
+    /// breath**, so that what it spent comes back. Never of a character that is down and
+    /// keeps none: it has no breath to spend, and nothing is said of a body lying in the
+    /// water. A character that is down spends no breath and drowns not, as before. Nothing
+    /// in a world without water and without a breath to get back; and a character whose head
+    /// stays over the water keeps no record, says no event and is not written in the hash, so
+    /// every world where no head goes under reads and hashes as it did.
     pub(crate) fn dive_tick(&mut self, tick_of_sim: u64) -> Vec<EventKind> {
-        if self.swimmers.is_empty() || (self.water.is_empty() && self.divers.is_empty()) {
+        if self.characters.is_empty() || (self.water.is_empty() && self.divers.is_empty()) {
             return Vec::new();
         }
-        let ids: Vec<EntityId> = self.swimmers.clone();
         let mut events = Vec::new();
-        for id in ids {
-            let Some(capacity) = self.swim_block(id).map(Swim::breath_capacity) else {
-                // The block went, or was switched off: no diver.
+        // By place in the list, which nothing here changes: the characters are not copied
+        // out of it tick after tick.
+        let mut at = 0;
+        while let Some(&id) = self.characters.get(at) {
+            at += 1;
+            let Some(capacity) = self.breath_capacity(id) else {
+                // Not a character: no breath of its own to get back.
                 self.divers.remove(&id);
                 continue;
             };
             let was = self.divers.get(&id).copied();
-            let swimming = self.bodies.get(&id).is_some_and(|body| body.swimming);
-            let water = match (swimming, was.is_some()) {
-                (false, false) => None,
-                _ => self.eye_under(id),
+            let down = self.world.entity(id).is_some_and(Entity::is_down);
+            let water = if down && was.is_none() {
+                None
+            } else {
+                self.eye_under(id)
             };
             if was.is_none() && water.is_none() {
                 continue;
             }
-            let down = self.world.entity(id).is_some_and(Entity::is_down);
             let spent = tick(was, capacity, water, down);
             match spent.record {
                 Some(record) => {
@@ -304,8 +324,8 @@ impl Sim {
         events
     }
 
-    /// The breath of every diver, in id order, written only while there is any: a world
-    /// where nobody goes under water hashes as it did ([`dive`] docs).
+    /// The breath of every character under water, in id order, written only while there is
+    /// any: a world where no head goes under water hashes as it did ([`dive`] docs).
     pub(crate) fn hash_divers(&self, hasher: &mut StateHasher) {
         if self.divers.is_empty() {
             return;
