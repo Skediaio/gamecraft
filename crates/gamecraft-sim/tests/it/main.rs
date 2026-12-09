@@ -68,6 +68,7 @@ mod river;
 mod roads;
 mod rounds;
 mod scale;
+mod seat_poses;
 mod seat_weapons;
 mod seats;
 mod settings_and_care;

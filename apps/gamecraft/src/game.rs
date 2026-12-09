@@ -2255,15 +2255,9 @@ impl Game {
                 let character = world.entity(id)?.character()?;
                 // Where it sits: a seated body is posed sitting
                 // (`gamecraft_render::seated`).
-                let seat = live.and_then(|sim| sim.seated_as_driver(id)).map_or(
-                    gamecraft_render::seated::Seat::None,
-                    |driver| {
-                        if driver {
-                            gamecraft_render::seated::Seat::Wheel
-                        } else {
-                            gamecraft_render::seated::Seat::Lap
-                        }
-                    },
+                let seat = gamecraft_render::seated::Seat::of(
+                    live.and_then(|sim| sim.seat_pose(id))
+                        .map(|pose| (pose.driver, pose.stands, pose.fit)),
                 );
                 let still = ([0.0; 3], true, false, false);
                 let (velocity, grounded, run, aiming) = live

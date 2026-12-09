@@ -41,8 +41,9 @@ const VEHICLE_FIELDS: [&str; 17] = [
     "zones",
     "sound",
 ];
-const SEAT_FIELDS: [&str; 10] = [
-    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "mount",
+const SEAT_FIELDS: [&str; 13] = [
+    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "posture",
+    "cushion", "feet", "mount",
 ];
 
 /// The command's id.
@@ -708,6 +709,7 @@ mod tests {
             "yaw_deg": 180.0,
             "camera": {"mode": "fixed", "position": [0.0, 2.0, 3.0], "look_at": [0.0, 0.5, -8.0]},
             "eye": [0.0, 1.2, 0.0], "door": false, "weapons": false,
+            "cushion": [0.4, 0.5, 0.2], "feet": [0.4, 0.1, -0.3],
             "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.1, 0.2],
                       "muzzle": [0.0, 1.2, -0.8], "launcher": {}}
         });

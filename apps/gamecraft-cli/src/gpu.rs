@@ -256,17 +256,7 @@ impl GpuPictures {
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming,
-                        seat: match state.seat {
-                            gamecraft_automation::SeatState::None => {
-                                gamecraft_render::seated::Seat::None
-                            }
-                            gamecraft_automation::SeatState::Lap => {
-                                gamecraft_render::seated::Seat::Lap
-                            }
-                            gamecraft_automation::SeatState::Wheel => {
-                                gamecraft_render::seated::Seat::Wheel
-                            }
-                        },
+                        seat: gamecraft_render::seated::Seat::of(state.seat.parts()),
                         swimming: state.swimming,
                         under_water: state.under_water,
                     },

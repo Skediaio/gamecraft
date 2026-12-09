@@ -6056,7 +6056,7 @@ impl WorldRenderer {
                 let in_water = played.draws();
                 // A character in a seat sits ([`crate::seated`]) on the stance pose: its feet
                 // do not move it, so no locomotion clip plays and no foot is put on ground.
-                let seated = motion.seat != crate::seated::Seat::None;
+                let seated = motion.seat.is_seated();
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
                         state.step(set, &rig.skeleton, &motion, dt).drawn

@@ -9,8 +9,8 @@ use crate::limits::{
     WHEEL_BUMP_STOP_DEFAULT_M, WHEEL_MASS_DEFAULT_KG, WHEEL_RADIUS_DEFAULT_M,
 };
 use crate::{
-    AntiRollBar, Body, Component, EntityDraft, EntityId, Seat, Shape, Steering, Vehicle, Wheel,
-    World, WorldCamera,
+    AntiRollBar, Body, Component, EntityDraft, EntityId, SEAT_HIPS_SHARE, Seat, SeatPosture, Shape,
+    Steering, Vehicle, Wheel, World, WorldCamera,
 };
 
 fn shape() -> Component {
@@ -542,6 +542,136 @@ fn a_seat_s_weapons_are_read_with_a_default_written_only_when_false_and_checked_
         e.contains("`weapons` of a seat must be true or false"),
         "{e}"
     );
+}
+
+#[test]
+fn a_seat_s_posture_cushion_and_feet_are_read_with_defaults_written_only_when_given_and_checked_by_name()
+ {
+    let text = |fields: &str| {
+        format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0.0,-1.3]}}],"seats":[{{"id":"driver","position":[0.0,0.1,0.0],"exit":[1.0,0.0,0.0]{fields}}}]}}"#
+        )
+    };
+    let vehicle = |text: &str| match serde_json::from_str::<Component>(text).unwrap() {
+        Component::Vehicle(vehicle) => vehicle,
+        _ => panic!("a vehicle"),
+    };
+    // Left out: it sits, posed as today, and the text is as it was before the fields existed.
+    let plain = text("");
+    let read = vehicle(&plain);
+    let seat = &read.seats[0];
+    assert_eq!(seat.posture, SeatPosture::Sit);
+    assert!(!seat.stands());
+    assert_eq!((seat.cushion, seat.feet, seat.fit()), (None, None, None));
+    assert_eq!(seat.seated_eye(1.8, 1.65), None);
+    assert_eq!(
+        serde_json::to_string(&Component::Vehicle(read)).unwrap(),
+        plain
+    );
+    // Given: written after `weapons`, before the mount, and read back the same.
+    let fitted = text(r#","weapons":false,"cushion":[0.0,0.4,0.1],"feet":[0.0,0.1,-0.4]"#);
+    let read = vehicle(&fitted);
+    assert_eq!(
+        serde_json::to_string(&Component::Vehicle(read.clone())).unwrap(),
+        fitted
+    );
+    let seat = &read.seats[0];
+    // In the occupant's own frame: from the seat's position; the eye over the cushion.
+    let fit = seat.fit().unwrap();
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+    assert!(near(fit.hips, [0.0, 0.3, 0.1]), "{fit:?}");
+    assert!(near(fit.feet.unwrap(), [0.0, 0.0, -0.4]), "{fit:?}");
+    let eye = seat.seated_eye(1.8, 1.65).unwrap();
+    assert!(
+        near(eye, [0.0, 0.4 + 1.65 - SEAT_HIPS_SHARE * 1.8, 0.1]),
+        "{eye:?}"
+    );
+    // Turned with the seat: a bench facing the vehicle's left (90 degrees) has a cushion on
+    // the vehicle's -x ahead of its occupant.
+    let turned = Seat {
+        yaw_deg: 90.0,
+        ..Seat::at("bench", [0.0; 3], [1.0, 0.0, 0.0]).with_cushion([-0.2, 0.4, 0.0], None)
+    };
+    let fit = turned.fit().unwrap();
+    assert!(near(fit.hips, [0.0, 0.4, -0.2]), "{fit:?}");
+    // A gunner standing in the ring: written, read, and posed standing, with no fit and no
+    // seated eye.
+    let standing = text(r#","posture":"stand""#);
+    let read = vehicle(&standing);
+    assert!(read.seats[0].stands());
+    assert_eq!(read.seats[0].fit(), None);
+    assert_eq!(read.seats[0].seated_eye(1.8, 1.65), None);
+    assert_eq!(
+        serde_json::to_string(&Component::Vehicle(read)).unwrap(),
+        standing
+    );
+    assert!(
+        Seat::at("ring", [0.0; 3], [1.0, 0.0, 0.0])
+            .standing()
+            .stands()
+    );
+    // A posture that is not one is refused naming the field and its values.
+    for bad in ["\"kneel\"", "1", "null", "[\"sit\"]"] {
+        let e = serde_json::from_str::<Component>(&text(&format!(r#","posture":{bad}"#)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`posture` of a seat must be \"sit\" or \"stand\""),
+            "{bad}: {e}"
+        );
+    }
+    // The checks of the world name the field.
+    let refused = |seat: Seat| {
+        let (mut w, car_id, _) = world_with_car();
+        let mut changed = seated_car();
+        changed.seats[0] = seat;
+        w.entity_mut(car_id)
+            .unwrap()
+            .set_component(Component::Vehicle(changed));
+        w.validate().map(|_| ()).map_err(|e| e.to_string())
+    };
+    let base = || Seat::at("driver", [0.0, 0.1, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(refused(base().with_cushion([0.0, 0.5, 0.1], None)), Ok(()));
+    for (seat, field) in [
+        (
+            base().with_cushion([0.0, 0.05, 0.1], None),
+            "vehicle.seats[0].cushion[1]",
+        ),
+        (
+            base().with_cushion([0.0, 1.7, 0.1], None),
+            "vehicle.seats[0].cushion[1]",
+        ),
+        (
+            base().with_cushion([0.0, 0.5, 0.1], Some([0.0, 0.6, -0.3])),
+            "vehicle.seats[0].cushion[1]",
+        ),
+        (
+            base().with_cushion([2.0, 0.5, 0.0], None),
+            "vehicle.seats[0].cushion",
+        ),
+        (
+            base().with_cushion([0.0, 0.5, 0.0], Some([0.0, 0.1, -2.0])),
+            "vehicle.seats[0].feet",
+        ),
+        (
+            base().with_cushion([f64::NAN, 0.5, 0.0], None),
+            "vehicle.seats[0].cushion[0]",
+        ),
+        (
+            Seat {
+                feet: Some([0.0, 0.1, -0.3]),
+                ..base()
+            },
+            "vehicle.seats[0].feet",
+        ),
+        (
+            base().standing().with_cushion([0.0, 0.5, 0.1], None),
+            "vehicle.seats[0].cushion",
+        ),
+    ] {
+        let e = refused(seat.clone()).unwrap_err();
+        assert!(e.contains(field), "{seat:?}: {e}");
+    }
 }
 
 /// A wheel with a tyre: every field of step 1 given.

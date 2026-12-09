@@ -16,8 +16,8 @@ use gamecraft_math::Portable;
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, Skeleton, StanceClips, StancePose};
 use gamecraft_render::seated::{
-    GRIP_ASIDE_SHARE, GRIP_UP_SHARE, HIPS_OVER_ANKLE, Seat, THIGH_REST_M, WHEEL_ABOVE_M,
-    WHEEL_AHEAD_M, WHEEL_RADIUS_M,
+    GRIP_ASIDE_SHARE, GRIP_UP_SHARE, HIPS_OVER_ANKLE, SHIN_TILT_DEG, Seat, SeatFit, THIGH_REST_M,
+    WHEEL_ABOVE_M, WHEEL_AHEAD_M, WHEEL_RADIUS_M,
 };
 use glam::{Mat4, Vec3};
 
@@ -303,6 +303,459 @@ fn the_legs_and_the_arms_of_a_seated_body_are_never_stretched() {
                 "{seat:?} {upper}: {span} longer than its bones {bones}"
             );
         }
+    }
+}
+
+// ------------------------------------------------------------------ a seat fitted to its cushion
+
+/// A low seat (`docs/design/physics.md`, *Seats*; since 2026-12-09): the joints of the hips
+/// rest this high over the floor at the base, and a little behind it, in a cab whose roof's
+/// underside is this high over the same floor. A body sat as a seat of today (a fixed drop
+/// from the stance) has its head through that roof.
+const LOW_HIPS: Vec3 = Vec3::new(0.0, 0.35, 0.1);
+const LOW_ROOF_M: f32 = 1.35;
+
+fn fitted(wheel: bool, hips: Vec3, feet: Option<Vec3>) -> Motion {
+    seated(Seat::Fitted(SeatFit { wheel, hips, feet }))
+}
+
+/// The middle of the two hips' joints.
+fn hips_mid(sk: &Skeleton, pose: &StancePose, l: &str, r: &str) -> Vec3 {
+    (joint_at(sk, pose, l) + joint_at(sk, pose, r)) / 2.0
+}
+
+fn within(a: Vec3, b: Vec3, tolerance: f32, what: &str) {
+    assert!(
+        (a - b).length() <= tolerance,
+        "{what}: {a:?} against {b:?} ({} m apart)",
+        (a - b).length()
+    );
+}
+
+/// The box mannequin on a low seat, in closed form: the hips' joints on the cushion; each
+/// knee over its ankle by the shin leaning 12 degrees, so `0.08 + 0.39 cos 12` over the
+/// floor, above the hips at 0.35 m (the knees are up); the thigh spans the rest, so each
+/// ankle is ahead of its hip by `sqrt(0.4^2 - rise^2) + 0.39 sin 12`, its sole on the floor
+/// at its side; the head's top comes down by what the hips did, under the cab's roof.
+#[test]
+fn a_low_seat_puts_the_hips_on_the_cushion_the_feet_on_the_floor_and_the_knees_up() {
+    let sk = skeleton();
+    let clips = stance_clips(&sk.rig, &clips());
+    let standing = sk.stance(&clips, &Motion::default());
+    let motion = fitted(false, LOW_HIPS, None);
+    let mut pose = standing.clone();
+    assert!(sk.sits(&mut pose, &motion), "the body sits");
+    within(
+        hips_mid(&sk, &pose, "thigh_l", "thigh_r"),
+        LOW_HIPS,
+        0.01,
+        "the hips on the cushion",
+    );
+    let (sin, cos) = SHIN_TILT_DEG.to_radians().psin_cos();
+    let rise = LOW_HIPS.y - (ANKLE_M + SHIN * cos);
+    assert!(rise < 0.0, "the knee stands over the hips on a low seat");
+    let ahead = (THIGH_M * THIGH_M - rise * rise).sqrt() + SHIN * sin;
+    for side in ["l", "r"] {
+        let hip = joint_at(&sk, &pose, &format!("thigh_{side}"));
+        let knee = joint_at(&sk, &pose, &format!("shin_{side}"));
+        let ankle = joint_at(&sk, &pose, &format!("foot_{side}"));
+        let before = joint_at(&sk, &standing, &format!("foot_{side}"));
+        near(hip.y, LOW_HIPS.y, 0.01, "{side}: the hip on the cushion");
+        within(
+            ankle,
+            Vec3::new(before.x, ANKLE_M, LOW_HIPS.z - ahead),
+            0.01,
+            "the ankle where the closed form puts it",
+        );
+        near(ankle.y, ANKLE_M, 0.01, "{side}: the sole on the floor");
+        assert!(
+            knee.y > hip.y + 0.05,
+            "{side}: the knee {knee:?} up over the hip {hip:?}"
+        );
+        assert!(knee.z < hip.z, "{side}: the knee ahead of the hip");
+        let leg = (ankle - hip).length();
+        assert!(leg <= THIGH_M + SHIN + 1.0e-4, "{side}: {leg}");
+    }
+    let report = pose.report.seat.clone().expect("the report of the seat");
+    near(report.hips_drop_m, 0.87 - LOW_HIPS.y, 1.0e-3, "the drop");
+    assert_eq!(report.feet_miss_m.len(), 2);
+    for miss in &report.feet_miss_m {
+        assert!(*miss < 0.01, "a foot on the floor: {miss}");
+    }
+    // The head under the roof the seat's numbers fit; sat as today, it is through it.
+    near(
+        report.head_top_m,
+        1.80 - (0.87 - LOW_HIPS.y),
+        1.0e-3,
+        "the head's top",
+    );
+    assert!(
+        report.head_top_m < LOW_ROOF_M,
+        "the head {} under the roof {LOW_ROOF_M}",
+        report.head_top_m
+    );
+    let mut today = standing.clone();
+    assert!(sk.sits(&mut today, &seated(Seat::Lap)));
+    assert!(
+        today.report.seat.as_ref().unwrap().head_top_m > LOW_ROOF_M,
+        "sat as today, the head is through the roof"
+    );
+    finite(&sk, &pose, "the low seat");
+    // The same inputs give the same bits.
+    let mut again = standing.clone();
+    assert!(sk.sits(&mut again, &motion));
+    assert_eq!(
+        common::bits(&again.palette(&sk)),
+        common::bits(&pose.palette(&sk))
+    );
+}
+
+#[test]
+fn a_seat_s_foot_point_puts_the_soles_there() {
+    let sk = skeleton();
+    let clips = stance_clips(&sk.rig, &clips());
+    let standing = sk.stance(&clips, &Motion::default());
+    // A foot rest 5 cm over the floor, 0.35 m ahead of the base; the hips 0.45 m up.
+    let (hips, feet) = (Vec3::new(0.0, 0.45, 0.1), Vec3::new(0.0, 0.05, -0.35));
+    let mut pose = standing.clone();
+    assert!(sk.sits(&mut pose, &fitted(true, hips, Some(feet))));
+    within(
+        hips_mid(&sk, &pose, "thigh_l", "thigh_r"),
+        hips,
+        0.01,
+        "the hips",
+    );
+    for side in ["l", "r"] {
+        let ankle = joint_at(&sk, &pose, &format!("foot_{side}"));
+        let before = joint_at(&sk, &standing, &format!("foot_{side}"));
+        within(
+            ankle,
+            Vec3::new(before.x, feet.y + ANKLE_M, feet.z),
+            0.01,
+            "the ankle over the foot point",
+        );
+    }
+    finite(&sk, &pose, "the foot point");
+}
+
+#[test]
+fn a_cushion_the_legs_cannot_reach_down_from_says_how_far_the_feet_miss() {
+    let sk = skeleton();
+    let clips = stance_clips(&sk.rig, &clips());
+    let mut pose = sk.stance(&clips, &Motion::default());
+    // Hips 1.2 m over the floor: the legs of 0.87 m hang, the feet short of it.
+    assert!(sk.sits(&mut pose, &fitted(false, Vec3::new(0.0, 1.2, 0.0), None)));
+    let report = pose.report.seat.clone().unwrap();
+    for miss in &report.feet_miss_m {
+        assert!(*miss > 0.2, "the foot misses the floor: {miss}");
+    }
+    for side in ["l", "r"] {
+        let hip = joint_at(&sk, &pose, &format!("thigh_{side}"));
+        let ankle = joint_at(&sk, &pose, &format!("foot_{side}"));
+        assert!((ankle - hip).length() <= THIGH_M + SHIN + 1.0e-4);
+    }
+    finite(&sk, &pose, "out of reach");
+}
+
+#[test]
+fn a_fit_that_cannot_be_sat_on_is_sat_on_as_today_and_a_standing_seat_is_left_standing() {
+    let sk = skeleton();
+    let clips = stance_clips(&sk.rig, &clips());
+    let standing = sk.stance(&clips, &Motion::default());
+    let mut today = standing.clone();
+    assert!(sk.sits(&mut today, &seated(Seat::Lap)));
+    for hips in [
+        Vec3::new(f32::NAN, 0.4, 0.0),
+        Vec3::new(0.0, f32::INFINITY, 0.0),
+        Vec3::new(0.0, 0.4, 1.0e9),
+    ] {
+        let mut pose = standing.clone();
+        assert!(sk.sits(&mut pose, &fitted(false, hips, None)));
+        assert_eq!(
+            common::bits(&pose.palette(&sk)),
+            common::bits(&today.palette(&sk)),
+            "{hips:?}: as a seat of today"
+        );
+        assert_eq!(pose.fit, today.fit);
+    }
+    // Feet that are not a number are the floor.
+    let mut floor = standing.clone();
+    assert!(sk.sits(&mut floor, &fitted(false, LOW_HIPS, None)));
+    let mut nan_feet = standing.clone();
+    assert!(sk.sits(
+        &mut nan_feet,
+        &fitted(false, LOW_HIPS, Some(Vec3::splat(f32::NAN)))
+    ));
+    assert_eq!(
+        common::bits(&nan_feet.palette(&sk)),
+        common::bits(&floor.palette(&sk))
+    );
+    // Standing in a seat: the stance pose, to the bit.
+    let mut pose = standing.clone();
+    assert!(!sk.sits(&mut pose, &seated(Seat::Stand)));
+    assert_eq!(
+        common::bits(&pose.palette(&sk)),
+        common::bits(&standing.palette(&sk))
+    );
+    assert_eq!(pose.fit, standing.fit);
+    assert!(pose.report.seat.is_none());
+    assert!(Seat::Stand.is_seated() && !Seat::None.is_seated());
+}
+
+#[test]
+fn the_host_s_seat_is_made_from_what_the_world_says_of_it() {
+    use gamecraft_world::SeatFit as WorldFit;
+    assert_eq!(Seat::of(None), Seat::None);
+    assert_eq!(Seat::of(Some((false, false, None))), Seat::Lap);
+    assert_eq!(Seat::of(Some((true, false, None))), Seat::Wheel);
+    let fit = WorldFit {
+        hips: [0.0, 0.35, 0.1],
+        feet: Some([0.0, 0.0, -0.4]),
+    };
+    assert_eq!(Seat::of(Some((false, true, Some(fit)))), Seat::Stand);
+    assert_eq!(Seat::of(Some((false, true, None))), Seat::Stand);
+    assert_eq!(
+        Seat::of(Some((true, false, Some(fit)))),
+        Seat::Fitted(SeatFit {
+            wheel: true,
+            hips: Vec3::new(0.0, 0.35, 0.1),
+            feet: Some(Vec3::new(0.0, 0.0, -0.4)),
+        })
+    );
+}
+
+/// The engine's mannequin on the low seat of a cab: the hips on the cushion, the feet on the
+/// floor, the knees up, the head under the roof, the hands on the thighs or at the wheel.
+#[test]
+fn the_engine_s_mannequin_sits_on_a_low_seat_under_a_low_roof() {
+    let (sk, clips) = mannequin();
+    for wheel in [false, true] {
+        let motion = fitted(wheel, LOW_HIPS, None);
+        let mut pose = sk.stance(&clips, &motion);
+        assert!(sk.sits(&mut pose, &motion), "{wheel}: the body sits");
+        within(
+            hips_mid(&sk, &pose, "thigh_l", "thigh_r"),
+            LOW_HIPS,
+            0.01,
+            "the hips on the cushion",
+        );
+        let report = pose.report.seat.clone().expect("the report of the seat");
+        for miss in &report.feet_miss_m {
+            assert!(*miss < 0.01, "{wheel}: a foot on the floor: {miss}");
+        }
+        for side in ["l", "r"] {
+            let hip = joint_at(&sk, &pose, &format!("thigh_{side}"));
+            let knee = joint_at(&sk, &pose, &format!("calf_{side}"));
+            assert!(knee.y > hip.y, "{wheel} {side}: the knee up");
+        }
+        assert!(
+            report.head_top_m + HEADROOM_M < LOW_ROOF_M,
+            "{wheel}: the head {} under the roof",
+            report.head_top_m
+        );
+        if wheel {
+            for miss in &report.hands_miss_m {
+                assert!(*miss < 0.05, "a hand at the wheel: {miss}");
+            }
+        }
+        finite(&sk, &pose, "the mannequin on a low seat");
+    }
+}
+
+// ------------------------------------------------------------------------- on the GPU
+
+mod stills {
+    use super::*;
+    use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, headless_gpu};
+    use gamecraft_world::{
+        Character, Component, EntityDraft, EntityId, Model, ModelCollider, Shape, ShapeKind,
+        Terrain, TerrainSource, World,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    const BODY: &str = "characters/mannequin.glb";
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn gpu() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
+        static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+            Ok((device, queue)) => Some((
+                guard,
+                WorldRenderer::new_for_stills(device.clone(), queue.clone()),
+            )),
+            Err(e) => {
+                if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
+                }
+                println!("skipping GPU test: {e}");
+                None
+            }
+        }
+    }
+
+    fn slab(world: &mut World, name: &str, at: [f64; 3], size: [f64; 3], color: [f32; 3]) {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size,
+                    color,
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+
+    /// A flat world with a cab's floor at the origin's height, a low seat's cushion under the
+    /// hips, a back rest behind them and a roof `LOW_ROOF_M` over the floor, open on the
+    /// camera's side; the mannequin at the origin.
+    fn cab(roof: bool) -> (World, EntityId, gamecraft_world::HeightField) {
+        let mut world = World::new("seat", 1);
+        let terrain = Terrain::new(64.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+        let hf = terrain.build().unwrap();
+        world.terrain = Some(terrain);
+        world.environment.time_of_day_h = 14.0;
+        world.environment.wind_speed_mps = 0.0;
+        world.environment.cloud_cover = 1.0;
+        // The cushion's top a hand under the hips' joints.
+        let top = f64::from(LOW_HIPS.y) - 0.1;
+        slab(
+            &mut world,
+            "cushion",
+            [0.0, 0.0, f64::from(LOW_HIPS.z) + 0.05],
+            [0.5, top, 0.45],
+            [0.25, 0.3, 0.2],
+        );
+        slab(
+            &mut world,
+            "back",
+            [0.0, top, f64::from(LOW_HIPS.z) + 0.3],
+            [0.5, 0.6, 0.06],
+            [0.25, 0.3, 0.2],
+        );
+        if roof {
+            slab(
+                &mut world,
+                "roof",
+                [0.0, f64::from(LOW_ROOF_M), -0.2],
+                [1.4, 0.05, 1.6],
+                [0.45, 0.45, 0.4],
+            );
+        }
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Crew".into(),
+                position: [0.0; 3],
+                components: vec![
+                    Component::Model(Model {
+                        asset: BODY.into(),
+                        scale: 1.0,
+                        solid: false,
+                        collider: ModelCollider::Box,
+                        visible: true,
+                        lod_distances_m: None,
+                        draw_distance_m: None,
+                        attachments: Vec::new(),
+                        wears: Vec::new(),
+                        emissive: None,
+                    }),
+                    Component::Character(Character::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, id, hf)
+    }
+
+    fn still(r: &mut WorldRenderer, camera: Camera) -> Picture {
+        r.render(&PictureRequest {
+            width: 1280,
+            height: 720,
+            camera,
+            time_s: 0.0,
+            shadow_filter: None,
+            exposure: None,
+        })
+        .unwrap()
+    }
+
+    fn evidence(name: &str, p: &Picture) {
+        let dir = std::env::var_os("GAMECRAFT_OUT_DIR")
+            .map_or_else(|| repo("out"), std::path::PathBuf::from)
+            .join("seat-poses-evidence");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            gamecraft_render::encode_png(&p.rgba, p.width, p.height).unwrap(),
+        )
+        .unwrap();
+        println!("wrote {}", path.display());
+    }
+
+    /// The mannequin on the low seat of a cab, seen from its side, sat as today (its head
+    /// through the roof) and fitted to the seat (hips on the cushion, knees up, the head
+    /// under the roof); and a gunner standing in a seat. The renderer draws the palette the
+    /// maths gives, and the stills are the evidence.
+    #[test]
+    fn stills_of_a_low_seat_and_a_standing_gunner() {
+        let Some((_gpu, mut r)) = gpu() else {
+            return;
+        };
+        let bytes = std::fs::read(repo("examples/characters/mannequin.glb")).unwrap();
+        r.provide_asset(BODY, bytes);
+        let side = Camera {
+            position: [3.2, 1.0, -0.4],
+            target: [0.0, 0.75, -0.1],
+            fov_y_deg: 45.0,
+        };
+        let mut pictures = Vec::new();
+        for (name, roof, seat) in [
+            ("low-seat-today.png", true, Seat::Lap),
+            (
+                "low-seat-fitted.png",
+                true,
+                Seat::Fitted(SeatFit {
+                    wheel: false,
+                    hips: LOW_HIPS,
+                    feet: None,
+                }),
+            ),
+            ("standing-gunner.png", false, Seat::Stand),
+        ] {
+            let (world, id, hf) = cab(roof);
+            assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new(), "{name}");
+            r.set_bodies(BTreeMap::from([(
+                id,
+                gamecraft_render::rig::BodyMotion {
+                    seat,
+                    ..gamecraft_render::rig::BodyMotion::default()
+                },
+            )]));
+            let picture = still(&mut r, side);
+            evidence(name, &picture);
+            assert!(
+                r.character_palette(id).is_some(),
+                "{name}: the body is posed"
+            );
+            pictures.push(picture);
+        }
+        // The fitted seat draws another body than today's.
+        let differing = pictures[0]
+            .rgba
+            .chunks(4)
+            .zip(pictures[1].rgba.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            differing > 1000,
+            "the two seated stills differ: {differing}"
+        );
     }
 }
 

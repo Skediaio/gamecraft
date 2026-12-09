@@ -235,7 +235,7 @@ pub struct BodyState {
 
 /// Where a character sits, as the simulation has it for a picture
 /// (`docs/design/animation.md`, *Sitting*).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum SeatState {
     /// On foot, lying, standing or walking.
     #[default]
@@ -244,6 +244,16 @@ pub enum SeatState {
     Lap,
     /// In the driver's seat.
     Wheel,
+    /// Standing in a seat whose `posture` is `stand` (since 2026-12-09).
+    Stand,
+    /// In a seat with a `cushion` (since 2026-12-09): the pose is solved from it, in the
+    /// occupant's own frame ([`gamecraft_world::SeatFit`]); `driver` for a driver's seat.
+    Fitted {
+        /// A driver's seat: the hands go to the wheel.
+        driver: bool,
+        /// The cushion and the feet in the occupant's own frame.
+        fit: gamecraft_world::SeatFit,
+    },
 }
 
 impl SeatState {
@@ -253,6 +263,33 @@ impl SeatState {
             None => SeatState::None,
             Some(false) => SeatState::Lap,
             Some(true) => SeatState::Wheel,
+        }
+    }
+
+    /// From how the simulation has a character posed in its seat
+    /// ([`gamecraft_sim::Sim::seat_pose`]): standing, fitted, or as [`SeatState::of`].
+    pub fn of_pose(pose: Option<gamecraft_sim::SeatPose>) -> SeatState {
+        match pose {
+            None => SeatState::None,
+            Some(pose) if pose.stands => SeatState::Stand,
+            Some(gamecraft_sim::SeatPose {
+                driver,
+                fit: Some(fit),
+                ..
+            }) => SeatState::Fitted { driver, fit },
+            Some(pose) => SeatState::of(Some(pose.driver)),
+        }
+    }
+
+    /// What a renderer is handed for it: whether the seat is a driver's, whether its
+    /// occupant stands, and the fit; `None` on foot.
+    pub fn parts(self) -> Option<(bool, bool, Option<gamecraft_world::SeatFit>)> {
+        match self {
+            SeatState::None => None,
+            SeatState::Lap => Some((false, false, None)),
+            SeatState::Wheel => Some((true, false, None)),
+            SeatState::Stand => Some((false, true, None)),
+            SeatState::Fitted { driver, fit } => Some((driver, false, Some(fit))),
         }
     }
 }

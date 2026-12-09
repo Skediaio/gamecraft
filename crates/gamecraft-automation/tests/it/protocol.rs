@@ -735,6 +735,9 @@ fn every_listed_example_runs() {
                 eye: None,
                 door: true,
                 weapons: true,
+                posture: gamecraft_world::SeatPosture::Sit,
+                cushion: None,
+                feet: None,
                 mount: None,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -768,6 +771,9 @@ fn every_listed_example_runs() {
                     eye: None,
                     door: true,
                     weapons: true,
+                    posture: gamecraft_world::SeatPosture::Sit,
+                    cushion: None,
+                    feet: None,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",
