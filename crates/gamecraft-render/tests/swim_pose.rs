@@ -458,13 +458,12 @@ fn the_mannequin_in_the_water_turns_about_the_level_it_floats_at_and_the_drowned
         }
     }
     assert!(r.character_feet(drowned).is_none(), "down: no foot planted");
-    // The drowned body lies as it always did, the middle of it a radius over its base: where
-    // the simulation rests it, that is the surface.
-    let lying = palette(drowned);
-    let middle = lying[hips].transform_point3(Vec3::ZERO);
+    // The drowned body is posed as a body out of the water is: the water adds nothing to it
+    // (where it lies, its middle at the surface, is the simulation's, and the lying placement
+    // is as it always was).
     assert!(
-        (middle.y - 0.3).abs() < 0.05 && middle.x.abs() > 0.5,
-        "the middle of the drowned body {middle:?}"
+        palettes_apart(palette(drowned), &standing) < 2e-4,
+        "a body that is down takes no pose of the water"
     );
 
     // The same five without the water: the poses themselves, to look at.
