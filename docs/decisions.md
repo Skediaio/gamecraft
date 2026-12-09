@@ -9502,12 +9502,21 @@ of a contact the handbrake locks), in the engine the commands and the catalog.
   sideways force is Milliken and Milliken's (1995, chapter 2). The inertia is two of the
   default wheels as discs. The damping is about critical for the default car (2.5 kN·m per
   radian of steering on 4.29 kg·m²: 205), so it comes home without weaving; on the sprint's
-  5.5 t 4x4 (13 kN·m per radian) it leaves a damping ratio of 0.4 and the steering weaves past
-  the centre once: a pack tunes it. The friction is there so that a steering that drives
-  straight with the hand off keeps its hash to the bit and one that has come home stays there.
+  5.5 t 4x4 (13 kN·m per radian) it leaves a damping ratio of 0.4: its steering is home in a
+  second and a half and no more than half a degree past the centre. A pack tunes it. The
+  friction is there so that a steering that drives straight with the hand off keeps its hash
+  to the bit and one that has come home stays there.
+- **Under walking pace a steering let go of stands.** Below 2 m/s over the ground the tyres'
+  moment does not move it, in angle or in rate. A settled tyre keeps the sideways wind-up of
+  its body's bounce until it has rolled a relaxation length or two, and that wind-up (200 to
+  400 N on each front tyre of the 4x4 at rest) turned the released steering all the time the
+  car stood: it ended at 3.8°, crept and veered. The moment grows with the square of the
+  speed and is little at a crawl, where a driver turns the wheel by hand.
 - **A wheel the handbrake holds slides as a whole, and only that wheel.** Step 2's friction
   ellipse left a locked wheel 0.79 of its load to hold a turn with (measured), so the
-  handbrake barely swung the nose: @DEC_TURN@. A locked tyre's force is the sliding friction
+  handbrake barely swung the nose: a turn at 15 m/s with the wheel at a third went 68° in a
+  second and a half with the steering alone and 73° with the handbrake (a Python twin of step
+  2's model). A locked tyre's force is the sliding friction
   along the way its contact slides, so a wheel the handbrake holds, whose rim turns under a
   quarter of its contact's speed, and whose contact slides faster than 0.5 m/s, gives the
   curve's force at full slip times the sideways share of its slide (0.09 of the load when it
@@ -9515,7 +9524,8 @@ of a contact the handbrake locks), in the engine the commands and the catalog.
   was. Chosen over the same rule for every locked wheel: the driver of Ridgeback Run's pinned
   lap brakes in its corners (53 of 933 input records, 41 of them steering), and a general rule
   moved its hashes for a change that scene never asked for. The two floors are there for a car
-  parked on a slope with its handbrake on: a tyre that hardly moves holds as a spring does.
+  parked on a slope with its handbrake on: a tyre that hardly moves holds as a spring does,
+  and under a tenth of a millimetre a second exactly so, or the car does not hold to the bit.
 - **The fence is the spring's.** The aligning moment of the tyres is a spring on the steering's
   inertia and the damping a damper; a steering too light for them at the vehicle's
   `wheel_substeps` is refused naming `steering.inertia_kg_m2`, the least inertia that stands
@@ -9526,7 +9536,8 @@ of a contact the handbrake locks), in the engine the commands and the catalog.
   while it turns: a world without a `steering` block, or with one whose wheels stand still,
   hashes as before; no pinned play uses the handbrake. A new scene, `handbrake-turn` of
   `gamecraft-wasmcheck` (two cars turn for a second and a half, the one on the handbrake
-  further; both steerings come home; both stop), pins the step natively and in wasm.
+  further by 48.6°; the other car's steering comes home once let go, within 3°, and reads
+  0.03°; both stop), pins the step natively and in wasm.
 - **Not in this step, and said so in the design.** Caster's mechanical trail, which a real
   steering leans on at full lock where the tyre's own moment is small; the steering column and
   its ratio; a wheel the service brakes lock, which keeps the ellipse's sideways force.

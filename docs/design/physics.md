@@ -936,7 +936,10 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   reads a slip ratio near one; asphalt under full rain stops 1.4 times longer. A wheel the
   handbrake holds slides as a whole (vehicle dynamics step 8, `vehicle-dynamics.md`): its
   sideways force is the sliding friction along the way its contact slides, not the ellipse's
-  share, so a car at speed with the handbrake and the steering swings its tail: @PHYS_TURN@
+  share, so a car at speed with the handbrake and the steering swings its tail: at 15 m/s
+  with the wheel at a third it leads the same turn without by more than 60° within two
+  seconds, its rear wheels at full longitudinal slip from the first ticks
+  (`gamecraft-sim`, `tests/it/drivetrain.rs`; `design/vehicle-dynamics.md`, *Step 8*).
   A wheel the service brakes lock keeps the ellipse's share, as before.
 - **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
   to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100
