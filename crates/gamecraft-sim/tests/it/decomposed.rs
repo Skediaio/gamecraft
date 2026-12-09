@@ -15,6 +15,7 @@
 )]
 
 use crate::common;
+use gamecraft_math::Portable;
 use gamecraft_sim::{Sim, physics, ray};
 use gamecraft_world::{
     Body, Component, ConvexHull, Decompose, EntityDraft, EntityId, Model, ModelBounds,
