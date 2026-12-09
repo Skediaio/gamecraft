@@ -8,6 +8,7 @@ use crate::parts_cmds::{LOOSE_DOC, PARTS_DOC};
 use crate::play_cmds::{DIVING_DOC, grace_ticks};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use gamecraft_world::gear::{self, Item, Resolved};
 use gamecraft_world::{Component, Entity};
 use serde_json::{Map, Value, json};
 
@@ -37,7 +38,7 @@ fn get_spec() -> CommandSpec {
          components, the ground beneath it, its health, what the mounts of a weapon leave of it \
          when one declares a factor, and while playing a \
          character's body and stored input, the seat it sits in with whether it lets the one in \
-         it use its own weapon, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what.",
+         it use its own weapon, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, the wear of the plates it wears that took something, and while something the navigation mesh does not know holds a character back, since when and by what. A model that wears gear says how its worn list comes out: per item its layer and the regions it hides, and what a layer over it hides of it.",
         vec![
             param(
                 "id",
@@ -75,12 +76,71 @@ fn get_spec() -> CommandSpec {
              weapon it acts with), inside: null | {{container, slot, index}} \
              (where it is when it sits in a slot of a container: derived from the container, \
              and then it has no place in the world), inventory?: {{...}} (an entity with a \
-             `container`: what `inventory.get` answers with `depth` 1)}}",
+             `container`: what `inventory.get` answers with `depth` 1), gear?: {{...}} (a \
+             model with `wears`: how its worn list comes out, as {GEAR_DOC} says)}}",
             crate::plate_cmds::PLATE_DOC
         ),
         json!({"id": "Scout"}),
     )
     .query()
+}
+
+/// What `entity.get` says of a model's worn list (`design/characters.md`, *Gear on the
+/// wearer* and *Layers hide what they cover*): nothing hidden of what the picture leaves out.
+const GEAR_DOC: &str = "{items: [{id, mesh, slot, layer, mount, worn: true, hides: [region], \
+ hidden: [region], hidden_by: [id]}], hides: [region], problems: [sentence]}; the items worn \
+ after the rules, the lowest layer first (a layer the item does not set is its slot's usual \
+ one); `mesh` is what is drawn (a variant a higher layer asked for); `hides` the body regions \
+ it covers, of the body and of every lower layer; `hidden` the regions of it that items of a \
+ higher layer cover, whose triangles are not drawn, and `hidden_by` those items; `hides` at \
+ the top the union, what the body is not drawn in; `problems` why an item of the list is not \
+ worn (a slot that holds another, a variant that is not there)";
+
+/// Puts `gear` in the answer for an entity whose model wears something: the worn list after
+/// the rules ([`gear::resolve`]), each item with its layer, the regions it hides and the
+/// regions of it a higher layer hides, with by which items.
+pub(crate) fn put_gear(fields: &mut Map<String, Value>, entity: &Entity) {
+    let Some(model) = entity.model().filter(|m| !m.wears.is_empty()) else {
+        return;
+    };
+    let resolved: Resolved<'_> = gear::resolve(&model.wears);
+    let items: Vec<Value> = resolved
+        .items
+        .iter()
+        .map(|item| {
+            let by: Vec<&str> = resolved
+                .items
+                .iter()
+                .filter(|above| hides_of(above, item))
+                .map(|above| above.worn.name())
+                .collect();
+            json!({
+                "id": item.worn.name(),
+                "mesh": item.mesh,
+                "slot": item.worn.slot,
+                "layer": item.layer,
+                "mount": item.worn.mount,
+                "worn": true,
+                "hides": item.worn.hides,
+                "hidden": item.hidden.names().collect::<Vec<_>>(),
+                "hidden_by": by,
+            })
+        })
+        .collect();
+    fields.insert(
+        "gear".into(),
+        json!({
+            "items": items,
+            "hides": resolved.regions.names().collect::<Vec<_>>(),
+            "problems": resolved.problems,
+        }),
+    );
+}
+
+/// Whether the item `above`, worn over `item`, covers a region of it: it is at a higher
+/// layer and one of the regions it hides is one `item` leaves out.
+fn hides_of(above: &Item<'_>, item: &Item<'_>) -> bool {
+    above.layer > item.layer && above.regions.intersects(item.hidden)
 }
 
 fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -175,6 +235,10 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "inventory".into(),
             crate::inventory_cmds::inventory_json(world, id, 1)?,
         );
+    }
+    // A model that wears gear says how the list comes out: the layers and the regions.
+    if let Value::Object(fields) = &mut answer {
+        put_gear(fields, entity);
     }
     Ok(answer)
 }

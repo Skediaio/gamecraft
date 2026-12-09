@@ -549,10 +549,13 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
     /// `set_out_nodes`. Empty when nothing plays.
     pub parts: gamecraft_engine::PartsState,
-    /// What the launchers did in the last second of steps ([`ShotState`]), as the window
-    /// hands each step's `shots` to `gamecraft_render::WorldRenderer::shot`: a weapon's clip
-    /// plays, what fired is kicked and a muzzle flash shows. The same shot in two pictures
-    /// changes nothing the second time. Empty when nothing plays or nothing was fired.
+    /// What the launchers did in the last second of steps ([`ShotState`]), oldest first, as
+    /// the window plays each step's `shots`: a weapon's clip plays, what fired is kicked and
+    /// a muzzle flash shows. A renderer is handed them with every picture
+    /// (`gamecraft_render::WorldRenderer::shot`): the same shot again changes nothing the
+    /// second time. With them what the simulation holds that no step reported yet, the shots
+    /// `sim.fire` fired in the tick the world stands on. Empty when nothing plays or nothing
+    /// was fired.
     pub shots: Vec<ShotState>,
     /// The streaks of the projectiles in flight ([`gamecraft_sim::Projectile::streak`]): a
     /// round's tracer between its ignition and its burnout, the ordinary streak of a shot
