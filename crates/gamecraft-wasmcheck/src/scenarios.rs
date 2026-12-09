@@ -11031,7 +11031,7 @@ pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
         parts.push(json!([name, count]));
     }
     if counts.first() != counts.get(1) {
-        return Err(format!("the two crates have different parts: {parts}"));
+        return Err(format!("the two crates have different parts: {parts:?}"));
     }
     // The ball is on the floor of the crate it fell in: a fifth of a metre over where the
     // crate stands, in the middle of it, inside. The crate stands on the ground, unturned.
