@@ -186,14 +186,12 @@ impl CharacterCells {
             // Two capsules at most, and a world holds at most a million entities: both
             // indices fit; a list that cannot hold them ends there.
             let count = 1 + usize::from(fallen.is_some());
-            let (Ok(first), Ok(past)) = (
-                u32::try_from(self.shapes.len()),
-                u32::try_from(self.shapes.len().saturating_add(count)),
-            ) else {
+            let Ok(past) = u32::try_from(self.shapes.len().saturating_add(count)) else {
                 break;
             };
             for (k, capsule) in std::iter::once(standing).chain(fallen).enumerate() {
-                let index = first + k as u32;
+                // `k` places after the first of this character: the last is one below `past`.
+                let index = past - (count - k) as u32;
                 match capsule.cells() {
                     Some((from, to)) => {
                         for cx in from[0]..=to[0] {
@@ -464,11 +462,11 @@ mod tests {
                     .map_or_else(Posture::default, |body| body.posture);
                 let standing = Capsule::of(entity.id, entity, posture, character);
                 let dropped = posture.dropped();
-                std::iter::once((standing, false)).chain(
-                    (dropped != posture)
-                        .then(|| (Capsule::of(entity.id, entity, dropped, character), true)),
-                )
+                let lying = (dropped != posture)
+                    .then(|| (Capsule::of(entity.id, entity, dropped, character), true));
+                Some(std::iter::once((standing, false)).chain(lying))
             })
+            .flatten()
             .collect()
     }
 
