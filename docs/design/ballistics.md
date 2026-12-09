@@ -1222,9 +1222,21 @@ pack's, and applying any of them takes time during which the treater is busy.
    stops them in time. `component.list` documents it as the other components.
 2. **Applying.** `sim.input {entity, treat: {target, zone?, item}}`: the item, by its
    prefab's id or its name, is one the treater carries (in a slot of a container it carries);
-   when the application is done one unit of it is used up. The by-kind form `{target, zone,
+   when the application is done one unit of it is used up. **The item is got out of its slot
+   first** (2026-12-09): the application takes the slot's `access_s` (the seconds a character
+   needs to take one item out of it; 0 when left out), in whole ticks rounded up, and then its
+   own `duration_s`, so the whole takes the two added. A slot without `access_s` takes the
+   item's time only, as before, and such a world plays and hashes as it did. Until the item is
+   out it must still be where it was found, within what the treater carries: gone from there
+   before then (taken out, moved or removed, by a command or a change of the running world),
+   the application is **dropped** (`treatment_dropped`, reason `item`) and nothing is used;
+   from the tick it is out the item is not looked at any more, and one unit is used up wherever
+   it is then. The item is not moved in the document when it comes out: it stays in its slot
+   until it is used up, so an application that ends before then leaves everything as it was.
+   The by-kind form `{target, zone,
    kind: "tourniquet", duration_s}` stays as it was (2026-12-01), for a game that keeps no
-   items; `remove: true` with it **takes a tourniquet off**, in the seconds given. The two
+   items, and takes no access time; `remove: true` with it **takes a tourniquet off**, in the
+   seconds given. The two
    forms are not mixed. Self-aid needs no reach; another character is treated within the
    treater's `reach_m` (2 m by default) of its eye to the treated body's axis. A treater
    whose input moves, jumps, vaults or fires, or that is in the air, treats nobody: the
@@ -1244,29 +1256,37 @@ pack's, and applying any of them takes time during which the treater is busy.
    keeps what it has (nothing to splint). The bone is not mended: `broken` still names it. But
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
    unsplinted broken leg keeps it prone (*A broken bone*).
-5. **A heal** needs no zone. From the tick after it is asked for to its last it restores a
+5. **A heal** needs no zone. From the tick after it is asked for (after the item is out of its
+   slot, for an item in a slot that has an `access_s`) to its last it restores a
    tick's worth at a time: health by a closed form from where the heal started (so the cap is
    reached on the tick the numbers say, whatever they are; when anything else moved the health
    meanwhile, a round or a command, it restores from what there is now), up to `up_to` of
    `max` and never beyond `max`; blood never beyond what the character lost. The down tick of
    its bleeding counts at the rate that remains after the heal, and at the whole rate again
    when the heal is done. It is done early, with `treated`, when the health is at its cap and
-   no blood is left to give back.
+   no blood is left to give back, and not before the item is out.
 6. **Interrupted.** At the end of a tick in which the treater moved (its stored input moves,
    jumps or vaults, or it left the ground), fired, was hit (a round that stopped in it or went
    through it) or hurt by a fall, or the treated got out of its reach, the application ends: a `treatment_interrupted` event says why
    (`moved`, `fired`, `hit`, `reach`) and **the progress is lost**: nothing is applied, the
    item is not used up, and the next `treat` starts over. A trigger waits for it with
    `{"event": "treatment_interrupted", "who"?, "target"?}`. The treated may be moved: only
-   losing it ends the application.
+   losing it ends the application. The same holds for the access part: an application ended
+   while the item is still in its slot, interrupted or dropped, uses nothing and leaves the item
+   and the wound as they were, and the next `treat` gets the item out from the beginning.
 7. **The state.** `sim.state` lists, while a character keeps a record of blood, its `wounds`
    (`[{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}]`: what each zone bleeds
    now, 0 under a tourniquet and the part a dressing leaves under one, and `splinted: true`
    while its limb is), its `dressings` (`[zone, ...]`, while it has one), under its `limbs`
    the `splinted` limbs (while any), and `treating` as
-   `{treater, zone, kind, started_tick, done_at_tick, progress}` (`progress` 0 to 1 by the end
-   of the last tick; `remove: true` for a tourniquet being taken off), and on the treater
-   itself what it applies as `applying` (`{target, ...}` the same). A heal's `zone` is `""`.
+   `{treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase,
+   remove?}`: `out_at_tick` is the tick the item is out of its slot at the start of
+   (`started_tick` at once when there is nothing to get out), `phase` is `"access"` until then
+   and `"application"` from that tick, `left_s` the seconds until it is done, and `progress`
+   0 to 1 by the end of the last tick, the access part included; `remove: true` for a
+   tourniquet being taken off. On the treater itself what it applies is `applying`
+   (`{target, ...}` the same), and since 2026-12-09 `entity.get` of either character says the
+   same two. A heal's `zone` is `""`.
 8. **The arithmetic** of the tests (`gamecraft-sim/tests/it/healing.rs`). A dressing: the
    thigh at 200 mL/min from tick 1, nine tenths stopped by a dressing done at the start of
    tick 841. The minute after costs 20.000 mL where the undressed minute costs 200.000 mL, to
@@ -1282,9 +1302,19 @@ pack's, and applying any of them takes time during which the treater is busy.
    601, and is done there (it could have run to 1201); its 100 mL/s gives the thigh's blood
    back from the first tick (31.777 mL lost by the end of tick 602: the tick's own 0.055
    again), so the line after it runs from 0. And one does not get beyond the maximum: 95 at
-   10 a second is 100.0 after 30 ticks and done.
+   10 a second is 100.0 after 30 ticks and done. The access part (2026-12-09): the same
+   dressing in a slot of 1.5 s, asked for at tick 601, is out of the slot at the start of 691
+   and done at the start of 931; by the end of tick 930, 930 * 200,000 = 186,000,000 were lost,
+   and the down moves to 306,631 ((6,300,000,000 - 186,000,000) / 20,000 = 305,700 after 931).
+   In a slot of 2 s, the medic asked to walk at tick 661 with 60 of the 420 ticks gone: nothing
+   is used, the wound bleeds on and the down stays at 31,501. A heal with no cap in a slot of
+   1.5 s, from 40 of 100 at 10 a second: the health stands at 40.0 through tick 691 and is
+   100.0 at the start of 1051 (601 + 90 + 360), where it is done; in a slot without `access_s`
+   it would be done at 961.
 9. **The same inputs give the same events and hashes**; a world where nobody treats writes
-   nothing new and hashes as it did (*Determinism, hash and cost*).
+   nothing new and hashes as it did (*Determinism, hash and cost*), and so does a world where
+   no slot says `access_s`: the tick the item is out is written only where there is one to get
+   out.
 
 ### Down, revive and die
 
@@ -1773,8 +1803,6 @@ is the source of what a helmet and a plate cover.
 - What a character down and alive looks like (it lies as one that fell; nothing shows that
   it breathes, and getting up after a revive is a change of stance from one tick to the
   next): animation, M6. Built otherwise: *Down, revive and die* (2026-12-05).
-- Taking an item out of its slot before treating with it (a slot's `access_s`): today the
-  application's `duration_s` is all the time it takes.
 - A launcher or a round card that says which standard projectile its `ballistic_coefficient` is
   a figure of. Most sporting bullets are published with a G1 figure, and no one number turns
   it into a G7 one (the form factor changes with the Mach number). The engine has the G1 table
@@ -2410,3 +2438,34 @@ random scenes (72,000 segments, a shooter left out of one in three, a character 
 world in one scene in three), with a share of the bodies dropped where they stand between one
 round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
 every character but the one left out.
+
+## As built: an item is got out of its slot before it is used (2026-12-09)
+
+- `gamecraft-sim/src/treat.rs`: `Treatment.out_at_tick` (`started_tick` plus the slot's
+  `access_s` in whole ticks) and `found_in` (the container and the slot the item was found in);
+  `Treating.out_at_tick`, `Treating::phase` (`TreatPhase::Access` until that tick,
+  `TreatPhase::Application` from it) and `Treating::left_s`; `DropReason::Item` for an
+  application whose item is gone from the slot it was found in before it is out
+  (`Sim::item_gone`, looked at where the broken ones are dropped). A heal's point of departure
+  is the tick the item is out.
+- `hash_treatments` writes `out_at_tick` after a treatment's record, only where it differs from
+  `started_tick`.
+- The engine: `treating` and `applying` in `sim.state` say `out_at_tick`, `left_s` and `phase`
+  (`play_cmds::treating_json`), and `entity.get` of the one treated and of the treater says
+  the same.
+- The events are as they were: the `treating` event's `done_at_tick` includes the access part.
+- Tests, red before green (`crates/gamecraft-sim/tests/it/healing.rs`; the red is the run
+  48286627750 of the pull request, on the code before the change):
+  `a_treatment_with_an_item_takes_the_access_time_of_its_slot_first_and_then_its_own` (the
+  arithmetic above, the phases and the time left, the same hashes twice),
+  `an_item_in_a_slot_without_access_s_takes_the_time_it_always_took` (left out, and 0; a
+  tourniquet by kind),
+  `an_application_interrupted_while_the_item_is_in_its_slot_uses_nothing_and_leaves_the_wound`,
+  `the_item_gone_before_the_treater_got_it_out_ends_the_application_and_nothing_is_used`
+  (taken out, removed, put in another slot; and once out: no look at the item any more),
+  `a_heal_with_an_item_restores_nothing_until_the_item_is_out_of_its_slot`, and
+  `a_world_whose_slot_has_no_access_s_hashes_as_it_did`: two checkpoints of a dressing in
+  progress out of a slot without `access_s`, hashed on the code of before the change (printed
+  by the red run) and pinned. `crates/gamecraft-engine/tests/it/healing.rs`:
+  `the_state_shows_the_phase_of_an_application_and_the_time_left` (`sim.state`, `entity.get`,
+  a journal replay to the same hash).

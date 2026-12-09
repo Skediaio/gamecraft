@@ -17,7 +17,7 @@
 
 use gamecraft_sim::{
     Event, EventKind, Input, InterruptReason, Sim, Stance, TICKS_PER_MINUTE, Treat, TreatKind,
-    Treating,
+    TreatPhase, Treating,
 };
 use gamecraft_world::{
     Character, Component, Container, EntityDraft, EntityId, Health, HitZone, HitZones, Item,
@@ -1514,12 +1514,27 @@ fn a_treatment_with_an_item_takes_the_access_time_of_its_slot_first_and_then_its
             treating.done_at_tick, 931,
             "1.5 s to get the dressing out of the kit, then its 4 s"
         );
+        // Out of the kit at the start of 691; 5.5 s until it is done, the first 1.5 in the slot.
+        assert_eq!(treating.out_at_tick, 691);
+        assert_eq!(treating.phase(601), TreatPhase::Access);
+        assert_eq!(treating.phase(690), TreatPhase::Access);
+        assert_eq!(treating.phase(691), TreatPhase::Application);
+        assert_eq!(treating.left_s(601), 5.5);
+        assert_eq!(treating.left_s(690), 241.0 / 60.0);
+        assert_eq!(treating.left_s(691), 4.0);
+        assert_eq!(treating.left_s(930), 1.0 / 60.0);
+        assert_eq!(treating.progress(601), 0.0);
         assert_eq!(sim.applying(medic), Some(treating));
         hashes.push(sim.state_hash());
         // The access part: 90 ticks. Nothing is applied and nothing is used.
         run(&mut sim, 89, &mut log);
         assert_eq!(sim.tick(), 690);
         hashes.push(sim.state_hash());
+        let treating = sim.treating(target).unwrap();
+        assert_eq!(treating.phase(sim.tick()), TreatPhase::Access);
+        assert_eq!(treating.out_at_tick, 691);
+        assert_eq!(treating.progress(sim.tick()), 90.0 / 330.0);
+        assert_eq!(treating.left_s(sim.tick()), 4.0 + 1.0 / 60.0);
         assert_eq!(sim.bleeding(target).unwrap().ml_per_min, 200.0);
         assert_eq!(carried(&sim, medic), ["Dressing"]);
         assert!(of_kind(&log, "treated").is_empty(), "{:?}", names(&log));
@@ -1527,6 +1542,12 @@ fn a_treatment_with_an_item_takes_the_access_time_of_its_slot_first_and_then_its
         assert_eq!(sim.tick(), 691);
         hashes.push(sim.state_hash());
         // The dressing is out of the kit, and is used up when it is done, not when it is out.
+        let treating = sim.treating(target).unwrap();
+        assert_eq!(
+            (treating.phase(sim.tick()), treating.out_at_tick),
+            (TreatPhase::Application, 691)
+        );
+        assert_eq!(treating.left_s(sim.tick()), 4.0);
         assert_eq!(
             carried(&sim, medic),
             ["Dressing"],
@@ -1595,10 +1616,16 @@ fn an_item_in_a_slot_without_access_s_takes_the_time_it_always_took() {
         .unwrap();
         let treating = sim.treating(target).unwrap();
         assert_eq!(
-            (treating.started_tick, treating.done_at_tick),
-            (601, 841),
-            "{treating:?}"
+            (
+                treating.started_tick,
+                treating.out_at_tick,
+                treating.done_at_tick
+            ),
+            (601, 601, 841),
+            "out of the kit at once: {treating:?}"
         );
+        assert_eq!(treating.phase(601), TreatPhase::Application);
+        assert_eq!(treating.left_s(601), 4.0);
         run(&mut sim, 240, &mut log);
         let treated = of_kind(&log, "treated");
         assert_eq!(treated.len(), 1, "{:?}", names(&log));
@@ -1620,15 +1647,20 @@ fn an_item_in_a_slot_without_access_s_takes_the_time_it_always_took() {
         .unwrap();
     let treating = sim.treating(target).unwrap();
     assert_eq!(
-        (treating.started_tick, treating.done_at_tick),
-        (601, 901),
+        (
+            treating.started_tick,
+            treating.out_at_tick,
+            treating.done_at_tick
+        ),
+        (601, 601, 901),
         "{treating:?}"
     );
+    assert_eq!(treating.phase(601), TreatPhase::Application);
+    assert_eq!(treating.left_s(601), 5.0);
 }
 
 #[test]
-fn an_application_interrupted_while_the_item_is_still_in_its_slot_uses_nothing_and_leaves_the_wound()
- {
+fn an_application_interrupted_while_the_item_is_in_its_slot_uses_nothing_and_leaves_the_wound() {
     // The kit's slot takes 2 s (120 ticks). After 60 of them the medic is asked to walk:
     // interrupted in that tick, as ever; the dressing is still in the kit, the wound is as it
     // was and the down tick has not moved.
@@ -1651,7 +1683,15 @@ fn an_application_interrupted_while_the_item_is_still_in_its_slot_uses_nothing_a
     log.clear();
     run(&mut sim, 60, &mut log);
     assert_eq!(sim.tick(), 661);
-    assert_eq!(sim.treating(target).unwrap().progress(sim.tick()), 0.25);
+    // The access part: 60 of its 120 ticks gone, 60 of the 420 of the whole.
+    let treating = sim.treating(target).unwrap();
+    assert_eq!(
+        (treating.out_at_tick, treating.done_at_tick),
+        (721, 1_022),
+        "{treating:?}"
+    );
+    assert_eq!(treating.phase(sim.tick()), TreatPhase::Access);
+    assert_eq!(treating.progress(sim.tick()), 60.0 / 420.0);
     sim.set_input(
         medic,
         Input {
@@ -1690,6 +1730,11 @@ fn an_application_interrupted_while_the_item_is_still_in_its_slot_uses_nothing_a
     )
     .unwrap();
     assert_eq!(sim.treating(target).unwrap().done_at_tick, 662 + 120 + 240);
+    assert_eq!(
+        sim.treating(target).unwrap().phase(662),
+        TreatPhase::Access,
+        "from the beginning: the access part too"
+    );
     run(&mut sim, 359, &mut log);
     assert!(of_kind(&log, "treated").is_empty(), "{:?}", names(&log));
     assert_eq!(carried(&sim, medic), ["Dressing"]);
@@ -1800,7 +1845,7 @@ fn the_item_gone_before_the_treater_got_it_out_ends_the_application_and_nothing_
 
     // Out of the kit (the start of tick 721), the application goes on whatever the document
     // does with the item: removed in tick 722, the dressing is none the less done at 961.
-    let (mut sim, target, medic, dressing, mut log) = start();
+    let (mut sim, target, _medic, dressing, mut log) = start();
     run(&mut sim, 121, &mut log);
     assert_eq!(sim.tick(), 722);
     let mut changed = sim.world().clone();
@@ -1878,32 +1923,39 @@ fn a_heal_with_an_item_restores_nothing_until_the_item_is_out_of_its_slot() {
 fn a_world_whose_slot_has_no_access_s_hashes_as_it_did() {
     // The hash of a dressing asked for at tick 601 out of a slot without `access_s`, right
     // after (the application in progress is in the hash) and at tick 700, 99 ticks into it:
-    // pinned on 2026-12-09 on the code before the access part was built, so that part is
-    // in the hash only where a slot says `access_s`.
-    let (w, gun, target, medic, _kit) = field_slot(
-        vec![bleeding_thigh()],
-        blood(1000.0, 1000.0),
-        &[("Dressing", Some(dressing()))],
-        vec![Slot::named("kit")],
-    );
-    let mut sim = Sim::new(w).unwrap();
-    let mut log = Vec::new();
-    fire(&mut sim, gun, 0.0);
-    run(&mut sim, 601, &mut log);
-    sim.treat(
-        medic,
-        Treat::with_item(target, Some("leg_right"), "Dressing"),
-    )
-    .unwrap();
-    sim.take_events();
-    let at_601 = sim.state_hash();
-    run(&mut sim, 99, &mut log);
-    let at_700 = sim.state_hash();
+    // pinned on 2026-12-09 on the code before the access part was built (run 48286627750,
+    // which printed them failing), so that part is in the hash only where a slot says
+    // `access_s`: a slot that says 0 hashes the same, one that says 1.5 hashes apart.
+    let play = |slot: Slot| {
+        let (w, gun, target, medic, _kit) = field_slot(
+            vec![bleeding_thigh()],
+            blood(1000.0, 1000.0),
+            &[("Dressing", Some(dressing()))],
+            vec![slot],
+        );
+        let mut sim = Sim::new(w).unwrap();
+        let mut log = Vec::new();
+        fire(&mut sim, gun, 0.0);
+        run(&mut sim, 601, &mut log);
+        sim.treat(
+            medic,
+            Treat::with_item(target, Some("leg_right"), "Dressing"),
+        )
+        .unwrap();
+        sim.take_events();
+        let at_601 = sim.state_hash();
+        run(&mut sim, 99, &mut log);
+        (at_601, sim.state_hash())
+    };
+    let pinned = (7_262_865_719_823_275_662, 7_118_408_031_084_794_927);
     assert_eq!(
-        (at_601, at_700),
-        (0, 0),
-        "the hash at tick 601, right after the treat, and at tick 700"
+        play(Slot::named("kit")),
+        pinned,
+        "a slot without `access_s`, at tick 601 and at tick 700"
     );
+    assert_eq!(play(kit_slot(0.0)), pinned, "a slot that says `access_s` 0");
+    let with_access = play(kit_slot(1.5));
+    assert_ne!(with_access, pinned, "the access part is in the hash");
 }
 
 #[test]
@@ -1987,5 +2039,18 @@ fn the_events_are_written_as_documented() {
         }),
         serde_json::json!({"tick": 1, "event": "treatment_dropped", "who": 5, "target": 7,
             "zone": "leg_right", "kind": "tourniquet", "reason": "replaced", "remove": true})
+    );
+    // The item gone from its slot before the treater got it out (since 2026-12-09).
+    assert_eq!(
+        json(EventKind::TreatmentDropped {
+            who: EntityId(5),
+            target: EntityId(7),
+            zone: "leg_right".into(),
+            kind: TreatKind::Dressing,
+            remove: false,
+            reason: gamecraft_sim::DropReason::Item,
+        }),
+        serde_json::json!({"tick": 1, "event": "treatment_dropped", "who": 5, "target": 7,
+            "zone": "leg_right", "kind": "dressing", "reason": "item"})
     );
 }

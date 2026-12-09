@@ -222,7 +222,8 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     assert_eq!(
         character(&state, target)["treating"],
         json!({"treater": medic, "zone": "leg_right", "kind": "dressing", "started_tick": 601,
-               "done_at_tick": 841, "progress": 0.0}),
+               "out_at_tick": 601, "done_at_tick": 841, "progress": 0.0, "left_s": 4.0,
+               "phase": "application"}),
         "{state}"
     );
     assert_eq!(
@@ -310,7 +311,8 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     assert_eq!(
         character(&state, target)["treating"],
         json!({"treater": medic, "zone": "", "kind": "heal", "started_tick": 1321,
-               "done_at_tick": 1921, "progress": 0.0}),
+               "out_at_tick": 1321, "done_at_tick": 1921, "progress": 0.0, "left_s": 10.0,
+               "phase": "application"}),
         "{state}"
     );
     let answer = run(&mut s, "sim.step", json!({"ticks": 600}));
@@ -353,7 +355,8 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     assert_eq!(
         character(&state, target)["treating"],
         json!({"treater": medic, "zone": "leg_left", "kind": "tourniquet", "started_tick": 1922,
-               "done_at_tick": 2222, "progress": 0.0, "remove": true}),
+               "out_at_tick": 1922, "done_at_tick": 2222, "progress": 0.0, "left_s": 5.0,
+               "phase": "application", "remove": true}),
         "{state}"
     );
     let answer = run(&mut s, "sim.step", json!({"ticks": 300}));

@@ -810,13 +810,10 @@ impl Sim {
         }
         // An item is got out of the slot it is in first: the slot's `access_s`, in whole
         // ticks. Until it is out it must still be where it was found.
-        let (found_in, access) = match item {
-            Some(item) => match self.slot_of(item) {
-                Some((container, name, access_s)) => {
-                    (Some((container, name)), Treat::ticks_of(access_s))
-                }
-                None => (None, 0),
-            },
+        let (found_in, access) = match item.and_then(|item| self.slot_of(item)) {
+            Some((container, name, access_s)) => {
+                (Some((container, name)), Treat::ticks_of(access_s))
+            }
             None => (None, 0),
         };
         let out_at_tick = self.tick.saturating_add(access);
