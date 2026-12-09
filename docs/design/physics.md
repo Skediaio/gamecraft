@@ -358,8 +358,40 @@ ticks (the test of `take_over` with bodies).
 
 ### Colliders from shapes and models
 
-- A `shape` component (box, cylinder, sphere) is a cuboid, a cylinder or a ball. With `solid`
-  and no `body` component it is a fixed collider.
+- A `shape` component (box, cylinder, sphere) is a cuboid, a cylinder or a ball; a convex
+  prism is the hull of its extrusion (below). With `solid` and no `body` component it is a
+  fixed collider.
+- **A prism that stands still (2026-12-06)** is a fixed triangle mesh, the triangles of its
+  surface: walls, roof and floor, met as a box's faces are. **One on the terrain
+  (`base: "terrain"`, 2026-12-08)** has its walls taken down to the ground under their
+  corners and is that mesh still: the corners come from the one function every reader asks,
+  `Shape::bottoms_on` (the entity's rings turned and placed, the ground under each corner
+  less the entity's base; a corner off the terrain stands on the base, a corner under ground
+  above the roof is buried to the roof), so the collider, a ray (`ray::cut_prism_on`), a
+  walking character's solid (from its lowest corner up), the navigation raster and the
+  picture are the same walls. A wall's bottom is straight between the ground under its two
+  ends, so a dip within the length of a wall (the detail of a cell) is not followed: put
+  corners where the ground turns. When the ground is another field under a running world
+  (another terrain, or a road that starts or stops levelling it) the collider and the solid
+  are made again, every fixed collider in id order (`Sim::sync_footing`,
+  `Solids::set_ground`), after a whole take-over as after one kept to what the change
+  touched (a whole one keeps the collider of an entity it finds unchanged): both step to the
+  same hash. The still is `prism-slope.png`, of `prism_slope` in
+  `gamecraft-render`: a block on its base floats over the slope at its low wall, one on the
+  terrain meets it.
+- **A prism with a `body` (2026-12-08)** is the convex hull of its extrusion: the scaled
+  outline at the base and at the height (`Shape::extrusion`), the same quickhull a model's
+  mesh gets, as the library's `ConvexPolyhedron` in the entity's own frame with the mass of
+  the hull's volume. It rests, slides, is pushed, tumbles about an edge and comes to lie on a
+  face. The document refuses the outline the hull would misdescribe, before the simulation
+  sees it: a concave outline (naming its inner corner), holes (the hull would fill the
+  courtyard), more than 128 outline points (the hull has twice the corners; the library caps
+  them at 256), and `base: "terrain"` (a rigid prism has a flat bottom). A decomposition of a
+  concave outline into convex parts stays open. A tilted prism is what a ray cuts as that
+  hull (`ray::cut_convex`) and what a character is pushed out of as out of a tipped box (the
+  facets of the placed hull, `solid.rs`); the navigation raster takes the upright prism
+  around the turned hull's corners, as it does a model's hull. The spatial index takes the
+  box around the corners of both caps, turned, and builds no hull for a moving body's cell.
 - The terrain is one height-field collider per cell of the project (the sample grid of the
   chunk), from the same `HeightField` the renderer and the characters read, so the ground a
   box lands on is the ground in the picture and under the character's feet. If the library's

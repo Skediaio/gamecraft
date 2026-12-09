@@ -37,7 +37,7 @@
 //! the tile itself are given out. Every list is in scan order, so the same world gives the same
 //! raster on every platform.
 
-use crate::{AgentKey, NavError, Solid, VOXEL_M, WaterBox, quantise_mm, solids_of, steppable};
+use crate::{AgentKey, NavError, Solid, VOXEL_M, WaterBox, quantise_mm, solids_on, steppable};
 use gamecraft_world::{EntityId, HeightField, World};
 use std::collections::VecDeque;
 
@@ -197,7 +197,7 @@ pub fn solids(input: &TileInput<'_>) -> Vec<Solid> {
     let mut out = Vec::new();
     for &id in input.candidates {
         if let Some(entity) = input.world.entity(id) {
-            solids_of(input.world, entity, &mut out);
+            solids_on(input.world, entity, input.heights, &mut out);
         }
     }
     out

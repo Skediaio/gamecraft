@@ -136,6 +136,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "revive-downed",
             "behaviour-graph",
             "prism-footprint",
+            "prism-body",
             "convex-hulls",
             "trimesh-walls",
             "save-resume",
@@ -222,6 +223,16 @@ fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
     let mut expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
     expected.extend(["where they stopped".to_owned(), "the rays".to_owned()]);
     assert_eq!(labels(&outcome("prism-footprint")), expected);
+}
+
+/// The prism with a body (`prism-body`) hashes every second for ten seconds, five after the
+/// push and three after the ground changed, then where the walker and the tall prism ended
+/// before and after, and the ray.
+#[test]
+fn the_prism_body_scenario_hashes_each_second_the_ends_and_the_ray() {
+    let mut expected: Vec<String> = (0..=18).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["where they ended".to_owned(), "the ray".to_owned()]);
+    assert_eq!(labels(&outcome("prism-body")), expected);
 }
 
 /// The native checkpoints of `convex-hulls`, pinned on 2026-12-07: a wedge and a ramp met at
