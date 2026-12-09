@@ -98,6 +98,73 @@ fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
     sum.map(|s| s / n)
 }
 
+/// That `at` is water over the meadow of `dry`, and by how much: how much darker in red and in
+/// green and how much bluer the picture is there than the dry one, each the mean over a square
+/// of `half` pixels around the pixel. VisionCraft draws a pond as one transparent surface
+/// blended over the opaque scene: the bed shows through, darker (the water transmits
+/// `exp(-0.94 path)` of the light), with the water's dark blue and a little of the sky over it.
+/// Over grass that is teal, red the lowest, and the deeper the darker: the stills of the brook
+/// read 34, 26, 14 at 0.5 m and 13, 10, 9 at 0.1 m. The thresholds sit under the faintest water
+/// of these stills and over the meadow's own variation (1.6). Blue over red by 15, the pond
+/// test's rule, holds for 0.6 m of water in one place: it fails at every point of a brook this
+/// shallow.
+fn is_water(
+    p: &Picture,
+    dry: &Picture,
+    camera: &Camera,
+    at: [f64; 3],
+    half: usize,
+    label: &str,
+) -> [f64; 3] {
+    let Some(pixel) = pixel(camera, at, p) else {
+        panic!("{label} is out of view");
+    };
+    let wet_c = around(p, pixel, half);
+    let dry_c = around(dry, pixel, half);
+    let change = [
+        dry_c[0] - wet_c[0],
+        dry_c[1] - wet_c[1],
+        wet_c[2] - dry_c[2],
+    ];
+    println!(
+        "{label} dry {dry_c:?} wet {wet_c:?}: darker by {} {}, bluer by {}",
+        change[0], change[1], change[2]
+    );
+    assert!(
+        change[0] >= 6.0 && change[1] >= 5.0 && change[2] >= 3.0,
+        "{label} is water: {wet_c:?} over the meadow {dry_c:?}, darker by {} {} and bluer by {}",
+        change[0],
+        change[1],
+        change[2]
+    );
+    change
+}
+
+/// How far from the course the pixel (x, y) of `p` meets the brook's surface: the ray through
+/// the pixel's centre is cast at the surface's height, which the nearest point of the course
+/// gives, twice over.
+fn meets(camera: &Camera, course: &RiverCourse, p: &Picture, x: usize, y: usize) -> f64 {
+    let aspect = f64::from(p.width) / f64::from(p.height);
+    let ndc = [
+        (x as f64 + 0.5) / f64::from(p.width) * 2.0 - 1.0,
+        1.0 - (y as f64 + 0.5) / f64::from(p.height) * 2.0,
+    ];
+    let dir = camera
+        .direction(ndc, aspect)
+        .expect("the camera looks somewhere");
+    let eye = glam::DVec3::from_array(camera.position);
+    let mut level = 0.0;
+    let mut across = f64::MAX;
+    for _ in 0..3 {
+        let hit = eye + dir * ((level - eye.y) / dir.y);
+        if let Some(at) = course.nearest(hit.x, hit.z) {
+            level = at.level;
+            across = at.across_m;
+        }
+    }
+    across
+}
+
 /// Saves a still to `out/` at the workspace root, or to `GAMECRAFT_OUT_DIR` when set.
 fn save(name: &str, p: &Picture) {
     let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
@@ -250,31 +317,53 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
     // reader, at the source, over the bend (the outside of it too) and at the mouth.
     let areas = gamecraft_world::water_areas(&world);
     let course = areas[0].river.as_ref().unwrap();
-    let is_water = |p: &Picture, at: [f64; 3], dry: &Picture, label: &str| {
-        let Some(pixel) = pixel(&camera, at, p) else {
-            panic!("{label} is out of view");
-        };
-        let wet_c = around(p, pixel, 3);
-        let dry_c = around(dry, pixel, 3);
-        println!("{label} dry {dry_c:?} wet {wet_c:?}");
-        assert!(
-            wet_c[2] > wet_c[0] + 15.0 && wet_c[0] < dry_c[0] - 30.0,
-            "{label} is water: {wet_c:?} over grass {dry_c:?}"
-        );
-    };
     assert!(course.covers(-10.0, 4.0) && course.covers(0.0, 0.0) && course.covers(6.0, -8.0));
-    is_water(&wet, [-10.0, 0.5, 4.0], &dry, "the source");
-    is_water(&wet, [0.0, 0.3, 0.0], &dry, "the bend");
-    is_water(&wet, [6.0, 0.1, -8.0], &dry, "the mouth");
+    let source = is_water(&wet, &dry, &camera, [-10.0, 0.5, 4.0], 3, "the source");
+    let bend = is_water(&wet, &dry, &camera, [0.0, 0.3, 0.0], 3, "the bend");
     // The outside of the bend: 2 m from the corner, on the side the course turns away from,
     // where the strip closes the corner.
     let place = course.place(1.21, 1.59).expect("in the water");
     assert!(place.across_m < 3.0);
     is_water(
         &wet,
-        [1.21, place.level, 1.59],
         &dry,
+        &camera,
+        [1.21, place.level, 1.59],
+        3,
         "the outside of the bend",
+    );
+    let mouth = is_water(&wet, &dry, &camera, [6.0, 0.1, -8.0], 3, "the mouth");
+    // In proportion to the depth: the brook is 0.5 m deep at its source, 0.3 m at the bend and
+    // 0.1 m at its mouth over the flat meadow, and the deeper the darker.
+    for (k, channel) in ["red", "green"].into_iter().enumerate() {
+        assert!(
+            source[k] > bend[k] + 2.0 && bend[k] > mouth[k] + 2.0,
+            "darker in {channel} along the course: {source:?}, {bend:?}, {mouth:?}"
+        );
+    }
+    // Drawn once. VisionCraft blends a water surface over the scene, so water that two
+    // triangles of the strip cover reads darker: the darkest water of the brook is its deepest,
+    // at its source, and no pixel well inside the course is darker in red than the source's
+    // water by 5. (Inside the bend the two quads overlapped, and a dark kite lay on the inner
+    // bank: 69 pixels of the still at 69 to 72 against 78.)
+    let source_at = pixel(&camera, [-10.0, 0.5, 4.0], &wet).expect("the source is in view");
+    let source_red = around(&dry, source_at, 3)[0] - source[0];
+    let (mut darkest, mut darker) = (255.0, 0);
+    for y in 0..wet.height as usize {
+        for x in 0..wet.width as usize {
+            if meets(&camera, course, &wet, x, y) < 2.5 {
+                let red = f64::from(wet.rgba[(y * wet.width as usize + x) * 4]);
+                darkest = darkest.min(red);
+                darker += usize::from(red < source_red - 5.0);
+            }
+        }
+    }
+    println!(
+        "the brook's darkest water {darkest}; {darker} pixels darker than the source's {source_red} by 5"
+    );
+    assert_eq!(
+        darker, 0,
+        "{darker} pixels of the brook darker than the source's water ({source_red}) by 5; the darkest {darkest}"
     );
     // And nowhere else: a metre beyond the bank is still the meadow, pixel for pixel.
     for (x, z) in [(2.43, 3.18), (-10.0, 8.0), (-3.0, -3.0)] {
@@ -299,7 +388,14 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
     let moved = picture(&mut r, camera);
     save("render-water-river-moved.png", &moved);
     assert_eq!(moved.stats.water_areas, 1, "{:?}", moved.stats.water);
-    is_water(&moved, [4.0, 0.5, -12.0], &dry, "the source, moved");
+    is_water(
+        &moved,
+        &dry,
+        &camera,
+        [4.0, 0.5, -12.0],
+        3,
+        "the source, moved",
+    );
     for (x, z) in [(-10.0, 4.0), (0.0, 0.0), (1.21, 1.59)] {
         let pixel = pixel(&camera, [x, 0.0, z], &moved).expect("in view");
         let moved_c = around(&moved, pixel, 3);
@@ -392,13 +488,6 @@ fn a_river_through_a_valley_is_drawn_in_it() {
         ("the mouth", [6.0, 0.1, -8.0]),
     ] {
         assert!(course.covers(at[0], at[2]), "{label}");
-        let pixel = pixel(&camera, at, &wet).unwrap_or_else(|| panic!("{label} is out of view"));
-        let wet_c = around(&wet, pixel, 2);
-        let dry_c = around(&dry, pixel, 2);
-        println!("valley {label} dry {dry_c:?} wet {wet_c:?}");
-        assert!(
-            wet_c[2] > wet_c[0] + 15.0 && wet_c[0] < dry_c[0] - 30.0,
-            "{label} is water: {wet_c:?} over meadow {dry_c:?}"
-        );
+        is_water(&wet, &dry, &camera, at, 2, label);
     }
 }
