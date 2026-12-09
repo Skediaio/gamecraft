@@ -645,3 +645,62 @@ fn the_hud_and_the_overview_tell_a_character_down_and_alive_from_one_that_is_dea
     assert_eq!(bound["health.down_dies_in_s"], Value::Null, "{bound:?}");
     assert!(words.iter().any(|w| w == "YOU ARE DEAD"), "{words:?}");
 }
+
+#[test]
+fn the_state_lists_the_tick_a_revived_character_came_up_in_for_half_a_minute() {
+    // For a picture that blends its getting up from it (`docs/design/animation.md`, *Down and
+    // alive, and getting up*): `sim.step` and `sim.state` say from which tick a character is
+    // up again, while it is up again and for half a minute after.
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    let target = add_target(&mut s, down_and_alive());
+    let (medic, _reviver) = add_medic(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert!(
+        character(&answer, target).get("up_since_tick").is_none(),
+        "{answer}"
+    );
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(
+        character(&state, target).get("up_since_tick").is_none(),
+        "{state}"
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Medic", "treat": {"target": "Target", "item": "Reviver"}}),
+    );
+    let answer = run(&mut s, "sim.step", json!({"ticks": 359}));
+    assert!(
+        character(&answer, target).get("up_since_tick").is_none(),
+        "{answer}"
+    );
+    // Up in tick 361: said by the step that revived it and by the state.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+    let c = character(&answer, target);
+    assert_eq!(c["up_since_tick"], json!(361), "{answer}");
+    assert!(c.get("down_since_tick").is_none(), "{answer}");
+    assert!(character(&answer, medic).get("up_since_tick").is_none());
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let c = character(&state, target);
+    assert_eq!(c["up_since_tick"], json!(361), "{state}");
+    assert!(c.get("down_since_tick").is_none(), "{state}");
+    assert!(c.get("down_dies_in_s").is_none(), "{state}");
+    assert!(character(&state, medic).get("up_since_tick").is_none());
+    // Half a minute on it is still said; the tick after, it is gone.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 1800}));
+    assert_eq!(answer["tick"], json!(2161), "{answer}");
+    assert_eq!(
+        character(&answer, target)["up_since_tick"],
+        json!(361),
+        "{answer}"
+    );
+    let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(answer["tick"], json!(2162), "{answer}");
+    assert!(
+        character(&answer, target).get("up_since_tick").is_none(),
+        "{answer}"
+    );
+}
