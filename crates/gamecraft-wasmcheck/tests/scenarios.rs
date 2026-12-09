@@ -170,7 +170,7 @@ fn the_ai_hedge_trunk_scenario_hashes_the_document_the_ticks_and_the_stances() {
     // The stances at 6 s come after the checkpoint of tick 360, the 13th tick: the 14th
     // entry after the document's five.
     expected.splice(
-        5 + 13,
+        5 + 13..5 + 13,
         [
             "the hider's stance at tick 360",
             "the lier's stance at tick 360",
