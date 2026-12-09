@@ -946,9 +946,11 @@ mod tests {
         let resolved = resolve(&hostile);
         assert_eq!(
             resolved.items.len(),
-            14,
-            "only the top layer keeps its socket"
+            13,
+            "only the top layer (layer 2: the third of forty, from the third item) keeps its \
+             socket; the 27 under a higher layer that covers it lose it"
         );
+        assert!(resolved.items.iter().all(|item| item.layer == 2));
     }
 
     /// The regions are the canonical table's: every joint of `tools/characters/canonical-
