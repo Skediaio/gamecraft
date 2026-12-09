@@ -348,7 +348,7 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
     // bank: 69 pixels of the still at 69 to 72 against 78.)
     let source_at = pixel(&camera, [-10.0, 0.5, 4.0], &wet).expect("the source is in view");
     let source_red = around(&dry, source_at, 3)[0] - source[0];
-    let (mut darkest, mut darker) = (255.0, 0);
+    let (mut darkest, mut darker) = (f64::MAX, 0_usize);
     for y in 0..wet.height as usize {
         for x in 0..wet.width as usize {
             if meets(&camera, course, &wet, x, y) < 2.5 {
