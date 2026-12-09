@@ -792,7 +792,7 @@ fn an_order_to_keep_a_stance_wins_over_the_one_the_trunk_needs() {
     assert!(sim.world().entity(guard).unwrap().position[2] < -1.0);
     // Nor does it rise at its peek, where a body without the order stands up to fire: twelve
     // seconds more, every tick counted.
-    let mut peak = 0.0;
+    let mut peak: f64 = 0.0;
     let end = sim.tick() + 60 * 12;
     while sim.tick() < end {
         sim.step(1);
