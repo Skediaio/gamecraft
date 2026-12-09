@@ -211,7 +211,7 @@ impl Delta {
             position: [0; 3],
             rotation: [0; 3],
             velocity: [0; 3],
-            flags: now.flags,
+            flags: 0,
         };
         if base.position_mm != now.position_mm {
             delta.mask |= MASK_POSITION;
@@ -249,6 +249,7 @@ impl Delta {
         }
         if base.flags != now.flags {
             delta.mask |= MASK_FLAGS;
+            delta.flags = now.flags;
         }
         delta
     }

@@ -8,7 +8,8 @@
 //! Packets arrive lost, repeated and overtaken, and the rules that keep a client right are
 //! few. A packet that was already received, or that is older than the acknowledgement's
 //! window, is dropped. A record older than the newest state of its entity is kept only as
-//! history. An entity that left stays left for older packets (a tombstone with the number of
+//! history, or dropped when its own baseline was let go already. An entity that left stays
+//! left for older packets (a tombstone with the number of
 //! the packet that said so). And a packet with a record whose baseline is missing is not
 //! acknowledged, so the server never takes it for a baseline; that baseline ages out and the
 //! entity then comes whole.
@@ -230,11 +231,19 @@ impl Client {
                 continue;
             }
             let track = self.tracks.get(&record.id);
+            let newest = track.and_then(Track::newest).map(|held| held.seq);
+            let is_news = newest.is_none_or(|newest| newest < seq);
             let (replica, base) = match record.body {
                 RecordBody::Full(replica) => (replica, None),
                 RecordBody::Delta { base_seq, delta } => {
                     match track.and_then(|track| track.at(base_seq)) {
                         Some(base) => (delta.apply(&base.replica), Some(base_seq)),
+                        // An overtaken record whose baseline a newer record already let
+                        // go: the newer state is held, and nothing is missing.
+                        None if !is_news => {
+                            count(&mut self.stats.records_stale, 1);
+                            continue;
+                        }
                         None => {
                             count(&mut self.stats.missing_baselines, 1);
                             complete = false;
@@ -243,8 +252,6 @@ impl Client {
                     }
                 }
             };
-            let newest = track.and_then(Track::newest).map(|held| held.seq);
-            let is_news = newest.is_none_or(|newest| newest < seq);
             let track = self.tracks.entry(record.id).or_default();
             track.insert(Held {
                 tick: packet.tick,
@@ -398,6 +405,24 @@ mod tests {
         // The overtaken state is history: the server may take it for a baseline.
         client.receive(&delta(4, 7, 2, 2.0, 4.0)).unwrap();
         assert_eq!(client.held(EntityId(7)).unwrap().replica, replica(4.0));
+    }
+
+    #[test]
+    fn an_overtaken_record_whose_baseline_was_let_go_is_stale_not_missing() {
+        let mut client = Client::new();
+        client.receive(&full(1, 7, 1.0)).unwrap();
+        client.receive(&delta(2, 7, 1, 1.0, 2.0)).unwrap();
+        // Packet 4 uses packet 2 as its baseline, so packet 1's state is let go.
+        client.receive(&delta(4, 7, 2, 2.0, 4.0)).unwrap();
+        // Packet 3, overtaken, still names packet 1.
+        client.receive(&delta(3, 7, 1, 1.0, 3.0)).unwrap();
+        assert_eq!(client.stats().missing_baselines, 0);
+        assert_eq!(client.stats().records_stale, 1);
+        assert_eq!(client.held(EntityId(7)).unwrap().replica, replica(4.0));
+        let ack = ack_of(&mut client);
+        for seq in 1..=4 {
+            assert!(is_acknowledged(seq, ack.ack, ack.ack_mask), "{seq}");
+        }
     }
 
     #[test]

@@ -333,6 +333,7 @@ mod tests {
                 &["gamecraft-engine", "gamecraft-render"],
                 &[],
             ),
+            package("gamecraft-net", &["gamecraft-sim"], &[]),
             package(
                 "gamecraft-cli",
                 &["gamecraft-render", "gamecraft-automation", "winit"],

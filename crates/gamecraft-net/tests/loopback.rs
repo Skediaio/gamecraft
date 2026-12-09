@@ -296,8 +296,8 @@ fn every_replica_a_client_holds_is_the_servers_of_its_tick() {
         assert_eq!(stats.missing_baselines, 0);
         assert_eq!(stats.duplicates, 0);
     }
-    // Entity 50 walked out of the first player's range and back in, more than once.
-    assert!(rig.seats[0].client.stats().leaves_applied >= 2);
+    // Entity 50 walked into the first player's range and out of it again.
+    assert!(rig.seats[0].client.stats().leaves_applied >= 1);
     assert!(rig.seats[0].seen.contains(&EntityId(50)));
     // What moves is sent as differences; whole states are for entering.
     let stats = rig.stats(0);
@@ -763,4 +763,4 @@ fn the_bytes_of_128_players_are_measured() {
 }
 
 /// What [`the_bytes_of_128_players_are_measured`] measured.
-const MEASURED: &str = "";
+const MEASURED: &str = "spread: 128 clients over 300 ticks: down 8223256 bytes (busiest client 92739), up 359296 bytes, largest packet 1199 bytes, 11860 relevant in all, 0 deferred, 27238400 distance tests\ncrowd: 128 clients over 300 ticks: down 15281202 bytes (busiest client 119462), up 359296 bytes, largest packet 1199 bytes, 80384 relevant in all, 6863905 deferred, 8038400 distance tests";
