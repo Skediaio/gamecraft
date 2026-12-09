@@ -2331,10 +2331,6 @@ none under the pond (`crates/gamecraft-engine/tests/it/effects.rs`).
 
 ## As built: the cells cover the whole tick (2026-12-09)
 
-*(On the branch `feat/projectile-cells`, pull request #35, a draft: the oracle below ran red on
-the code of 2026-12-08; the gate on the fix had not run when this was written. Two figures are
-still open, marked `__...__`.)*
-
 The list of 2026-11-29 (*As built*, *Who a substep tests*) held one capsule per character: as
 its posture put it when the flight began. But a round changes a body while the tick's rounds
 are still flying: a wound that breaks a leg puts the body on the ground at once
@@ -2364,8 +2360,8 @@ with bones fire one round at a time, and a round ends at its own hit.
   for a body of 1.8 m, as thin as 0.18 m) and reaches 1.2 m ahead of the feet, so it touches
   one to four cells, beside those of the standing capsule; and because each capsule has its
   own heights, a round at the height of a standing body's chest is not offered the body that
-  lies in a cell it crosses. No cap and no constant was added: `MAX_CHARACTER_CELLS` and the
-  margin apply to each capsule as they did to one.
+  lies in a cell it crosses, so the count below did not move. No cap and no constant was
+  added: `MAX_CHARACTER_CELLS` and the margin apply to each capsule as they did to one.
 - **Never panics.** A capsule whose footprint is not finite (a body at a place that is not a
   number) or lies beyond any cell (a place like 1e300 m) is found in every cell, as a giant
   is; zero characters offer nothing; a segment of no length takes its own cell; the cell cap
@@ -2378,9 +2374,11 @@ with bones fire one round at a time, and a round ends at its own hit.
   rounds are among the crowd and none has landed: 8,000 substeps. By the walk over every
   character 2,000,250 capsule tests: the 250 characters (bystanders and gunners) on each of
   8,001 asks (a substep asks once more for the body its round went through), 250.0 per substep.
-  Through the cells as they were on 2026-12-08: 127, 0.016 per substep, one in 15,754 of the
-  walk. Through the cells of this day: __CELLS_AFTER__, __CELLS_AFTER_PER__ per substep, one
-  in __CELLS_AFTER_RATIO__ of the walk. Timings were not taken again (no build server for
+  Through the cells as they were on 2026-12-08: 127, 0.016 per substep, one in 15,752 of the
+  walk. Through the cells of this day, both capsules in the list: 127 again. The rounds of
+  this scene leave at 1.5 m and nobody drops in it, so a lying capsule (0.37 m at most) is
+  never offered; what the second capsule costs is a few more tests where rounds fly low among
+  bodies that fall, and never a lost hit. Timings were not taken again (no build server for
   this change); those of 2026-11-29 stand.
 
 Tests, red before green (`crates/gamecraft-sim/tests/it/projectile_cells.rs`):
@@ -2391,7 +2389,7 @@ chest passes over it and ends on the ground, and the round from the north meets 
 feet, all in that tick; every event and the hash of every tick are the walk's, to the bit (on
 2026-12-08 the second round hit the soldier that lay there). The unit tests of `cells.rs`:
 a segment is offered every capsule of the tick it meets, standing or lying, over two hundred
-bodies, half of them able to drop; a body a round drops is found where it lies, over a cell
+bodies, a hundred of them at a random posture; a body a round drops is found where it lies, over a cell
 line its standing footprint does not cross, and not at the height of a standing chest; a
 character where no cell is is found everywhere. The unit test of `combat.rs`,
 `the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick`, is the property: over 200

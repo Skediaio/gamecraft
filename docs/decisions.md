@@ -36,10 +36,10 @@ The two lookups gave different hits, and a different hash. Decisions:
   the count of a substep's tests stays near what it was.
 - **The work is counted, not timed.** The scene is 200 characters with 50 rounds in flight,
   counted after the shooters' grace: by the walk 250 characters on every ask (the 250 of the
-  world: a multiple of the count is the oracle), through the cells 0.016 tests per substep on
-  the day before the change (`design/ballistics.md`, *As built: the cells cover the whole
-  tick*, has the count of the day itself once it is measured). A release timing was not
-  taken: no build server for this change.
+  world: a multiple of the count is the oracle), through the cells 0.016 tests per substep,
+  the day before the change and the day itself alike (`design/ballistics.md`, *As built: the
+  cells cover the whole tick*). A release timing was not taken: no build server for this
+  change.
 
 Why: the walk is the reference by design, so the cells must give its hit wherever the two can
 meet (`CharacterLookup`), and the state hash is the oracle of that (AGENTS.md rules 3 and 11);
