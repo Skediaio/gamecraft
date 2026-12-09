@@ -233,7 +233,7 @@ pub use component::{
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
-pub use decompose::Decompose;
+pub use decompose::{Decompose, ModelDecomposition};
 pub use deformation::{Deformation, RutCell};
 pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
@@ -305,8 +305,8 @@ pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_CLIP_DURATION_S,
     MAX_COLLIDER_NAME_CHARS, MAX_MODEL_CLIPS, MAX_MODEL_LOD_LEVELS, MAX_MODEL_NODES,
     MAX_MODEL_PARTS, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelClip, ModelClips,
-    ModelCollider, ModelDecomposition, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart,
-    NodeBounds, NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
+    ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodeBounds, NodePart,
+    NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
