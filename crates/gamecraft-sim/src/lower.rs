@@ -17,6 +17,10 @@
 //!   `raise_s` when it is lowered; one while it comes up puts it back down.
 //! - **A run** (the input's `run`, a standing body that asks to move) keeps the weapon down
 //!   while it lasts; when it stops the weapon comes up over `raise_s`.
+//! - **A seat that refuses the weapon** (since 2026-12-09; a seat's `weapons` is false,
+//!   `docs/design/physics.md`, *Seats*) keeps the weapon of the one in it down while it sits
+//!   there, as a read: nothing of it is kept here, it follows from who sits where, and the
+//!   weapon is up the moment the character stands. Its `fire` is not a shot asked for.
 //! - **Hashed only where it is** ([`State::write_hash`]): what is down, coming up or asked for
 //!   is written to the state hash only while any is, so a world, a script or a journal that
 //!   never lowers a weapon nor runs with one keeps every hash.
@@ -42,6 +46,9 @@ pub enum DownBy {
     Lowered,
     /// The character runs: it comes up by itself when the run stops.
     Run,
+    /// The seat the character sits in refuses it its own weapon: up by itself when it leaves
+    /// the seat (never kept by [`State`], only read; [`crate::Sim::weapon_down`]).
+    Seat,
 }
 
 /// A weapon that is down or coming up, as [`crate::Sim::weapon_down`] gives it.
@@ -225,6 +232,9 @@ impl State {
             hasher.write_u64(match raise.by {
                 DownBy::Lowered => 0,
                 DownBy::Run => 1,
+                // No raise carries a seat's refusal ([`crate::Sim::weapon_down`]): nothing is
+                // kept for it, so this is never written.
+                DownBy::Seat => 2,
             });
             hasher.write_u64(u64::from(raise.left));
         }
@@ -242,11 +252,16 @@ pub(crate) fn raise_ticks_of(launcher: &gamecraft_world::Launcher) -> u32 {
 
 impl crate::Sim {
     /// A weapon in `id`'s hands that is down or coming up: lowered on a toggle
-    /// ([`crate::Input::raise_held`]), down because the character runs, or coming up over the
-    /// weapon's `raise_s` ([`WeaponDown::raising_s`] seconds left); `None` while it is up or
-    /// the character holds no weapon. What the picture draws ([`crate::carry`]): a read.
+    /// ([`crate::Input::raise_held`]), down because the character runs, down because the seat
+    /// it sits in refuses it its own weapon ([`DownBy::Seat`], since 2026-12-09), or coming up
+    /// over the weapon's `raise_s` ([`WeaponDown::raising_s`] seconds left); `None` while it is
+    /// up, the character holds no weapon, or it sits in no such seat. What the picture draws
+    /// ([`crate::carry`]): a read.
     pub fn weapon_down(&self, id: EntityId) -> Option<WeaponDown> {
-        let (by, raising_s, total) = self.lower.weapon_down(id)?;
+        let (by, raising_s, total) = self
+            .lower
+            .weapon_down(id)
+            .or_else(|| self.seat_weapon_down(id))?;
         let raise_ticks = total.or_else(|| {
             crate::launcher_in(&self.world, self.slot_in_hands(id), id).map(raise_ticks_of)
         });
@@ -258,6 +273,18 @@ impl crate::Sim {
                     .unwrap_or_else(|| raise_ticks_of(&gamecraft_world::Launcher::default())),
             ) * crate::DT,
         })
+    }
+
+    /// The weapon of its own in `id`'s hands, down because the seat it sits in refuses it
+    /// ([`crate::Sim::may_use_own_weapon`]): the lowered pose, staying down (nothing raises
+    /// until the character leaves the seat), for the weapon's own raise time. `None` on foot,
+    /// in a seat whose `weapons` is true, and without a weapon of its own in the hands.
+    fn seat_weapon_down(&self, id: EntityId) -> Option<(DownBy, f64, Option<u32>)> {
+        if self.may_use_own_weapon(id) {
+            return None;
+        }
+        let launcher = crate::launcher_in(&self.world, self.slot_in_hands(id), id)?;
+        Some((DownBy::Seat, 0.0, Some(raise_ticks_of(launcher))))
     }
 
     /// A press of `raise_held` for `id`: the weapon in its hands is lowered, or raised over

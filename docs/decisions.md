@@ -49,6 +49,45 @@ Open after this: a stroke and a dive on the models, and where a diver's eye is i
 (the simulation has a diver standing in the water; a first-person camera is not in the drawn
 head while it dives).
 
+### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
+
+Roadmap M4, step 8, vehicles (`design/physics.md`, *Seats*; a game's request: a passenger
+seat from which nobody shoots, without taking the weapon away). Decisions:
+
+- **The field is `weapons`, a boolean of the seat, true by default and written only when
+  false.** It sits beside `door`: data of the document, not simulation state, read where an
+  input reaches the weapon the character carries of its own. A boolean, not a list of what
+  a seat allows: the request is a yes or a no per seat, and a list is a pack's business; if a
+  second, unrelated pack needs more, that is a decision of its own.
+- **Nothing is kept and nothing new is hashed for it.** Who sits where is hashed already
+  (`HASH_MARK_SEATS`), and a seat that says nothing of `weapons` is the text it always was, so
+  every hash of every world written before the field exists is as it was (the still world's
+  hash is taken of the document's text, so a document that sets `weapons: false` is another
+  document, as after any edit). With the default the gate `Sim::may_use_own_weapon` is true
+  wherever anybody is.
+- **The refusal is where the shot would leave, and in `sim.fire`.** `Sim::may_use_own_weapon`
+  keeps a shot from leaving (`shoot`), steadies no aim and holds no breath for it (`breathe`)
+  and moves no zero (`adjust_zeroes`); `sim.fire` is refused naming the seat, as it is for a
+  gunner serving a ring mount. The input's values are stored as ever: a `fire` still held when
+  the character gets out fires from the next tick. No event and no `problems` line: it is a
+  rule of the seat that stands while the character sits, not something that happens.
+- **What was already so stays so.** A seated character never reloaded, switched slot or
+  changed a fire mode: those presses are the walk loop's, which skips anybody seated. So
+  `weapons` false changes firing, the aim, the breath and the zero, nothing else.
+- **The picture draws the weapon lowered, as a toggle puts it.** `Sim::weapon_down` says
+  `by: "seat"` as a read (`lower::DownBy::Seat`), for the weapon of its own in the hands;
+  the window and the automation's `DownState` draw the toggle's pose, and it is up the moment
+  the character stands (no raise is animated: the sitting and the standing pose are different
+  rigs). `sim.state` says `weapon_down` as for any other cause.
+- **A seat's mount is not its own weapon.** A gunner serves the ring mount whatever `weapons`
+  says (the request); the gunner's own weapon is quiet as in any other seat.
+- **Said where it is read.** `vehicle.enter`, `vehicle.inspect`, `entity.get` (`seated`) and
+  `sim.state` (`seated.weapons`) carry it beside the seat's role: it is the seat's fact, and a
+  character on foot has none. `sim.input` notes when the weapon fields it gives act on
+  nothing. Rejected: a `can_fire` field of the character (true for a hundred reasons and false
+  for a hundred more, and this one is a document's), and a command to holster (a command
+  causes something; here the document does).
+
 ### 2026-12-08: A split of a stack is `inventory.move` without `to`, and a slot in a box is a list of its own
 
 Two open points of the inventory screen (a rucksack of forty items showed a handful and
