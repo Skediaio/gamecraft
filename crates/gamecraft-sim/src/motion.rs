@@ -980,7 +980,8 @@ impl Surroundings<'_> {
         let height = posture.collider_height(character);
         // The highest top of the body's parts within a step of the feet it had.
         let top = riding
-            .and_then(|id| self.solids.moving(id))
+            .into_iter()
+            .flat_map(|id| self.solids.moving(id))
             .filter_map(|solid| solid.support_top(x, z))
             .filter(|top| (top - y).abs() <= STEP_HEIGHT_M)
             .fold(f64::NEG_INFINITY, f64::max);

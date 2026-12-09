@@ -1071,7 +1071,7 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
             return Err(DecomposeError::TooLarge);
         }
     }
-    let Some(&longest) = sides.iter().max_by(f64::total_cmp) else {
+    let Some(&longest) = sides.iter().max_by(|a, b| a.total_cmp(b)) else {
         return Err(DecomposeError::NotAMesh);
     };
     // Flat on an axis (a sheet, a quad, a single point): no inside for a body to be. The
@@ -1183,7 +1183,8 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
                 .then(a.0.cmp(&b.0))
         });
         near.truncate(MERGE_NEIGHBOURS);
-        let mut best: Option<(usize, ConvexHull)> = None;
+        // The neighbour it is merged into, the merged hull and how much volume that added.
+        let mut best: Option<(usize, ConvexHull, f64)> = None;
         for (n, _) in near {
             let Some(other) = hulls.get(n) else {
                 continue;
@@ -1196,12 +1197,12 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
             let added = merged.volume_m3() - smallest.volume_m3() - other.volume_m3();
             if best
                 .as_ref()
-                .is_none_or(|(_, added_before)| added < *added_before)
+                .is_none_or(|(_, _, added_before)| added < *added_before)
             {
-                best = Some((n, merged));
+                best = Some((n, merged, added));
             }
         }
-        let Some((n, merged)) = best else {
+        let Some((n, merged, _)) = best else {
             // No two of the rest make a hull: cannot happen, each being a volume.
             break;
         };
@@ -3083,6 +3084,9 @@ impl Physics {
             boxes.push((pose, half, mass_kg));
         }
         let heavy = Self::carried(dynamic.mass_kg, mounted) > CHARACTER_PUSH_MASS_KG;
+        // How many colliders of its own the shape puts on the body, before the shape is
+        // given away.
+        let own = shape.own_count();
         self.add_shape(
             id,
             pose,
@@ -3095,7 +3099,7 @@ impl Physics {
         let Some(&handle) = self.bodies.get(&id) else {
             return Err(SimError::NoBody(id));
         };
-        self.own_colliders.insert(id, shape.own_count());
+        self.own_colliders.insert(id, own);
         for ((pose, half, mass_kg), _) in boxes.into_iter().zip(mounted) {
             let [hx, hy, hz] = half;
             // What it meets: every layer, on the upper copy when the whole body is too heavy
