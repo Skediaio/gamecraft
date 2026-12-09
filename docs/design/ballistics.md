@@ -2389,9 +2389,9 @@ chest passes over it and ends on the ground, and the round from the north meets 
 feet, all in that tick; every event and the hash of every tick are the walk's, to the bit (on
 2026-12-08 the second round hit the soldier that lay there). The unit tests of `cells.rs`:
 a segment is offered every capsule of the tick it meets, standing or lying, over two hundred
-bodies, a hundred of them at a random posture; a body a round drops is found where it lies, over a cell
-line its standing footprint does not cross, and not at the height of a standing chest; a
-character where no cell is is found everywhere. The unit test of `combat.rs`,
+bodies, a hundred of them at a random posture; a body a round drops is found where it lies,
+over a cell line its standing footprint does not cross, and not at the height of a standing
+chest; a character where no cell is is found everywhere. The unit test of `combat.rs`,
 `the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick`, is the property: over 200
 random scenes (72,000 segments, a shooter left out of one in three, a character out of this
 world in one scene in three), with a share of the bodies dropped where they stand between one

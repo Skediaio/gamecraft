@@ -179,7 +179,6 @@ impl CharacterCells {
                 continue;
             };
             let posture = bodies.get(&id).map_or_else(Posture::default, |b| b.posture);
-            self.characters += 1;
             let standing = Capsule::of(id, entity, posture, character);
             let dropped = posture.dropped();
             let fallen = (dropped != posture).then(|| Capsule::of(id, entity, dropped, character));
@@ -189,6 +188,7 @@ impl CharacterCells {
             let Ok(past) = u32::try_from(self.shapes.len().saturating_add(count)) else {
                 break;
             };
+            self.characters += 1;
             for (k, capsule) in std::iter::once(standing).chain(fallen).enumerate() {
                 // `k` places after the first of this character: the last is one below `past`.
                 let index = past - (count - k) as u32;

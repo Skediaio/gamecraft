@@ -33,7 +33,7 @@ The two lookups gave different hits, and a different hash. Decisions:
   standing one's, so `MAX_CHARACTER_CELLS` and the margin serve each capsule as they served
   one. That the footprint grows is paid for with a per-capsule height: a round at the height
   of a standing body's chest is not offered the body that lies where it crossed a cell, so
-  the count of a substep's tests stays near what it was.
+  the count of the scene below did not move.
 - **The work is counted, not timed.** The scene is 200 characters with 50 rounds in flight,
   counted after the shooters' grace: by the walk 250 characters on every ask (the 250 of the
   world: a multiple of the count is the oracle), through the cells 0.016 tests per substep,
