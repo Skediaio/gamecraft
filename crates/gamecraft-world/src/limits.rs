@@ -570,6 +570,16 @@ pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
 /// Fastest a `water` area flows (`water.flow`, on either axis), metres per second: faster than
 /// the strongest tidal race (about 10 m/s), and far below the fastest a body is given.
 pub const WATER_FLOW_MAX_MPS: f64 = 20.0;
+/// How far the eye reaches through a water that does not say it (`water.visibility_m`),
+/// metres: a clear pond, in which a diver three metres down is made out and one fifteen metres
+/// down is not.
+pub const WATER_VISIBILITY_DEFAULT_M: f64 = 10.0;
+/// Least how far the eye reaches through a water (`water.visibility_m`), metres: water in
+/// flood, a wall of silt a tenth of a metre thick.
+pub const WATER_VISIBILITY_MIN_M: f64 = 0.1;
+/// Most how far the eye reaches through a water (`water.visibility_m`), metres: the clearest
+/// ocean water gives about 80.
+pub const WATER_VISIBILITY_MAX_M: f64 = 1000.0;
 
 /// Most points of a river's course (`water.river.points`): the water at a point is found from
 /// the nearest piece of the course, so a course is kept to a length a world asks about often; a
@@ -862,6 +872,30 @@ pub const BODY_MASS_MIN_KG: f64 = 0.001;
 pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
 /// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
 pub const BODY_FRICTION_MAX: f64 = 2.0;
+
+/// Fewest voxels along the longest side of a mesh that a `decomposed` collider finds the
+/// convex parts of a body on ([`crate::decompose`]).
+pub const DECOMPOSE_RESOLUTION_MIN: u32 = 8;
+/// Most voxels along the longest side of a mesh that a decomposition is made on: a grid of at
+/// most 66 by 66 by 66 over the box around the mesh, found in about a second at the most.
+pub const DECOMPOSE_RESOLUTION_MAX: u32 = 64;
+/// Voxels along the longest side of a mesh that a decomposition is made on when its model
+/// names none: on a crate of 2 m a voxel is 6 cm, fine enough to tell a wall a hand's width
+/// thick, and its parts are found in milliseconds.
+pub const DECOMPOSE_RESOLUTION: u32 = 32;
+/// Most convex parts a mesh is split into, whether its model names the cap or not. The
+/// splitting tree is cut until a part is nearly convex, in as many leaves as this allows for
+/// twice over; over the cap, the smallest part is merged into the neighbour it fits best.
+pub const DECOMPOSE_PARTS_MAX: u32 = 32;
+/// Most convex parts a mesh is split into when its model names no cap: a chair, a crate or an
+/// L-shaped beam are a few parts each, and a body carries one collider for every part.
+pub const DECOMPOSE_MAX_PARTS: u32 = 8;
+/// Most triangles a mesh may have to be split into convex parts: a quarter of the most a
+/// collision mesh holds ([`crate::trimesh::MAX_MESH_TRIANGLES`]). The voxeliser walks the
+/// voxels under every triangle's box, and a decomposition is made while a world command
+/// waits. A mesh with more is refused with a sentence that names it: it then collides as its
+/// box.
+pub const DECOMPOSE_TRIANGLES_MAX: usize = crate::trimesh::MAX_MESH_TRIANGLES / 4;
 
 /// How far the length of a joint's axis may be from 1 (a unit vector to within a millionth:
 /// what rounding a few decimals leaves).

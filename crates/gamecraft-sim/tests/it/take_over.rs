@@ -118,6 +118,7 @@ fn world() -> World {
                 level_m: 0.3,
                 outline: vec![[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]],
                 flow: [0.0; 2],
+                visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
                 river: None,
             })],
             ..EntityDraft::default()
@@ -358,6 +359,7 @@ fn the_take_over_of_a_change_is_the_whole_take_over() {
                         level_m: 0.2,
                         outline: Vec::new(),
                         flow: [0.0; 2],
+                        visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
                         river: None,
                     })],
                     ..EntityDraft::default()
@@ -440,6 +442,7 @@ fn the_take_over_of_a_change_is_the_whole_take_over() {
                             level_m: 0.2,
                             outline: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
                             flow: [0.0; 2],
+                            visibility_m: gamecraft_world::limits::WATER_VISIBILITY_DEFAULT_M,
                             river: None,
                         }),
                     ],

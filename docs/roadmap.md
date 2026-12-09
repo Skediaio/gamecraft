@@ -392,9 +392,11 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
   a line since 2026-12-08 (`design/water.md`, *Rivers*), which widens and narrows by a width per
-  point since 2026-12-09 (*A river that widens and narrows*); the pose in the water (a swimmer, a
-  diver) and a drowned body at the surface since 2026-12-09 (`design/water.md`, *The pose in the
-  water*); several surfaces in one picture are open.
+  point since 2026-12-09 (*A river that widens and narrows*); a line of sight shortened by its metres
+  under the surface, by a clear-water distance on the water, since 2026-12-09 (`design/water.md`,
+  *Sight under water*); the pose in the water (a swimmer, a diver) and a drowned body at the
+  surface since 2026-12-09 (`design/water.md`, *The pose in the water*); several surfaces in one
+  picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -650,9 +652,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     2026-12-08 (`design/water.md`, *Rivers*). A river that widens and narrows, `river.widths_m`
     with a width per point: who is in it and its strip follow the width, and it keeps its
     discharge (half as wide, twice as fast): done 2026-12-09 (`design/water.md`, *A river that
-    widens and narrows*). The pose of a swimmer and of a diver, and a drowned
-    body floating with its chest at the surface: done 2026-12-09 (`design/water.md`, *The pose in
-    the water*). Open: several surfaces in one picture.
+    widens and narrows*). Sight under water: `visibility_m` on the water (10 m
+    by default), each metre of a line of sight under its surface takes `1 / visibility_m` of the
+    range from the line, from either side of the surface, for what a character sees, what a
+    behaviour knows and `query.line_of_sight`: done 2026-12-09 (`design/water.md`, *Sight under
+    water*). The pose of a swimmer and of a diver, and a drowned body floating with its chest at
+    the surface: done 2026-12-09 (`design/water.md`, *The pose in the water*). Open: several
+    surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
@@ -670,10 +676,18 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     refused, naming `convex`): a character's circle, rays, lines of sight, projectiles, swept
     shapes and rigid bodies meet the triangles from either side, and an L-shaped wall leaves
     its inner corner free (`decisions.md`, `design/physics.md`; the oracle across targets is
-    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. Open:
-    convex decomposition for a *moving* body (a model with `body` that is not convex takes the
-    `convex` hull of its mesh), vaulting over a mesh wall, and a slope of a mesh as a walkable
-    way to the navigation mesh (today it is a block, as a tipped box is).
+    `trimesh-walls` of `gamecraft-wasmcheck`). A file may declare it for its models. The
+    `decomposed` collider (2026-12-09): every collision mesh split into convex parts by the
+    library's V-HACD, behind the physics adapter, for a model with `body` that is not convex: a
+    body is one rigid body with one collider per part, so a crate keeps its hollow where the
+    `convex` hull had a lid; the simulation makes the parts from the triangles handed over for
+    `trimesh`, the same on every platform (`decisions.md`, `design/physics.md`; the oracle
+    across targets is `decomposed-crate` of `gamecraft-wasmcheck`). Open: the parts reach half
+    a voxel past the mesh (a body floats that far above the ground) and a cut face about two
+    voxels past it, and a shape that needs more parts than its cap is merged, which may fill
+    a hollow; vaulting over a mesh wall; and
+    a slope of a mesh as a walkable way to the navigation mesh (today it is a block, as a
+    tipped box is).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`

@@ -2,6 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::audio::AudioEnvironment;
+use crate::decompose::{Decompose, ModelDecomposition};
 use crate::deformation::Deformation;
 use crate::error::Ctx;
 use crate::format::{Format, Read};
@@ -169,6 +170,12 @@ pub struct World {
     /// uses), by asset path, with why a mesh is left out: derived from the assets by the
     /// host, never written to the file ([[`World::set_model_meshes`]]).
     model_meshes: BTreeMap<String, ModelMeshes>,
+    /// The convex parts of the collision meshes of the model assets (what the `decomposed`
+    /// collider uses), by asset path and by the settings they were made with, each with the
+    /// triangles it was made from: derived from the assets, made by the simulation or handed
+    /// over by the host, never written to the file
+    /// ([`World::set_model_decompositions`]).
+    model_decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
     /// The collider each model asset's file says is its default (`asset.extras.gamecraft.collider`),
     /// by asset path: what a model written with `auto` takes. Derived from the assets by the
     /// host, never written to the file ([[`World::set_model_defaults`]]).
@@ -531,6 +538,7 @@ impl World {
             model_part_materials: BTreeMap::new(),
             model_hulls: BTreeMap::new(),
             model_meshes: BTreeMap::new(),
+            model_decompositions: BTreeMap::new(),
             model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
@@ -686,7 +694,9 @@ impl World {
     /// part that declares no material): the bounding box for `box`; for `mesh` every part
     /// the host handed over, else the bounding box; for `convex` the hull of every collision
     /// mesh of the asset, or of the one `from` names, else the bounding box
-    /// ([`World::model_hull_trouble`] says why); for `trimesh` the triangles of every
+    /// ([`World::model_hull_trouble`] says why); for `decomposed` each convex part of every
+    /// collision mesh of the asset, else the bounding box
+    /// ([`World::model_decomposition_trouble`] says why); for `trimesh` the triangles of every
     /// collision mesh of the asset, else the bounding box ([`World::model_mesh_trouble`] says
     /// why); nothing for `none` or without a model; then
     /// one box per attachment of it that declares a collider, where the attachment lands, of
@@ -774,6 +784,32 @@ impl World {
                 let orientation = entity.orientation();
                 let mut given = 0;
                 for hull in hulls {
+                    let Some(placed) = hull.hull.placed(scale, &orientation, entity.position)
+                    else {
+                        continue;
+                    };
+                    visit(ModelPart::Hull(placed), hull.material.as_deref());
+                    given += 1;
+                }
+                if given == 0 {
+                    return self.give_the_box(entity, visit);
+                }
+                given
+            }
+            ModelCollider::Decomposed(settings) => {
+                // One hull per convex part of the asset's meshes, as `convex` gives one per
+                // mesh; the bounding box until the parts are made or when there are none.
+                let Some(parts) = self
+                    .model_decomposition(&model.asset, *settings)
+                    .map(|decomposition| &decomposition.parts.hulls)
+                    .filter(|parts| !parts.is_empty())
+                else {
+                    return self.give_the_box(entity, visit);
+                };
+                let scale = entity.scale.times([model.scale; 3]);
+                let orientation = entity.orientation();
+                let mut given = 0;
+                for hull in parts {
                     let Some(placed) = hull.hull.placed(scale, &orientation, entity.position)
                     else {
                         continue;
@@ -981,6 +1017,98 @@ impl World {
             .collect();
     }
 
+    /// The decomposition of the collision meshes of the model asset `asset` a `decomposed`
+    /// collider with these `settings` takes: `None` when none was made with them.
+    pub fn model_decomposition(
+        &self,
+        asset: &str,
+        settings: Decompose,
+    ) -> Option<&ModelDecomposition> {
+        let (resolution, max_parts) = settings.resolved();
+        self.model_decompositions
+            .get(asset)?
+            .iter()
+            .find(|decomposition| {
+                decomposition.resolution == resolution && decomposition.max_parts == max_parts
+            })
+    }
+
+    /// Every decomposition made for the collision meshes of the model asset `asset`, each with
+    /// its own settings; empty when there is none.
+    pub fn model_decompositions(&self, asset: &str) -> &[ModelDecomposition] {
+        self.model_decompositions
+            .get(asset)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Every asset's decompositions, by path.
+    pub fn all_model_decompositions(&self) -> &BTreeMap<String, Vec<ModelDecomposition>> {
+        &self.model_decompositions
+    }
+
+    /// Why the `decomposed` collider of `entity`'s model meets as the bounding box, or with
+    /// fewer parts than its meshes: a sentence naming the entity and the mesh. `None` when
+    /// every mesh of the asset has its parts, and for any other model.
+    pub fn model_decomposition_trouble(&self, entity: &Entity) -> Option<String> {
+        let model = entity.model()?;
+        let ModelCollider::Decomposed(settings) = self.model_collider(entity)? else {
+            return None;
+        };
+        let lead = format!(
+            "entity {} (\"{}\") has the `decomposed` collider, but",
+            entity.id, entity.name
+        );
+        let Some(decomposition) = self.model_decomposition(&model.asset, *settings) else {
+            let why = if self.model_meshes_of(&model.asset).is_empty() {
+                "the host has not handed over the meshes of its asset to make its parts from"
+            } else {
+                "the simulation has not made its parts yet"
+            };
+            return Some(format!("{lead} {why}; it collides as its bounding box"));
+        };
+        if decomposition.parts.notes.is_empty() {
+            return None;
+        }
+        let why = decomposition.parts.notes.join("; ");
+        Some(if decomposition.parts.hulls.is_empty() {
+            format!("{lead} {why}; it collides as its bounding box")
+        } else {
+            format!("{lead} {why}; it collides as the parts its other meshes have")
+        })
+    }
+
+    /// Hands over the convex parts of the collision meshes of the model assets (by asset
+    /// path), each decomposition with the settings it was made with and the meshes it was made
+    /// from ([`ModelDecomposition`]). Derived data: none of it is written to the file and none
+    /// of it changes the document's text. The simulation makes them itself (the `Sim` of
+    /// `gamecraft-sim`) from the triangles handed over for the `trimesh` collider as a model
+    /// first takes the `decomposed` collider, so a host hands them over only when it has
+    /// them ready-made. A decomposition that is not valid (a setting outside its range,
+    /// no mesh it was made from, a part that is not a valid hull or is named too long) is
+    /// left out, and at most [`MAX_MODEL_PARTS`] parts and as many notes are kept per
+    /// decomposition. They replace those the world had.
+    pub fn set_model_decompositions(
+        &mut self,
+        decompositions: BTreeMap<String, Vec<ModelDecomposition>>,
+    ) {
+        self.model_decompositions = decompositions
+            .into_iter()
+            .map(|(asset, mut list)| {
+                list.retain_mut(|decomposition| {
+                    if !decomposition.is_valid() {
+                        return false;
+                    }
+                    decomposition.parts.hulls.truncate(MAX_MODEL_PARTS);
+                    decomposition.parts.notes.truncate(MAX_MODEL_PARTS);
+                    true
+                });
+                (asset, list)
+            })
+            .filter(|(_, list)| !list.is_empty())
+            .collect();
+    }
+
     /// The collider the file of the model asset `asset` says is its default; `None` when the
     /// host gave none (the file says nothing, or says it wrongly).
     pub fn model_default(&self, asset: &str) -> Option<&ModelCollider> {
@@ -995,8 +1123,8 @@ impl World {
     /// Hands over what the files of the model assets declare as their default collider (by
     /// asset path): `asset.extras.gamecraft.collider`, as a model written with `auto` takes
     /// it. Derived data: it is not written to the file and does not change the document's
-    /// text. A default of `auto` (which says nothing) or a `from` that is empty or too long
-    /// is left out: the model then takes `box`.
+    /// text. A default of `auto` (which says nothing), a `from` that is empty or too long,
+    /// or a `decomposed` setting outside its range is left out: the model then takes `box`.
     pub fn set_model_defaults(&mut self, defaults: BTreeMap<String, ModelCollider>) {
         self.model_defaults = defaults
             .into_iter()
@@ -1005,6 +1133,7 @@ impl World {
                     && collider.convex_from().is_none_or(|name| {
                         !name.trim().is_empty() && name.chars().count() <= MAX_COLLIDER_NAME_CHARS
                     })
+                    && collider.decompose().is_none_or(Decompose::is_valid)
             })
             .collect();
     }
@@ -3417,6 +3546,7 @@ impl World {
             model_part_materials: BTreeMap::new(),
             model_hulls: BTreeMap::new(),
             model_meshes: BTreeMap::new(),
+            model_decompositions: BTreeMap::new(),
             model_defaults: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),

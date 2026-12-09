@@ -562,6 +562,7 @@ fn a_sea_and_a_river_count_the_higher_surface_at_each_point() {
         level: 1.0,
         outline: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         flow: [0.0; 2],
+        visibility_m: crate::limits::WATER_VISIBILITY_DEFAULT_M,
         river: None,
     };
     assert!(!plain.is_river() && plain.covers(0.2, 0.2) && plain.level_near(9.0, 9.0) == 1.0);
@@ -783,4 +784,19 @@ fn a_course_built_with_widths_that_cannot_be_read_covers_nothing_or_is_of_one_wi
     let course = RiverCourse::new(line(), 6.0, 1.0).with_widths(vec![6.0, 1e-9]);
     let fast = course.nearest(10.0, 0.0).unwrap();
     assert_eq!(fast.flow, [WATER_FLOW_MAX_MPS, 0.0]);
+}
+
+#[test]
+fn a_line_of_sight_is_under_water_where_a_river_is_wider_than_its_own_width() {
+    // 8 m wide, and 12 m wide at its middle point: a line 5 m from the centre line, along the
+    // course and under the surface, is in the water there (the bank is 5.8 m off at its ends),
+    // though it never comes within half of `width_m` of the course.
+    let wide = narrowing().with_widths(vec![None, Some(12.0), None]);
+    let areas = water_areas(&world_with(wide));
+    let way = crate::water::under_water(&areas, [45.0, 8.0, 5.0], [55.0, 8.0, 5.0], None);
+    assert!(close(way.length_m, 10.0), "{way:?}");
+    // Beside the narrow point of the river that narrows, the same line is dry.
+    let areas = water_areas(&world_with(narrowing()));
+    let way = crate::water::under_water(&areas, [45.0, 8.0, 3.0], [55.0, 8.0, 3.0], None);
+    assert!(close(way.length_m, 0.0), "{way:?}");
 }

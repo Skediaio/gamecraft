@@ -152,8 +152,9 @@
 //!    flow, a wader at a share of it that grows with the depth, and a rigid body in the water
 //!    by drag towards the flow's velocity. The crouch input takes a swimmer under and the jump
 //!    brings it up, and under water it spends its breath and drowns when it is spent
-//!    ([`dive`]). Rays and lines of sight pass through water unchanged; projectiles do not
-//!    since 2026-12-08 ([`ballistics`], *In water*).
+//!    ([`dive`]). Rays pass through water; projectiles do not since 2026-12-08
+//!    ([`ballistics`], *In water*), and lines of sight are shortened by the metres of their way
+//!    under the surface since 2026-12-09 ([`perception`], *Sight under water*).
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
 //!    its entity. A model whose asset has no bounds does not collide. With the `trimesh`
@@ -272,6 +273,7 @@ mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod decompose;
 mod dive;
 mod doors;
 pub mod drive;
@@ -3333,6 +3335,7 @@ impl Sim {
             index: &self.index,
             bodies: &self.bodies,
             plants: &self.plants,
+            waters: &self.water,
             revealed: &self.revealed,
             tick: self.tick,
         }
@@ -3361,21 +3364,30 @@ impl Sim {
         }
     }
 
-    /// The visibility the plants leave on the best of the lines from the eyes of the character
-    /// `a` to those of the character `b` and to its chest, 0 to 1: 1 with no leaf in the way,
-    /// the share of `a`'s range within which `b` can then be seen
-    /// ([`vegetation::visibility`]). It does not say whether the line is clear: `None` when
-    /// either is not a character.
-    pub fn visibility(&self, a: EntityId, b: EntityId) -> Option<f64> {
+    /// What the sight of the character `a` leaves of its best line to the character `b` (the
+    /// clearest of the line from its eyes to those of `b` and the line to `b`'s chest): the
+    /// visibility, 0 to 1, 1 with no leaf and no water in the way, the share of `a`'s range
+    /// within which `b` can then be seen ([`vegetation::visibility`], shortened by the metres
+    /// of the line under water, [`perception`], *Sight under water*), and those metres. It
+    /// does not say whether the line is clear: `None` when either is not a character.
+    pub fn sight_line(&self, a: EntityId, b: EntityId) -> Option<perception::SightLine> {
         match (self.world.entity(a), self.world.entity(b)) {
-            (Some(a), Some(b)) => perception::visibility(&self.sight(), a, b),
+            (Some(a), Some(b)) => perception::best_line(&self.sight(), a, b),
             _ => None,
         }
     }
 
+    /// The visibility of [`Sim::sight_line`]: what the plants and the water leave on the best
+    /// of the lines from the eyes of the character `a` to those of the character `b` and to
+    /// its chest, 0 to 1.
+    pub fn visibility(&self, a: EntityId, b: EntityId) -> Option<f64> {
+        self.sight_line(a, b).map(|line| line.visibility)
+    }
+
     /// Whether a shot of the entity `id` was fired less than [`perception::REVEAL_S`] ago:
     /// until then it is seen within [`perception::REVEAL_RANGE_M`] where the line is clear,
-    /// whatever the light and the leaves.
+    /// whatever the light and the leaves, and through water while the water leaves anything
+    /// of the line.
     pub fn is_revealed(&self, id: EntityId) -> bool {
         self.revealed
             .get(&id)
@@ -4527,6 +4539,7 @@ impl Sim {
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
+                water: &self.water,
                 revealed: &self.revealed,
                 inputs: &self.inputs,
                 solids: &self.solids,
@@ -6860,6 +6873,7 @@ impl Sim {
             && world.all_model_parts() == self.world.all_model_parts()
             && world.all_model_hulls() == self.world.all_model_hulls()
             && world.all_model_meshes() == self.world.all_model_meshes()
+            && world.all_model_decompositions() == self.world.all_model_decompositions()
             && world.all_model_defaults() == self.world.all_model_defaults();
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
@@ -6909,6 +6923,11 @@ impl Sim {
                 (None, _) => Some(None),
             }
         };
+        // The convex parts of every model that takes the `decomposed` collider: made from the
+        // triangles the host handed over, once for an asset and a group of settings, and
+        // handed to the world before anything below reads them (the static hash, the
+        // colliders).
+        self.provide_decompositions(&mut world);
         // The world the simulation derived everything last, at the take-over before (what
         // the static hash's text is as): what the ticks changed since is brought along too.
         let as_of = self.still.as_ref().map(|still| still.as_of().clone());
@@ -8175,8 +8194,12 @@ impl Sim {
             self.written.remove(&id);
             // What it meets: its collision layers, given as soon as it exists.
             let groups = self.groups_of(entity);
-            // A body of a `convex` model whose hull is not there is its box: said once, below.
-            let trouble = self.world.model_hull_trouble(entity);
+            // A body of a `convex` model whose hull is not there is its box, and one of a
+            // `decomposed` model without its parts: said once, below.
+            let trouble = self
+                .world
+                .model_hull_trouble(entity)
+                .or_else(|| self.world.model_decomposition_trouble(entity));
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic_mounted(
@@ -8422,7 +8445,79 @@ impl Sim {
         {
             return false;
         }
-        true
+        let decomposed = |w: &World| {
+            matches!(
+                w.model_collider(entity),
+                Some(gamecraft_world::ModelCollider::Decomposed(_))
+            )
+        };
+        !((decomposed(&self.world) || decomposed(before))
+            && before.model_decompositions(asset) != self.world.model_decompositions(asset))
+    }
+
+    /// Makes the convex parts of every model of `world` that takes the `decomposed`
+    /// collider, from the triangles the host handed over for the `trimesh` collider: once
+    /// for an asset and a group of settings ([`decompose`]). A decomposition already in
+    /// `world` that was made from the very triangles the asset has now is kept; one the
+    /// running world has, made from those same triangles, is carried over; any other is made
+    /// now and handed to the world ([`World::set_model_decompositions`]) in place of the one
+    /// made with the same settings. A model whose asset has no triangles handed over gets
+    /// none, and [`World::model_decomposition_trouble`] says so.
+    fn provide_decompositions(&self, world: &mut World) {
+        let mut wanted: Vec<(String, gamecraft_world::Decompose)> = Vec::new();
+        for entity in world.entities() {
+            let Some(model) = entity.model() else {
+                continue;
+            };
+            let Some(gamecraft_world::ModelCollider::Decomposed(settings)) =
+                world.model_collider(entity)
+            else {
+                continue;
+            };
+            let key = (model.asset.clone(), *settings);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+        }
+        let mut fresh: Vec<(String, gamecraft_world::ModelDecomposition)> = Vec::new();
+        for (asset, settings) in wanted {
+            let meshes = world.model_meshes_of(&asset);
+            let same_triangles = |made: &gamecraft_world::ModelDecomposition| {
+                !meshes.is_empty() && made.meshes.as_slice() == meshes
+            };
+            if world
+                .model_decomposition(&asset, settings)
+                .is_some_and(&same_triangles)
+            {
+                continue;
+            }
+            // The running world's, made from the very same triangles.
+            if let Some(made) = self
+                .world
+                .model_decomposition(&asset, settings)
+                .filter(|made| same_triangles(made))
+            {
+                fresh.push((asset, made.clone()));
+                continue;
+            }
+            // Nothing to make them from: said by `model_decomposition_trouble`.
+            if meshes.is_empty() {
+                continue;
+            }
+            fresh.push((asset, decompose::decompose_meshes(meshes, settings)));
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        let mut all = world.all_model_decompositions().clone();
+        for (asset, made) in fresh {
+            let list = all.entry(asset).or_default();
+            list.retain(|other| {
+                other.resolution != made.resolution || other.max_parts != made.max_parts
+            });
+            list.push(made);
+        }
+        world.set_model_decompositions(all);
     }
 
     /// The terrain collider, made again when the ground is another height field than the one
@@ -8603,11 +8698,19 @@ impl Sim {
             return Ok(());
         }
         // A `convex` collider whose hulls are not there, or a `trimesh` collider whose
-        // meshes are not, meets as the box: said once, naming the entity and the mesh.
+        // meshes are not, meets as the box: said once, naming the entity and the mesh. A
+        // `decomposed` collider whose parts are not made, likewise.
         if let Some(trouble) = self
             .world
             .entity(id)
             .and_then(|entity| self.world.model_hull_trouble(entity))
+        {
+            self.problem(trouble);
+        }
+        if let Some(trouble) = self
+            .world
+            .entity(id)
+            .and_then(|entity| self.world.model_decomposition_trouble(entity))
         {
             self.problem(trouble);
         }
@@ -10368,7 +10471,7 @@ fn walked_through(
         .iter()
         .copied()
         .filter(|id| {
-            solids.moving(*id).is_some()
+            solids.is_moving(*id)
                 && world
                     .entity(*id)
                     .is_some_and(|entity| !loose_item_passed_over(world, entity))
@@ -10384,7 +10487,7 @@ fn loose_passed_over(world: &World, rigids: &[EntityId], solids: &solid::Solids)
         .iter()
         .copied()
         .filter(|id| {
-            solids.moving(*id).is_some()
+            solids.is_moving(*id)
                 && world
                     .entity(*id)
                     .is_some_and(|entity| loose_item_passed_over(world, entity))

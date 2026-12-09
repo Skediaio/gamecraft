@@ -4353,6 +4353,171 @@ pub fn swim_across(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Sight under water (`docs/design/water.md`, *Sight under water*): a red guard with a rifle
+/// and a behaviour on the shore of a 3 m deep pond, and two blue divers on its bed, one 3 m
+/// and one 15 m of the line under water. What the two lines of sight say and what `gm.sight`
+/// says of the guard while editing; then 10 s of play, hashed every second (the guard engages
+/// the near diver, its rounds are spent in the water, and it never knows the far one); then
+/// what it sees and knows.
+pub fn sight_water(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("sight-water", 53));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({"name": "Pond", "level_m": 3, "outline": [[-5, -40], [5, -40], [5, -10], [-5, -10]]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Guard",
+            "position": [0, 0, 0],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "launcher", "rate_s": 1},
+                {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5},
+                {"type": "tags", "tags": ["team:red"]}
+            ]
+        }),
+    )?;
+    let id_of = |added: &Value| -> Result<Value, String> {
+        added
+            .get("id")
+            .cloned()
+            .ok_or_else(|| format!("`entity.add` gives no id: {added}"))
+    };
+    let near = id_of(&run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Near",
+            "position": [0, 0, -13],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "tags", "tags": ["team:blue"]}
+            ]
+        }),
+    )?)?;
+    let far = id_of(&run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Far",
+            "position": [0, 0, -25],
+            "components": [
+                {"type": "character"},
+                {"type": "health"},
+                {"type": "tags", "tags": ["team:blue"]}
+            ]
+        }),
+    )?)?;
+    // The lines from the guard's eyes on the shore to each diver's: clear, 3 m and 15 m of
+    // them under the surface, 0.7 and 0 of the visibility left.
+    let eye = [0.0, 1.65, 0.0];
+    let near_line = run(
+        &mut session,
+        "query.line_of_sight",
+        &json!({"from": eye, "to": [0, 1.65, -13]}),
+    )?;
+    let far_line = run(
+        &mut session,
+        "query.line_of_sight",
+        &json!({"from": eye, "to": [0, 1.65, -25]}),
+    )?;
+    let said = |line: &Value| -> Option<(bool, f64, f64, usize)> {
+        Some((
+            line.get("clear")?.as_bool()?,
+            line.get("visibility")?.as_f64()?,
+            line.get("under_water_m")?.as_f64()?,
+            line.get("water")?.as_array()?.len(),
+        ))
+    };
+    let lines = json!([near_line, far_line]);
+    let near_line = said(lines.get(0).unwrap_or(&Value::Null));
+    let far_line = said(lines.get(1).unwrap_or(&Value::Null));
+    let about = |v: f64, want: f64| (v - want).abs() < 1e-6;
+    if !near_line.is_some_and(|l| l.0 && about(l.1, 0.7) && about(l.2, 3.0) && l.3 == 1)
+        || !far_line.is_some_and(|l| l.0 && l.1 == 0.0 && about(l.2, 15.0) && l.3 == 1)
+    {
+        return Err(format!(
+            "the lines under the pond are not as designed: {lines}"
+        ));
+    }
+    hashes.push(("lines".to_owned(), hash_text(&lines.to_string())));
+    let sight = run(&mut session, "gm.sight", &json!({"from": "Guard"}))?;
+    let listed = |sight: &Value| -> Vec<Value> {
+        sight
+            .get("characters")
+            .and_then(Value::as_array)
+            .map(|seen| {
+                seen.iter()
+                    .map(|c| json!([c.get("name"), c.get("visibility"), c.get("under_water_m")]))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let seen = listed(&sight);
+    if seen.as_slice() != [json!(["Near", 0.7, 3.0])].as_slice() {
+        return Err(format!(
+            "`gm.sight` does not list the near diver alone: {seen:?}"
+        ));
+    }
+    hashes.push(("sight".to_owned(), hash_text(&sight.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..10 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // The guard's knowledge (the overview's state, target and sight, and what `gm.sight`
+    // lists): the far diver is never in it.
+    let overview = run(&mut play, "gm.overview", &json!({}))?;
+    let guard = overview
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("Guard"))
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    let sight = run(&mut play, "gm.sight", &json!({"from": "Guard"}))?;
+    let knowledge = json!([
+        guard.get("state"),
+        guard.get("target"),
+        guard.get("sees"),
+        listed(&sight)
+    ]);
+    // The near diver it may see (and shoot): any other, the far one in particular, is a
+    // diver under too much water.
+    let seen_ids = knowledge
+        .get(2)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if seen_ids.contains(&far) || seen_ids.iter().any(|id| id != &near) || listed(&sight).len() > 1
+    {
+        return Err(format!(
+            "the guard sees a diver under too much water: {knowledge}"
+        ));
+    }
+    hashes.push(("knowledge".to_owned(), hash_text(&knowledge.to_string())));
+    Ok(())
+}
+
 /// A drowned body floats (`docs/design/water.md`, *Diving and breath*). A pond 3 m deep holds
 /// a swimmer with one second of breath that dives with the crouch and drowns, a body drowned
 /// before it was placed that never had the `swim` block, and a living character without the
@@ -11426,6 +11591,322 @@ pub fn trimesh_walls(hashes: &mut Hashes) -> Result<(), String> {
     hashes.push((
         "the rounds".to_owned(),
         hash_text(&json!([sight_hits, pier_hit]).to_string()),
+    ));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
+    Ok(())
+}
+
+/// The triangles of the crate of `decomposed-crate`: 2 m on a side, open on top, with walls
+/// and a floor a fifth of a metre thick. Every face is drawn once (the outside, the inside
+/// and the rim of the walls), so the material is known from the air around it and from the
+/// hollow. In the asset's own axes, its origin at a bottom corner.
+fn crate_triangles() -> Vec<[[f64; 3]; 3]> {
+    let (t, s) = (0.2, 2.0);
+    [
+        // The outside: the floor and the four walls.
+        ([0.0, 0.0, 0.0], [0.0, 0.0, s], [s, 0.0, s], [s, 0.0, 0.0]),
+        ([0.0, 0.0, 0.0], [s, 0.0, 0.0], [s, s, 0.0], [0.0, s, 0.0]),
+        ([0.0, 0.0, s], [s, 0.0, s], [s, s, s], [0.0, s, s]),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, s], [0.0, s, s], [0.0, s, 0.0]),
+        ([s, 0.0, 0.0], [s, 0.0, s], [s, s, s], [s, s, 0.0]),
+        // The inside: the floor's top and the four walls' inner faces.
+        ([t, t, t], [t, t, s - t], [s - t, t, s - t], [s - t, t, t]),
+        ([t, t, t], [t, t, s - t], [t, s, s - t], [t, s, t]),
+        (
+            [s - t, t, t],
+            [s - t, t, s - t],
+            [s - t, s, s - t],
+            [s - t, s, t],
+        ),
+        ([t, t, t], [s - t, t, t], [s - t, s, t], [t, s, t]),
+        (
+            [t, t, s - t],
+            [s - t, t, s - t],
+            [s - t, s, s - t],
+            [t, s, s - t],
+        ),
+        // The rim: the top of each wall.
+        ([0.0, s, 0.0], [s, s, 0.0], [s, s, t], [0.0, s, t]),
+        ([0.0, s, s - t], [s, s, s - t], [s, s, s], [0.0, s, s]),
+        ([0.0, s, t], [t, s, t], [t, s, s - t], [0.0, s, s - t]),
+        ([s - t, s, t], [s, s, t], [s, s, s - t], [s - t, s, s - t]),
+    ]
+    .iter()
+    .flat_map(|(a, b, c, d)| quad_triangles(*a, *b, *c, *d))
+    .collect()
+}
+
+/// The convex parts of a model's mesh (`decomposed-crate`, 2026-12-09): a crate open on
+/// top with the `decomposed` collider, whose triangles the host hands over from its file;
+/// the simulation makes the convex parts itself when the crate first takes the collider. One
+/// crate is a body: a ball dropped over it comes to rest on its floor, inside, where the
+/// hull of the mesh had its lid. A second is fixed and turned: a character walks at its wall
+/// from outside and stops a radius from it, a ray straight down through the open top meets
+/// the floor and one from the side the wall. The hash every second for ten seconds; then
+/// `entity.get`'s count of the parts of each crate (the same for both: one asset, one
+/// setting), the ball, where the character stopped and the two rays, each checked against
+/// what the crate is, and hashed. Second, after the hash of tick 0, the parts as they were
+/// made: every corner of every part and its triangles, bit for bit, so a platform that
+/// splits the mesh otherwise is named before any tick the parts are met in. So the parts a
+/// platform splits a mesh into, and how its physics meets them, are the same on every target.
+pub fn decomposed_crate(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("decomposed", 52));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    // What a host reads from the file: its bounds and the triangles of its collision mesh.
+    let asset = "models/crate.glb";
+    session.set_model_bounds(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelBounds {
+            min: [0.0; 3],
+            max: [2.0; 3],
+        },
+    )]));
+    session.set_model_meshes(std::collections::BTreeMap::from([(
+        asset.to_owned(),
+        ModelMeshes {
+            meshes: vec![ModelMesh {
+                name: "Crate_collider".to_owned(),
+                material: Some("wood".to_owned()),
+                mesh: mesh_of_triangles(&crate_triangles()),
+            }],
+            notes: Vec::new(),
+        },
+    )]));
+    // Two crates with the `decomposed` collider: one a body of 500 kg at the origin, and one
+    // fixed, turned 30 degrees, 8 m east.
+    let turned_yaw = 30.0;
+    let turned_at = [8.0, 0.0, 0.0];
+    for (name, at, yaw, body) in [
+        ("Crate", [0.0, 0.0, 0.0], 0.0, true),
+        ("Turned", turned_at, turned_yaw, false),
+    ] {
+        let mut components = vec![json!({
+            "type": "model", "asset": asset, "solid": true, "collider": "decomposed",
+        })];
+        if body {
+            components.push(json!({"type": "body", "mass_kg": 500}));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": at, "rotation_y_deg": yaw, "components": components}),
+        )?;
+    }
+    // A ball 0.6 m across, of 1 kg, its base a metre over the first crate: it falls in.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ball",
+            "position": [1.0, 3.0, 1.0],
+            "components": [
+                {"type": "shape", "kind": "sphere", "size": [0.6, 0.6, 0.6]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    // A point of the turned crate's own frame (x, z) in the world.
+    let (s, c) = deg_to_rad(turned_yaw).psin_cos();
+    let turned = |l: [f64; 2]| {
+        [
+            turned_at[0] + l[0] * c + l[1] * s,
+            turned_at[2] - l[0] * s + l[1] * c,
+        ]
+    };
+    // A character 4 m south of the turned crate's south wall, a third of the way along it,
+    // walking straight at it (north in the crate's frame): it stops a radius from the wall's
+    // outer face. A default character's circle has a radius of 0.3 m.
+    let along = 1.07;
+    let walker_from = turned([along, -4.0]);
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Walker",
+            "position": [walker_from[0], 0.0, walker_from[1]],
+            "components": [{"type": "character"}],
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": turned_yaw + 180.0}),
+    )?;
+    play.step(10 * CHECKPOINT_TICKS)?;
+    let position_of = |play: &mut Play, name: &str| -> Result<Vec<f64>, String> {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        serde_json::from_value(
+            entity
+                .get("position")
+                .cloned()
+                .ok_or_else(|| format!("{name} has no position"))?,
+        )
+        .map_err(|_| format!("{name} has no position"))
+    };
+    // Both crates say how many parts they collide as: more than one, within the cap, and
+    // the same count, being the same asset split with the same settings.
+    let mut parts = Vec::new();
+    let mut counts = Vec::new();
+    for name in ["Crate", "Turned"] {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        let Some(count) = entity.get("collider_parts").and_then(Value::as_u64) else {
+            return Err(format!(
+                "{name} does not say how many parts it collides as: {entity}"
+            ));
+        };
+        if !(2..=8).contains(&count) {
+            return Err(format!(
+                "{name} collides as {count} parts, not the 2 to 8 of a crate"
+            ));
+        }
+        counts.push(count);
+        parts.push(json!([name, count]));
+    }
+    if counts.first() != counts.get(1) {
+        return Err(format!("the two crates have different parts: {parts:?}"));
+    }
+    // The ball is on the floor of the crate it fell in: a fifth of a metre over where the
+    // crate stands, in the middle of it, inside. The crate stands on the ground, unturned.
+    let ball = position_of(&mut play, "Ball")?;
+    let case = position_of(&mut play, "Crate")?;
+    let (Some(bx), Some(by), Some(bz), Some(cy)) = (
+        ball.first().copied(),
+        ball.get(1).copied(),
+        ball.get(2).copied(),
+        case.get(1).copied(),
+    ) else {
+        return Err(format!("the ball is at {ball:?} and the crate at {case:?}"));
+    };
+    if !(-1e-3..0.05).contains(&cy) {
+        return Err(format!(
+            "the crate came to rest at {case:?}, not on the ground"
+        ));
+    }
+    // The floor as its parts have it: the mesh's fifth of a metre, to within the grid (a
+    // cut falls between voxels, so it is met up to two voxels higher).
+    if !(0.2 - 0.01..=0.2 + 4.0 / 31.0).contains(&(by - cy))
+        || (bx - 1.0).abs() > 0.05
+        || (bz - 1.0).abs() > 0.05
+    {
+        return Err(format!(
+            "the ball came to rest at {ball:?}, not on the floor of the crate at {case:?}"
+        ));
+    }
+    // The character stopped a radius from the wall: the outer face of the parts reaches
+    // half a voxel (a 31st of the crate's 2 m) past the wall's face at z = 0.
+    let stopped = position_of(&mut play, "Walker")?;
+    let expected = turned([along, -0.3 - 1.0 / 31.0]);
+    let (Some(sx), Some(sy), Some(sz)) = (
+        stopped.first().copied(),
+        stopped.get(1).copied(),
+        stopped.get(2).copied(),
+    ) else {
+        return Err(format!("the character has no place: {stopped:?}"));
+    };
+    if (sx - expected[0]).abs() > 2e-3 || (sz - expected[1]).abs() > 2e-3 || sy.abs() > 1e-6 {
+        return Err(format!(
+            "the character ended at {stopped:?}, not a radius from the wall at {expected:?}"
+        ));
+    }
+    // Two rays at the turned crate, in its own frame: one straight down through the open
+    // top, in the middle, which meets the floor, its top a fifth of a metre up and no more
+    // than two voxels above it; one from the east, under the rim, which meets the wall's
+    // outer face, where the mesh has it or up to half a voxel past it. Each normal is the
+    // face's, turned with the crate. A voxel is a 31st of the crate's 2 m.
+    let voxel = 2.0 / 31.0;
+    let over = turned([along, along]);
+    let east = turned([5.0, along]);
+    let mut rays = Vec::new();
+    for (origin, direction, nearest, farthest, normal) in [
+        (
+            [over[0], 5.0, over[1]],
+            [0.0, -1.0, 0.0],
+            5.0 - 0.2 - 2.0 * voxel,
+            5.0 - 0.2,
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            [east[0], 0.63, east[1]],
+            [-c, 0.0, s],
+            3.0 - voxel,
+            3.0,
+            [c, 0.0, -s],
+        ),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 20}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        let good = match (found.0.as_deref(), found.1, found.2.as_deref()) {
+            (Some("Turned"), Some(distance), Some(found_normal)) => {
+                (nearest - 1e-9..=farthest + 1e-9).contains(&distance)
+                    && found_normal
+                        .iter()
+                        .zip(normal)
+                        .all(|(a, e)| (a - e).abs() <= 1e-9)
+            }
+            _ => false,
+        };
+        if !good {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not the turned crate \
+                 between {nearest} and {farthest} m"
+            ));
+        }
+        rays.push(json!([found.0, found.1, found.2]));
+    }
+    // The parts as the simulation made them: every corner of every part, in its order, and
+    // its triangles, bit for bit. They are the running world's: the document is the copy from
+    // before the simulation made them.
+    let Some(sim) = play.session.live() else {
+        return Err("the simulation stopped during the play".to_owned());
+    };
+    let mut corners = Vec::new();
+    for decomposition in sim.world().model_decompositions(asset) {
+        for part in &decomposition.parts.hulls {
+            corners.push(json!([
+                part.name,
+                part.hull
+                    .points()
+                    .iter()
+                    .map(|p| p.iter().map(|v| v.to_bits()).collect::<Vec<u64>>())
+                    .collect::<Vec<_>>(),
+                part.hull.faces(),
+            ]));
+        }
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    // Second, right after the hash of tick 0: a platform that splits the mesh otherwise is
+    // named here, before any tick the parts are met in.
+    hashes.insert(
+        1,
+        (
+            "the parts' corners".to_owned(),
+            hash_text(&json!(corners).to_string()),
+        ),
+    );
+    hashes.push(("the parts".to_owned(), hash_text(&json!(parts).to_string())));
+    hashes.push((
+        "the ball".to_owned(),
+        hash_text(&json!([ball, case]).to_string()),
+    ));
+    hashes.push((
+        "where it stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
     ));
     hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())

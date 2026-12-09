@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: `glamx` 0.3.1 is built from a patched copy, so that the eigensolver of every body's inertia goes through `libm`; the copy goes when upstream has the change
+
+Pull request 33: CI's `wasm-hash` job refused `decomposed-crate`, the first scenario whose
+body has an inertia tensor that the eigensolver of `glamx` diagonalizes with trigonometry. A
+temporary loupe of the physics (the parts, the mass, the centre of mass, the principal
+inertias, the contact pairs, each hashed on its own) named where the two targets part: the
+parts, the mass and the centre of mass were the same natively and in wasm, and the body's
+principal inverse inertias and their frame differed in their last bits.
+
+- **The cause is in `glamx`:** `DSymmetricEigen3::eigenvalues` calls `acos` and `cos` as
+  inherent methods of `f32` and `f64` whenever its `std` feature is on; it imports
+  `simba::scalar::ComplexField` only without `std`. parry diagonalizes every inertia tensor
+  with it (`MassProperties::with_inertia_matrix`), and parry's `enhanced-determinism`, which
+  routes the library's own maths through Rust's `libm`, does not reach those two calls. A
+  tensor whose `r` lies just under 1, where `acos` is ill-conditioned, so took glibc's result
+  natively and the wasm libm's in the browser. The tensor of a box or a ball in the frame of
+  its body is diagonal, which the solver reads without trigonometry: the bodies of the
+  scenarios before this one agreed on every target.
+- **The fix is three calls, upstreamable:** `ComplexField::acos(r)`, `ComplexField::cos(phi)`
+  and `ComplexField::cos(phi + 2.0 * pi / 3.0)`, unconditional (`vendor/glamx/GAMECRAFT.md` has
+  the patch). With `libm_force` on they go through `libm`; with plain `std` they are the
+  inherent methods again, so nothing changes for a user of the crate without that feature. The
+  published crate is copied to `vendor/glamx` with that one change and patched in with
+  `[patch.crates-io]`: a dependency like any other, excluded from the workspace, so rule 19
+  (the physics library is named in one file) and rule 13 stand. Chosen over an eigensolver of
+  our own (parry calls its own, inside the adapter, for every collider), over canonicalising
+  the parts (they were already the same) and over waiting for upstream (the state hash is the
+  oracle of rule 3 for every body of several parts, and a release that changes those last bits
+  again would move every native checkpoint a second time).
+- **The native checkpoints moved once**, for every scenario whose body takes that path: the
+  native run now computes `libm`'s bits, the ones the wasm run gave all along. They are
+  re-pinned natively, in CI, and each old and new value is listed in the pull request.
+- **The copy is dropped** when a release of `glamx` has the change: delete `vendor/glamx`,
+  the `exclude` and the `[patch.crates-io]` entry of the root `Cargo.toml`, run
+  `cargo update -p glamx`, and remove the row of `ATTRIBUTION.md` and the section of
+  `docs/development.md` (`docs/development.md`, *Dropping the copy*).
+
 ### 2026-12-09: The cells of a tick hold every capsule a substep can test, and a substep tests the posture of the moment
 
 M5 step 4, the last line of `design/ballistics.md`, *Open* (the cells themselves date from
@@ -85,6 +122,62 @@ Roadmap M3, water: the two open items of `design/water.md` (*The pose in the wat
 Open after this: a stroke and a dive on the models, and where a diver's eye is in the picture
 (the simulation has a diver standing in the water; a first-person camera is not in the drawn
 head while it dives).
+
+### 2026-12-09: A model with a `body` takes the `decomposed` collider: its meshes split into convex parts by the library's V-HACD, behind the physics adapter
+
+Item 11's open point: a crate, an L-shaped beam or a chair that moves is a body whose hollow
+stays open, where the `convex` hull of its mesh had a lid over it.
+
+- **`collider: "decomposed"`**, or `{"shape": "decomposed", "resolution": 48, "max_parts":
+  8}`: every collision mesh of the asset (as the `trimesh` collider reads them) is split into
+  convex parts, and a body of the model is one rigid body with one collider per part, each a
+  `ConvexPolyhedron` the library meets as it meets a hull. A fixed model with the collider
+  meets as the parts too (a character, a ray, a projectile). Chosen over a triangle mesh for
+  a moving body (which has no inside: refused with `trimesh`, as before) and over the hull
+  (which fills a hollow).
+- **The split is the library's own V-HACD** (its port of Mamou's *Volumetric Hierarchical
+  Approximate Convex Decomposition*, in the pinned `parry3d-f64`): no dependency is added and
+  it stays behind the adapter (`gamecraft_sim::physics::decompose`, the only file that names
+  the library). The tree is cut until a part is nearly convex, in at most 128 leaves however
+  few parts are wanted, so a crate comes apart into its floor and its walls; the cap is kept
+  by merging, where the smallest part goes into the neighbour whose hull with it adds the
+  least volume, so two halves of a wall go back together before a part grows into a hollow.
+  Each part is the engine's own quickhull of the corners of its surface voxels (it refuses
+  where the library asserts; a panic of the library's is caught and is a refusal). A cut
+  falls between voxels and a merge joins what differs by a voxel, so hulls come with steps and
+  slopes of a voxel: a part that is a box but for those (its box adds at most a sixth to its
+  volume) is given as its box, since the library met a crate whose floor was such a bevelled
+  hull with a tilt when it landed, and on the mesh ground it then sank to one side
+  (`design/physics.md`); the same parts as boxes land flat.
+- **The parts are derived data** (AGENTS.md rule 2): the simulation makes them, once for an
+  asset and a group of settings, from the triangles the host hands over for `trimesh`, when
+  a model of the asset first takes the collider, and hands them to the world
+  (`World::set_model_decompositions`); a host may hand them over ready-made. A document names
+  only the settings; nothing of the parts is written to a file. They are kept while the
+  triangles are the same and made again when they change.
+- **The same triangles and settings give the same parts on every platform** (rule 3): the
+  triangles are sorted and their winding is not read, the split is arithmetic on the voxel
+  grid in a fixed order, every function beyond the four operations goes through the library's
+  `libm` (the physics' `enhanced-determinism`), and the quickhull sorts its points. The parts
+  a model meets are in the static hash under a mark of their own, only when there are any:
+  no hash made before moves. The oracle across targets is `decomposed-crate` of
+  `gamecraft-wasmcheck`.
+- **Caps, named constants of `gamecraft-world`** (`limits.rs`): 8 to 64 voxels along the
+  longest side of a mesh, 32 left out (a 31st of the crate's 2 m); 1 to 32 parts a mesh, 8
+  left out; a mesh of more than 16 384 triangles (a quarter of the most a collision mesh
+  holds) is not split. The document refuses a setting outside its range, naming the field.
+  A mesh that cannot be split (no triangle, a vertex that is not finite, flat or on a line, a
+  corner a million metres away, too many triangles) is refused with a sentence that names
+  the mesh: the model then collides as its bounding box, or as the parts of its other meshes,
+  and `sim.state`'s `problems` say which. Until the triangles are handed over the model is
+  its box.
+- **`entity.get` says `collider_parts`** and a body's JSON its `parts`: how many colliders
+  the model's own collider is made of, as rule 4 asks.
+- **Open, written down as such:** the parts of a voxel grid reach half a voxel past the mesh
+  (a body floats that far above the ground: 3 cm for a 2 m crate on the default grid), and a
+  face a cut runs along is met on the grid, up to about two voxels past the mesh (a ball in
+  that crate rests 9 cm above its floor); a mesh with more than 32 parts' worth of shape is
+  merged, and what that fills is not said.
 
 ### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
 
@@ -9794,6 +9887,54 @@ trail are read; the refusal names its field and the way out), rule 6 (the block 
 playing, and the fence speaks in `problems`), rule 8 (the trail, the inertia and the damping
 have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
 a hostile number is refused or ignored, never a panic).
+
+### 2026-12-09: A line of sight is shorter under water, by a clear-water distance on the `water`; nothing is seen through `visibility_m` of it, and no pinned hash moves
+
+Roadmap M3 water (`design/water.md`, *Sight under water*; the open item of the water decision of
+2026-11-26 and of *Rounds in water*). Decisions:
+
+- **A field on the water, not on the seer**: `visibility_m` of the `water` component, metres,
+  0.1 to 1000, default 10 (a clear pond; a murky river says less), an area's and a river's
+  alike. Chosen over a turbidity per world or per character: clarity is a property of the
+  water, one pack's river is another's pond, and a character needs no number to see through
+  it. Written only when it is not the default, so every document made before is the text it
+  was.
+- **The metres of the way under the surface shorten the line, linearly**: each metre of a
+  stretch under a water takes `1 / visibility_m` of the range from the line; the murk of the
+  way is the sum over its waters; the share left is `clamp(1 - murk, 0, 1)`, multiplied into
+  the visibility the leaves leave, per line (eyes, chest), for what a character sees, what a
+  behaviour knows, `query.line_of_sight` and `gm.sight`. So nothing is seen through
+  `visibility_m` metres of a water, whatever the range, and the eyes above a shallow pond meet
+  no water. Chosen over an exponential extinction as for leaves and mist (a diver at 15 m in a
+  clear pond is not half seen: a limit a player and an agent can reason with) and over a wall
+  at the surface (a diver 3 m down is seen from the bank).
+- **The same path both ways**, above to under and under to above, by one function over the
+  waters of the running world (`gamecraft_world::under_water`) that reads where the way lies
+  under water by the rule every reader already had (`surface_at`: the highest surface, over
+  ground below it): exact for the flat surface of an area, station by station and by halving
+  for a sloped river, as a round's crossing is. No second geometry.
+- **Rays are not changed**: `query.raycast` passes through the surface, and the terrain, shapes
+  and plants block a line as before.
+- **A shot reveals its shooter through the murk** as through the leaves, while the water leaves
+  anything of the line. Kept from the rule of 2026-11-28, where the flash is seen whatever the
+  leaves: a flash is a light, and only water that lets nothing through hides it.
+- **Hashes: none moves.** Nothing of it is stored, and only a behaviour's decisions can put it
+  in the state hash: no pinned play has a behaviour looking under water (the water scenes of
+  `gamecraft-wasmcheck` have none). A world without water, and a line that meets none, see as
+  they did, to the bit. A new scene, `sight-water` of `gamecraft-wasmcheck` (a guard over a
+  pond with a diver 3 m and one 15 m under water), pins it natively and in wasm. Tests: the
+  metres and the murk in closed form in `gamecraft-world`, a
+  guard and a diver at 3 m and at 15 m, a behaviour that notices the one and not the other, and
+  two sessions of one play under water that hash the same, in `gamecraft-sim` and
+  `gamecraft-engine`.
+- **Not in this step, and said so in the design:** the light under water (a lamp, the night) and
+  a line that bends at the surface.
+
+Why: rule 3 (the share is `+`, `-`, `*`, `/` and `sqrt` over the document, and the state hash is
+the oracle), rule 4 (`under_water_m` and `water` are read on `query.line_of_sight`,
+`under_water_m` on `gm.sight`), rule 8 (a range and a named default), rules 11 and 12 (each
+behaviour has a test that failed before; a bad value is refused naming `water.visibility_m`),
+rule 16 (a capability of the engine, no water of a game named).
 
 ### 2026-12-09: A material says whether a plate of it spalls; the fragments leave the back of the plate by the fragment path, never with more energy than the round left in it, and a trigger waits for `plate_failed`
 

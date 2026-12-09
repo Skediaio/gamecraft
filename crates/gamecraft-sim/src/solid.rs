@@ -1,7 +1,8 @@
 //! Solid shapes and solid models as the simulation sees them: footprints, tops, and pushing a
 //! character's circle out of them. A solid model is one solid per part of its collider: its
 //! bounding box, with the `mesh` collider each part of its own geometry, with the `convex`
-//! collider each hull of its mesh, met as a tipped box is: by its corners and the triangles
+//! collider each hull of its mesh and with the `decomposed` collider each convex part of its
+//! meshes, met as a tipped box is: by its corners and the triangles
 //! between them ([`Facets`]), and with the `trimesh` collider the triangles of each of its
 //! collision meshes ([`Mesh`]): a wall's shadow pushes the circle off, a floor is ground where
 //! it covers, a low roof stops a rise, and nothing is pushed out of what has no inside.
@@ -193,10 +194,13 @@ pub(crate) struct Solids {
     /// The ground the solids of the prisms on it were made from ([`Solids::add`],
     /// [`Solids::set_ground`]).
     ground: Option<Arc<HeightField>>,
-    moving: BTreeMap<EntityId, Solid>,
     /// The panel of each door, where its swing has it ([`crate::doors`]): written every tick
     /// it moves, so it is kept apart from the solids made once.
     doors: BTreeMap<EntityId, Solid>,
+    /// The solids of each moving body, one per convex part of its shape (one for a box, a
+    /// ball, a cylinder or the hull of a `convex` model): rewritten where the physics left
+    /// the body in every tick it moved.
+    moving: BTreeMap<EntityId, Vec<Solid>>,
 }
 
 impl Solids {
@@ -284,13 +288,15 @@ impl Solids {
         self.owners = owners;
     }
 
-    /// Rebuild the moving collider of a body that was successfully installed in physics.
+    /// Rebuild the moving colliders of a body that was successfully installed in physics:
+    /// one per convex part of its shape, each where the body stands.
     pub(crate) fn update_body(&mut self, world: &World, id: EntityId) {
-        let solid = world
+        let solids = world
             .entity(id)
-            .and_then(|entity| Solid::from_body(world, entity));
-        if let Some(solid) = solid {
-            self.moving.insert(id, solid);
+            .and_then(|entity| Solid::from_body(world, entity))
+            .filter(|solids| !solids.is_empty());
+        if let Some(solids) = solids {
+            self.moving.insert(id, solids);
         } else {
             self.moving.remove(&id);
         }
@@ -331,8 +337,15 @@ impl Solids {
         !self.moving.is_empty()
     }
 
-    pub(crate) fn moving(&self, id: EntityId) -> Option<&Solid> {
-        self.moving.get(&id)
+    /// The moving colliders of the body `id`, one per convex part of its shape, each where
+    /// the body stands; nothing for an entity that is no body the physics moves.
+    pub(crate) fn moving(&self, id: EntityId) -> impl Iterator<Item = &Solid> {
+        self.moving.get(&id).into_iter().flatten()
+    }
+
+    /// Whether the body `id` has its colliders where it stands now.
+    pub(crate) fn is_moving(&self, id: EntityId) -> bool {
+        self.moving.contains_key(&id)
     }
 
     pub(crate) fn all_including_bodies(&self) -> Vec<&Solid> {
@@ -343,7 +356,11 @@ impl Solids {
             .owners
             .iter()
             .zip(&self.solids)
-            .chain(&self.moving)
+            .chain(
+                self.moving
+                    .iter()
+                    .flat_map(|(id, solids)| solids.iter().map(move |solid| (id, solid))),
+            )
             .chain(&self.doors)
             .collect();
         owned.sort_by_key(|(id, _)| **id);
@@ -362,7 +379,13 @@ impl Solids {
             for (solid, owner) in solids.zip(owners) {
                 out.push((*owner, solid));
             }
-            out.extend(self.moving.get(&id).map(|solid| (id, solid)));
+            out.extend(
+                self.moving
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|solid| (id, solid)),
+            );
             out.extend(self.doors.get(&id).map(|solid| (id, solid)));
         }
         out
@@ -376,7 +399,7 @@ impl Solids {
             let from = self.owners.partition_point(|&o| o < id);
             let to = self.owners.partition_point(|&o| o <= id);
             out.extend(self.solids.get(from..to).into_iter().flatten());
-            out.extend(self.moving.get(&id));
+            out.extend(self.moving.get(&id).into_iter().flatten());
             out.extend(self.doors.get(&id));
         }
         out
@@ -391,51 +414,62 @@ impl Solids {
 }
 
 impl Solid {
-    fn from_body(world: &World, entity: &Entity) -> Option<Solid> {
+    /// The solids of an entity's body where it stands: one for a box, a ball, a cylinder or
+    /// the hull of a `convex` model, and one per convex part of a `decomposed` model. `None`
+    /// when there is none that is finite.
+    fn from_body(world: &World, entity: &Entity) -> Option<Vec<Solid>> {
         use crate::physics::Shape;
 
         let spec = crate::colliders::dynamic(world, entity).ok()?;
         let orientation = entity.orientation();
         let center = add(entity.position, orientation.turn(spec.at));
         let [cx, cy, cz] = center;
-        let (radius, half_height, ball) = match spec.shape {
-            Shape::Cuboid { half } => {
-                return Self::from_box(&ModelBox {
-                    center,
-                    half,
-                    yaw_deg: orientation.yaw_deg,
-                    pitch_deg: orientation.pitch_deg,
-                    roll_deg: orientation.roll_deg,
-                });
-            }
+        let one = match spec.shape {
+            Shape::Cuboid { half } => Self::from_box(&ModelBox {
+                center,
+                half,
+                yaw_deg: orientation.yaw_deg,
+                pitch_deg: orientation.pitch_deg,
+                roll_deg: orientation.roll_deg,
+            }),
             // A body of a model's hull: where the entity puts it, as a tipped box is met.
             Shape::Convex { hull } => {
                 let placed = hull.placed([1.0; 3], &orientation, entity.position)?;
-                return Self::from_hull(&placed);
+                return Self::from_hull(&placed).map(|solid| vec![solid]);
+            }
+            // A body of a decomposed model: one solid per convex part, each where the entity
+            // puts it, so a character stands in a crate on its floor and is held by its walls.
+            Shape::Decomposed { hulls } => {
+                let mut solids = Vec::with_capacity(hulls.len());
+                for hull in hulls.iter() {
+                    let placed = hull.placed([1.0; 3], &orientation, entity.position)?;
+                    solids.extend(Self::from_hull(&placed));
+                }
+                return (!solids.is_empty()).then_some(solids);
             }
             Shape::Cylinder {
                 radius,
                 half_height,
             } if !orientation.is_upright() => {
-                return Self::tipped_at(center, orientation, [radius, half_height, radius]);
+                Self::tipped_at(center, orientation, [radius, half_height, radius])
             }
             Shape::Cylinder {
                 radius,
                 half_height,
-            } => (radius, half_height, false),
-            Shape::Ball { radius } => (radius, radius, true),
+            } => Some(Self {
+                centre: [cx, cz],
+                bottom: cy - half_height,
+                top: cy + half_height,
+                footprint: Footprint::Circle { radius },
+            }),
+            Shape::Ball { radius } => Some(Self {
+                centre: [cx, cz],
+                bottom: cy - radius,
+                top: cy + radius,
+                footprint: Footprint::Ball { radius },
+            }),
         };
-        let solid = Self {
-            centre: [cx, cz],
-            bottom: cy - half_height,
-            top: cy + half_height,
-            footprint: if ball {
-                Footprint::Ball { radius }
-            } else {
-                Footprint::Circle { radius }
-            },
-        };
-        solid.finite().then_some(solid)
+        one.filter(Solid::finite).map(|solid| vec![solid])
     }
 
     /// The solid of an entity: a solid shape on an entity that is not a character.
