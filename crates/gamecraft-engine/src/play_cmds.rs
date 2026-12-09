@@ -95,11 +95,14 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      wounds, each with how fast it bleeds now and whether a tourniquet or a dressing is on it \
      and whether its limb is splinted: `splinted` only while it is), \
      tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
-     {treater, zone, kind, started_tick, done_at_tick, progress, remove?} (the treatment on it \
-     that will be done first; only while one is applied), applying?: {target, zone, kind, \
-     started_tick, done_at_tick, progress, remove?} (the treatment it applies itself; only \
-     while it applies one; `progress` is how far, 0 to 1, by the end of the last tick: \
-     `design/ballistics.md`, *Treatment and healing*), \
+     {treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase, \
+     remove?} (the treatment on it that will be done first; only while one is applied), \
+     applying?: {target, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, \
+     phase, remove?} (the treatment it applies itself; only while it applies one; `progress` is \
+     how far, 0 to 1, by the end of the last tick, the access part included; `out_at_tick` is \
+     the tick the item is out of its slot at the start of, `started_tick` at once where there \
+     is nothing to get out; `phase` is \"access\" until then and \"application\" from that tick; \
+     `left_s` is the seconds until it is done: `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
      it holds its breath or gets it back), attachment_factors?: {recoil_scale, sway_scale, \
@@ -167,13 +170,17 @@ const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a tr
     tick on, up to its cap, and on a character that is down and alive gives blood only and buys \
     its clock again; a revive, by an item, stands a character that is down and alive up with a \
     share of its max health (the item's `revive_health`, or the share its own `health` names), \
-    and ends its down with a `revived` event. The treater stands still within reach of the target the whole time: \
+    and ends its down with a `revived` event. With an item, the treater first takes the time to \
+    get it out of the slot it is in (the slot's `access_s`), then the item's `duration_s`: a \
+    slot without `access_s` takes the item's own time only, and a heal restores nothing until the \
+    item is out. The treater stands still within reach of the target the whole time: \
     an input that moves, jumps, vaults or fires, a hit or a fall on it, or a target out of reach \
     interrupts it (a `treatment_interrupted` event with the reason; the progress is lost). One \
     application per character at a time: a new `treat` of the same character replaces it (a \
     `treatment_dropped` event, reason \"replaced\"); if the treater goes down, or the target goes \
     down (a character down and alive keeps its treatment) or leaves, it is dropped (\"down\", \
-    \"removed\"), and as \"dead\" when the target dies while it is down and alive. A \
+    \"removed\"), as \"item\" when the item is gone from the slot it was found in before the \
+    treater got it out, and as \"dead\" when the target dies while it is down and alive. A \
     `treating` event says when it started and a \
     `treated` event when it is done, with the tick the character will still go down at (null when \
     nothing will). Refused, naming the field: both forms at once, neither, a kind that is not, a \
@@ -183,8 +190,9 @@ const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a tr
     another, a target out of reach, and a treater that is moving, in the air or firing. `treat` is \
     not kept in the stored input; `sim.state` lists a character's wounds (what each zone bleeds, \
     whether a tourniquet or a dressing is on it), the splints on its limbs, the application on it \
-    as `treating` and the one it applies as `applying`, each with its progress \
-    (design/ballistics.md, Treatment and healing).";
+    as `treating` and the one it applies as `applying`, each with its progress, the tick the \
+    item is out of its slot (`out_at_tick`), which part is on (`phase`) and the seconds until it \
+    is done (`left_s`) (design/ballistics.md, Treatment and healing).";
 
 /// The fields `treat` takes, as its errors name them.
 const TREAT_FIELDS: [&str; 6] = ["target", "zone", "item", "kind", "duration_s", "remove"];
@@ -589,16 +597,21 @@ fn limbs_json(limbs: Limbs) -> Value {
     json
 }
 
-/// An application in progress as `sim.state` shows it: the one on a character (`treating`,
-/// with who applies it) or the one a character applies (`applying`, with who is treated),
-/// each with how far it is, 0 to 1, by the end of the last tick.
-fn treating_json(treating: &Treating, tick: u64, by_treater: bool) -> Value {
+/// An application in progress as `sim.state` and `entity.get` show it: the one on a character
+/// (`treating`, with who applies it) or the one a character applies (`applying`, with who is
+/// treated), each with how far it is, 0 to 1, by the end of the last tick, which part is on
+/// (`phase`: getting the item out of its slot until `out_at_tick`, then the application) and
+/// the seconds until it is done.
+pub(crate) fn treating_json(treating: &Treating, tick: u64, by_treater: bool) -> Value {
     let mut json = json!({
         "zone": treating.zone,
         "kind": treating.kind.name(),
         "started_tick": treating.started_tick,
+        "out_at_tick": treating.out_at_tick,
         "done_at_tick": treating.done_at_tick,
         "progress": treating.progress(tick),
+        "left_s": treating.left_s(tick),
+        "phase": treating.phase(tick).name(),
     });
     if let Value::Object(fields) = &mut json {
         let other = if by_treater {
@@ -1146,9 +1159,11 @@ fn input_spec() -> CommandSpec {
          vaults over or climbs onto the obstacle along its facing, in 0.6 to 1.2 s by its \
          height (design/vault.md). `treat` makes the character apply a treatment to a zone of \
         a body, or to a whole body, over a number of ticks (a tourniquet, a dressing, a splint or \
-        a heal: an item's data or a tourniquet's seconds; design/ballistics.md, Treatment and \
+        a heal: an item's data or a tourniquet's seconds; with an item, the time to get it out of \
+        its slot, the slot's `access_s`, comes first; design/ballistics.md, Treatment and \
         healing); it is not kept in the stored input: it starts the application at once, with a \
-        `treating` event, and `sim.state` lists it under the one treated and under the treater. \
+        `treating` event, and `sim.state` lists it under the one treated and under the treater, \
+        with its phase (`access`, then `application`) and the time left. \
         A vehicle, an entity with a `vehicle` component, takes `throttle`, `steer` and `brake` \
         instead, by its own id, and none of the character's fields: they hold until replaced, \
         like a character's (design/physics.md, Vehicles). A character seated in a driver's \

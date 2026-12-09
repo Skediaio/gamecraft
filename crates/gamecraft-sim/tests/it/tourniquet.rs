@@ -302,6 +302,7 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
             kind: TreatKind::Tourniquet,
             zone: "leg_right".into(),
             started_tick: 601,
+            out_at_tick: 601,
             done_at_tick: 2_401,
             remove: false,
         })

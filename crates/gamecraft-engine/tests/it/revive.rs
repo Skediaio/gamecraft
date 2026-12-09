@@ -201,7 +201,8 @@ fn a_character_down_and_alive_is_revived_through_a_command_and_its_clock_is_list
     assert_eq!(
         character(&state, target)["treating"],
         json!({"treater": medic, "zone": "", "kind": "revive", "started_tick": 1,
-               "done_at_tick": 361, "progress": 0.0}),
+               "out_at_tick": 1, "done_at_tick": 361, "progress": 0.0, "left_s": 6.0,
+               "phase": "application"}),
         "{state}"
     );
     let answer = run(&mut s, "sim.step", json!({"ticks": 359}));

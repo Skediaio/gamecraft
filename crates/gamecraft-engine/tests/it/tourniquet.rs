@@ -151,13 +151,15 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
     assert_eq!(
         c["treating"],
         json!({"treater": medic, "zone": "leg_right", "kind": "tourniquet", "started_tick": 601,
-               "done_at_tick": 2401, "progress": 0.0}),
+               "out_at_tick": 601, "done_at_tick": 2401, "progress": 0.0, "left_s": 30.0,
+               "phase": "application"}),
         "{state}"
     );
     assert_eq!(
         character(&state, medic)["applying"],
         json!({"target": target, "zone": "leg_right", "kind": "tourniquet", "started_tick": 601,
-               "done_at_tick": 2401, "progress": 0.0}),
+               "out_at_tick": 601, "done_at_tick": 2401, "progress": 0.0, "left_s": 30.0,
+               "phase": "application"}),
         "{state}"
     );
     let inputs: Vec<&Value> = state["inputs"]
