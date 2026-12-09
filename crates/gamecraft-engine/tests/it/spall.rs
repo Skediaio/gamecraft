@@ -205,7 +205,9 @@ fn a_plate_that_spalls_wounds_the_zone_behind_it_and_fires_a_trigger() {
 
     run(&mut s, "sim.start", json!({}));
     let answer = shoot(&mut s, gun, 10);
-    assert_eq!(names(&answer), ["spall", "hit", "var", "var"], "{answer}");
+    // A trigger runs as its event comes, so what it does follows that event at once, before
+    // the round's own `hit` of the same tick.
+    assert_eq!(names(&answer), ["spall", "var", "var", "hit"], "{answer}");
     let [spall] = events(&answer, "spall")[..] else {
         panic!("{answer}")
     };
@@ -326,11 +328,11 @@ fn a_trigger_on_plate_failed_fires_once_at_the_limit() {
     assert_eq!(events(&first, "hit")[0]["plate_failed"], false, "{first}");
 
     // A second hit beside the first: the plate has taken 3340 J and fails by it, once, said
-    // before the round's own hit.
+    // before the round's own hit, and each trigger runs as the event comes.
     let second = shoot(&mut s, beside, 10);
     assert_eq!(
         names(&second),
-        ["plate_failed", "hit", "var", "var"],
+        ["plate_failed", "var", "var", "hit"],
         "{second}"
     );
     let [failed] = events(&second, "plate_failed")[..] else {
@@ -395,15 +397,20 @@ fn a_plate_whose_material_says_nothing_throws_no_spall() {
     assert_eq!(answer["created"], false);
     let answer = shoot(&mut s, gun, 10);
     assert_eq!(events(&answer, "spall").len(), 1, "{answer}");
-    let text = s.current_world().to_json().unwrap();
-    assert!(text.contains("\"spall\": {"), "{text}");
+    let given: gamecraft_world::Spall = serde_json::from_value(block()).unwrap();
+    assert_eq!(
+        s.current_world().material("sheet_steel").unwrap().spall,
+        Some(given)
+    );
+    assert_eq!(s.document().material("sheet_steel").unwrap().spall, None);
     let answer = set_material(&mut s, "sheet_steel", 5400.0, None);
     assert!(answer.get("spall").is_none(), "{answer}");
     let answer = shoot(&mut s, gun, 10);
     assert!(events(&answer, "spall").is_empty(), "{answer}");
-    let text = s.current_world().to_json().unwrap();
-    assert!(!text.contains("\"spall\""), "{text}");
-    assert!(!s.document().to_json().unwrap().contains("\"spall\""));
+    assert_eq!(
+        s.current_world().material("sheet_steel").unwrap().spall,
+        None
+    );
 }
 
 #[test]
@@ -479,7 +486,7 @@ fn a_journal_replays_a_shot_that_spalls_to_the_same_hash() {
     let (mut again, answer_again, _) = play();
     assert_eq!(events(&answer, "spall").len(), 1, "{answer}");
     assert_eq!(events(&answer, "hit")[0]["target"].as_u64(), Some(target));
-    assert_eq!(names(&answer), ["spall", "hit", "var"], "{answer}");
+    assert_eq!(names(&answer), ["spall", "var", "hit"], "{answer}");
     assert_eq!(answer_again["hash"], answer["hash"], "{answer_again}");
     let state = run(&mut s, "sim.state", json!({}));
     assert_eq!(state["hash"], answer["hash"], "{state}");
