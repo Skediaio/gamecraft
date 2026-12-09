@@ -498,7 +498,7 @@ fn a_seat_s_weapons_are_read_with_a_default_written_only_when_false_and_checked_
         plain
     );
     // False: written after `door`, between it and the mount, and read back the same.
-    let quiet = text(r#",\"door\":false,\"weapons\":false"#);
+    let quiet = text(r#","door":false,"weapons":false"#);
     let read = vehicle(&quiet);
     assert!(!read.seats[0].own_weapons());
     assert!(!read.seats[0].has_door());
