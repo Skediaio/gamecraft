@@ -68,7 +68,7 @@ fn run(lines: &[&str]) -> (Host, Vec<Value>, Vec<String>) {
 #[test]
 fn the_worked_example_runs() {
     let blocks = example_blocks();
-    assert_eq!(blocks.len(), 2, "docs/agent.md has two worked examples");
+    assert_eq!(blocks.len(), 3, "docs/agent.md has three worked examples");
     let lines = &blocks[0];
     assert!(lines.len() >= 12, "{} lines", lines.len());
     let (host, replies, commands) = run(lines);
@@ -182,4 +182,106 @@ fn the_crate_yard_example_runs() {
     let (awake, asleep, pairs) = counts(states[2]);
     assert_eq!((awake, asleep), (0, placed));
     assert!(pairs >= placed, "{}", work(states[2]));
+}
+
+/// The third example, half a stack: a split is a command (`inventory.move` with `count` and
+/// without `to`), and the screen's count entry sends exactly that (2026-12-08).
+#[test]
+fn the_half_a_stack_example_runs() {
+    let blocks = example_blocks();
+    let lines = &blocks[2];
+    assert!(lines.len() >= 11, "{} lines", lines.len());
+    let (host, replies, commands) = run(lines);
+    assert!(!host.session().is_playing());
+    for wanted in [
+        "file.new",
+        "prefab.add",
+        "inventory.spawn",
+        "inventory.move",
+        "ui.open",
+        "ui.act",
+        "ui.state",
+    ] {
+        assert!(
+            commands.iter().any(|c| c == wanted),
+            "the example lacks {wanted}"
+        );
+    }
+    // The reply of the nth line of a kind.
+    fn reply_of<'a>(
+        replies: &'a [Value],
+        commands: &[String],
+        command: &str,
+        n: usize,
+    ) -> &'a Value {
+        replies
+            .iter()
+            .zip(commands)
+            .filter(|(_, c)| c.as_str() == command)
+            .map(|(r, _)| r)
+            .nth(n)
+            .unwrap_or_else(|| panic!("no {command} number {n}"))
+    }
+    let nth = |command: &str, n: usize| reply_of(&replies, &commands, command, n);
+    // Line 6: thirty units off item 2 make item 3, beside it in the same slot.
+    let split = nth("inventory.move", 0);
+    assert_eq!(split["result"]["item"], serde_json::json!(3), "{split}");
+    assert_eq!(
+        split["result"]["to"],
+        serde_json::json!({"container": 1, "slot": "pouch", "index": 1}),
+        "{split}"
+    );
+    // Line 8 opens the count entry at half of item 3; line 9 moves the count to 20; nothing
+    // is sent until line 10, which sends the command of line 6 with `who`.
+    let pressed = nth("ui.act", 0);
+    assert_eq!(
+        pressed["result"]["sent"],
+        serde_json::json!([]),
+        "{pressed}"
+    );
+    assert_eq!(
+        pressed["result"]["split"],
+        serde_json::json!({"item": 3, "count": 15, "of": 30}),
+        "{pressed}"
+    );
+    let counted = nth("ui.act", 1);
+    assert_eq!(
+        counted["result"]["split"]["count"],
+        serde_json::json!(20),
+        "{counted}"
+    );
+    let made = nth("ui.act", 2);
+    let sent = &made["result"]["sent"];
+    assert_eq!(sent.as_array().unwrap().len(), 1, "{made}");
+    assert_eq!(
+        sent[0]["command"],
+        serde_json::json!("inventory.move"),
+        "{made}"
+    );
+    assert_eq!(
+        sent[0]["params"],
+        serde_json::json!({"who": 1, "item": 3, "count": 20}),
+        "{made}"
+    );
+    assert_eq!(sent[0]["ok"], serde_json::json!(true), "{made}");
+    assert_eq!(sent[0]["result"]["item"], serde_json::json!(4), "{made}");
+    assert_eq!(
+        sent[0]["result"]["to"]["index"],
+        serde_json::json!(2),
+        "{made}"
+    );
+    assert!(made["result"]["split"].is_null(), "{made}");
+    // Line 11: three stacks, 30, 10 and 20 rounds, and no entry and no refusal left.
+    let state = nth("ui.state", 0);
+    let pouch = &state["result"]["panes"]["own"]["slots"][0];
+    assert_eq!(pouch["slot"], serde_json::json!("pouch"), "{state}");
+    let held: Vec<(u64, u64)> = pouch["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_u64().unwrap(), i["count"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(held, vec![(2, 30), (3, 10), (4, 20)], "{state}");
+    assert!(state["result"]["split"].is_null(), "{state}");
+    assert!(state["result"]["refusal"].is_null(), "{state}");
 }
