@@ -260,6 +260,25 @@ features (egui's default fonts; no accesskit, no winit in the renderer). egui-wg
 wgpu as the renderer (30): move all three together. egui-winit (input) is only for `apps/gamecraft`,
 when a screen needs input. `cargo deny check` covers their licences: egui's default fonts (the crate `epaint_default_fonts`) are under the SIL Open Font Licence 1.1 and the Ubuntu Font Licence 1.0, allowed for that crate only in `deny.toml`; a pack font will be a CC0 or CC-BY asset.
 
+## The patched glamx
+
+`glamx` 0.3.1 is built from `vendor/glamx`, a copy of the published crate with one change, through
+`[patch.crates-io]` in the root `Cargo.toml` (`vendor/glamx/GAMECRAFT.md` has the patch and the
+reason). Its eigensolver, with which parry diagonalizes every body's inertia
+(`MassProperties::with_inertia_matrix`), called the platform's `acos` and `cos` in a std build,
+which parry's `enhanced-determinism` does not reach: a body of several colliders turned differently
+in its last bits natively and in wasm, and the `wasm-hash` job of CI refused `decomposed-crate`
+(2026-12-09). The copy is excluded from the workspace: it is a dependency like any other, built
+with the workspace's profiles and not checked by `cargo xtask layers`; `rustfmt` is not run on it.
+
+### Dropping the copy
+
+When a release of glamx has the change: delete `vendor/glamx`, the `exclude` and the
+`[patch.crates-io]` entry of the root `Cargo.toml`, run `cargo update -p glamx`, and remove the row
+in `ATTRIBUTION.md` and this section. The native checkpoints of the scenarios with bodies move
+when the release computes other last bits than the copy: re-pin them, natively and in CI, and list
+them in the commit.
+
 ### Working against a local VisionCraft
 
 When a change is needed on both sides, point Cargo at a checkout beside this one without

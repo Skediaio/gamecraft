@@ -76,7 +76,11 @@ a compile error. The [user guide](https://rapier.rs/docs/user_guides/rust/determ
 states the contract: by default the library is deterministic on one machine only; across
 machines it needs the feature, targets that comply with IEEE 754-2008 ("most modern
 mainstream processors as well as WASM targets"), and inputs computed with its own
-transcendental functions, not the platform's. The CHANGELOG of 0.35.0-beta.0 adds that
+transcendental functions, not the platform's. Found and patched 2026-12-09: `glamx`'s own
+eigensolver, with which parry diagonalizes every inertia tensor, still called the platform's
+`acos` and `cos` in a std build, so a body of several colliders turned differently in its last
+bits natively and in wasm; GameCraft builds it from a copy with those calls through `libm`
+(`docs/development.md`, *The patched glamx*). The CHANGELOG of 0.35.0-beta.0 adds that
 `parallel` may be combined with it ("results bitwise identical for any thread-pool size")
 and that "cross-platform reproducibility still requires matching numeric features
 (`block-solver`, f32 vs f64)". **Maintenance:** active, with breaking releases: 0.36.0 moved

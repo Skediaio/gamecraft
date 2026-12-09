@@ -45,6 +45,12 @@ change.
 | `tools/ballistics/reference.py` | [py-ballisticcalc](https://github.com/o-murphy/py-ballisticcalc) 3.1.1, a Python package the script runs (pinned in the script's header and installed by uv in the script's own environment) to compute the reference flights below; nothing of its code is copied. It is not a dependency of the workspace: nothing in `Cargo.toml`, `Cargo.lock` or `deny.toml` names it, so its licence is outside what `cargo deny` checks (`tools/ballistics/README.md`) | LGPL-3.0 |
 | `xtask/src/appimage.rs` (the AppImage of a release) | The type 2 runtime of AppImage/type2-runtime, release 20251108, starts `gamecraft-<tag>-x86_64.AppImage`: downloaded when the AppImage is packed, checked against the sha256 pinned there, and shipped with its licence in the AppImage's `usr/share/licenses/type2-runtime`. appimagetool 1.9.1 packs the file and is not part of it | MIT |
 
+## Libraries with a change of ours
+
+| Where | Origin | Licence |
+|---|---|---|
+| `vendor/glamx`, root `Cargo.toml` (`[patch.crates-io]`) | `glamx` 0.3.1 by Dimforge, as published, with one change in `src/eigen3.rs`: its 3x3 symmetric eigensolver calls `acos` and `cos` through `simba::scalar::ComplexField`, so that its `libm` feature reaches them (in a std build they went to the platform's maths library, and a body's inertia differed in its last bits by platform). The copy, the patch and its reason are in `vendor/glamx/GAMECRAFT.md` and `docs/development.md`, *The patched glamx*; both go when a release of glamx has the change | MIT OR Apache-2.0 |
+
 ## Assets made from others' data
 
 | Where | Origin | Licence |
