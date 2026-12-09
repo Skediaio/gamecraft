@@ -49,11 +49,13 @@ const FLOW: &str = "Water with a `flow` carries what is in it: a swimming charac
      with its course, and `query.ground_height` says it at a point.";
 
 /// What a river is, for the summaries.
-const RIVER: &str = "A river is a strip of water of one width along a course, from its source \
-     to its mouth: water within half the width of the course, its surface following a height \
-     per point (it never rises from one point to the next) and its water running along the \
-     course, at `speed_mps` in mid-stream and a quarter of it at the banks. A water is an area \
-     or a river, never both.";
+const RIVER: &str = "A river is a strip of water along a course, from its source to its mouth: \
+     water within half the width of the course, its surface following a height per point (it \
+     never rises from one point to the next) and its water running along the course, at \
+     `speed_mps` in mid-stream and a quarter of it at the banks. It has one width, or with \
+     `widths_m` a width per point: it widens and narrows between them and keeps its discharge, \
+     so it runs faster where it is narrower, by the ratio of the widths. A water is an area or \
+     a river, never both.";
 
 /// The `river` parameter of both commands, as the specs document it.
 const RIVER_DOC: &str = "{points: [[x, z], ...] the course in world metres, 2 to 256 points \
@@ -61,7 +63,12 @@ const RIVER_DOC: &str = "{points: [[x, z], ...] the course in world metres, 2 to
  the height of the surface above `level_m` at each point of the course, one per point and \
  each at most the one before it (a river falls or stays level: a level per point, since a \
  valley's fall is not the same everywhere: a pool, a rapids, a weir), width_m? = 6 (0.1 to \
- 500), speed_mps? = 0 (0 to 20): how fast the water runs in mid-stream, still water when 0}. \
+ 500), speed_mps? = 0 (0 to 20): how fast the water runs in mid-stream, still water when 0, \
+ widths_m? = []: [w or null, ...] the width at each point of the course for a river that \
+ widens and narrows, one per point (0.1 to 500 each, null: `width_m` there; []: one width all \
+ along), in a straight line between two points; the discharge is kept, so where the river is \
+ w wide its water runs at speed_mps * width_m / w in mid-stream (half as wide, twice as fast), \
+ which may not pass 20 m/s}. \
  Water within half the width of the course; its level and flow there follow the nearest piece \
  of the course. Give this and not `outline`: a water is an area or a river, never both.";
 
@@ -167,7 +174,7 @@ fn set_spec() -> CommandSpec {
              moves the surface (and the entity's height: of a river, all of it, from its \
              source); `outline` and `river.points` are kept in the entity's frame, so the entity \
              stays where it is; `flow` is on the world's axes. Of a river, `river` changes the \
-             fields it names: its course, its levels, its width, its speed. {RIVER} Giving \
+             fields it names: its course, its levels, its width, its speed, its widths per point. {RIVER} Giving \
              `outline` to a river, or `river` to an area, replaces it: what it had as the other \
              is forgotten. {WADING} {FLOW}"
         ),
@@ -259,13 +266,49 @@ fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
     .map(Some)
 }
 
-/// What the `river` parameter gives of a river: any of its four fields.
+/// What the `river` parameter gives of a river: any of its five fields.
 #[derive(Default)]
 struct RiverArgs {
     points: Option<Vec<[f64; 2]>>,
     levels: Option<Vec<f64>>,
     width: Option<f64>,
     speed: Option<f64>,
+    widths: Option<Vec<Option<f64>>>,
+}
+
+/// `river.widths_m` as a width or `null` per point: numbers and nulls. (That there is one per
+/// point, each within the range, the component checks.)
+fn river_widths(v: &Value) -> Result<Vec<Option<f64>>, CommandError> {
+    let items = v.as_array().ok_or_else(|| {
+        bad(format!(
+            "`river.widths_m` must be [w or null, ...], one per point of the course (or [] for \
+             a river of one width), got {}",
+            kind_of(v)
+        ))
+    })?;
+    if items.len() > RIVER_POINTS_MAX {
+        return Err(bad(format!(
+            "`river.widths_m` has {} widths; a course has at most {RIVER_POINTS_MAX} points, \
+             and there is one width per point",
+            items.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        if item.is_null() {
+            out.push(None);
+            continue;
+        }
+        let w = item.as_f64().filter(|w| w.is_finite()).ok_or_else(|| {
+            bad(format!(
+                "`river.widths_m[{i}]` must be a number of metres, or null for the river's \
+                 `width_m`, got {}",
+                kind_of(item)
+            ))
+        })?;
+        out.push(Some(w));
+    }
+    Ok(out)
 }
 
 /// A number of the `river` parameter: `river.name`.
@@ -303,8 +346,8 @@ fn river_levels(v: &Value) -> Result<Vec<f64>, CommandError> {
     Ok(out)
 }
 
-/// The `river` parameter: an object whose fields are `points`, `levels_m`, `width_m` and
-/// `speed_mps`, each read and checked; anything else is an error that names it. (The ranges,
+/// The `river` parameter: an object whose fields are `points`, `levels_m`, `width_m`,
+/// `speed_mps` and `widths_m`, each read and checked; anything else is an error that names it. (The ranges,
 /// the gaps and the falling levels the component checks, and its errors say so too.)
 fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
     let Some(v) = p.value("river") else {
@@ -312,7 +355,7 @@ fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
     };
     let Value::Object(fields) = v else {
         return Err(bad(format!(
-            "`river` must be an object {{points, levels_m, width_m, speed_mps}}, got {}",
+            "`river` must be an object {{points, levels_m, width_m, speed_mps, widths_m}}, got {}",
             kind_of(v)
         )));
     };
@@ -331,10 +374,11 @@ fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
             "levels_m" => args.levels = Some(river_levels(value)?),
             "width_m" => args.width = Some(river_number("width_m", value)?),
             "speed_mps" => args.speed = Some(river_number("speed_mps", value)?),
+            "widths_m" => args.widths = Some(river_widths(value)?),
             other => {
                 return Err(bad(format!(
-                    "`river` has no field `{other}`; the fields are points, levels_m, width_m \
-                     and speed_mps"
+                    "`river` has no field `{other}`; the fields are points, levels_m, width_m, \
+                     speed_mps and widths_m"
                 )));
             }
         }
@@ -497,6 +541,9 @@ fn add_river(
     if let Some(speed) = args.speed {
         river = river.with_speed(speed);
     }
+    if let Some(widths) = args.widths {
+        river = river.with_widths(widths);
+    }
     edit.world
         .add_entity(EntityDraft {
             name: p.str("name")?.unwrap_or("").to_string(),
@@ -533,16 +580,21 @@ fn river_of(e: &Entity, args: RiverArgs, old: Option<&River>) -> Result<River, C
         }
     };
     let mut river = River::new(points, levels);
-    // What it keeps of the river it was: its width and its speed, where they are not given.
+    // What it keeps of the river it was: its width, its speed and its widths per point, where
+    // they are not given.
     if let Some(before) = old {
         river.width_m = before.width_m;
         river.speed_mps = before.speed_mps;
+        river.widths_m = before.widths_m.clone();
     }
     if let Some(width) = args.width {
         river = river.with_width(width);
     }
     if let Some(speed) = args.speed {
         river = river.with_speed(speed);
+    }
+    if let Some(widths) = args.widths {
+        river = river.with_widths(widths);
     }
     Ok(river)
 }

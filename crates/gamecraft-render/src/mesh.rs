@@ -634,13 +634,21 @@ const WATER_ARC_STEP_RAD: f64 = core::f64::consts::PI / 16.0;
 /// visible of it: a river's planar reflection covers what lies within 5 cm of that top, and the
 /// rest reflects the screen or the sky (`water.rs`). A course that cannot be read gives no
 /// triangles.
+///
+/// A river that widens and narrows ([`RiverCourse::widths_m`]) is drawn as it is read too: each
+/// piece is the trapezoid between its two cross-sections, each of the width at its point, and
+/// the discs at the ends and outside the bends have the width at their point. A bend is cut
+/// only where the river has one width from the point before it to the point after it; where
+/// it widens or narrows through a bend the two pieces keep their overlap inside it.
 pub fn water_strip(course: &RiverCourse) -> MeshData {
     let mut mesh = MeshData::default();
-    let half = course.half_width();
+    let widest = course.max_half_width();
     let points = &course.points;
+    // Half the width at point `i` of the course: the river's own where it has one width.
+    let half_at = |i: usize| course.half_width_at_point(i);
     if points.len() < 2
-        || half <= 0.0
-        || !half.is_finite()
+        || widest <= 0.0
+        || !widest.is_finite()
         || points.iter().flatten().any(|c| !c.is_finite())
     {
         return mesh;
@@ -723,6 +731,12 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         if turn == 0.0 {
             return None;
         }
+        // The cut is that of two strips of one width: a river that widens or narrows from the
+        // point before the bend to the point after it keeps its two whole pieces.
+        let half = half_at(k);
+        if half_at(k - 1) != half || half_at(k.saturating_add(1)) != half {
+            return None;
+        }
         let sine = turn.abs();
         let side = if turn > 0.0 { 1.0 } else { -1.0 };
         // The inside corner of the piece before lies `half sine` along this piece: the piece
@@ -766,10 +780,12 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         let normal = [normal[0] / length, 1.0 / length, normal[2] / length];
         let (ax, az) = (a[0], a[2]);
         let (bx, bz) = (b[0], b[2]);
+        // Half the width at either end of the piece: a trapezoid where the river widens.
+        let (half, half_far) = (half_at(k), half_at(k.saturating_add(1)));
         let near_l = [ax + half * across[0], a[1], az + half * across[1]];
         let near_r = [ax - half * across[0], a[1], az - half * across[1]];
-        let far_l = [bx + half * across[0], b[1], bz + half * across[1]];
-        let far_r = [bx - half * across[0], b[1], bz - half * across[1]];
+        let far_l = [bx + half_far * across[0], b[1], bz + half_far * across[1]];
+        let far_r = [bx - half_far * across[0], b[1], bz - half_far * across[1]];
         let cut = notch(k, before);
         before = cut.as_ref().map(|cut| (cut.miter, cut.side));
         let Some(cut) = cut else {
@@ -819,7 +835,7 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             *source,
             angle_of(quarter(*d)),
             core::f64::consts::PI,
-            half,
+            half_at(0),
         );
     }
     if let Some((d, _)) = pieces.iter().flatten().next_back() {
@@ -828,15 +844,16 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             *mouth,
             angle_of(quarter(*d)),
             -core::f64::consts::PI,
-            half,
+            half_at(points.len().saturating_sub(1)),
         );
     }
     // Where the course bends, the slice beyond both cross-sections on the outside of the bend.
-    for ((v, _), (into, out)) in points
+    for (before, ((v, _), (into, out))) in points
         .iter()
         .skip(1)
         .zip(points.iter().skip(2))
         .zip(pieces.iter().zip(pieces.iter().skip(1)))
+        .enumerate()
     {
         let (Some((d0, _)), Some((d1, _))) = (into, out) else {
             continue;
@@ -867,7 +884,13 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         if cos * d0[0] + sin * d0[1] < 0.0 {
             sweep -= if sweep > 0.0 { full } else { -full };
         }
-        fan(&mut mesh, *v, from, sweep, half);
+        fan(
+            &mut mesh,
+            *v,
+            from,
+            sweep,
+            half_at(before.saturating_add(1)),
+        );
     }
     mesh
 }
@@ -1484,6 +1507,63 @@ mod tests {
                 twice.len()
             );
         }
+    }
+
+    #[test]
+    fn a_river_that_narrows_is_drawn_where_it_is_wet_and_nowhere_else() {
+        // 8 m wide at its source, 3 m at the bend and 8 m again at its mouth: over a grid, a
+        // point well inside the bank the course says has a surface, at the course's level, and
+        // a point well outside it has none.
+        let narrowing = RiverCourse::new(
+            vec![[0.0, 10.0, 0.0], [40.0, 9.8, 0.0], [70.0, 9.5, 30.0]],
+            8.0,
+            1.0,
+        )
+        .with_widths(vec![8.0, 3.0, 8.0]);
+        // One that only narrows, straight: the trapezoid alone.
+        let funnel = RiverCourse::new(vec![[0.0, 1.0, 0.0], [20.0, 0.5, 0.0]], 6.0, 1.0)
+            .with_widths(vec![6.0, 2.0]);
+        assert_eq!(water_strip(&funnel).triangle_count(), 2 + 16 + 16);
+        for course in [&narrowing, &funnel] {
+            let mesh = water_strip(course);
+            let ([x0, z0], [x1, z1]) = course.bounds().expect("a course has bounds");
+            let (mut wet, mut dry) = (0, 0);
+            let mut x = x0 - 1.0;
+            while x < x1 + 1.0 {
+                let mut z = z0 - 1.0;
+                while z < z1 + 1.0 {
+                    let on = course.nearest(x, z).expect("a course has a nearest piece");
+                    let drawn = surface_over(&mesh, x, z);
+                    if on.across_m < on.half_width_m - 0.05 {
+                        wet += 1;
+                        let y = drawn.unwrap_or_else(|| panic!("({x}, {z}) has no surface"));
+                        // Inside a bend the two pieces overlap, each at its own level:
+                        // centimetres on this fall.
+                        assert!((y - on.level).abs() < 0.05, "({x}, {z}): {y} {}", on.level);
+                    } else if on.across_m > on.half_width_m + 0.05 && !course.covers(x, z) {
+                        dry += 1;
+                        assert!(drawn.is_none(), "({x}, {z}) is drawn and is dry");
+                    }
+                    z += 0.29;
+                }
+                x += 0.37;
+            }
+            assert!(wet > 500 && dry > 500, "{wet} wet, {dry} dry");
+        }
+        // At the narrow point the strip is 3 m wide, where a river of one width is 8 m wide.
+        let mesh = water_strip(&funnel);
+        assert!(surface_over(&mesh, 20.0, 0.9).is_some());
+        assert!(surface_over(&mesh, 20.0, 1.1).is_none());
+        assert!(surface_over(&mesh, 0.0, 2.9).is_some());
+        // A bend the river keeps its width through is still cut, and one it narrows through
+        // is not: the same course with one width draws the same triangles as before.
+        let same = RiverCourse::new(narrowing.points.clone(), 8.0, 1.0);
+        let even = same.clone().with_widths(vec![8.0, 8.0, 8.0]);
+        assert_eq!(water_strip(&same).positions, water_strip(&even).positions);
+        assert!(water_strip(&narrowing).triangle_count() < water_strip(&same).triangle_count());
+        // Widths that cannot be read give no triangles.
+        let broken = same.with_widths(vec![8.0, 0.0, 8.0]);
+        assert_eq!(water_strip(&broken).triangle_count(), 0);
     }
 
     #[test]

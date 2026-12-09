@@ -7,8 +7,15 @@
 //! is the source and the last the mouth: the surface never rises from one point to the next, and
 //! the water runs from the source to the mouth.
 //!
+//! **A river may widen and narrow** (`widths_m`): a width at any of its points, the river's
+//! `width_m` at a point that names none, in a straight line between two points. The river keeps
+//! its discharge and its depth, so where it is narrower it runs faster by the ratio of the
+//! widths: `speed_mps` is its mid-stream speed where it is `width_m` wide, and where it is `w`
+//! wide the water runs at `speed_mps * width_m / w` ([`RiverCourse::speed_at`]).
+//!
 //! **A point is in the river** when it lies within half the width of the course
-//! ([`RiverCourse::place`]): the nearest piece of the course says so. The surface there stands at
+//! ([`RiverCourse::place`]), the width at the station of the course nearest to the point: the
+//! nearest piece of the course says so. The surface there stands at
 //! the level of the course at the foot of the perpendicular on that piece, linear between the
 //! piece's ends, so the surface falls along the course; the water runs along the piece, at
 //! `speed_mps` in mid-stream and [`RIVER_BANK_FLOW_SHARE`] of it at the banks ([`flow_profile`]).
@@ -72,6 +79,14 @@ pub struct River {
     /// water (a canal), which carries nothing; written only when it is not 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub speed_mps: f64,
+    /// The width at each point of the course, metres, for a river that widens and narrows:
+    /// none (the default, not written: the river is `width_m` wide all along) or exactly one
+    /// per point, each a width of [`RIVER_WIDTH_MIN_M`] to [`RIVER_WIDTH_MAX_M`] or `null` for
+    /// a point that takes `width_m`. Between two points the width goes in a straight line. The
+    /// discharge is kept: where the river is `w` wide its water runs at
+    /// `speed_mps * width_m / w` in mid-stream, which must not pass [`WATER_FLOW_MAX_MPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths_m: Vec<Option<f64>>,
 }
 
 fn default_width() -> f64 {
@@ -96,7 +111,25 @@ impl River {
             levels_m,
             width_m: RIVER_WIDTH_DEFAULT_M,
             speed_mps: 0.0,
+            widths_m: Vec::new(),
         }
+    }
+
+    /// The same river with a width at each point of its course (`None`: the river's own), or
+    /// with none (an empty list: one width all along).
+    pub fn with_widths(mut self, widths_m: Vec<Option<f64>>) -> River {
+        self.widths_m = widths_m;
+        self
+    }
+
+    /// The width at point `i` of the course before the entity's scale: the one `widths_m`
+    /// names there, else the river's `width_m`.
+    pub fn width_at_point(&self, i: usize) -> f64 {
+        self.widths_m
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or(self.width_m)
     }
 
     /// The same river `width_m` wide.
@@ -141,10 +174,26 @@ impl River {
             }
             points.push(point);
         }
+        // A width per point only where one of them is not the river's own: a river of one
+        // width is read as it always was, to the bit.
+        let widens = self.widths_m.len() == self.points.len()
+            && self
+                .widths_m
+                .iter()
+                .flatten()
+                .any(|w| w.to_bits() != self.width_m.to_bits());
+        let widths_m = if widens {
+            (0..self.points.len())
+                .map(|i| self.width_at_point(i) * scale)
+                .collect()
+        } else {
+            Vec::new()
+        };
         (points.len() >= 2).then_some(RiverCourse {
             points,
             width_m: self.width_m * scale,
             speed_mps: self.speed_mps,
+            widths_m,
         })
     }
 
@@ -182,6 +231,41 @@ impl River {
             WATER_FLOW_MAX_MPS,
             " metres per second",
         )?;
+        let widths = self.widths_m.len();
+        if widths != 0 && widths != n {
+            return Err(ctx.invalid(
+                "water.river.widths_m",
+                format!("{widths} widths"),
+                format!(
+                    "one per point of the course: {n} (null for a point that takes the river's                      width_m), or none for a river of one width"
+                ),
+            ));
+        }
+        for (i, width) in self.widths_m.iter().enumerate() {
+            let Some(width) = *width else {
+                continue;
+            };
+            ctx.range(
+                || format!("water.river.widths_m[{i}]"),
+                width,
+                RIVER_WIDTH_MIN_M,
+                RIVER_WIDTH_MAX_M,
+                " metres",
+            )?;
+            // The discharge is kept, so the water runs faster where the river is narrower.
+            let speed = self.speed_mps * self.width_m / width;
+            if speed.is_nan() || speed > WATER_FLOW_MAX_MPS {
+                let least = self.speed_mps * self.width_m / WATER_FLOW_MAX_MPS;
+                return Err(ctx.invalid(
+                    || format!("water.river.widths_m[{i}]"),
+                    width,
+                    format!(
+                        "the river keeps its discharge, so its water would run at {speed} m/s                          there (speed_mps {} times width_m {} over this width), and at most                          {WATER_FLOW_MAX_MPS} m/s is allowed: a width of at least {least} m                          here, or a lower speed_mps",
+                        self.speed_mps, self.width_m
+                    ),
+                ));
+            }
+        }
         for (i, (&[x, z], &level)) in self.points.iter().zip(&self.levels_m).enumerate() {
             for (axis, v) in [x, z].into_iter().enumerate() {
                 ctx.range(
@@ -247,10 +331,17 @@ pub struct RiverCourse {
     /// The centre line of the strip from the source to the mouth: `[x, y, z]` in world axes,
     /// `y` the height of the surface at the point.
     pub points: Vec<[f64; 3]>,
-    /// The width of the strip, metres.
+    /// The width of the strip, metres: all along a river of one width, and the width at which
+    /// the water runs at `speed_mps` in one that widens and narrows.
     pub width_m: f64,
-    /// How fast the water runs in mid-stream, metres per second.
+    /// How fast the water runs in mid-stream where the river is `width_m` wide, metres per
+    /// second.
     pub speed_mps: f64,
+    /// The width at each point of the course, metres, of a river that widens and narrows: one
+    /// per point, linear between two points. Empty: `width_m` all along. A list of another
+    /// length is not read (the river is `width_m` wide); one with a width that is not a
+    /// positive number makes a course that covers nothing.
+    pub widths_m: Vec<f64>,
 }
 
 /// Where a point of the ground plane lies in a river ([`RiverCourse::place`]).
@@ -258,6 +349,9 @@ pub struct RiverCourse {
 pub struct RiverPlace {
     /// Its distance from the centre line, metres: 0 in mid-stream, half the width at the bank.
     pub across_m: f64,
+    /// Half the width of the river at the station of the course nearest to the point, metres:
+    /// the point is in the river when `across_m` is at most this.
+    pub half_width_m: f64,
     /// The height of the surface there, metres.
     pub level: f64,
     /// The unit direction the water runs there, `[x, z]` on the world axes: along the piece of
@@ -287,12 +381,81 @@ impl RiverCourse {
             points,
             width_m,
             speed_mps,
+            widths_m: Vec::new(),
         }
     }
 
-    /// Half the width of the strip: how far the water reaches from the centre line.
+    /// The same course with a width at each of its points, metres (an empty list: `width_m`
+    /// all along).
+    pub fn with_widths(mut self, widths_m: Vec<f64>) -> RiverCourse {
+        self.widths_m = widths_m;
+        self
+    }
+
+    /// Half the river's own width (`width_m`): how far the water reaches from the centre line
+    /// of a river of one width. One that widens and narrows: [`RiverCourse::half_width_at`].
     pub fn half_width(&self) -> f64 {
         self.width_m / 2.0
+    }
+
+    /// Whether the river widens and narrows: it has a width for each point of its course.
+    pub fn varies(&self) -> bool {
+        !self.widths_m.is_empty() && self.widths_m.len() == self.points.len()
+    }
+
+    /// Half the width at point `i` of the course, metres.
+    pub fn half_width_at_point(&self, i: usize) -> f64 {
+        if !self.varies() {
+            return self.half_width();
+        }
+        self.widths_m.get(i).map_or(f64::NAN, |w| w / 2.0)
+    }
+
+    /// Half the width on piece `piece` of the course (from point `piece` to the next), the
+    /// share `t` (0 to 1) of the way along it, metres: linear between the widths of its ends.
+    pub fn half_width_at(&self, piece: usize, t: f64) -> f64 {
+        if !self.varies() {
+            return self.half_width();
+        }
+        let (a, b) = (
+            self.half_width_at_point(piece),
+            self.half_width_at_point(piece.saturating_add(1)),
+        );
+        (1.0 - t) * a + t * b
+    }
+
+    /// Half the width where the river is widest, metres: no water lies further from the centre
+    /// line. Not a number when a width of the course is not a positive number: such a course
+    /// covers nothing.
+    pub fn max_half_width(&self) -> f64 {
+        if !self.varies() {
+            return self.half_width();
+        }
+        let mut most = 0.0_f64;
+        for w in &self.widths_m {
+            if !(w.is_finite() && *w > 0.0) {
+                return f64::NAN;
+            }
+            most = most.max(w / 2.0);
+        }
+        most
+    }
+
+    /// How fast the water runs in mid-stream where the river is twice `half_width` wide,
+    /// metres per second. The river keeps its discharge and its depth, so the speed times the
+    /// width is the same all along: `speed_mps * width_m / width`, twice as fast where the
+    /// river is half as wide, and never more than [`WATER_FLOW_MAX_MPS`] (a document's widths
+    /// are refused before they give more). A river of one width runs at `speed_mps`.
+    pub fn speed_at(&self, half_width: f64) -> f64 {
+        if !self.varies() {
+            return self.speed_mps;
+        }
+        let speed = self.speed_mps * (self.half_width() / half_width);
+        if speed.is_finite() && half_width > 0.0 {
+            speed.clamp(-WATER_FLOW_MAX_MPS, WATER_FLOW_MAX_MPS)
+        } else {
+            0.0
+        }
     }
 
     /// The nearest piece of the course to (`x`, `z`) and where the point lies beside it, however
@@ -300,18 +463,20 @@ impl RiverCourse {
     /// pieces as near (a shared vertex: the point lies beyond both cross-sections, or the course
     /// crosses itself) the one downstream counts.
     pub fn nearest(&self, x: f64, z: f64) -> Option<RiverPlace> {
-        self.nearest_within(x, z, f64::INFINITY)
+        self.nearest_within(x, z, f64::INFINITY, false)
     }
 
     /// The piece of the course the water at (`x`, `z`) is found from, when the point lies in the
-    /// river: within half the width of the course ([`RiverCourse::nearest`] elsewhere gives
-    /// `None`). A course no wider than 0 covers nothing.
+    /// river: within half the width of a piece of the course, the width at the station of that
+    /// piece nearest to the point; of several such pieces the nearest, and the one downstream of
+    /// two as near ([`RiverCourse::nearest`] elsewhere gives `None`). In a river of one width
+    /// that is the nearest piece of all. A course no wider than 0 covers nothing.
     pub fn place(&self, x: f64, z: f64) -> Option<RiverPlace> {
-        let half = self.half_width();
-        if half <= 0.0 || !half.is_finite() {
+        let reach = self.max_half_width();
+        if reach <= 0.0 || !reach.is_finite() {
             return None;
         }
-        self.nearest_within(x, z, half)
+        self.nearest_within(x, z, reach, true)
     }
 
     /// Whether the point (`x`, `z`) of the ground plane lies in the river: within half the width
@@ -321,15 +486,21 @@ impl RiverCourse {
     }
 
     /// [`RiverCourse::nearest`] among the pieces that lie within `reach` of (`x`, `z`): a piece
-    /// whose box, grown by `reach`, does not hold the point is skipped without a division.
-    fn nearest_within(&self, x: f64, z: f64, reach: f64) -> Option<RiverPlace> {
+    /// whose box, grown by `reach`, does not hold the point is skipped without a division. With
+    /// `wet`, among the pieces whose water holds the point only: those it lies within half the
+    /// width of, at its station.
+    fn nearest_within(&self, x: f64, z: f64, reach: f64, wet: bool) -> Option<RiverPlace> {
         if self.points.len() < 2 || !x.is_finite() || !z.is_finite() || reach.is_nan() {
             return None;
         }
-        let half = self.half_width();
         let mut best = f64::INFINITY;
         let mut found: Option<RiverPlace> = None;
-        for (a, b) in self.points.iter().zip(self.points.iter().skip(1)) {
+        for (piece, (a, b)) in self
+            .points
+            .iter()
+            .zip(self.points.iter().skip(1))
+            .enumerate()
+        {
             let [ax, ay, az] = *a;
             let [bx, by, bz] = *b;
             if x < ax.min(bx) - reach
@@ -353,12 +524,19 @@ impl RiverCourse {
             let d2 = ex * ex + ez * ez;
             // `<=`: of two pieces as near, the later one, downstream, counts.
             if d2 <= best {
-                best = d2;
                 let len = len2.sqrt();
                 let across = d2.sqrt();
-                let speed = self.speed_mps * flow_profile(across, half);
+                // The width there, and the mid-stream speed that keeps the discharge at it.
+                let half = self.half_width_at(piece, t);
+                // Written so that a width that is not a number holds no point.
+                if wet && (half.is_nan() || across > half) {
+                    continue;
+                }
+                best = d2;
+                let speed = self.speed_at(half) * flow_profile(across, half);
                 found = Some(RiverPlace {
                     across_m: across,
+                    half_width_m: half,
                     level: (1.0 - t) * ay + t * by,
                     along: [dx / len, dz / len],
                     flow: [dx / len * speed, dz / len * speed],
@@ -385,18 +563,38 @@ impl RiverCourse {
     /// of its width at either end, which is the set of points within half the width of the
     /// course (0 for a course that cannot be read).
     pub fn area_m2(&self) -> f64 {
+        if self.varies() {
+            // A trapezoid per piece and half a disc at either end, each of the width there.
+            let mut area = 0.0;
+            for (piece, (a, b)) in self
+                .points
+                .iter()
+                .zip(self.points.iter().skip(1))
+                .enumerate()
+            {
+                let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                let across = self.half_width_at_point(piece) + self.half_width_at_point(piece + 1);
+                area += (dx * dx + dz * dz).sqrt() * across;
+            }
+            let source = self.half_width_at_point(0);
+            let mouth = self.half_width_at_point(self.points.len().saturating_sub(1));
+            area += core::f64::consts::PI / 2.0 * (source * source + mouth * mouth);
+            return if area.is_finite() { area.max(0.0) } else { 0.0 };
+        }
         let half = self.half_width();
         (self.length_m() * self.width_m + core::f64::consts::PI * half * half).max(0.0)
     }
 
-    /// The box around the river on the ground plane, half the width beyond its course on every
-    /// side: `min [x, z]`, `max [x, z]`; `None` with fewer than two points.
+    /// The box around the river on the ground plane, half the width (where it is widest) beyond
+    /// its course on every side: `min [x, z]`, `max [x, z]`; `None` with fewer than two points.
     pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
         let first = *self.points.first()?;
         if self.points.len() < 2 {
             return None;
         }
-        let half = self.half_width().max(0.0);
+        // `max` of a number and what is not one is the number: a course that covers nothing
+        // has the box of its centre line.
+        let half = self.max_half_width().max(0.0);
         let (mut lo, mut hi) = ([first[0], first[2]], [first[0], first[2]]);
         for p in self.points.iter().skip(1) {
             lo = [lo[0].min(p[0]), lo[1].min(p[2])];

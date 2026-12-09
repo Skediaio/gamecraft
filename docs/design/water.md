@@ -3,11 +3,13 @@
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
 carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
-(roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water); the pose in the
-water and a drowned body at the surface built 2026-12-09. Decisions in
+(roadmap M3, water) and one that widens and narrows 2026-12-09; diving and breath built
+2026-12-08 (roadmap M3, water); the pose in the water and a drowned body at the surface built
+2026-12-09. Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
 and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
-along a course, with a level per point*, *A diver is a swimmer below the level it floats at; the
+along a course, with a level per point*, *A river's width per point, and a discharge that is
+kept*, *A diver is a swimmer below the level it floats at; the
 breath is state, hashed only while it is kept*, *The pose in the water is the picture's, and a
 drowned body floats with its chest at the surface*).
 
@@ -247,8 +249,9 @@ All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state ha
 ## Rivers
 
 A `water` component with a `river` instead of an `outline` is a river (2026-12-08, roadmap M3,
-water; `gamecraft_world::river`): a strip of one width along a course of the ground plane, with a
-level at each of its points and a current that runs along it.
+water; `gamecraft_world::river`): a strip along a course of the ground plane, of one width or
+of a width at each of its points (*A river that widens and narrows*), with a level at each of
+its points and a current that runs along it.
 
 ```json
 {"type": "water", "river": {"points": [[0, 0], [40, 0], [40, 30]], "levels_m": [2, 1.9, 1.8], "width_m": 8, "speed_mps": 1.2}}
@@ -266,6 +269,9 @@ level at each of its points and a current that runs along it.
 - `speed_mps`: how fast the water runs in mid-stream, 0 to 20 m/s (`WATER_FLOW_MAX_MPS`).
   Default 0: still water, which carries nothing, bit for bit as before; written only when it is
   not that.
+- `widths_m`: a width at each point of the course, for a river that widens and narrows: none
+  (the default, not written) or one per point, each 0.1 to 500 m or `null` for a point that
+  takes `width_m` (*A river that widens and narrows*).
 
 **A level per point, not a fall per metre** (`decisions.md`, 2026-12-08): a river follows a
 valley, whose fall is not the same everywhere. A steep piece between two close points is rapids,
@@ -281,7 +287,8 @@ area of any entity a river (`points` and `levels_m` both needed) or, with an `ou
 an area: the form it had is forgotten, not merged.
 
 **A point is in a river** when it lies within half the width of the course. Of the piece of the
-course it is nearest to (`RiverCourse::place`) the point is said three things:
+course it is nearest to (`RiverCourse::place`) the point is said four things (the fourth, half
+the width there, is `half_width_m`: half of `width_m` in a river of one width):
 
 - **its level**: that of the piece at the station nearest to the point, between the levels of its
   two ends;
@@ -307,6 +314,50 @@ surface.
 
 **Rapids and weirs are levels, not steps**: the surface falls in a straight line between two
 points and never rises. A weir is two rivers.
+
+### A river that widens and narrows
+
+As built 2026-12-09 (`decisions.md`, *A river's width per point, and a discharge that is kept*).
+A river may name a width at any point of its course:
+
+```json
+{"type": "water", "river": {"points": [[0, 0], [40, 0], [80, 0]], "levels_m": [2, 1.9, 1.8], "width_m": 8, "speed_mps": 1, "widths_m": [null, 4, null]}}
+```
+
+- **The width** at a point is the one `widths_m` names there, and `width_m` where it says
+  `null`; between two points it goes in a straight line along the piece, as the level does. The
+  widths scale with the entity as `width_m` does. A list is one per point or empty; a river
+  whose points all take `width_m` is the river of one width, to the bit.
+- **Who is in the river**: a point within half the width of a piece *at the station of that
+  piece nearest to the point*; of several such pieces the nearest counts, the one downstream of
+  two as near. So each piece is the trapezoid between its two cross-sections, the ends are
+  round with the width of their point, and the outside of a bend is the slice of the disc of
+  the width at the corner. In a river of one width this is the rule above, unchanged.
+- **The flow keeps its discharge.** The depth profile is not changed by the width (the level
+  is the course's and the bed is the terrain's), so the same water through a narrower
+  cross-section runs faster by the ratio of the widths: `speed_mps` is the mid-stream speed
+  where the river is `width_m` wide, and where it is `w` wide the water runs at
+
+  `speed_mps * width_m / w`
+
+  in mid-stream (`RiverCourse::speed_at`): half as wide, twice as fast. Across the river the
+  profile is the same parabola over the width there, a quarter of that speed at the banks.
+  Still water stays still.
+- **Refused**, naming the field: a list that is not one per point (`water.river.widths_m`), a
+  width out of 0.1 to 500 m (`water.river.widths_m[i]`), and a width so narrow that the water
+  would pass 20 m/s there (`WATER_FLOW_MAX_MPS`; the error says the speed and the least width
+  that is allowed).
+- **Commands**: `water.add` and `water.set` take `river.widths_m` (`[w or null, ...]`, metres);
+  `water.set {river: {widths_m: []}}` makes it a river of one width again, and a `water.set`
+  that changes the course keeps the widths, so a course of another number of points needs its
+  widths given too. `area_m2` is the trapezoids' and the half-discs'.
+- **Every reader follows**: depth, wading, swimming, the carry, the ground queries, the
+  navigation mesh's water and a round's splash all ask `RiverCourse::place`. The strip of the
+  picture is drawn with the same widths (*The picture*).
+
+The maths is `+`, `-`, `*` and `/` on `f64`, as the rest of a river's:
+`gamecraft-wasmcheck`'s `river-narrows` scenario plays a river that narrows natively and as
+wasm, and a world whose rivers have no `widths_m` keeps its file and every state hash.
 
 All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only, in id order, so the state hash is the
 oracle: `gamecraft-wasmcheck`'s `river-carry` scenario plays a river natively and as wasm. A
@@ -393,6 +444,11 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   twice reads darker. The kite stays at the level of the piece before, where the course counts
   the piece after for the half of it next to the corner: centimetres on a gently falling
   river. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
+  A river that widens and narrows (2026-12-09) is drawn with its widths: each piece is the
+  trapezoid between its cross-sections, the half-discs and the slices outside the bends have
+  the width at their point. A bend is cut only where the river has one width from the point
+  before it to the point after it; where it widens or narrows through a bend the two pieces
+  keep their overlap inside it.
   One item has one reflection plane, at the top of what is visible of it, so its planar
   reflections are right (within VisionCraft's 5 cm) only near that height and fall back to the
   screen's or the sky's further down the course; a river's current does not reach the picture,
@@ -478,7 +534,10 @@ standing in the water) and `render-swim-pose-poses.png` (the same five without t
   a metre going down), and a first-person camera is not in the drawn head while it dives. The
   simulation's model of a diver would have to change for the two to agree.
 - Currents beyond a river's profile (a flow that varies over an area, an eddy behind a rock, a
-  flow that changes over time, a river that widens and narrows: its width is one number); boats.
+  flow that changes over time); boats. A river that widens keeps its discharge by its width
+  alone: its depth does not enter (a pool is not slower for being deep), and the water does not
+  turn towards the narrowing (it runs along the piece). The cut of a bend the river widens
+  through (*The picture*).
 - The breath of a character that wades with its head under water (a short character in its
   deepest wading water): it drowns not, with the block or without; per-character wading depths
   when a pack needs them.

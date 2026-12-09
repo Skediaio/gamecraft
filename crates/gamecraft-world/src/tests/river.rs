@@ -566,3 +566,221 @@ fn a_sea_and_a_river_count_the_higher_surface_at_each_point() {
     };
     assert!(!plain.is_river() && plain.covers(0.2, 0.2) && plain.level_near(9.0, 9.0) == 1.0);
 }
+
+/// A river from (0, 0) through (50, 0) to (100, 0), 8 m wide at its source and its mouth and
+/// 4 m wide at the middle point, running at 1 m/s where it is 8 m wide.
+fn narrowing() -> River {
+    River::new(
+        vec![[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]],
+        vec![10.0, 9.5, 9.0],
+    )
+    .with_width(8.0)
+    .with_speed(1.0)
+    .with_widths(vec![None, Some(4.0), None])
+}
+
+#[test]
+fn a_river_that_narrows_is_wet_within_the_width_there_and_runs_faster_by_the_ratio() {
+    let w = world_with(narrowing());
+    let areas = water_areas(&w);
+    let area = &areas[0];
+    let course = area.river.as_ref().unwrap();
+    assert_eq!(course.widths_m, vec![8.0, 4.0, 8.0]);
+    assert!(course.varies());
+    // At the narrow point the bank is 2 m from the centre line: wet just inside it and dry
+    // just outside, on either side. A river of one width would be wet to 4 m there.
+    for side in [1.0, -1.0] {
+        assert!(area.covers(50.0, side * 1.99));
+        assert!(!area.covers(50.0, side * 2.01));
+        assert_eq!(depth_at(&areas, 50.0, side * 2.01, 0.0), None);
+        // A fifth of the way to it the river is 7.2 m wide.
+        assert!(area.covers(10.0, side * 3.59));
+        assert!(!area.covers(10.0, side * 3.61));
+        // And as far past it, widening again.
+        assert!(area.covers(90.0, side * 3.59));
+        assert!(!area.covers(90.0, side * 3.61));
+    }
+    // The ends are round, of the width there.
+    assert!(area.covers(-3.9, 0.0) && !area.covers(-4.1, 0.0));
+    assert!(area.covers(103.9, 0.0) && !area.covers(104.1, 0.0));
+    // The discharge is kept: half as wide, twice as fast in mid-stream; the profile across is
+    // that of the width there, a quarter of the mid-stream speed at the bank.
+    let wide = course.place(0.0, 0.0).unwrap();
+    assert!(close(wide.half_width_m, 4.0) && close(wide.flow[0], 1.0));
+    let narrow = course.place(50.0, 0.0).unwrap();
+    assert!(close(narrow.half_width_m, 2.0));
+    assert!(close(narrow.flow[0], 2.0) && narrow.flow[1] == 0.0);
+    let bank = course.place(50.0, 2.0).unwrap();
+    assert!(close(bank.flow[0], 2.0 * RIVER_BANK_FLOW_SHARE));
+    // Halfway to the narrow point: 6 m wide, 8 / 6 of the speed.
+    let between = course.place(25.0, 0.0).unwrap();
+    assert!(close(between.half_width_m, 3.0) && close(between.flow[0], 8.0 / 6.0));
+    assert_eq!(
+        flow_at(&areas, 50.0, 0.0).map(|f| close(f[0], 2.0)),
+        Some(true)
+    );
+    // The level is that of the course, as in any river.
+    assert!(close(narrow.level, 9.5));
+    // Two trapezoids and half a disc at either end; the box reaches the widest bank.
+    let expected = 2.0 * 50.0 * 6.0 + core::f64::consts::PI * 16.0;
+    assert!(close(course.area_m2(), expected), "{}", course.area_m2());
+    assert_eq!(course.bounds(), Some(([-4.0, -4.0], [104.0, 4.0])));
+    assert!(close(course.max_half_width(), 4.0));
+    // A way coming down meets the water inside the narrow bank and not outside it.
+    assert!(
+        course
+            .crossing([50.0, 12.0, 1.9], [50.0, 7.0, 1.9], None)
+            .is_some()
+    );
+    assert!(
+        course
+            .crossing([50.0, 12.0, 2.1], [50.0, 7.0, 2.1], None)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_river_whose_points_all_take_its_width_is_the_river_of_one_width_to_the_bit() {
+    let plain = water_areas(&world_with(bent()));
+    for widths in [
+        vec![None, None, None],
+        vec![Some(6.0), None, Some(6.0)],
+        Vec::new(),
+    ] {
+        let same = water_areas(&world_with(bent().with_widths(widths.clone())));
+        assert_eq!(same, plain, "{widths:?}");
+        assert!(!same[0].river.as_ref().unwrap().varies());
+    }
+    // Still water stays still however the river narrows.
+    let mut still = narrowing();
+    still.speed_mps = 0.0;
+    let areas = water_areas(&world_with(still));
+    assert_eq!(flow_at(&areas, 50.0, 0.0), Some([0.0; 2]));
+    assert!(!areas[0].flows());
+}
+
+#[test]
+fn a_river_s_widths_are_checked_and_their_faults_name_the_field() {
+    let mut w = World::new("w", 1);
+    let mut add = |river: River| {
+        w.add_entity(EntityDraft {
+            name: "River".into(),
+            components: vec![Component::Water(Water::with_river(river))],
+            ..EntityDraft::default()
+        })
+    };
+    assert!(add(narrowing()).is_ok());
+    // Narrow enough that the water runs at the limit, and no further.
+    assert!(
+        add(narrowing()
+            .with_speed(10.0)
+            .with_widths(vec![None, Some(4.0), Some(8.0)]))
+        .is_ok()
+    );
+    for (river, needles) in [
+        (
+            narrowing().with_widths(vec![None, Some(4.0)]),
+            &[
+                "water.river.widths_m",
+                "2 widths",
+                "one per point of the course: 3",
+            ][..],
+        ),
+        (
+            narrowing().with_widths(vec![None, Some(0.0), None]),
+            &["water.river.widths_m[1]", "0", "0.1 to 500"][..],
+        ),
+        (
+            narrowing().with_widths(vec![None, None, Some(501.0)]),
+            &["water.river.widths_m[2]", "501"][..],
+        ),
+        (
+            narrowing().with_widths(vec![Some(-3.0), None, None]),
+            &["water.river.widths_m[0]", "-3"][..],
+        ),
+        (
+            narrowing().with_widths(vec![None, Some(f64::NAN), None]),
+            &["water.river.widths_m[1]", "NaN"][..],
+        ),
+        (
+            narrowing()
+                .with_speed(10.0)
+                .with_widths(vec![None, Some(2.0), None]),
+            &[
+                "water.river.widths_m[1]",
+                "40 m/s",
+                "at most 20 m/s",
+                "at least 4 m",
+            ][..],
+        ),
+    ] {
+        let e = add(river).unwrap_err().to_string();
+        for n in needles {
+            assert!(e.contains(n), "`{n}` not in `{e}`");
+        }
+    }
+    assert_eq!(w.entity_count(), 2, "nothing was added");
+}
+
+#[test]
+fn a_river_s_widths_round_trip_through_the_file_and_scale_with_the_entity() {
+    let json = serde_json::to_string(&Component::Water(Water::with_river(narrowing()))).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"water","river":{"points":[[0.0,0.0],[50.0,0.0],[100.0,0.0]],"levels_m":[10.0,9.5,9.0],"width_m":8.0,"speed_mps":1.0,"widths_m":[null,4.0,null]}}"#
+    );
+    let parsed: Component = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, Component::Water(Water::with_river(narrowing())));
+    let parsed: Component = serde_json::from_str(
+        r#"{"type":"water","river":{"points":[[0,0],[10,0]],"levels_m":[1,0.5],"widths_m":[3,null]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Component::Water(Water::with_river(
+            River::new(vec![[0.0, 0.0], [10.0, 0.0]], vec![1.0, 0.5])
+                .with_widths(vec![Some(3.0), None])
+        ))
+    );
+    // The widths take the middle of the entity's scale, as the river's width does.
+    let mut w = World::new("w", 1);
+    w.add_entity(EntityDraft {
+        name: "River".into(),
+        scale: Scale::per_axis(2.0, 1.0, 2.0),
+        components: vec![Component::Water(Water::with_river(narrowing()))],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let areas = water_areas(&w);
+    let course = areas[0].river.as_ref().unwrap();
+    assert_eq!(course.widths_m, vec![16.0, 8.0, 16.0]);
+    assert!(areas[0].covers(100.0, 3.9) && !areas[0].covers(100.0, 4.1));
+    // The ratio of the widths is what it was: twice as fast at the narrow point.
+    assert!(close(course.place(100.0, 0.0).unwrap().flow[0], 2.0));
+}
+
+#[test]
+fn a_course_built_with_widths_that_cannot_be_read_covers_nothing_or_is_of_one_width() {
+    let line = || vec![[0.0, 1.0, 0.0], [10.0, 1.0, 0.0]];
+    for widths in [
+        vec![6.0, 0.0],
+        vec![6.0, -1.0],
+        vec![f64::NAN, 6.0],
+        vec![6.0, f64::INFINITY],
+    ] {
+        let course = RiverCourse::new(line(), 6.0, 1.0).with_widths(widths.clone());
+        assert!(course.place(5.0, 0.0).is_none(), "{widths:?}");
+        assert!(!course.covers(0.0, 0.0));
+        assert!(course.area_m2().is_finite() && course.bounds().is_some());
+        let near = course.nearest(5.0, 0.0).unwrap();
+        assert!(near.flow.iter().all(|f| f.is_finite()), "{near:?}");
+    }
+    // A list that is not one per point is not read: the river is of its one width.
+    let course = RiverCourse::new(line(), 6.0, 1.0).with_widths(vec![2.0]);
+    assert!(!course.varies() && course.covers(5.0, 2.9));
+    assert_eq!(course.place(5.0, 0.0).unwrap().flow, [1.0, 0.0]);
+    // A hair of a width does not give a speed without end.
+    let course = RiverCourse::new(line(), 6.0, 1.0).with_widths(vec![6.0, 1e-9]);
+    let fast = course.nearest(10.0, 0.0).unwrap();
+    assert_eq!(fast.flow, [WATER_FLOW_MAX_MPS, 0.0]);
+}

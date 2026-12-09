@@ -4090,6 +4090,137 @@ pub fn river_carry(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A river that widens and narrows (`docs/design/water.md`, *Rivers*): a river along the x axis
+/// from (-50, 0) to (50, 0), 8 m wide down to x = -10, narrowing in a straight line to 4 m at
+/// x = 10 and 4 m wide from there on, its surface 2 m over flat ground at the source and falling
+/// 0.2 m from x = -10 to the mouth, running at 1 m/s in mid-stream where it is 8 m wide. It
+/// keeps its discharge, so it runs at 2 m/s where it is 4 m wide. Two swimmers lie in
+/// mid-stream, one in each reach, and nobody gives input. Hashes: what the ground says at five
+/// places, every second for 15 s, then where the two ended (the one in the narrow reach twice
+/// as far as the other).
+pub fn river_narrows(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("river-narrows", 53));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({
+            "name": "Narrows",
+            "level_m": 2,
+            "river": {
+                "points": [[-50, 0], [-10, 0], [10, 0], [50, 0]],
+                "levels_m": [0, 0, -0.1, -0.2],
+                "width_m": 8,
+                "speed_mps": 1,
+                "widths_m": [null, null, 4, 4],
+            },
+        }),
+    )?;
+    for (name, x) in [("Wide", -45.0), ("Narrow", 15.0)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": [x, 0.0, 0.0],
+                "components": [{"type": "character", "swim": {"enabled": true}}],
+            }),
+        )?;
+    }
+    // What the ground says: mid-stream in the wide reach, in the narrow one and halfway down
+    // the narrowing (6 m wide: 8 / 6 of the speed), then just inside the narrow bank (2 m from
+    // the centre line) and just outside it.
+    let mut said = Vec::new();
+    for (x, z) in [
+        (-30.0, 0.0),
+        (30.0, 0.0),
+        (0.0, 0.0),
+        (30.0, 1.9),
+        (30.0, 2.1),
+    ] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": z}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
+        ]));
+    }
+    let flows = Value::Array(said);
+    let number = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    let along = |row: usize| {
+        number(
+            flows
+                .get(row)
+                .and_then(|one| one.get(2))
+                .and_then(|f| f.get(0)),
+        )
+    };
+    let surface = |row: usize| flows.get(row).and_then(|one| one.get(0)).cloned();
+    // At the narrow bank: the profile's quarter and the rest by 1 - (1.9 / 2)^2, of 2 m/s.
+    let bank = 2.0 * (0.25 + 0.75 * (1.0 - (1.9 / 2.0) * (1.9 / 2.0)));
+    if !near(along(0), 1.0)
+        || !near(along(1), 2.0)
+        || !near(along(2), 8.0 / 6.0)
+        || !near(along(3), bank)
+        || surface(3) != Some(json!("water"))
+        || surface(4) != Some(json!("ground"))
+    {
+        return Err(format!(
+            "the ground does not read the narrowing river as designed: {flows}"
+        ));
+    }
+    hashes.push(("the ground".to_owned(), hash_text(&flows.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..15 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 15 s: both afloat and in the river still, the one in the wide
+    // reach 15 m on and the one in the narrow reach 30 m on.
+    let mut ended = Vec::new();
+    for name in ["Wide", "Narrow"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        let position = e.get("position").cloned().unwrap_or(Value::Null);
+        let ground = run(
+            &mut play,
+            "query.ground_height",
+            &json!({"x": position.get(0), "z": position.get(2)}),
+        )?;
+        ended.push(json!([name, position, ground.get("surface")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let (wide_went, narrow_went) = (x_of(0)? + 45.0, x_of(1)? - 15.0);
+    let afloat = ended.iter().all(|one| one.get(2) == Some(&json!("water")));
+    if !afloat || !(14.0..15.5).contains(&wide_went) || !(28.0..31.0).contains(&narrow_went) {
+        return Err(format!(
+            "the narrowing river did not carry them as designed: {ended:?}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
+    Ok(())
+}
+
 /// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
 /// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
 /// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where

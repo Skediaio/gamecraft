@@ -532,8 +532,9 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   (`design/water.md`, *Flow*).
 - A river is a water with a course: `water.add {name, level_m, river: {points: [[x, z], ...] in
   world metres from the source to the mouth, levels_m: [y above `level_m`, ...], width_m?,
-  speed_mps?}}` is a strip `width_m` wide along the line whose surface falls from point to
-  point; its water runs along the course, fastest in mid-stream and a quarter of that at the
+  speed_mps?, widths_m?}}` is a strip `width_m` wide along the line whose surface falls from
+  point to point (`widths_m: [null, 4, null]` narrows it to 4 m at its second point, and the
+  water runs faster there by the ratio of the widths); its water runs along the course, fastest in mid-stream and a quarter of that at the
   banks, and carries a swimmer round every bend without a stroke. Every ground query,
   `sim.state`, `nav.path` and the picture read it as any water (`design/water.md`, *Rivers*).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit

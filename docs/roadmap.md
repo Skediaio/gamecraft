@@ -391,7 +391,8 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
-  a line since 2026-12-08 (`design/water.md`, *Rivers*); the pose in the water (a swimmer, a
+  a line since 2026-12-08 (`design/water.md`, *Rivers*), which widens and narrows by a width per
+  point since 2026-12-09 (*A river that widens and narrows*); the pose in the water (a swimmer, a
   diver) and a drowned body at the surface since 2026-12-09 (`design/water.md`, *The pose in the
   water*); several surfaces in one picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
@@ -646,7 +647,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). A river along a line, a
     `river` on the `water` component: a strip along a course with a level per point and a current
     that runs along it, read by every rule that reads an area, drawn as a sloped strip: done
-    2026-12-08 (`design/water.md`, *Rivers*). The pose of a swimmer and of a diver, and a drowned
+    2026-12-08 (`design/water.md`, *Rivers*). A river that widens and narrows, `river.widths_m`
+    with a width per point: who is in it and its strip follow the width, and it keeps its
+    discharge (half as wide, twice as fast): done 2026-12-09 (`design/water.md`, *A river that
+    widens and narrows*). The pose of a swimmer and of a diver, and a drowned
     body floating with its chest at the surface: done 2026-12-09 (`design/water.md`, *The pose in
     the water*). Open: several surfaces in one picture.
 11. ~~**Collision from a model's own geometry**~~: done 2026-11-26: the `mesh` collider takes a

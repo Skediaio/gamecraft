@@ -1,7 +1,8 @@
 //! Water on a real GPU: two ponds at different levels both draw as water (blue where the
 //! grass was), each in the picture's statistics with its tier; a river draws as water along
-//! its course and bend, and only there; the pictures are written to `out/render-water*.png`. The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
+//! its course and bend, and only there, and one that narrows as wide as it is at each place;
+//! the pictures are written to `out/render-water*.png`. The GPU tests skip without an adapter
+//! (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
 //! triangulation are tested without a GPU in `src/water.rs` and `src/mesh.rs`.
 
 #![allow(
@@ -405,6 +406,92 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
             "({x}, {z}) is meadow again: {moved_c:?} vs {dry_c:?}"
         );
     }
+}
+
+#[test]
+fn a_river_that_narrows_is_drawn_as_wide_as_it_is_at_each_place() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat();
+    let camera = Camera {
+        position: [0.0, 26.0, 20.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    // A river along the x axis from (-16, 0) through (0, 0) to (16, 0), 0.5 m over the flat
+    // meadow: 10 m wide at its source and its mouth and 3 m wide at its middle point.
+    world
+        .add_entity(EntityDraft {
+            name: "Narrows".into(),
+            position: [-16.0, 0.5, 0.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(vec![[0.0, 0.0], [16.0, 0.0], [32.0, 0.0]], vec![0.0; 3])
+                    .with_width(10.0)
+                    .with_speed(1.0)
+                    .with_widths(vec![None, Some(3.0), None]),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let wet = picture(&mut r, camera);
+    save("render-water-river-narrows.png", &wet);
+    assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
+    let areas = gamecraft_world::water_areas(&world);
+    let course = areas[0].river.as_ref().unwrap();
+    // Water where the course says water: mid-stream all along, and 4 m from the centre line
+    // near the source and near the mouth, where the river is over 9 m wide.
+    for (x, z, label) in [
+        (-14.0, 0.0, "mid-stream near the source"),
+        (0.0, 0.0, "mid-stream at the narrow point"),
+        (14.0, 0.0, "mid-stream near the mouth"),
+        (-14.0, 3.5, "towards the bank near the source"),
+        (14.0, -3.5, "towards the bank near the mouth"),
+    ] {
+        assert!(course.covers(x, z), "({x}, {z}) is water");
+        is_water(&wet, &dry, &camera, [x, 0.5, z], 2, label);
+    }
+    // And meadow where it says none: 3.5 m from the centre line at the narrow point, where a
+    // river of one width (10 m) would be water, on either side.
+    for (x, z) in [(0.0, 3.5), (0.0, -3.5), (2.0, 3.5), (-2.0, -3.5)] {
+        assert!(!course.covers(x, z), "({x}, {z}) is not water");
+        let pixel = pixel(&camera, [x, 0.0, z], &wet).expect("in view");
+        let wet_c = around(&wet, pixel, 2);
+        let dry_c = around(&dry, pixel, 2);
+        println!("beside the narrows ({x}, {z}) dry {dry_c:?} wet {wet_c:?}");
+        assert!(
+            wet_c[1] > wet_c[2] && (wet_c[0] - dry_c[0]).abs() < 12.0,
+            "({x}, {z}) is still grass: {wet_c:?} vs {dry_c:?}"
+        );
+    }
+    // The strip is as wide as the river is there: across it, every quarter of a metre, the
+    // places that are darker than the meadow by what water is.
+    let wet_width_at = |x: f64| {
+        let mut n = 0;
+        let mut z = -6.0;
+        while z <= 6.0 {
+            if let Some(at) = pixel(&camera, [x, 0.5, z], &wet) {
+                let (w, d) = (around(&wet, at, 1), around(&dry, at, 1));
+                n += usize::from(d[0] - w[0] >= 6.0 && d[1] - w[1] >= 5.0);
+            }
+            z += 0.25;
+        }
+        n as f64 * 0.25
+    };
+    let (at_source, at_narrows) = (wet_width_at(-14.0), wet_width_at(0.0));
+    println!("drawn {at_source} m wide near the source, {at_narrows} m at the narrow point");
+    assert!(
+        (at_source - 9.125).abs() < 1.5 && (at_narrows - 3.0).abs() < 1.0,
+        "drawn {at_source} m wide near the source (9.125 m) and {at_narrows} m at the narrow \
+         point (3 m)"
+    );
 }
 
 #[test]

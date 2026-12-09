@@ -358,3 +358,107 @@ fn hostile_courses_never_panic_and_leave_a_world_that_steps() {
     assert!(!sim.has_water(), "a course beyond the limit is no water");
     assert_eq!(sim.water_depth(EntityId(1)), None);
 }
+
+/// A flat world with a river along the x axis that narrows: 8 m wide from x = -60 to x = -20,
+/// narrowing in a straight line to 4 m at x = 20 and 4 m wide on to x = 60; its surface 2 m
+/// over the ground all along, running at `speed` m/s in mid-stream where it is 8 m wide.
+/// Without `narrows` the same river 8 m wide all along.
+fn funnel(speed: f64, narrows: bool) -> World {
+    let widths = if narrows {
+        vec![None, None, Some(4.0), Some(4.0)]
+    } else {
+        Vec::new()
+    };
+    let mut world = flat_world(0.0);
+    world
+        .add_entity(EntityDraft {
+            name: "Funnel".into(),
+            position: [-60.0, 2.0, 0.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(
+                    vec![[0.0, 0.0], [40.0, 0.0], [80.0, 0.0], [120.0, 0.0]],
+                    vec![0.0; 4],
+                )
+                .with_width(8.0)
+                .with_speed(speed)
+                .with_widths(widths),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+}
+
+#[test]
+fn where_a_river_is_half_as_wide_its_bank_is_nearer_and_its_water_twice_as_fast() {
+    let mut world = funnel(1.0, true);
+    // In the wide reach the bank is 4 m from the centre line, in the narrow one 2 m.
+    let wide_wet = add_character(&mut world, [-40.0, 0.0, 3.9]);
+    let wide_dry = add_character(&mut world, [-40.0, 0.0, 4.1]);
+    let narrow_wet = add_character(&mut world, [40.0, 0.0, 1.9]);
+    let narrow_dry = add_character(&mut world, [40.0, 0.0, 2.1]);
+    // Halfway down the narrowing the river is 6 m wide.
+    let between_wet = add_character(&mut world, [0.0, 0.0, -2.9]);
+    let between_dry = add_character(&mut world, [0.0, 0.0, -3.1]);
+    let wide_mid = add_character(&mut world, [-40.0, 0.0, 0.0]);
+    let narrow_mid = add_character(&mut world, [40.0, 0.0, 0.0]);
+    let between_mid = add_character(&mut world, [0.0, 0.0, 0.0]);
+    let sim = Sim::new(world).unwrap();
+    for wet in [wide_wet, narrow_wet, between_wet] {
+        assert_eq!(sim.water_depth(wet), Some(2.0));
+    }
+    for dry in [wide_dry, narrow_dry, between_dry] {
+        assert_eq!((sim.water_depth(dry), sim.water_flow(dry)), (None, None));
+    }
+    // The discharge is kept: 1 m/s where it is 8 m wide, 2 m/s where it is 4 m wide, and
+    // 8 / 6 of a metre per second where it is 6 m wide.
+    assert_eq!(sim.water_flow(wide_mid), Some([1.0, 0.0]));
+    assert_eq!(sim.water_flow(narrow_mid), Some([2.0, 0.0]));
+    let [fx, fz] = sim.water_flow(between_mid).unwrap();
+    assert!(close(fx, 8.0 / 6.0) && fz == 0.0, "{fx} {fz}");
+    // Near the narrow bank: the profile of the width there, of the speed there.
+    let [fx, _] = sim.water_flow(narrow_wet).unwrap();
+    assert!(close(fx, 2.0 * flow_profile(1.9, 2.0)), "{fx}");
+}
+
+#[test]
+fn a_swimmer_is_carried_twice_as_fast_where_the_river_is_half_as_wide() {
+    // Two swimmers in mid-stream, nobody swimming a stroke: one in the reach that is 8 m wide
+    // and one in the reach that is 4 m wide. Once they float (2 s), 10 s of the current takes
+    // the one 10 m and the other 20 m.
+    let mut world = funnel(1.0, true);
+    let wide = swimmer(&mut world, [-58.0, 0.0, 0.0]);
+    let narrow = swimmer(&mut world, [22.0, 0.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(120);
+    let (wide_from, narrow_from) = (pos(&sim, wide)[0], pos(&sim, narrow)[0]);
+    sim.step(600);
+    assert_eq!(sim.swimming(wide), Some(true));
+    assert_eq!(sim.swimming(narrow), Some(true));
+    let wide_went = pos(&sim, wide)[0] - wide_from;
+    let narrow_went = pos(&sim, narrow)[0] - narrow_from;
+    assert!((wide_went - 10.0).abs() < 0.02, "{wide_went}");
+    assert!((narrow_went - 20.0).abs() < 0.04, "{narrow_went}");
+    assert!(
+        (narrow_went / wide_went - 2.0).abs() < 0.01,
+        "{narrow_went} {wide_went}"
+    );
+    // Neither left mid-stream, and both are in the river still.
+    for id in [wide, narrow] {
+        let [_, _, z] = pos(&sim, id);
+        assert!(z.abs() < 1e-9, "{z}");
+        assert!(sim.water_depth(id).is_some());
+    }
+    // A river of one width, as it was: the same two are carried alike, at its one speed.
+    let mut world = funnel(1.0, false);
+    let wide = swimmer(&mut world, [-58.0, 0.0, 0.0]);
+    let narrow = swimmer(&mut world, [22.0, 0.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(120);
+    let (wide_from, narrow_from) = (pos(&sim, wide)[0], pos(&sim, narrow)[0]);
+    sim.step(600);
+    let wide_went = pos(&sim, wide)[0] - wide_from;
+    let narrow_went = pos(&sim, narrow)[0] - narrow_from;
+    assert!((wide_went - 10.0).abs() < 0.02, "{wide_went}");
+    assert!((narrow_went - 10.0).abs() < 0.02, "{narrow_went}");
+}
