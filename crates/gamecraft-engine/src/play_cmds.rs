@@ -96,7 +96,12 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
-     it holds its breath or gets it back), sway_mrad?: [pitch, yaw] (where its sight line \
+     it holds its breath or gets it back), attachment_factors?: {recoil_scale, sway_scale, \
+     aim_zoom} (what the mounts of the launcher it acts with change about it: the share of \
+     the kick of its shots, of the wander of its sight line and the magnification of its aim \
+     while it aims, the factors of every mount of the weapon's tree multiplied in the order \
+     of the tree; only while a mount declares one: design/attachments.md, *What an attachment \
+     changes about its weapon*), sway_mrad?: [pitch, yaw] (where its sight line \
      wanders from its look this tick, milliradians: by stance, its breath, its load and the run \
      it took; what its shots leave along; only while it has a launcher to act and any sway: \
      `design/ballistics.md`, *The sway of the sight line*), kick_mrad?: [up, side] (how far the \
@@ -286,10 +291,12 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 fields.insert("limbs".to_owned(), limbs_json(body.limbs));
             }
             // Only a launcher with held parts lists their state; only a character whose
-            // plate took something, its plates.
+            // plate took something, its plates; only a weapon with a mount that declares a
+            // factor, what its mounts leave of it.
             if let Value::Object(fields) = &mut listed {
                 crate::parts_cmds::put_parts(fields, sim, e.id);
                 crate::plate_cmds::put_plates(fields, sim, e.id);
+                crate::attachment_cmds::put_factors(fields, sim, e.id);
             }
             // Only while it holds a body in its hands: what, and how far a throw is charged
             // (`docs/design/physics.md`, *Pick up and throw*).
