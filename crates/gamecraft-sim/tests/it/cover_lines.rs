@@ -437,32 +437,54 @@ fn the_query_offers_the_places_behind_a_hedge_as_one_wall() {
         let x = 1.6 * (f64::from(j) - 3.5);
         assert_eq!(near(x), 1, "one place across the gap at {x}: {places:?}");
     }
-    // The best of the whole query is a place of the hedge: the one straight behind the gap
-    // the character is asked in line with, the nearest there is.
-    let best = hedge.first().unwrap();
-    assert_eq!(best.source, CoverSource::Hedge, "{best:?}");
-    assert_eq!(best.protection, 0.0);
-    assert_eq!(best.reachable, Some(true));
-    assert!(best.concealment > 0.9, "{best:?}");
-    assert!(
-        (best.point[0] - 0.8).abs() < 0.05 && (best.point[2] + 2.1).abs() < 0.1,
-        "{best:?}"
-    );
-    // A place behind the gap conceals as fully as one behind a plant; the same plants, not of
-    // a hedge kind, leave that place in the open and offer no place of a hedge at all.
-    let gap = best;
-    let at_gap = CoverAsk {
-        feet: gap.point,
-        ..ask
-    };
     let here = |list: &[CoverPoint]| {
         list.iter()
             .find(|c| c.source == CoverSource::Here)
             .map(|c| c.concealment)
     };
+    // The best of the whole query is where the character stands: it is behind the row
+    // already, concealed as the places of the hedge are (a hedge hides wherever one stands
+    // along it, `design/ai.md`, *Concealment*), and nearer than any of them.
+    let best = hedge.first().unwrap();
+    assert_eq!(best.source, CoverSource::Here, "{best:?}");
+    assert!(best.protection == 0.0 && best.concealment > 0.9, "{best:?}");
+    // The best of the hedge's places is the one straight behind the gap the character is
+    // asked in line with, the nearest there is. Asked from in front of the row, in the open,
+    // it is the best of the whole query (the hedge is taken from the open, as the guard of
+    // the last test takes it), and where the character then stands conceals nothing.
+    let gap = places[0];
+    assert!(
+        gap.protection == 0.0 && gap.reachable == Some(true),
+        "{gap:?}"
+    );
+    assert!(gap.concealment > 0.9, "{gap:?}");
+    assert!(
+        (gap.point[0] - 0.8).abs() < 0.05 && (gap.point[2] + 2.1).abs() < 0.1,
+        "{gap:?}"
+    );
+    let open = ask([0.8, 0.0, -5.0], 10.0, &threats);
+    let from_the_open = cover::evaluate_world(&w, None, &joined, &open);
+    let taken = from_the_open.first().unwrap();
+    assert_eq!(taken.source, CoverSource::Hedge, "{from_the_open:?}");
+    assert!(
+        (taken.point[0] - 0.8).abs() < 0.05 && (taken.point[2] + 2.1).abs() < 0.1,
+        "{taken:?}"
+    );
+    assert_eq!(
+        here(&from_the_open),
+        Some(0.0),
+        "in the open, nothing conceals: {from_the_open:?}"
+    );
+    // A place behind the gap conceals as fully as one behind a plant; the same plants, not of
+    // a hedge kind, leave that place in the open and offer no place of a hedge at all.
+    let at_gap = CoverAsk {
+        feet: gap.point,
+        ..ask
+    };
     let shrubs = cover::evaluate_world(&w, None, &loose, &ask);
     assert!(shrubs.iter().all(|c| c.source != CoverSource::Hedge));
-    // Where the character stands, in the open, the shrubs conceal nothing.
+    // Where the character stands, the two shrubs' crowns (0.3 m wide, 0.8 m from its line)
+    // conceal nothing.
     assert_eq!(
         here(&shrubs),
         Some(0.0),
