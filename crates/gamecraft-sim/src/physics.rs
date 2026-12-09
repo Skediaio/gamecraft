@@ -1032,7 +1032,11 @@ const TREE_HULLS: u32 = 2 * DECOMPOSE_PARTS_MAX;
 /// corners of its surface voxels, built by the engine's own quickhull. Over the cap, the
 /// smallest part is merged into the neighbour it fits best, the one whose hull with it adds
 /// the least volume, until there are `max_parts`: two halves of a wall go back together
-/// before a part grows into a hollow.
+/// before a part grows into a hollow. Nearly convex is the library's own measure, the hull
+/// of a part's voxels against the voxels it holds, taken over every corner: exact for what
+/// has flat faces, so a box is one part at once. A rounded surface always stands a little
+/// proud of its voxels, so a ball or a tube is cut down the whole tree and merged back to
+/// the cap: several parts where one would do, each a little larger than its share.
 ///
 /// The split is the library's V-HACD (its port of Mamou's *Volumetric Hierarchical
 /// Approximate Convex Decomposition*), which is why this lives in the adapter. The same mesh
@@ -1123,6 +1127,10 @@ pub fn decompose(mesh: &TriMesh, settings: Decompose) -> Result<Vec<ConvexHull>,
     let params = VHACDParameters {
         resolution,
         max_convex_hulls: TREE_HULLS,
+        // Every corner of every part is taken to judge whether it is convex, where the
+        // library's default walks one voxel in four: a sample misses a face now and then,
+        // and a part whose hull comes out too small is cut again, a box into slabs.
+        convex_hull_downsampling: 1,
         ..VHACDParameters::default()
     };
     let split = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

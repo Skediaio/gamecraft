@@ -432,12 +432,12 @@ fn with_ball(world: &mut World, at: [f64; 3], radius: f64, mass_kg: f64) -> Enti
 }
 
 /// A flat world with the bounds and the triangles of both models handed over, and a model
-/// of the crate at the origin with `collider`.
-fn measured(collider: ModelCollider) -> World {
+/// of the crate at the origin with `collider` and `extra`.
+fn measured(collider: ModelCollider, extra: Vec<Component>) -> World {
     let mut world = flat();
     world.set_model_bounds(bounds());
     world.set_model_meshes(meshes(&crate_mesh(), &beam_mesh()));
-    with_model(&mut world, CRATE, [0.0; 3], collider, Vec::new());
+    with_model(&mut world, CRATE, [0.0; 3], collider, extra);
     world
 }
 
@@ -464,8 +464,9 @@ fn shown(parts: &[ConvexHull]) -> String {
         .join("\n")
 }
 
-/// The box around the parts lies within half a voxel of the mesh outside and reaches to
-/// within a voxel of it inside, on every side.
+/// The box around the parts reaches half a voxel past the mesh at most on its lower side
+/// (the grid starts on the mesh) and one voxel at most on its upper side (where the mesh
+/// ends anywhere in a voxel), and comes back to within a voxel of it inside, on every side.
 fn hugs(all: &ModelBounds, min: [f64; 3], max: [f64; 3], voxel: f64, what: &str) {
     for k in [0, 1, 2] {
         assert!(
@@ -474,8 +475,8 @@ fn hugs(all: &ModelBounds, min: [f64; 3], max: [f64; 3], voxel: f64, what: &str)
             all.min
         );
         assert!(
-            (max[k] - voxel - 1e-9..=max[k] + voxel / 2.0 + 1e-9).contains(&all.max[k]),
-            "{what}: the parts reach to {:?}, the mesh to {max:?}",
+            (max[k] - voxel - 1e-9..=max[k] + voxel + 1e-9).contains(&all.max[k]),
+            "{what}: the parts reach up to {:?}, the mesh to {max:?}",
             all.max
         );
     }
@@ -827,7 +828,10 @@ fn a_mesh_that_cannot_be_split_is_refused_by_name() {
 
 #[test]
 fn a_ball_dropped_into_a_crate_comes_to_rest_on_its_floor() {
-    let mut world = measured(ModelCollider::Decomposed(DEFAULT));
+    let mut world = measured(
+        ModelCollider::Decomposed(DEFAULT),
+        vec![Component::Body(Body::of_mass(500.0))],
+    );
     let crate_id = world
         .entities()
         .find(|entity| entity.model().is_some())
@@ -937,8 +941,9 @@ fn a_crate_dropped_over_a_ball_comes_down_around_it() {
         walls.orientation.pitch_deg.abs() < 1e-3 && walls.orientation.roll_deg.abs() < 1e-3,
         "the walls tipped: {walls:?}"
     );
+    // A body's position is its entity's: the base of a ball, its centre a radius up.
     assert!(
-        (0.25..0.35).contains(&ball.position[1]),
+        ball.position[1].abs() < 0.01 && (ball.centre_of_mass[1] - 0.3).abs() < 0.02,
         "the ball is not on the ground: {ball:?}"
     );
     assert!(
@@ -971,7 +976,7 @@ fn a_crate_dropped_over_a_ball_comes_down_around_it() {
 fn the_same_crate_as_its_hull_has_a_lid_and_the_ball_stays_on_top() {
     // With the `convex` collider the crate is the hull of its mesh: a box with a lid, and
     // the ball rests on top of it.
-    let mut world = measured(ModelCollider::Convex { from: None });
+    let mut world = measured(ModelCollider::Convex { from: None }, Vec::new());
     let mut corners = Mesh::default();
     corners.box_([0.0; 3], [2.0; 3]);
     let hull = ConvexHull::of_mesh(&corners.positions).unwrap();
@@ -1004,9 +1009,11 @@ fn the_same_crate_as_its_hull_has_a_lid_and_the_ball_stays_on_top() {
 fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
     // Through the open top, in the middle: the floor, its top a fifth of a metre up and no
     // more than a voxel above it; the box would be met at 3 m.
-    let parts = measured(ModelCollider::Decomposed(DEFAULT));
+    let mut sim = Sim::new(measured(ModelCollider::Decomposed(DEFAULT), Vec::new())).unwrap();
+    sim.step(1);
+    let parts = sim.world();
     let found = ray::cast(
-        &parts,
+        parts,
         None,
         [1.07, 5.0, 1.07],
         [0.0, -1.0, 0.0],
@@ -1019,7 +1026,7 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
         "{found:?}"
     );
     assert!((found.hit.normal[1] - 1.0).abs() < 1e-9, "{found:?}");
-    let boxed = measured(ModelCollider::Box);
+    let boxed = measured(ModelCollider::Box, Vec::new());
     let found = ray::cast(
         &boxed,
         None,
@@ -1032,7 +1039,7 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
     assert!((found.hit.distance_m - 3.0).abs() < 1e-9, "{found:?}");
     // From the side, under the rim: the wall, where it is.
     let found = ray::cast(
-        &parts,
+        parts,
         None,
         [5.0, 0.63, 1.07],
         [-1.0, 0.0, 0.0],
@@ -1048,10 +1055,28 @@ fn a_ray_through_the_open_top_meets_the_floor_of_a_fixed_crate() {
 }
 
 #[test]
-fn the_parts_are_in_the_state_hash_only_when_a_model_takes_them() {
-    let hash = |collider: ModelCollider| Sim::new(measured(collider)).unwrap().state_hash();
-    let box_hash = hash(ModelCollider::Box);
-    // A model that waits for its triangles hashes as its box.
+fn the_parts_are_in_the_state_hash_once_they_are_made() {
+    let hash = |collider: ModelCollider| {
+        Sim::new(measured(collider, Vec::new()))
+            .unwrap()
+            .state_hash()
+    };
+    let fine = Decompose {
+        resolution: Some(48),
+        max_parts: None,
+    };
+    // Twice the same: the same hash, the parts in it and all.
+    assert_eq!(
+        hash(ModelCollider::Decomposed(DEFAULT)),
+        hash(ModelCollider::Decomposed(DEFAULT))
+    );
+    // Another grid gives other parts: apart.
+    assert_ne!(
+        hash(ModelCollider::Decomposed(DEFAULT)),
+        hash(ModelCollider::Decomposed(fine))
+    );
+    // A model that waits for its triangles has no parts to hash: apart from the same world
+    // once they are handed over (which collides as the parts where it collided as its box).
     let mut waiting = flat();
     waiting.set_model_bounds(bounds());
     with_model(
@@ -1061,19 +1086,11 @@ fn the_parts_are_in_the_state_hash_only_when_a_model_takes_them() {
         ModelCollider::Decomposed(DEFAULT),
         Vec::new(),
     );
-    assert_eq!(
-        Sim::new(waiting).unwrap().state_hash(),
-        box_hash,
-        "a model without its parts must hash as its box"
-    );
-    // One that meets the parts hashes apart, whatever the settings.
-    assert_ne!(hash(ModelCollider::Decomposed(DEFAULT)), box_hash);
+    let waiting = Sim::new(waiting).unwrap().state_hash();
     assert_ne!(
-        hash(ModelCollider::Decomposed(Decompose {
-            resolution: Some(48),
-            max_parts: None,
-        })),
-        box_hash
+        waiting,
+        hash(ModelCollider::Decomposed(DEFAULT)),
+        "the parts are not in the hash"
     );
 }
 
@@ -1129,7 +1146,7 @@ fn a_mesh_without_parts_leaves_the_box_and_says_why() {
 
 #[test]
 fn the_parts_are_kept_over_a_change_and_made_again_when_the_triangles_change() {
-    let world = measured(ModelCollider::Decomposed(DEFAULT));
+    let world = measured(ModelCollider::Decomposed(DEFAULT), Vec::new());
     let crate_id = world
         .entities()
         .find(|entity| entity.model().is_some())
@@ -1180,7 +1197,7 @@ fn the_parts_are_kept_over_a_change_and_made_again_when_the_triangles_change() {
 #[test]
 fn the_take_over_of_a_change_is_the_whole_take_over_with_decomposed_bodies() {
     let play = |whole: bool| {
-        let mut world = measured(ModelCollider::Decomposed(DEFAULT));
+        let mut world = measured(ModelCollider::Decomposed(DEFAULT), Vec::new());
         with_ball(&mut world, [1.0, 2.0, 1.0], 0.3, 1.0);
         let mut sim = Sim::new(world).unwrap();
         for _ in 0..90 {
@@ -1221,7 +1238,7 @@ fn without_triangles_handed_over_the_model_is_its_box_until_they_come() {
         CRATE,
         [0.0; 3],
         ModelCollider::Decomposed(DEFAULT),
-        Vec::new(),
+        vec![Component::Body(Body::of_mass(500.0))],
     );
     let mut sim = Sim::new(world).unwrap();
     sim.step(1);
@@ -1244,11 +1261,10 @@ fn without_triangles_handed_over_the_model_is_its_box_until_they_come() {
         sim.world().model_decomposition(CRATE, DEFAULT).is_some(),
         "the parts were not made"
     );
+    let crate_now = sim.world().entity(id).expect("the crate is there");
     assert!(
-        sim.problems()
-            .iter()
-            .all(|p| !p.contains("not handed over the meshes")),
-        "{:?}",
-        sim.problems()
+        sim.world().model_decomposition_trouble(crate_now).is_none(),
+        "still trouble: {:?}",
+        sim.world().model_decomposition_trouble(crate_now)
     );
 }

@@ -291,6 +291,10 @@ impl<'de> serde::de::Visitor<'de> for Setting {
         Ok(None)
     }
 
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Option<u32>, E> {
+        Ok(None)
+    }
+
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<u32>, D::Error> {
         deserializer.deserialize_u32(self)
     }
