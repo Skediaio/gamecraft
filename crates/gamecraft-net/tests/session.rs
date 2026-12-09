@@ -131,13 +131,16 @@ impl Host {
         // first edit.
         let net =
             NetServer::new(session_config(), replication_config(), session.document()).unwrap();
+        // The world before the first step is the server's tick 0: a client whose render tick
+        // is still before its first state shows that state, which is where tick 0 had it.
+        let history = BTreeMap::from([(0, capture(session.live().unwrap()))]);
         Host {
             session,
             net,
             applied: BTreeMap::new(),
             joined: BTreeMap::new(),
             absent: Vec::new(),
-            history: BTreeMap::new(),
+            history,
             shown: Vec::new(),
         }
     }
