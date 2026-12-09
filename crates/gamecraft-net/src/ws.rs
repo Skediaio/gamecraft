@@ -53,12 +53,10 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
         message.push(0);
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
-    for block in message.chunks_exact(64) {
+    for block in message.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
-        for (i, word) in block.chunks_exact(4).enumerate() {
-            if let (Some(slot), [a, b, c, d]) = (w.get_mut(i), word) {
-                *slot = u32::from_be_bytes([*a, *b, *c, *d]);
-            }
+        for (slot, word) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*word);
         }
         for i in 16..80 {
             let x = w.get(i - 3).copied().unwrap_or(0)
@@ -94,7 +92,7 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
         }
     }
     let mut out = [0u8; 20];
-    for (chunk, v) in out.chunks_exact_mut(4).zip(h) {
+    for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
         chunk.copy_from_slice(&v.to_be_bytes());
     }
     out
@@ -326,7 +324,7 @@ impl FrameReader {
 
     /// The next whole frame, `None` until its bytes are all there; an error for a frame this
     /// side does not take (after which the connection is closed).
-    pub fn next(&mut self) -> Result<Option<Incoming>, NetError> {
+    pub fn next_frame(&mut self) -> Result<Option<Incoming>, NetError> {
         let (Some(&b0), Some(&b1)) = (self.buffer.first(), self.buffer.get(1)) else {
             return Ok(None);
         };
@@ -463,20 +461,26 @@ mod tests {
             let bytes = frame(&payload, Some([1, 2, 3, 4]));
             // In pieces, as a stream brings it.
             for piece in bytes.chunks(97) {
-                assert_eq!(server.next().unwrap(), None);
+                assert_eq!(server.next_frame().unwrap(), None);
                 server.push(piece);
             }
             assert_eq!(
-                server.next().unwrap(),
+                server.next_frame().unwrap(),
                 Some(Incoming::Message(payload.clone()))
             );
             client.push(&frame(&payload, None));
-            assert_eq!(client.next().unwrap(), Some(Incoming::Message(payload)));
+            assert_eq!(
+                client.next_frame().unwrap(),
+                Some(Incoming::Message(payload))
+            );
         }
         server.push(&control(OP_PING, b"hi", Some([9; 4])));
-        assert_eq!(server.next().unwrap(), Some(Incoming::Ping(b"hi".to_vec())));
+        assert_eq!(
+            server.next_frame().unwrap(),
+            Some(Incoming::Ping(b"hi".to_vec()))
+        );
         server.push(&close_frame(Some([5; 4])));
-        assert_eq!(server.next().unwrap(), Some(Incoming::Close));
+        assert_eq!(server.next_frame().unwrap(), Some(Incoming::Close));
     }
 
     #[test]
@@ -484,7 +488,7 @@ mod tests {
         let refused = |bytes: Vec<u8>, from_client: bool| {
             let mut r = FrameReader::new(from_client);
             r.push(&bytes);
-            r.next().is_err()
+            r.next_frame().is_err()
         };
         assert!(refused(frame(b"x", None), true), "unmasked from a client");
         assert!(
@@ -507,10 +511,10 @@ mod tests {
         for _ in 0..2000 {
             let len = (rng.next_u64() % 40) as usize;
             let bytes: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
-            let mut r = FrameReader::new(rng.next_u64() % 2 == 0);
+            let mut r = FrameReader::new(rng.next_u64().is_multiple_of(2));
             r.push(&bytes);
             for _ in 0..4 {
-                if !matches!(r.next(), Ok(Some(_))) {
+                if !matches!(r.next_frame(), Ok(Some(_))) {
                     break;
                 }
             }

@@ -51,7 +51,7 @@ pub fn engine() -> String {
 
 /// The fingerprint of the project both sides opened: FNV-1a over the document's JSON.
 pub fn fingerprint(world: &World) -> u64 {
-    let text = serde_json::to_vec(world).unwrap_or_default();
+    let text = world.to_json_unchecked().unwrap_or_default().into_bytes();
     text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
@@ -122,7 +122,7 @@ fn read_connection(id: ClientId, mut stream: TcpStream, notes: Sender<Note>) {
         };
         frames.push(chunk.get(..n).unwrap_or_default());
         loop {
-            match frames.next() {
+            match frames.next_frame() {
                 Ok(None) => break,
                 Ok(Some(Incoming::Message(packet))) => {
                     if notes.send(Note::Packet(id, packet)).is_err() {
@@ -258,7 +258,7 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>) -> Res {
                 let _ = net.disconnect(conn);
             }
         }
-        if now % RATE == 0
+        if now.is_multiple_of(RATE)
             && let Ok(mut shared) = state.lock()
         {
             *shared = net.state_json(now);
@@ -469,7 +469,7 @@ pub fn join(raw: &[String]) -> Res {
         let mut chunk = vec![0u8; 16 * 1024];
         loop {
             loop {
-                match frames.next() {
+                match frames.next_frame() {
                     Ok(Some(Incoming::Message(packet))) => {
                         if notes.send(Some(packet)).is_err() {
                             return;

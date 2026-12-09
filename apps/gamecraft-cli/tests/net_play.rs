@@ -53,6 +53,16 @@ fn position(report: &Value, name: &str) -> [f64; 3] {
     serde_json::from_value(entity["position"].clone()).unwrap()
 }
 
+fn position_of(report: &Value, id: u64) -> [f64; 3] {
+    let entity = report["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap_or_else(|| panic!("no entity {id} in {report}"));
+    serde_json::from_value(entity["position"].clone()).unwrap()
+}
+
 #[test]
 fn two_clients_join_a_served_world_walk_and_see_each_other() {
     let temp = Temp::new("net-play");
@@ -116,12 +126,12 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     let mut stdin = server.stdin.take().unwrap();
     writeln!(
         stdin,
-        r#"{{"id": 1, "method": "entity.add", "params": {{"name": "crate", "position": [63, 0, 50]}}}}"#
+        r#"{{"id": 1, "method": "engine.execute", "params": {{"command": "entity.add", "params": {{"name": "crate", "position": [63, 0, 50]}}}}}}"#
     )
     .unwrap();
     writeln!(
         stdin,
-        r#"{{"id": 2, "method": "net.state", "params": {{}}}}"#
+        r#"{{"id": 2, "method": "engine.execute", "params": {{"command": "net.state", "params": {{}}}}}}"#
     )
     .unwrap();
 
@@ -141,12 +151,17 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         assert_eq!(r["net"]["state"], "seated", "{who}: {r}");
         assert_eq!(r["closed"], false, "{who}");
     }
-    // Each sees the other where the other walked, and itself where it walked.
+    // Each sees the other where the other walked, and itself where it walked. A seat is
+    // given the first free character, whichever client came first: each report names the
+    // one it plays.
     let start_z = 60.0;
-    assert!(position(&ana, "ben")[2] > start_z + 2.0, "{ana}");
-    assert!(position(&ben, "ana")[2] < start_z - 2.0, "{ben}");
-    assert!(position(&ana, "ana")[2] < start_z - 2.0, "{ana}");
-    assert!(position(&ben, "ben")[2] > start_z + 2.0, "{ben}");
+    let own = |r: &Value| r["net"]["entities"][0].as_u64().unwrap();
+    let (ana_own, ben_own) = (own(&ana), own(&ben));
+    assert_ne!(ana_own, ben_own);
+    assert!(position_of(&ana, ana_own)[2] < start_z - 2.0, "{ana}");
+    assert!(position_of(&ana, ben_own)[2] > start_z + 2.0, "{ana}");
+    assert!(position_of(&ben, ben_own)[2] > start_z + 2.0, "{ben}");
+    assert!(position_of(&ben, ana_own)[2] < start_z - 2.0, "{ben}");
     // The agent's crate reached both, through the document stream.
     assert_eq!(position(&ana, "crate"), [63.0, 0.0, 50.0]);
     assert_eq!(position(&ben, "crate"), [63.0, 0.0, 50.0]);
@@ -160,9 +175,9 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     let mut second = String::new();
     replies.read_line(&mut second).unwrap();
     let added: Value = serde_json::from_str(&first).unwrap();
-    assert!(added["error"].is_null(), "{added}");
+    assert_eq!(added["ok"], true, "{added}");
     let state: Value = serde_json::from_str(&second).unwrap();
-    assert!(state["error"].is_null(), "{state}");
+    assert_eq!(state["ok"], true, "{state}");
     let _ = server.kill();
     let _ = server.wait();
 }
