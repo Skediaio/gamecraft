@@ -1549,6 +1549,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamecraft-net"
+version = "0.1.0"
+dependencies = [
+ "gamecraft-math",
+ "gamecraft-sim",
+ "gamecraft-world",
+]
+
+[[package]]
 name = "gamecraft-project"
 version = "0.1.0"
 dependencies = [

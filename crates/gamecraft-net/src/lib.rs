@@ -1,0 +1,81 @@
+//! Many players in one GameCraft world: the replication core (`docs/design/networking.md`).
+//!
+//! One authoritative server simulates the world. For each client it picks the entities that
+//! are *relevant* (near what the client plays or watches) and sends their quantised state as
+//! acknowledged differences, most urgent first, within a byte budget per packet. This crate is
+//! that mechanism and nothing else yet:
+//!
+//! - [`replica`]: the state of one moving entity as integers ([`Replica`]), its difference
+//!   from another ([`Delta`]), and [`capture`], which reads the replicas off a running
+//!   simulation;
+//! - [`packet`]: the two packets of protocol version 1, [`StatePacket`] from the server and
+//!   [`InputPacket`] from a client;
+//! - [`server`]: [`Server`], which decides per client what is relevant, what goes first and
+//!   what it is a difference from, and moves its baselines by the client's acknowledgements;
+//! - [`client`]: [`Client`], which holds the replicas it was sent, each with the tick it is of;
+//! - [`link`]: the [`Link`] a packet travels over, and the [`Loopback`] whose latency, jitter,
+//!   loss and duplication are data.
+//!
+//! There is no socket, no clock and no thread here: time is the tick a caller hands in, and a
+//! whole server with its clients is a pure function of its seeds, which is what its tests pin.
+//!
+//! **What the protocol promises.** Every packet may be lost, repeated or overtaken. A replica
+//! a client holds is, bit for bit, the server's replica of the tick it is labelled with; an
+//! entity that is not relevant to a client is never sent to it; and once the world stops
+//! changing every client comes to hold exactly its relevant entities in their final state.
+//!
+//! **Never crash.** Every packet is hostile input: [`Server::receive`] and
+//! [`Client::receive`] return a [`NetError`] for any bytes whatever.
+
+pub mod client;
+mod error;
+pub mod link;
+pub mod packet;
+pub mod replica;
+pub mod server;
+pub mod wire;
+
+pub use client::{Client, ClientStats, Held};
+pub use error::NetError;
+pub use link::{Link, LinkStats, Loopback, Profile};
+pub use packet::{InputPacket, Record, RecordBody, StatePacket};
+pub use replica::{Delta, Kind, Replica, capture};
+pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
+
+/// The version of the protocol this build speaks: the first byte of every packet.
+pub const PROTOCOL_VERSION: u8 = 1;
+
+/// The most bytes a packet may have. A longer one is refused before it is read.
+pub const MAX_PACKET_BYTES: usize = 16 * 1024;
+
+/// The most bytes of input a client sends in one packet.
+pub const MAX_INPUT_BYTES: usize = 256;
+
+/// The most records, and the most leaves, in one state packet.
+pub const MAX_RECORDS_PER_PACKET: usize = 4096;
+
+/// How many packets before the newest an acknowledgement covers: the bits of its mask.
+pub const ACK_WINDOW: u64 = 64;
+
+/// The oldest baseline the server writes a difference from, in packets: an older one is
+/// forgotten and the entity is sent whole.
+pub const BASELINE_MAX_AGE: u64 = 128;
+
+/// How many packets back a client keeps the states it received, so that every baseline the
+/// server may still use is there: a baseline is at most [`BASELINE_MAX_AGE`] older than the
+/// packet that uses it, and that packet at most [`ACK_WINDOW`] older than the newest.
+pub const HISTORY_KEEP: u64 = BASELINE_MAX_AGE + ACK_WINDOW + 1;
+
+/// How many sent packets the server remembers per client while it waits for their
+/// acknowledgement; an older one counts as lost.
+pub const SENT_WINDOW: usize = 256;
+
+/// After how many packets a state that was sent and not yet acknowledged is sent again while
+/// the entity has not changed. Below it the acknowledgement is probably still on its way.
+pub const RESEND_AFTER_PACKETS: u64 = 4;
+
+/// The most view points a client has besides its own entities.
+pub const MAX_VIEW_POINTS: usize = 8;
+
+/// The most clients of one server.
+pub const MAX_CLIENTS: usize = 1024;

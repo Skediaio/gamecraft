@@ -29,8 +29,8 @@ milestone below has a *Done when*. The order:
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
-3. **M9, many players**: a design first, then the server and replication, proven by the
-   networked example.
+3. **M9, many players**: the model is decided and its first step built (2026-12-09); then
+   the nine other steps of `design/networking.md`, proven by the networked example.
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
-| M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
+| M9 Many players | the model decided and step 1 of ten, the replication core without a socket, built (2026-12-09, `design/networking.md`) | steps 2 to 10 of the design: the session, a client's world, prediction, sockets, rights, late join, events and lag compensation, scale, the networked example |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
@@ -160,8 +160,10 @@ found these gaps, now part of the milestones named:
   (`examples/ridgeback-run`, example 4), a time trial whose car is these four steps as they
   are, on three of the engine's surfaces, dry and in the rain; what it asked of the engine is
   in `design/vehicle-dynamics.md`, *Step 5*.
-- **Many players** (M9): the design weighs lockstep and rollback, which the engine's
-  determinism makes cheap, against replicating state.
+- **Many players** (M9): decided 2026-12-09 for replicating state by relevancy under an
+  authoritative server, with prediction of what a player plays; lockstep and rollback of the
+  whole world, which the engine's determinism makes possible, do not reach the target's scale
+  (`decisions.md`).
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -1766,17 +1768,37 @@ times) for every sound the window plays.
 
 ## M9: Many players
 
-A headless authoritative server, replication of entities and components, prediction on the
-client, joining from a browser; several game masters and many players in one world.
+A headless authoritative server, replication of entities and components by relevancy,
+prediction on the client, joining from a browser; several game masters and many players in one
+world. The target (2026-12-09): a large open world with up to about 64 to 128 players and game
+masters, late joins and returns, native and browser clients in one session.
 
 **Done when:** a headless server runs a world for two players in browsers and a game master;
-entities and components replicate, each client predicts its own character and agrees with the
-server's state hash, a player joins late and one who dropped comes back; the networked example
-plays to the end. Nothing of it is built yet. The design is written (2026-12-05,
-`design/networking.md`, a proposal): an input-authoritative server whose journal every client
-simulates, prediction with rollback, a hash check every 60 ticks and a snapshot at join, on
-WebSocket; six steps from an oracle without a socket to the networked example. Its forks are
-the developer's (`decisions.md`, *Open*).
+entities and components replicate to the clients they are relevant to, and every replica a
+client holds equals the server's quantised state of its tick; each client predicts its own
+character, and its prediction agrees bit for bit with the server's state at each acknowledged
+input; a player joins late and one who dropped comes back; the networked example plays to the
+end. (Reworded 2026-12-09 with the model: a client no longer holds the server's whole state,
+so it cannot compare the server's state hash; `decisions.md`, *The network model*.)
+
+The model is decided (2026-12-09, `design/networking.md`): an authoritative server sends each
+client the state of what is relevant to it, as acknowledged differences within a byte budget;
+a client predicts its own character and vehicle with the same simulation code; the document
+travels as journaled commands on a reliable channel; one link of datagrams, WebSocket first.
+Ten steps:
+
+- ~~**Step 1, the replication core without a socket**~~: built 2026-12-09
+  (`crates/gamecraft-net`, L4). Quantised replicas read off a running simulation, relevancy
+  with hysteresis, a priority accumulator within a byte budget, per-entity baselines moved by
+  acknowledgements, and a loopback link whose latency, jitter, loss and duplication are data.
+  A server and two clients in one process: every replica a client holds equals the server's
+  of its tick, with and without loss; the bytes a tick for 128 players are pinned
+  (`design/networking.md`, *As built*).
+- **Steps 2 to 10**: the session (seats, the handshake, the reliable channel, the document
+  stream, inputs by tick, `net.state`); a client's world with interpolated proxies; prediction
+  and reconciliation; sockets (`gamecraft-cli serve --net`, the page's `?net=`); rights and
+  game masters; late join, return and the long run; events and lag compensation; scale (128
+  clients, 5000 entities, the grid, WebTransport); the networked example.
 
 ## M10: Interface
 
