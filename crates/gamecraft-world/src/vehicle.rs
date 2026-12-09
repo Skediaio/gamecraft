@@ -1545,7 +1545,7 @@ impl Seat {
                 ),
             ));
         }
-        let along = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let along = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).phypot(a[2] - b[2]);
         let aside = along(cushion, self.position);
         if aside > SEAT_FIT_REACH_M {
             return Err(ctx.invalid(

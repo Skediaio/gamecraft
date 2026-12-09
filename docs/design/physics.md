@@ -1248,7 +1248,7 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 ### Seats (2026-12-05)
 
 A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?, door?,
-weapons?, eye?, camera?}]`, at most 16, in the entity's own frame (the format is
+weapons?, posture?, cushion?, feet?, eye?, camera?}]`, at most 16, in the entity's own frame (the format is
 `control-protocol.md`, `vehicle.add`). `id` names the seat (`driver`), `role` says what it is
 for (`driver`, `gunner` and `passenger` are understood, a pack may name its own; only a `driver`
 drives), `position` is where a seated character's base goes, `exit` where it gets out, `yaw_deg`
@@ -1353,9 +1353,37 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 - **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
   its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
   the thighs in any other.
-- **Open.** A seated character still fires what it holds from where it stands in the seat when
-  its seat lets it (`weapons`): the simulation has no sitting body, only the seat's base and its
-  `eye` for a host that asks. A seat's `weapons` speaks only of the weapon the character
+- **A seat fitted to its body, and a standing occupant (2026-12-09).** A seat may say where the
+  seated body's hips rest, `cushion` (the point between the hips' joints, in the entity's own
+  frame, a hand over the cushion's top), and where its feet rest, `feet` (the point on the
+  floor between the soles; left out, the floor at `position`'s height, ahead of the hips as far
+  as the legs fold). The pose is then solved from them (`animation.md`, *Sitting*): the hips go
+  on the cushion, each leg folds with the two-bone solver to its foot, knees up on a low seat,
+  and the head ends where the cushion puts it, so a cab's roof the seat's numbers fit is over
+  it. The cushion stands over the floor by more than 0 and at most `SEAT_CUSHION_MAX_M` (1.5 m)
+  and at most `SEAT_FIT_REACH_M` (1.5 m) from `position` along the floor, the feet at most that
+  from the cushion; anything else is refused naming the field. A seat may say its occupant
+  stands, `posture: "stand"` (default `sit`; `decisions.md`, 2026-12-09): a gunner in a ring
+  is drawn standing on the floor at `position`, with no clip walking it while the vehicle
+  carries it, and has neither `cushion` nor `feet`. **What the simulation sees.** The eyes of a
+  cushioned seat's occupant stand over the cushion by `seated_eye_rise` (its `eye_height_m`
+  less `SEAT_HIPS_SHARE`, 0.52, of its `height_m`: a standing body's eyes less what its legs
+  were), turned and moved with the vehicle (`Sim::eye`, `Sim::seat_eye`; an `eye` given wins),
+  and the weapon it carries of its own fires from there (`Sim::bore`, `Sim::fitted_seat_eye`):
+  that is simulation state, and only a seat with a `cushion` has it. A standing occupant's eyes
+  are a standing body's over the seat's floor, where its own weapon already fired from. A seat
+  without the new fields is posed, seen from and fired from as before, and the fields are
+  written only when given, so no world written before them hashes otherwise. The host is told
+  how to pose a body by `Sim::seat_pose` (the seat's role, whether it stands, and the cushion
+  and feet in the occupant's own frame, `Seat::fit`). Proven by the world's tests (read with
+  defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
+  cushion and a shot leaving from it, a standing gunner's eye at standing height over the
+  floor, a plain seat as before) and the render crate's `seated` (below).
+- **Open.** A seated character in a seat without a `cushion` still fires what it holds from
+  where it stands in the seat when its seat lets it (`weapons`): the simulation has no sitting
+  body there, only the seat's base and its `eye` for a host that asks. What others see of a
+  seated body (perception, cover, sound) is still taken from a standing body's eyes over the
+  seat's base, a cushion or not. A seat's `weapons` speaks only of the weapon the character
   carries of its own: a treatment, a throw and the seat's mount are not its business. No
   seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).

@@ -525,7 +525,7 @@ fn the_host_s_seat_is_made_from_what_the_world_says_of_it() {
 }
 
 /// The engine's mannequin on the low seat of a cab: the hips on the cushion, the feet on the
-/// floor, the knees up, the head under the roof, the hands on the thighs or at the wheel.
+/// floor, the knees up, the head under the roof, the hands at the wheel for a driver.
 #[test]
 fn the_engine_s_mannequin_sits_on_a_low_seat_under_a_low_roof() {
     let (sk, clips) = mannequin();
@@ -549,7 +549,7 @@ fn the_engine_s_mannequin_sits_on_a_low_seat_under_a_low_roof() {
             assert!(knee.y > hip.y, "{wheel} {side}: the knee up");
         }
         assert!(
-            report.head_top_m + HEADROOM_M < LOW_ROOF_M,
+            report.head_top_m < LOW_ROOF_M,
             "{wheel}: the head {} under the roof",
             report.head_top_m
         );

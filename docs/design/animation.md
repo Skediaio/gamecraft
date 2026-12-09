@@ -439,6 +439,24 @@ ground) and then sits:
   (`StanceReport::seat`: the pelvis' drop, how far each knee is ahead of its hip, the top of
   the head over the base, each hand's miss).
 
+**A seat fitted to its body (2026-12-09).** A seat that says where the hips and the feet rest
+(`cushion` and `feet`, `physics.md`, *Seats*) is handed over as `Seat::Fitted`, the two points
+in the occupant's own frame (metres from the base, the model's axes), and the pose is solved
+from them instead of the fixed drop: the pelvis moves until the point between the hips' joints
+is on the cushion (forward or aside as well as down); each ankle goes over the floor at the
+height its stance gave it over the base and on its own side of the hips, at the seat's foot
+point, or ahead of its hip by what its thigh spans from the hip to the top of a shin leaning
+12 degrees (`sqrt(thigh^2 - rise^2) + shin sin 12`, `rise` the hip's height over that knee:
+negative on a low seat, so the knees come up over the hips); the same two-bone solver folds
+each leg to it, and the hands go to the wheel or the thighs as before. A cushion the legs do
+not reach down from leaves the feet short of the floor, the miss in the report
+(`SeatReport::feet_miss_m`); a fit whose numbers are not finite, or are more than 4 m from the
+base, is sat on as a seat without one. A seat whose occupant stands (`posture: "stand"`) is
+handed over as `Seat::Stand`: the stance pose as it is, with no locomotion clip and no foot
+put on ground, as for any seat. The eye follows the pose: the simulation has the eyes of a
+fitted seat's occupant over the cushion by its eye height less 0.52 of its height, and the
+first person stands there.
+
 A character that holds a weapon keeps the weapon pose for its arms (`held-weapon.md`), as after
 the feet on uneven ground. The same inputs give the same bits; nothing is hashed and nothing
 reaches the simulation. A seat's `eye` belongs where a sitting body's eyes are over the seat's
@@ -451,7 +469,15 @@ that its eye is the camera, so the two belong together.
 forward, the foot on the base ahead of the hips by the thigh and the lean of the shin, the head
 down by the pelvis' drop, to 1.39 m); on the engine's mannequin a drop between 0.3 and 0.5 m,
 the head's top under a cab's roof with room to spare, the hands over the knees and on the rim,
-no leg or arm longer than its bones, and nothing moved for a body that does not sit.
+no leg or arm longer than its bones, and nothing moved for a body that does not sit. Since
+2026-12-09, a low seat on the box mannequin in closed form (the hips' joints within 1 cm of
+the cushion 0.35 m over the floor, each ankle within 1 cm of where the closed form puts it, the
+knees over the hips, the head under a roof of 1.35 m that the seat of today puts it through),
+a foot point, a cushion out of the legs' reach (the miss reported, no leg stretched), a fit
+that cannot be sat on sat on as today to the bit, a standing seat left standing to the bit,
+the engine's mannequin on the low seat under that roof; and on the GPU the
+stills `seat-poses-evidence/low-seat-today.png`, `low-seat-fitted.png` and
+`standing-gunner.png`.
 
 ### In the water (2026-12-09)
 
