@@ -28,7 +28,12 @@ stays open, where the `convex` hull of its mesh had a lid over it.
   by merging, where the smallest part goes into the neighbour whose hull with it adds the
   least volume, so two halves of a wall go back together before a part grows into a hollow.
   Each part is the engine's own quickhull of the corners of its surface voxels (it refuses
-  where the library asserts; a panic of the library's is caught and is a refusal).
+  where the library asserts; a panic of the library's is caught and is a refusal). A cut
+  falls between voxels and a merge joins what differs by a voxel, so hulls come with steps and
+  slopes of a voxel: a part that is a box but for those (its box adds at most a sixth to its
+  volume) is given as its box, since the library met a crate whose floor was such a bevelled
+  hull with a tilt when it landed, and on the mesh ground it then sank to one side
+  (`design/physics.md`); the same parts as boxes land flat.
 - **The parts are derived data** (AGENTS.md rule 2): the simulation makes them, once for an
   asset and a group of settings, from the triangles the host hands over for `trimesh`, when
   a model of the asset first takes the collider, and hands them to the world
@@ -54,8 +59,10 @@ stays open, where the `convex` hull of its mesh had a lid over it.
 - **`entity.get` says `collider_parts`** and a body's JSON its `parts`: how many colliders
   the model's own collider is made of, as rule 4 asks.
 - **Open, written down as such:** the parts of a voxel grid reach half a voxel past the mesh
-  (a body floats that far above the ground: 3 cm for a 2 m crate on the default grid); a
-  mesh with more than 32 parts' worth of shape is merged, and what that fills is not said.
+  (a body floats that far above the ground: 3 cm for a 2 m crate on the default grid), and a
+  face a cut runs along is met on the grid, up to about two voxels past the mesh (a ball in
+  that crate rests 9 cm above its floor); a mesh with more than 32 parts' worth of shape is
+  merged, and what that fills is not said.
 
 ### 2026-12-09: A seat says whether the one in it may use its own weapon: `weapons`, true unless the document says else, read where a shot would leave
 

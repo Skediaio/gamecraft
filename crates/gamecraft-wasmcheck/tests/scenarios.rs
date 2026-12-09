@@ -319,17 +319,17 @@ fn the_trimesh_scenario_hashes_each_second_the_stops_the_ball_the_rounds_and_the
 /// compare them with wasm. Pinned from the native run in CI on 2026-12-09 (a test that finds
 /// other values prints the pins to paste here).
 const DECOMPOSED_HASHES: [&str; 11] = [
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
-    "0000000000000000",
+    "4a03d8d7568ec225",
+    "97b18f4b99bcbb44",
+    "70ee61424c55b3da",
+    "0ab42b96b4d52e02",
+    "3f922a87718660e6",
+    "83f5e0dee76001e9",
+    "addd81b3ff00282d",
+    "eefebb244919c611",
+    "959385da6484d1b5",
+    "d1db8a21c1ce15f0",
+    "33e7768aa1d92d54",
 ];
 
 /// The convex parts (`decomposed-crate`) hash every second for ten seconds, then the parts
