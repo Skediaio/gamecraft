@@ -1768,8 +1768,8 @@ pub struct Steering {
     /// self-aligning moment has to turn. Left out: [`STEER_INERTIA_DEFAULT_KG_M2`]. Written
     /// only when not the default.
     #[serde(
-        default = "default_inertia",
-        skip_serializing_if = "is_default_inertia"
+        default = "default_steering_inertia",
+        skip_serializing_if = "is_default_steering_inertia"
     )]
     pub inertia_kg_m2: f64,
     /// The damping of the steering, newton-metre-seconds: the moment that opposes how fast
@@ -1777,8 +1777,8 @@ pub struct Steering {
     /// [`STEER_DAMPING_MAX_NM_S`]. Left out: [`STEER_DAMPING_DEFAULT_NM_S`]. Written only
     /// when not the default.
     #[serde(
-        default = "default_damping",
-        skip_serializing_if = "is_default_damping"
+        default = "default_steering_damping",
+        skip_serializing_if = "is_default_steering_damping"
     )]
     pub damping_nm_s: f64,
 }
@@ -1837,18 +1837,18 @@ fn is_default_half_rate(v: &f64) -> bool {
     *v == STEER_HALF_RATE_DEFAULT_MPS
 }
 
-fn default_inertia() -> f64 {
+fn default_steering_inertia() -> f64 {
     STEER_INERTIA_DEFAULT_KG_M2
 }
 
-fn is_default_inertia(v: &f64) -> bool {
+fn is_default_steering_inertia(v: &f64) -> bool {
     *v == STEER_INERTIA_DEFAULT_KG_M2
 }
 
-fn default_damping() -> f64 {
+fn default_steering_damping() -> f64 {
     STEER_DAMPING_DEFAULT_NM_S
 }
 
-fn is_default_damping(v: &f64) -> bool {
+fn is_default_steering_damping(v: &f64) -> bool {
     *v == STEER_DAMPING_DEFAULT_NM_S
 }

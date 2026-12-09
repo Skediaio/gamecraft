@@ -969,9 +969,11 @@ pub const TYRE_RELAXATION_LENGTH_MIN_M: f64 = 0.01;
 /// Largest relaxation length of a tyre, metres.
 pub const TYRE_RELAXATION_LENGTH_MAX_M: f64 = 5.0;
 /// How far behind the centre of its contact a tyre's sideways force acts while it hardly
-/// slides, its pneumatic trail, as a share of its wheel's radius when a wheel gives none:
-/// Milliken and Milliken (1995, ch. 2) give 4 to 6 cm for a car tyre whose radius is 30 cm.
-/// The trail gives a steering wheel its self-aligning moment.
+/// slides, its pneumatic trail, as a share of its wheel's radius when a wheel gives none: the
+/// eighth, 2.8 cm on the default wheel (the size is an estimate of this repository, of the
+/// order public references give a road tyre; the fall of the trail with the slip is Milliken
+/// and Milliken's, 1995, ch. 2, *Aligning torque and pneumatic trail*). The trail gives a
+/// steering wheel its self-aligning moment.
 pub const TYRE_PNEUMATIC_TRAIL_SHARE: f64 = 0.08;
 /// Least pneumatic trail of a tyre, metres: none, a tyre whose sideways force acts at the
 /// centre of its contact and whose steering does not align itself.

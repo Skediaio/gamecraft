@@ -110,6 +110,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
+            "handbrake-turn",
             "character-body-lanes",
             "vault-wall",
             "recoil-and-sway",
@@ -2753,6 +2754,102 @@ fn recoil_and_sway_hashes_as_pinned() {
             .map(|(label, hash)| format!("        (\"{label}\", \"{hash}\"),"))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// The handbrake-turn scene's (`handbrake-turn`) hashes: tick 0, tick 60, the throttle, every
+/// 60 of the drive to tick 300, the turn, tick 360, the release, ticks 420 and 480, the brake
+/// and every 60 to tick 720.
+const HANDBRAKE_TURN_HASHES: usize = 17;
+
+/// The native hashes of the handbrake-turn scene (`handbrake-turn`).
+const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+];
+
+/// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):
+/// two cars turn, the one on the handbrake further; both steerings come home when let go;
+/// both stop; the hashes are those of the day the scene was written.
+#[test]
+fn the_handbrake_turn_scene_hashes_are_pinned_and_the_tail_swings() {
+    let o = outcome("handbrake-turn");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(HANDBRAKE_TURN_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "speed after five seconds at full throttle, thousandths of a metre per second",
+            "heading the plain car turned in a second and a half, thousandths of a degree",
+            "heading the handbrake car turned in a second and a half, thousandths of a degree",
+            "steer of the plain car two seconds after it was let go, thousandths of a degree",
+            "steer of the handbrake car two seconds after it was let go, thousandths of a degree",
+            "speed of the plain car at the end of the braking, thousandths of a metre per second",
+            "speed of the handbrake car at the end of the braking, thousandths of a metre per second",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "full throttle",
+        "tick 120",
+        "tick 180",
+        "tick 240",
+        "tick 300",
+        "turning",
+        "tick 360",
+        "let go",
+        "tick 420",
+        "tick 480",
+        "braking",
+        "tick 540",
+        "tick 600",
+        "tick 660",
+        "tick 720",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(
+        &got[..HANDBRAKE_TURN_HASHES],
+        &HANDBRAKE_TURN_PINS,
+        "{got:?}"
+    );
+}
+
+/// TEMPORARY: prints the native hashes of the handbrake-turn scene to pin, then fails.
+#[test]
+fn probe_handbrake_turn_pins() {
+    let o = outcome("handbrake-turn");
+    let pins: Vec<String> = o
+        .hashes
+        .iter()
+        .map(|(label, hash)| format!("{label}: \"{hash}\","))
+        .collect();
+    panic!(
+        "PROBE {} hashes
+{}",
+        o.hashes.len(),
+        pins.join("\n")
     );
 }
 

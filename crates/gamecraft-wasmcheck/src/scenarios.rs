@@ -11574,6 +11574,269 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the handbrake-turn scene.
+const HANDBRAKE_TURN_SEED: u64 = 0x4842_5455_524E_3031;
+/// Ticks of the handbrake-turn scene: twelve seconds.
+const HANDBRAKE_TURN_TICKS: u64 = 720;
+/// The engine's force of the two cars, newtons: with their drag they reach 13 m/s in five
+/// seconds.
+const HANDBRAKE_TURN_ENGINE_N: f64 = 8000.0;
+/// How much further, degrees, the handbrake car must turn in the second and a half than the
+/// other car does.
+const HANDBRAKE_TURN_LEAD_DEG: f64 = 30.0;
+/// Within how many degrees of straight both cars' steering must be two seconds after they were
+/// let go.
+const HANDBRAKE_TURN_HOME_DEG: f64 = 3.0;
+
+/// The handbrake-turn scene (`docs/design/vehicle-dynamics.md`, *Step 8*): two of the
+/// default car, with tyres, brakes with a handbrake on the rear and a `steering` block,
+/// sixty metres apart. Both settle for a second and drive straight at full throttle for
+/// five; both turn left at 0.3 of the lock for a second and a half, the one on the right
+/// with the handbrake: it swings further round than the other. Both let go of their steering
+/// for two seconds and the tyres bring it back towards straight; both brake to a standstill.
+/// The state hash at tick 0, after each command and every second; the readings at the end,
+/// with the problems.
+///
+/// This is the oracle that the steering's own step and the slide of a locked contact give
+/// the same bits on every target: the aligning moment, its inertia and its damping are sums
+/// and portable powers stepped in a fixed order. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("handbrake-turn", HANDBRAKE_TURN_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    // The cars start with their wheels just touching the ground: the rest length and the
+    // radius above it, so nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = HANDBRAKE_TURN_ENGINE_N;
+    vehicle.drag = 40.0;
+    vehicle.brakes = Some(gamecraft_world::Brakes::default());
+    vehicle.steering = Some(gamecraft_world::Steering {
+        rate_dps: 120.0,
+        half_rate_mps: gamecraft_world::limits::STEER_HALF_RATE_DEFAULT_MPS,
+        inertia_kg_m2: gamecraft_world::limits::STEER_INERTIA_DEFAULT_KG_M2,
+        damping_nm_s: gamecraft_world::limits::STEER_DAMPING_DEFAULT_NM_S,
+    });
+    let car = |world: &mut World, name: &str, x: f64| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_owned(),
+                position: [x, 0.65, 100.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(1200.0)),
+                    Component::Vehicle(vehicle.clone()),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("the {name} is not a valid entity: {e}"))
+    };
+    let plain = car(&mut world, "Plain", -60.0)?;
+    let handbrake = car(&mut world, "Handbrake", 60.0)?;
+    world
+        .validate()
+        .map_err(|e| format!("the handbrake-turn scene is not a valid world: {e}"))?;
+    // Everything the scene reads, before its hashes are written: the run owns the hashes
+    // while it plays.
+    struct Readings {
+        speed_mps: f64,
+        plain_turned_deg: f64,
+        handbrake_turned_deg: f64,
+        plain_steer_deg: f64,
+        handbrake_steer_deg: f64,
+        plain_stopped_mps: f64,
+        handbrake_stopped_mps: f64,
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(world, hashes)?;
+        // A reading of a car as `vehicle.inspect` gives it.
+        let read = |play: &mut Play<'_>, id: EntityId, field: &str| -> Result<f64, String> {
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": id}),
+            )?;
+            number(&answer, field)
+        };
+        // A car's heading, degrees, from the state's bodies.
+        let heading = |play: &mut Play<'_>, id: EntityId| -> Result<f64, String> {
+            let state = run(play.session_mut(), "sim.state", &json!({"hash": false}))?;
+            state
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|bodies| {
+                    bodies
+                        .iter()
+                        .find(|body| body.get("id").and_then(Value::as_u64) == Some(id.0))
+                })
+                .and_then(|body| body.get("rotation_y_deg"))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("the state does not say where car {id} heads"))
+        };
+        let input = |play: &mut Play<'_>, id: EntityId, input: Value| -> Result<(), String> {
+            let mut params = input;
+            params["entity"] = json!(id);
+            run(play.session_mut(), "sim.input", &params).map(|_| ())
+        };
+        play.step(60)?;
+        for id in [plain, handbrake] {
+            input(&mut play, id, json!({"throttle": 1.0}))?;
+        }
+        play.mark("full throttle")?;
+        play.step(240)?;
+        let speed_mps = read(&mut play, plain, "speed_mps")?;
+        // The turn: both steer a third of the lock; the handbrake car's rear wheels are held.
+        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.3}))?;
+        input(
+            &mut play,
+            handbrake,
+            json!({"throttle": 0.0, "steer": 0.3, "handbrake": 1.0}),
+        )?;
+        play.mark("turning")?;
+        let mut plain_heading = heading(&mut play, plain)?;
+        let mut handbrake_heading = heading(&mut play, handbrake)?;
+        let (mut plain_turned_deg, mut handbrake_turned_deg) = (0.0, 0.0);
+        for _ in 0..6 {
+            play.step(15)?;
+            let now = heading(&mut play, plain)?;
+            plain_turned_deg += (now - plain_heading + 180.0).rem_euclid(360.0) - 180.0;
+            plain_heading = now;
+            let now = heading(&mut play, handbrake)?;
+            handbrake_turned_deg += (now - handbrake_heading + 180.0).rem_euclid(360.0) - 180.0;
+            handbrake_heading = now;
+        }
+        // Let go: nothing is asked of either steering, and the handbrake is off.
+        input(&mut play, plain, json!({"throttle": 0.3, "steer": 0.0}))?;
+        input(
+            &mut play,
+            handbrake,
+            json!({"throttle": 0.3, "steer": 0.0, "handbrake": 0.0}),
+        )?;
+        play.mark("let go")?;
+        play.step(120)?;
+        let plain_steer_deg = read(&mut play, plain, "steer_deg")?;
+        let handbrake_steer_deg = read(&mut play, handbrake, "steer_deg")?;
+        for id in [plain, handbrake] {
+            input(
+                &mut play,
+                id,
+                json!({"throttle": 0.0, "brake": 1.0, "steer": 0.0, "handbrake": 0.0}),
+            )?;
+        }
+        play.mark("braking")?;
+        play.play_to(HANDBRAKE_TURN_TICKS)?;
+        let plain_stopped_mps = read(&mut play, plain, "speed_mps")?;
+        let handbrake_stopped_mps = read(&mut play, handbrake, "speed_mps")?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            speed_mps,
+            plain_turned_deg,
+            handbrake_turned_deg,
+            plain_steer_deg,
+            handbrake_steer_deg,
+            plain_stopped_mps,
+            handbrake_stopped_mps,
+            problems,
+        }
+    };
+    hashes.push((
+        "speed after five seconds at full throttle, thousandths of a metre per second".to_owned(),
+        thousandths(readings.speed_mps),
+    ));
+    hashes.push((
+        "heading the plain car turned in a second and a half, thousandths of a degree".to_owned(),
+        thousandths(readings.plain_turned_deg),
+    ));
+    hashes.push((
+        "heading the handbrake car turned in a second and a half, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.handbrake_turned_deg),
+    ));
+    hashes.push((
+        "steer of the plain car two seconds after it was let go, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.plain_steer_deg),
+    ));
+    hashes.push((
+        "steer of the handbrake car two seconds after it was let go, thousandths of a degree"
+            .to_owned(),
+        thousandths(readings.handbrake_steer_deg),
+    ));
+    hashes.push((
+        "speed of the plain car at the end of the braking, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(readings.plain_stopped_mps),
+    ));
+    hashes.push((
+        "speed of the handbrake car at the end of the braking, thousandths of a metre per \
+         second"
+            .to_owned(),
+        thousandths(readings.handbrake_stopped_mps),
+    ));
+    hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: both turned left, the handbrake
+    // car further by the lead, both steerings came home, both cars stopped, and nothing went
+    // wrong.
+    if readings.plain_turned_deg <= 0.0 || readings.handbrake_turned_deg <= 0.0 {
+        return Err(format!(
+            "a car turned the wrong way: plain {}, handbrake {}",
+            readings.plain_turned_deg, readings.handbrake_turned_deg
+        ));
+    }
+    if readings.handbrake_turned_deg - readings.plain_turned_deg < HANDBRAKE_TURN_LEAD_DEG {
+        return Err(format!(
+            "the handbrake turn leads the plain turn by {} degrees, not {}",
+            readings.handbrake_turned_deg - readings.plain_turned_deg,
+            HANDBRAKE_TURN_LEAD_DEG
+        ));
+    }
+    if readings.plain_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG
+        || readings.handbrake_steer_deg.abs() >= HANDBRAKE_TURN_HOME_DEG
+    {
+        return Err(format!(
+            "a steering did not come home: plain {}, handbrake {}",
+            readings.plain_steer_deg, readings.handbrake_steer_deg
+        ));
+    }
+    if readings.plain_stopped_mps.abs() >= 0.05 || readings.handbrake_stopped_mps.abs() >= 0.05 {
+        return Err(format!(
+            "a car did not stop: plain {}, handbrake {}",
+            readings.plain_stopped_mps, readings.handbrake_stopped_mps
+        ));
+    }
+    if !readings.problems.is_empty() {
+        return Err(format!(
+            "the handbrake-turn scene has problems: {:?}",
+            readings.problems
+        ));
+    }
+    Ok(())
+}
+
 /// The seed of the vehicle damage scene.
 const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
 

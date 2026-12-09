@@ -108,6 +108,14 @@
 //! the world plays. The hash every second, then where each ended and the ray. So a
 //! convex hull a platform builds from an extrusion, and the walls a platform takes down to the
 //! ground, are the same on every target.
+//! The handbrake turn (`handbrake-turn`, 2026-12-09): two cars with tyres, a handbrake on the
+//! rear and a `steering` block drive at full throttle for five seconds and turn left for a
+//! second and a half, one with the handbrake: its locked rear slides and it swings further
+//! round. Both let go of their steering for two seconds and the tyres' self-aligning moment
+//! brings it back towards straight, then both brake to a standstill. The hash every second and
+//! after each command, then the headings, the steerings, the speeds and the problems. So the
+//! steering's own step and the slide of a locked contact are the same on every target.
+//!
 //! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
 //! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
 //! inner corner, where the box around it had no room, and one walks through the arch's
@@ -348,6 +356,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vehicle-damage",
         run: scenarios::vehicle_damage,
+    },
+    Scenario {
+        name: "handbrake-turn",
+        run: scenarios::handbrake_turn,
     },
     Scenario {
         name: "character-body-lanes",

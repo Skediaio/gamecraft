@@ -1315,9 +1315,11 @@ pub fn fresh_ground_m(entry_m: f64, depth_m: f64) -> f64 {
 
 /// The pneumatic trail of a tyre as a share of its wheel's radius when its wheel gives
 /// none: how far behind the centre of its contact the sideways force acts while the tyre
-/// hardly slides (Milliken & Milliken 1995, ch. 2, give 4 to 6 cm for a car tyre, whose
-/// radius is 30 cm). The trail shrinks to nothing at the slip where the sideways force
-/// peaks, where the contact slides as a whole.
+/// hardly slides, the eighth (2.8 cm on the default wheel: the size is an estimate of this
+/// repository, of the order public references give a road tyre). The trail is greatest at no
+/// slip and shrinks to nothing at the slip where the sideways force peaks, where the contact
+/// slides as a whole (Milliken & Milliken 1995, ch. 2, *Aligning torque and pneumatic
+/// trail*).
 pub const PNEUMATIC_TRAIL_SHARE: f64 = TYRE_PNEUMATIC_TRAIL_SHARE;
 /// Below this share of its contact's speed a wheel's rim is taken to stand still, as the
 /// handbrake holds it: a wheel turning at a quarter of the speed its contact moves slides
