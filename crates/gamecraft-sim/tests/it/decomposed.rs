@@ -808,21 +808,44 @@ fn zz_diagnostics() {
     }
     let wide = Decompose::of(32, 32);
     let loose = physics::decompose(&crate_mesh(), wide).unwrap();
+    let merged = physics::decompose(&crate_mesh(), DEFAULT).unwrap();
+    let counts = |parts: &[ConvexHull]| -> String {
+        parts
+            .iter()
+            .map(|h| format!("{}p/{}f", h.points().len(), h.faces().len(),))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut text = format!(
-        "leaves of the crate, cap 32: {}\n{}\n",
+        "loose: {} parts, points/faces: {}\nmerged: {} parts, points/faces: {}\nmerged parts:\n{}\n",
         loose.len(),
-        shown(&loose)
+        counts(&loose),
+        merged.len(),
+        counts(&merged),
+        shown(&merged)
     );
-    let lid = vec![ConvexHull::of_mesh(&crate_mesh().positions).unwrap()];
-    let slab = vec![box_hull([0.0; 3], [2.0, 0.2, 2.0])];
-    let slab_wide = vec![box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032])];
-    let five = vec![
-        box_hull([0.0; 3], [2.0, 0.2, 2.0]),
-        box_hull([0.0; 3], [2.0, 2.0, 0.2]),
-        box_hull([0.0, 0.0, 1.8], [2.0, 2.0, 2.0]),
-        box_hull([0.0, 0.0, 0.2], [0.2, 2.0, 1.8]),
-        box_hull([1.8, 0.0, 0.2], [2.0, 2.0, 1.8]),
-    ];
+    let reboxed = merged
+        .iter()
+        .map(|h| {
+            let b = h.bounds().unwrap();
+            box_hull(b.min, b.max)
+        })
+        .collect();
+    // The merged set without the slab that lies under the walls, the floor as its four
+    // leaves instead.
+    let floor = loose
+        .iter()
+        .filter(|h| h.bounds().map(|b| b.max[1]) == Some(0.29032258064516125))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut thin = merged
+        .iter()
+        .filter(|h| h.bounds().map(|b| b.max[1]) != Some(0.29032258064516125))
+        .cloned()
+        .collect::<Vec<_>>();
+    thin.extend(floor.iter().cloned());
+    text += &format!("thin: {} parts\n", thin.len());
+    let middle = Some([1.0, 3.0, 1.0]);
     text += &scene(
         "alone, dropped from 0.5",
         DEFAULT,
@@ -830,7 +853,16 @@ fn zz_diagnostics() {
         None,
         None,
         300,
-        15,
+        30,
+    );
+    text += &scene(
+        "cap 8, ball at the middle",
+        DEFAULT,
+        [0.0; 3],
+        middle,
+        None,
+        300,
+        30,
     );
     text += &scene(
         "cap 8, ball misses",
@@ -839,109 +871,76 @@ fn zz_diagnostics() {
         Some([5.0, 3.0, 1.0]),
         None,
         300,
-        15,
+        30,
     );
     text += &scene(
-        "cap 8, ball at the middle, fine",
+        "merged handed over, dropped from 0.5",
         DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
+        [0.0, 0.5, 0.0],
         None,
-        120,
-        3,
+        Some(merged.clone()),
+        300,
+        30,
     );
     text += &scene(
-        "cap 8, ball from 0.8",
+        "merged re-boxed, dropped from 0.5",
         DEFAULT,
-        [0.0; 3],
-        Some([1.0, 0.8, 1.0]),
+        [0.0, 0.5, 0.0],
         None,
+        Some(reboxed.clone()),
         300,
-        15,
+        30,
     );
     text += &scene(
-        "cap 8, ball at 1.5",
+        "merged re-boxed, ball at the middle",
         DEFAULT,
         [0.0; 3],
-        Some([1.5, 3.0, 1.5]),
+        middle,
+        Some(reboxed.clone()),
+        300,
+        30,
+    );
+    text += &scene(
+        "thin (no slab under the walls), dropped from 0.5",
+        DEFAULT,
+        [0.0, 0.5, 0.0],
         None,
+        Some(thin.clone()),
         300,
         30,
     );
     text += &scene(
-        "cap 32, ball at the middle",
-        wide,
+        "thin, ball at the middle",
+        DEFAULT,
         [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
+        middle,
+        Some(thin.clone()),
+        300,
+        30,
+    );
+    text += &scene(
+        "leaves handed over, dropped from 0.5",
+        DEFAULT,
+        [0.0, 0.5, 0.0],
         None,
+        Some(loose.clone()),
         300,
-        15,
+        30,
     );
     text += &scene(
-        "cap 32, ball misses",
-        wide,
-        [0.0; 3],
-        Some([5.0, 3.0, 1.0]),
+        "leaves re-boxed, dropped from 0.5",
+        DEFAULT,
+        [0.0, 0.5, 0.0],
         None,
-        300,
-        15,
-    );
-    text += &scene(
-        "lid handed over",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(lid),
-        300,
-        30,
-    );
-    text += &scene(
-        "slab handed over",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(slab),
-        300,
-        30,
-    );
-    text += &scene(
-        "wide slab handed over",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(slab_wide),
-        300,
-        30,
-    );
-    text += &scene(
-        "five boxes handed over",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(five),
-        300,
-        30,
-    );
-    let slab_box = box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032]);
-    let north_low = box_hull([-0.032, -0.032, -0.032], [2.032, 0.806, 0.29]);
-    text += &scene(
-        "the slab twice",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(vec![slab_box.clone(), slab_box]),
-        300,
-        30,
-    );
-    text += &scene(
-        "slab and north low",
-        DEFAULT,
-        [0.0; 3],
-        Some([1.0, 3.0, 1.0]),
-        Some(vec![
-            box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032]),
-            north_low,
-        ]),
+        Some(
+            loose
+                .iter()
+                .map(|h| {
+                    let b = h.bounds().unwrap();
+                    box_hull(b.min, b.max)
+                })
+                .collect(),
+        ),
         300,
         30,
     );
