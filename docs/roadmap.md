@@ -51,7 +51,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -1756,8 +1756,9 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   Escape, or when the other goes out of reach, is gone or may no longer be taken from; the character
   stands still meanwhile and the simulation runs on. Magazines show by feel (the HUD profile's
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
-  **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
-  the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+  **Open:** egui-winit (the window feeds the screen through its own pointer path,
+  `design/ui.md`). (A long slot in a box and a split of a stack on the screen were open here
+  until 2026-12-08; see the bullet below.)
 - ~~**Folded containers on the inventory screen**~~: done 2026-12-06 (`design/ui.md`,
   `decisions.md`, 2026-12-06). An item that holds items and sits in a slot is one row, with a
   mark, its name and a count of what it holds, until a press unfolds it in place (the key bound
@@ -1768,6 +1769,18 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   journal. A container starts folded unless its item kind says `starts_folded: false`. The
   example pack's kit (`examples/inventory-demo`, `evidence-fold.json`). **Open:** unfolding
   near the bottom of a full list does not scroll its rows into view.
+- ~~**A long slot and a split of a stack on the inventory screen**~~: done 2026-12-08
+  (`design/ui.md`, `decisions.md`, 2026-12-08). A slot the layout draws in a box is a list of
+  its own: the box shows as many item rows as it is tall (`box_rows`, one rule for the engine,
+  the window and a picture), the wheel over it and `ui.act {op: "scroll", pane, slot, by}`
+  scroll it, bounded to the slot's items, `ui.state` says what it shows (`window`), and a sign
+  above and below its name counts what is left out. A stack splits through a count entry (the
+  key `inventory_split`, Shift with the left button: half the stack, a plus and a minus, a
+  *Split* button, Escape) into `inventory.move {who, item, count}` without `to`, which takes
+  the units off the stack into a new item beside it; refusals name `count` and the nearest
+  valid value. Tests: `gamecraft-engine`'s `tests/it/inventory.rs`,
+  `tests/it/ui_screen.rs`, the renderer's, the window's, and a still of each in
+  `gamecraft-cli`'s `gpu.rs` (`out/inv-split-evidence/`).
 - ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
   pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
   files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and

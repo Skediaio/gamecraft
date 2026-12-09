@@ -968,3 +968,44 @@ What happens:
   ground, and a tick of this world now costs almost nothing. A `body.impulse` on one of them
   would wake it, and the next `sim.state` would say `awake_bodies: 1`.
 - Line 10 throws the running world away, as the first example does.
+
+## A third example: half a stack on the inventory screen
+
+What a person does on the inventory screen is a command first. Scout carries sixty rounds in
+one pouch; a command takes thirty of them off into a stack of their own, in the same slot, and
+the screen's count entry does the same on one of the halves. Each line is one JSON-lines
+request; the tests run every line and check the three stacks.
+
+```jsonl gamecraft-example
+{"id": 1, "method": "engine.execute", "params": {"command": "file.new", "params": {"name": "Half a stack", "seed": 3}, "intent": "a fresh world"}}
+{"id": 2, "method": "engine.execute", "params": {"command": "terrain.set", "params": {"kind": "flat", "height_m": 0}}}
+{"id": 3, "method": "engine.execute", "params": {"command": "prefab.add", "params": {"id": "rounds", "name": "Rounds", "components": [{"type": "item", "mass_kg": 0.01, "volume_l": 0.001, "tags": ["ammo"], "stack_max": 60}]}}}
+{"id": 4, "method": "engine.execute", "params": {"command": "entity.add", "params": {"name": "Scout", "at": [0, 0], "components": [{"type": "character"}, {"type": "container", "slots": [{"name": "pouch", "max_count": 120}]}]}}}
+{"id": 5, "method": "engine.execute", "params": {"command": "inventory.spawn", "params": {"prefab": "rounds", "count": 60, "into": {"container": "Scout", "slot": "pouch"}}, "intent": "a stack of sixty rounds, item 2"}}
+{"id": 6, "method": "engine.execute", "params": {"command": "inventory.move", "params": {"item": 2, "count": 30}, "intent": "half of it becomes item 3, beside it"}}
+{"id": 7, "method": "engine.execute", "params": {"command": "ui.open", "params": {"screen": "inventory", "for": "Scout"}}}
+{"id": 8, "method": "engine.execute", "params": {"command": "ui.act", "params": {"op": "split", "item": 3}, "intent": "the count entry opens at half of item 3"}}
+{"id": 9, "method": "engine.execute", "params": {"command": "ui.act", "params": {"op": "split_count", "by": 5}, "intent": "the count goes from 15 to 20"}}
+{"id": 10, "method": "engine.execute", "params": {"command": "ui.act", "params": {"op": "split", "item": 3}, "intent": "the split is made with the entry's count"}}
+{"id": 11, "method": "engine.execute", "params": {"command": "ui.state", "params": {}}}
+```
+
+What happens:
+
+- Line 5 puts one stack of sixty rounds in Scout's pouch (a prefab's `stack_max` says how many
+  units one item may hold): the world's second entity, since Scout is the first.
+- Line 6 is the command: `count` units come off the stack into a new item beside it, in its
+  own slot. The answer names it (`item: 3`) and where it lies (`to: {container: 1, slot:
+  "pouch", index: 1}`); the stack it came off keeps the other thirty.
+- Line 7 opens the inventory screen for Scout. Line 8 is a press on the second stack: the
+  screen's count entry opens at half of it, and the answer says `split: {item: 3, count: 15,
+  of: 30}` while `sent` is empty, since nothing reached the world. Line 9 moves the count to
+  20 (its plus and minus keep it from 1 to one less than the stack).
+- Line 10 is the second press: the screen sends `inventory.move {who: 1, item: 3, count: 20}`,
+  the command of line 6 with `who` (on a world that is not playing it lands at once; while
+  playing it is Scout's own move, landed after the slot's access time). Line 11 shows the
+  pouch with three stacks: 30, 10 and 20 rounds.
+- `count` must be from 1 to one less than the stack: `{"item": 3, "count": 10}` is refused
+  naming the nearest valid value, 9, since the whole stack is no split (`to` moves a whole
+  stack), and an item on the ground is refused too (give `to`). A refusal is the screen's
+  (`refusal` in `ui.state`) as well as the command's error.
