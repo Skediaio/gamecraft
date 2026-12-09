@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 fn m(resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64) -> Material {
     Material {
+        spall: None,
         effect: None,
         resistance_mpa,
         hard,

@@ -7,7 +7,8 @@ vegetation, the range a moving target is seen at and the flash of a shot were ad
 (see *Cover in vegetation*); materials, penetration and ricochet built 2026-11-29 (*Materials*);
 hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
 breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and can fail built
-2026-12-03 (*Plates wear*); treatment as data (dressings, splints, heals, a tourniquet taken
+2026-12-03 (*Plates wear*); the spall of a plate and a trigger on `plate_failed` built
+2026-12-09 (*Spall*); treatment as data (dressings, splints, heals, a tourniquet taken
 off, applications that take time and are interrupted) built 2026-12-05 (*Treatment and
 healing*). The rifle, its cartridge and the enemies are
 pack data; everything here names no weapon (AGENTS.md rule 16).
@@ -681,11 +682,12 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   | `deflect_mrad_per_m` | How much a round that goes through is turned: the half-angle of the cone it leaves in, per metre of its path through the material (at most 10 degrees whatever the path). Default 0. | 0 to 10000 |
   | `density_kg_m3` | Its density, for what a pack weighs by it (a sandbag, a plate). The simulation does not read it. | above 0, at most 30000 |
   | `wear` | How a plate of it degrades with the hits it takes, written only when present: a block `{radius_m, loss_m_per_j, fails_after_j?}` (*Plates wear*). A material without it stops every round the same way, as it always did. | |
+  | `spall` | What a plate of it throws off its back face when a round stops in it or goes through it, written only when present (since 2026-12-09): a block `{fragments, mass_kg, speed_mps, cone_deg, depth_m}` (*Spall*). A material without it throws nothing. | |
 
   A starting table for a pack (tuning: the figures the sources give, and rules of thumb where
   they give none; `docs/decisions.md`, *A round goes through a material by its energy per front*).
-  None of it declares `wear`: *Plates wear* gives the blocks a pack adds to let its plates
-  degrade, beside these names or as its own.
+  None of it declares `wear` or `spall`: *Plates wear* and *Spall* give the blocks a pack
+  adds to let its plates degrade and throw fragments, beside these names or as its own.
 
   | Name | `resistance_mpa` | `hard` | `ricochet_deg` | `deflect_mrad_per_m` | `density_kg_m3` | Basis |
   |---|---|---|---|---|---|---|
@@ -702,8 +704,8 @@ always did, keeps its hash, and every round stops at the first thing it meets.
 
 - **The commands** (2026-12-07, *As built: the table while the world plays*): `material.set
   {name, resistance_mpa?, hard?, ricochet_deg?, deflect_mrad_per_m?, density_kg_m3?, wear?,
-  effect?}` adds a material by name or changes the one that has it (only the fields given change;
-  a null takes `density_kg_m3`, `wear` or `effect` off; `resistance_mpa` is required for a
+  spall?, effect?}` adds a material by name or changes the one that has it (only the fields
+  given change; a null takes `density_kg_m3`, `wear`, `spall` or `effect` off; `resistance_mpa` is required for a
   material the world does not have), and `material.remove {name}` takes one out, refused while
   the ground, an entity's `material` component, a plate or a model's collider part still names
   it. Both work on a running world: from the next tick a round meets the new numbers.
@@ -1428,7 +1430,9 @@ taken enough, and a game wants that said once (`plate_failed`). A fourth field w
 the brief, `spall` of a steel plate (fragments forward of the plate into the zone behind it):
 the fragment mechanism breaks a round's base up *in* a body and gives each fragment a depth in
 tissue from a point, while spall is material of the plate leaving its back with the round's
-energy; it is left for *Open* rather than made a field nothing would read.
+energy. It was left for *Open* rather than made a field nothing would read; since 2026-12-09
+it is the material's own block, not a field of `wear` (*Spall*), because a plate throws
+whether or not it wears.
 
 A starting block for a pack (tuning: the sources give the mechanisms, not these numbers):
 
@@ -1488,6 +1492,60 @@ world without a `wear` block, and one whose plates were never hit, hashes as it 
 wasmcheck scenario `plate-worn` (a plate worn through at one spot, stopped beside it, failed,
 unprotected: *As built*) is bit-identical natively and in Node.
 
+### Spall
+
+Built 2026-12-09 (the brief's fourth plate request, left open by *Plates wear*): behind-armour
+debris. A steel plate does it: one that stops a rifle round bulges and petals at the back, and
+one that is gone through throws a spray of its own around the hole, into the body the plate
+covers. A ceramic tile in a composite with a fabric backing does not: the backing catches what
+the strike loosens. So a material says in data whether and how it spalls, and a plate of it
+throws fragments off its back face when a round stops in it or goes through it. The numbers
+below are tuning, not measurements: the standards limit the debris of a certified plate by
+what reaches a witness panel behind the clay, not by a count.
+
+**The data.** A block `spall` on a material of the table (*Materials*), written only when
+present, its own block and not a field of `wear`:
+
+  | Field | Meaning | Range |
+  |---|---|---|
+  | `fragments` | How many fragments the plate throws | 1 to 16 |
+  | `mass_kg` | The mass of one fragment | above 0, at most 1 |
+  | `speed_mps` | The speed of a fragment where it leaves the back of the plate | above 0, at most 2000 |
+  | `cone_deg` | The half-angle of the cone the fragments leave in, about the round's direction (90: a hemisphere forward of the plate) | above 0, at most 90 |
+  | `depth_m` | How far a fragment goes through tissue | above 0, at most 5 |
+
+**The mechanism.** A round stops in a plate or goes through it, and so leaves energy in it. If
+the plate's material declares `spall`, `fragments` pieces leave the back of the plate at the
+point where the round's way meets it, each with the mass and the speed of the block, so the
+energy `1/2 m v^2`; **never more in all than the round left in the plate**: where the block
+says more than the round spent there, the pieces share what it spent (a round that barely
+slowed, through a thin plate, takes little material with it, and `speed_mps` on the event is
+under the block's). Each piece is turned by its own draw in the cone, about the round's
+direction, and is walked from the back of the plate through the zones of the body for
+`depth_m` of tissue **as a fragment of a round that broke up is** (*Bodies*): the zone behind
+the plate takes its share, and so does whatever lies further along its way, by every rule of a
+zone (a limb's function, a wound's clock, bleeding, a bone), and it meets no plate. The wound
+is the round's: what the fragments left is added to the damage of the same round's hit, by the
+launcher's `damage_per_joule`, so the body loses it and the state hash moves through that.
+Nothing is kept of it.
+
+**A game master.** `material.set` with a `spall` block (or `null`) makes a plate spall from
+the next round on, or stop throwing, while the world plays (*As built: the table while the
+world plays*).
+
+**Determinism, hash and cost.** One stream of its own (`LABEL_SPALL`), forked by the round's
+id and its turns and then per fragment: the same function class as a break-up, an arc sine and
+a tangent per fragment. At most 16 fragments a round, each meeting at most 16 zones. No state
+of its own: a world without a `spall` block hashes as it did, and the spall is in the hash
+only through the health, the limbs, the clocks and the bleeding it caused.
+
+A starting block for a pack (tuning: a count, a mass and a speed that the tests can see, a
+fortieth of what a stopped rifle round leaves in a body):
+
+| Material | `fragments` | `mass_kg` | `speed_mps` | `cone_deg` | `depth_m` |
+|---|---|---|---|---|---|
+| a steel plate that spalls (a face-hardened plate without a catching backing) | 8 | 0.0005 | 150 | 20 | 0.05 |
+
 ### Events
 
 - `hit` gains `zone` (the zone it stopped in) and `plate` (the material of the plate it stopped
@@ -1499,7 +1557,9 @@ unprotected: *As built*) is bit-identical natively and in Node.
   shooter), target (the character), zone, plate (its material), absorbed_j (all the plate took
   in its life), fails_after_j}` when a hit made a plate take the last of the energy its
   material names (*Plates wear*): before the `hit` of a round it stopped, after the
-  `penetrate` of one it let through. No trigger waits for it.
+  `penetrate` of one it let through. Said once a plate, until a game master replaces it.
+  Since 2026-12-09 a trigger waits for it with `{"event": "plate_failed", "who"?, "target"?}`
+  (`$who` the shooter of the round that made it fail, `$target` the character).
 - `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
   body is not a material) or the zone a plate it went through covers.
 - `down` gains `zone`: the zone of the hit that downed the character; and `delayed: true`
@@ -1560,6 +1620,15 @@ unprotected: *As built*) is bit-identical natively and in Node.
   spare used to keep that energy to itself).
   One event per break, so the volume stays bounded: at most `fragments` lists of at most 16
   names.
+- `spall` (2026-12-09): a plate threw fragments off its back face into the body behind it
+  (*Spall*). `projectile`, `shooter` (`$who`), `target` (the character, `$target`), `point`
+  (on the back of the plate, where the round's way meets it), `zone` (the zone the plate
+  covers), `plate` (its material), `stopped` (the round stopped in the plate; false: it went
+  through), `fragments`, `mass_kg`, `speed_mps`, `energy_j` (of one fragment: never more than
+  its share of what the round left in the plate), and `zones` and `exit_j` as on a `fragment`
+  event. Before the `hit` of a round the plate stopped, after the `penetrate` of one it let
+  through. One event a round that met a plate whose material declares `spall`, and none for
+  any other plate. A trigger waits for it with `{"event": "spall", "who"?, "target"?}`.
 
 Triggers take them as ever (`$target` is the character). The bodies a round went through lose
 their health and limbs before the final `hit` is listed; their `down` events come before it too.
@@ -1567,11 +1636,11 @@ their health and limbs before the final `hit` is listed; their `down` events com
 ### Determinism, hash and cost
 
 - No new function class: the frame is square roots (through `ray::normalize`), the walk is
-  additions and comparisons; the draws are a plate's deflection, a ricochet, and (since
-  2026-12-01) whether a round breaks up and where its fragments go, from the streams
-  *Materials* uses (their own label for fragmentation), forked by the round's id and its
-  `turns`. A round meets at most 16 zones and plates in one body, and so does each of its
-  fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
+  additions and comparisons; the draws are a plate's deflection, a ricochet, (since
+  2026-12-01) whether a round breaks up and where its fragments go, and (since 2026-12-09)
+  where the spall of a plate goes, from the streams *Materials* uses (their own labels for
+  fragmentation and for spall), forked by the round's id and its `turns`. A round meets at
+  most 16 zones and plates in one body, and so does each of its fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
   sides are read from the same way made unit. A zone a round is inside already when it leaves
   another (2026-12-01) is found by two comparisons per zone on the same cuts; only its entry's
@@ -1626,6 +1695,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   haemostatic kind nearer 1), a splint (`function_share` 0.5), a medkit (`health_per_s`,
   `blood_ml_per_s`, `up_to`); and `junctional: true` on the zones that are a junction (the
   defaults' `pelvis` stands in for the groin until a pack splits it).
+- `spall` on the materials of the plates that throw fragments off their back (a steel plate
+  without a catching backing), and on no other (*Spall*): `ceramic_plate` and `sheet_steel`
+  of the starting table declare none.
 - `fragmentation` on the launchers whose round breaks up in a body, and on no other. The
   recommended blocks (the speeds and the 12 cm are the literature's, the rest is tuning):
 
@@ -1785,9 +1857,11 @@ is the source of what a helmet and a plate cover.
   4)~~: done 2026-11-29 (*As built*, *Who a substep tests*); closed for good 2026-12-09, when
   a body that a round dropped while the tick's rounds fly was found to lie outside the list
   (*As built: the cells cover the whole tick*).
-- Spall of a steel plate that a round goes through or stops in (fragments forward of the
-  plate into the zone behind it), and a trigger on `plate_failed`: the brief's fourth wear
-  field, left out of *Plates wear* until the fragment mechanism can start at a plate's back.
+- ~~Spall of a steel plate that a round goes through or stops in (fragments forward of the
+  plate into the zone behind it), and a trigger on `plate_failed`~~ (done 2026-12-09: the
+  material's own `spall` block, walked by the fragment mechanism from the plate's back, and
+  `{"event": "plate_failed"}` as a trigger; *Spall*, *As built: spall, and a trigger on
+  `plate_failed`*).
 - A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
   in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
   than in front): both need a plate to be more than a band of its zone.
@@ -2058,6 +2132,42 @@ is the source of what a helmet and a plate cover.
   commands through a session: the examples, `entity.get` and `sim.state`, the ordinal, every
   refusal names its parameter and changes nothing, a journal replays the wear to the same
   hash), and the wasmcheck scenario `plate-worn`.
+
+## As built: spall, and a trigger on `plate_failed` (2026-12-09)
+
+- `spall` on a material (`gamecraft-world/src/material.rs`: `Spall`): `fragments`,
+  `mass_kg`, `speed_mps`, `cone_deg` and `depth_m`, all five required and no other field
+  taken, validated by the world (as `materials.<name>.spall.<field>`), not written when
+  absent, so no file text moves and every pinned hash stays: the wasmcheck scenarios
+  `hit-zones`, `penetration-burst`, `zeroed-shot` and `plate-worn` are at their hashes of
+  before, natively and in Node. No new maths: the fragments are turned by the cone a
+  break-up uses, so there is no wasmcheck scenario of its own.
+- `gamecraft-sim/src/zones.rs`: where a round stops in a plate or goes through it
+  (`zones::meet`), a plate whose material declares `spall` throws its fragments from the
+  back of the plate, each turned by its own draw (`penetrate::LABEL_SPALL`, the round's id and
+  turns, the fragment's number) in the cone about the round's way and walked by
+  `walk_fragment` from just past the plate's back: the existing fragment path, so the zone
+  behind the plate and what lies beyond it along the way take their share by every rule of a
+  zone. The energy of one is `1/2 m v^2` of the block or its share of what the round left in
+  the plate, whichever is less. A `spall` event (`EventKind::Spall`) says it, before the
+  `hit` of a round that stopped, after the `penetrate` of one that went through.
+- `When::PlateFailed` and `When::Spall` (`gamecraft-world/src/scenario.rs`,
+  `gamecraft-engine/src/triggers.rs`): a trigger waits for `{"event": "plate_failed", "who"?,
+  "target"?}` as for any other event. `plate_failed` was said once a plate already
+  (*Plates wear*); the trigger fires once with it.
+- `material.set` gains `spall` (a block; `null` takes it off; left out, what it was) and
+  answers it; `material.list` lists it. Works on a running world: a plate can be made to
+  spall, or to stop, between two shots.
+- Tests: `gamecraft-sim/tests/it/spall.rs` (closed form: a steel plate that spalls wounds the
+  zone behind it when a round stops in it, by eight times 5.625 J on top of the blow; one
+  whose material says nothing does not; a round that goes through throws spall from where it
+  came out; the spall never carries more than the round left in the plate; the same shots give
+  the same hash; a bad block is refused by name), `gamecraft-engine/tests/it/spall.rs` (the
+  commands through a session: the block is data, a trigger on `spall` and on `plate_failed`
+  fire once, by character or by shooter; the block taken off between two shots; every refusal
+  names its parameter; a journal replays the shot to the same hash), and the world's
+  (`gamecraft-world/src/tests/`: the block round-trips, each field's range, no unknown
+  field; the triggers round-trip).
 
 ## As built: a hole and dust where a round hit or went through (2026-12-03)
 

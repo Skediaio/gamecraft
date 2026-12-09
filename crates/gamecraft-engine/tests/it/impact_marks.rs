@@ -26,6 +26,7 @@ fn range() -> World {
     w.materials.insert(
         "drywall".into(),
         Material {
+            spall: None,
             effect: None,
             resistance_mpa: 270.0,
             hard: false,

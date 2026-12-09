@@ -2179,6 +2179,7 @@ pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
     world.environment.wind_speed_mps = 0.0;
     let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
         gamecraft_world::Material {
+            spall: None,
             effect: None,
             resistance_mpa,
             hard,
@@ -2339,6 +2340,7 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     world.environment.wind_speed_mps = 0.0;
     let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
         gamecraft_world::Material {
+            spall: None,
             effect: None,
             resistance_mpa,
             hard,
@@ -5877,6 +5879,7 @@ pub fn material_live(hashes: &mut Hashes) -> Result<(), String> {
     world.environment.wind_speed_mps = 0.0;
     let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
         gamecraft_world::Material {
+            spall: None,
             effect: None,
             resistance_mpa,
             hard,
@@ -6146,6 +6149,7 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     world.materials.insert(
         "ceramic".to_string(),
         gamecraft_world::Material {
+            spall: None,
             effect: None,
             resistance_mpa: 5000.0,
             hard: true,
@@ -9988,6 +9992,7 @@ pub fn vehicle_soft_ground(hashes: &mut Hashes) -> Result<(), String> {
     world.materials.insert(
         "mud".into(),
         gamecraft_world::Material {
+            spall: None,
             effect: None,
             resistance_mpa: 2.0,
             hard: false,

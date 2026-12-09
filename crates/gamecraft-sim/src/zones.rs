@@ -60,6 +60,11 @@
 //!   applies to less material), the `hit` says how worn the plate is (`plate_wear`), and a
 //!   plate that absorbed the `fails_after_j` of its material fails (a `plate_failed` event)
 //!   and is met no more: the round goes on to the zone under it, or to the plate behind it.
+//!   A plate whose material declares `spall` ([`Spall`], 2026-12-09) throws fragments off its
+//!   back face when a round stops in it or goes through it: each is turned by its own draw in
+//!   a cone about the round's way and walked from the back of the plate through the zones for
+//!   its depth, as a fragment of a round that broke up ([`spall`]), into the zone behind the
+//!   plate and whatever lies beyond it. A `spall` event says it.
 //! - **What a hit costs.** Each zone passed takes the energy it absorbed times the launcher's
 //!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
 //!   end. A zone's `down_above_j` downs the character at once. A zone's `down_after_s` starts a
@@ -77,20 +82,21 @@
 //!   the limb's function is gone at once, a `fracture` event says it, and a broken leg puts the
 //!   body on the ground ([`Limbs::rise_ceiling`]).
 //!
-//! Nothing here draws a random number except a plate's deflection, a ricochet and whether a
-//! round breaks up and where its fragments go, with the streams [`crate::penetrate`] uses; the
-//! walk is additions and comparisons, the same bits on every platform. A round meets at most
-//! [`MAX_BODY_SURFACES`] zones and plates in one body, and so does each of its fragments.
+//! Nothing here draws a random number except a plate's deflection, a ricochet, whether a
+//! round breaks up and where its fragments go, and where the spall of a plate goes, with the
+//! streams [`crate::penetrate`] uses; the walk is additions and comparisons, the same bits on
+//! every platform. A round meets at most [`MAX_BODY_SURFACES`] zones and plates in one body,
+//! and so does each of its fragments.
 
-use gamecraft_math::{Portable, Rng, yaw_forward};
+use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::{
-    Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, Plate, PlateSides,
+    Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, Plate, PlateSides, Spall,
 };
 
 use crate::combat::{Field, Projectile};
 use crate::events::EventKind;
 use crate::penetrate::{
-    self, LABEL_DEFLECTION, LABEL_FRAGMENTATION, LABEL_RICOCHET, MAX_DEFLECTION_MRAD,
+    self, LABEL_DEFLECTION, LABEL_FRAGMENTATION, LABEL_RICOCHET, LABEL_SPALL, MAX_DEFLECTION_MRAD,
     RICOCHET_SCATTER_MRAD, SURFACE_SKIN_M, Struck, away_from, bounce, front_mm2, grazes, turn,
     upset,
 };
@@ -120,6 +126,9 @@ const SAME_POINT_M: f64 = 1e-9;
 const DRAW_BREAK: u64 = 1;
 /// Base of the fork of a fragment's direction: this, plus the fragment's number.
 const DRAW_FRAGMENT: u64 = 2;
+/// Base of the fork of a spall fragment's direction ([`LABEL_SPALL`], the round's id and its
+/// turns): this, plus the fragment's number.
+const DRAW_SPALL: u64 = 1;
 
 /// Where a hit landed on a plate, in the body's own frame ([`crate::wear`]): so that the
 /// same spot of the plate is the same place while the body moves, turns, crouches or lies
@@ -1234,10 +1243,21 @@ pub(crate) fn meet(
                                     });
                                 }
                             };
+                            // The back of the plate, where the round's way meets it: where
+                            // its spall leaves from.
+                            let back = ray::along(pos, dir, core);
                             match passage {
                                 penetrate::Passage::Stops { depth_m } => {
                                     let at = (point, normal, speed, energy);
                                     failed_now(events);
+                                    // The spall of the plate comes before the round's own
+                                    // `hit`, as what happens in the body comes first.
+                                    if let Some(rule) = material.spall.as_ref() {
+                                        spall(
+                                            field, p, id, plate, zone, rule, back, dir, energy,
+                                            true, &shapes, &frame, &mut wound, events,
+                                        );
+                                    }
                                     return Some(blunt(
                                         id,
                                         zone,
@@ -1274,6 +1294,24 @@ pub(crate) fn meet(
                                         energy_j: energy_out_j,
                                     });
                                     failed_now(events);
+                                    if let Some(rule) = material.spall.as_ref() {
+                                        spall(
+                                            field,
+                                            p,
+                                            id,
+                                            plate,
+                                            zone,
+                                            rule,
+                                            back,
+                                            dir,
+                                            (energy - energy_out_j).max(0.0),
+                                            false,
+                                            &shapes,
+                                            &frame,
+                                            &mut wound,
+                                            events,
+                                        );
+                                    }
                                     upset(p);
                                     behind.push(i);
                                     // It goes on from the plate's far side into the body.
@@ -1542,6 +1580,95 @@ pub(crate) fn meet(
         speed,
         wound,
     })
+}
+
+/// The spall of a plate of a material that says it spalls ([`Spall`]; `docs/design/ballistics.md`,
+/// *Spall*): the round stopped in the plate (`stopped`) or went through it and left
+/// `absorbed_j` joules in it. `fragments` pieces leave the back of the plate at `back`, where
+/// the round's way meets it, each with the mass and the speed of the block, so the energy
+/// `1/2 m v^2`; never more in all than the round left in the plate, so a round that barely
+/// slowed takes less material with it. Each is turned by its own draw (the world's seed,
+/// [`LABEL_SPALL`], the round's id and its turns, the fragment's number) in a cone of
+/// `cone_deg` about the round's `dir`, and is walked from the back of the plate through the
+/// zones of the body for `depth_m` of tissue, as a fragment of a round that broke up is
+/// ([`walk_fragment`]): the zone behind the plate, and whatever lies further along its way,
+/// takes its share by every rule of a zone, and it meets no plate. What each went through and
+/// what it carried out are said on a `spall` event. Nothing is kept: a world without the
+/// block hashes as it did, and the spall moves the hash only through what it costs the body.
+#[allow(clippy::too_many_arguments)]
+fn spall(
+    field: &Field,
+    p: &Projectile,
+    id: EntityId,
+    plate: &Plate,
+    zone: &HitZone,
+    rule: &Spall,
+    back: [f64; 3],
+    dir: [f64; 3],
+    absorbed_j: f64,
+    stopped: bool,
+    shapes: &[ZoneShape<'_>],
+    frame: &Frame,
+    wound: &mut Wound,
+    events: &mut Vec<EventKind>,
+) {
+    let count = rule.fragments;
+    if count == 0 || !(absorbed_j.is_finite() && absorbed_j > 0.0) {
+        return;
+    }
+    let stated = 0.5 * rule.mass_kg * rule.speed_mps * rule.speed_mps;
+    let cap = absorbed_j / f64::from(count);
+    let each = if stated.is_finite() {
+        stated.min(cap)
+    } else {
+        cap
+    };
+    if !(each.is_finite() && each > 0.0) {
+        return;
+    }
+    // The speed of what each fragment is: the block's own where the cap did not bind, else
+    // what its energy and mass say.
+    let speed_mps = if each < stated || !stated.is_finite() {
+        let of_its_energy = (2.0 * each / rule.mass_kg).sqrt();
+        if of_its_energy.is_finite() && of_its_energy > 0.0 {
+            of_its_energy
+        } else {
+            rule.speed_mps
+        }
+    } else {
+        rule.speed_mps
+    };
+    let cone_mrad = deg_to_rad(rule.cone_deg) * 1000.0;
+    let drawn = Rng::new(field.world.seed)
+        .fork(LABEL_SPALL)
+        .fork(p.id)
+        .fork(u64::from(p.turns));
+    let mut gone: Vec<Vec<String>> = Vec::with_capacity(count as usize);
+    let mut exit_j: Vec<f64> = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let mut rng = drawn.fork(DRAW_SPALL).fork(u64::from(i));
+        let turned = turn(&mut rng, cone_mrad, dir);
+        let from = ray::along(back, turned, SURFACE_SKIN_M);
+        let (through, carried) =
+            walk_fragment(shapes, frame, from, turned, each, rule.depth_m, wound);
+        gone.push(through);
+        exit_j.push(carried);
+    }
+    events.push(EventKind::Spall {
+        projectile: p.id,
+        shooter: p.shooter,
+        target: id,
+        point: back,
+        zone: zone.name.clone(),
+        plate: plate.material.clone(),
+        stopped,
+        fragments: count,
+        mass_kg: rule.mass_kg,
+        speed_mps,
+        energy_j: each,
+        zones: gone,
+        exit_j,
+    });
 }
 
 /// Walks one fragment of a round that broke at `from` along `dir`, with `energy` joules and

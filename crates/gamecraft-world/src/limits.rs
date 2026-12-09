@@ -357,6 +357,17 @@ pub const WEAR_LOSS_MAX_M_PER_J: f64 = 0.001;
 /// Largest energy a plate that wears absorbs before it fails (`materials.<name>.wear.fails_after_j`),
 /// joules.
 pub const WEAR_FAILS_MAX_J: f64 = 1e9;
+/// Most fragments a plate throws off its back face when a round stops in it or goes through
+/// it (`materials.<name>.spall.fragments`).
+pub const SPALL_FRAGMENTS_MAX: u32 = 16;
+/// Largest mass of one such fragment (`materials.<name>.spall.mass_kg`), kilograms.
+pub const SPALL_MASS_MAX_KG: f64 = 1.0;
+/// Largest speed of such a fragment at the plate's back face
+/// (`materials.<name>.spall.speed_mps`), metres per second.
+pub const SPALL_SPEED_MAX_MPS: f64 = 2000.0;
+/// Widest cone such fragments leave in, about the round's direction
+/// (`materials.<name>.spall.cone_deg`): its half-angle, degrees.
+pub const SPALL_CONE_MAX_DEG: f64 = 90.0;
 /// Most health (and armour) of a `health` component.
 pub const HEALTH_MAX: f64 = 1e9;
 /// Most points of a `behaviour`'s route.

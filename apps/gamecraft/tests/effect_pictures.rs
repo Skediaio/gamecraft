@@ -333,6 +333,7 @@ fn a_splash_and_a_glancing_round_are_drawn_where_they_happen() {
     // front of it, firing east and a little into it: the round glances off.
     let mut world = field([-9.0, 0.0, -9.0]);
     let sheet = Material {
+        spall: None,
         effect: None,
         resistance_mpa: 5400.0,
         hard: true,

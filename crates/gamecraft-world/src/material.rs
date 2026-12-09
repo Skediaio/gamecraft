@@ -22,7 +22,9 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     MATERIAL_DEFLECT_MAX_MRAD_PER_M, MATERIAL_DENSITY_MAX_KG_M3, MATERIAL_RESISTANCE_MAX_MPA,
-    MAX_MATERIAL_NAME_CHARS, WEAR_FAILS_MAX_J, WEAR_LOSS_MAX_M_PER_J, WEAR_RADIUS_MAX_M,
+    MAX_MATERIAL_NAME_CHARS, SPALL_CONE_MAX_DEG, SPALL_FRAGMENTS_MAX, SPALL_MASS_MAX_KG,
+    SPALL_SPEED_MAX_MPS, TISSUE_DEPTH_MAX_M, WEAR_FAILS_MAX_J, WEAR_LOSS_MAX_M_PER_J,
+    WEAR_RADIUS_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +68,83 @@ pub struct Wear {
     /// written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fails_after_j: Option<f64>,
+}
+
+/// What a plate of the material throws off its back face when a round stops in it or goes
+/// through it (`docs/design/ballistics.md`, *Spall*, 2026-12-09): behind-armour debris, the
+/// material of the plate set moving by the round's energy. A steel plate does it: one that
+/// stops a rifle round bulges and petals at the back, and one that is gone through throws a
+/// spray of its own around the hole. A ceramic tile in a composite with a fabric backing does
+/// not: the backing catches what the strike loosens.
+///
+/// A material without the block throws nothing, as every material did before. The numbers are
+/// a pack's tuning: a stated count, mass and speed for every round, whatever its energy, never
+/// more energy in all than the round left in the plate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spall {
+    /// How many fragments the plate throws, 1 to [`SPALL_FRAGMENTS_MAX`].
+    pub fragments: u32,
+    /// The mass of one fragment, kilograms, above 0 and at most [`SPALL_MASS_MAX_KG`].
+    pub mass_kg: f64,
+    /// The speed of a fragment where it leaves the back of the plate, metres per second, above
+    /// 0 and at most [`SPALL_SPEED_MAX_MPS`].
+    pub speed_mps: f64,
+    /// The half-angle of the cone the fragments leave in, about the round's direction, degrees,
+    /// above 0 and at most [`SPALL_CONE_MAX_DEG`] (90: a hemisphere forward of the plate).
+    pub cone_deg: f64,
+    /// How far a fragment goes through tissue, metres, above 0 and at most
+    /// [`TISSUE_DEPTH_MAX_M`]: it leaves its energy along its path as a round does, by this
+    /// depth.
+    pub depth_m: f64,
+}
+
+impl Spall {
+    /// Checks the fields' ranges; `at` is where the block sits in the document
+    /// (`materials.steel.spall`), so an error names `materials.steel.spall.fragments`.
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        if !(1..=SPALL_FRAGMENTS_MAX).contains(&self.fragments) {
+            return Err(ctx.invalid(
+                format!("{at}.fragments"),
+                self.fragments,
+                format!("it must be from 1 to {SPALL_FRAGMENTS_MAX}"),
+            ));
+        }
+        above_zero(
+            ctx,
+            format!("{at}.mass_kg"),
+            self.mass_kg,
+            SPALL_MASS_MAX_KG,
+            " kilograms",
+        )?;
+        above_zero(
+            ctx,
+            format!("{at}.speed_mps"),
+            self.speed_mps,
+            SPALL_SPEED_MAX_MPS,
+            " metres per second",
+        )?;
+        if !(self.cone_deg.is_finite()
+            && self.cone_deg > 0.0
+            && self.cone_deg <= SPALL_CONE_MAX_DEG)
+        {
+            return Err(ctx.invalid(
+                format!("{at}.cone_deg"),
+                self.cone_deg,
+                format!(
+                    "it must be a finite number above 0 and at most {SPALL_CONE_MAX_DEG}: the \
+                     half-angle, in degrees, of the cone the fragments leave in"
+                ),
+            ));
+        }
+        above_zero(
+            ctx,
+            format!("{at}.depth_m"),
+            self.depth_m,
+            TISSUE_DEPTH_MAX_M,
+            " metres",
+        )
+    }
 }
 
 /// `value` must be finite, above 0 and at most `max`.
@@ -125,6 +204,11 @@ pub struct Material {
     /// Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<Wear>,
+    /// What a plate of it throws off its back face when a round stops in it or goes through it
+    /// ([`Spall`]); `None` for a material that throws nothing. Left out: not said. Not written
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spall: Option<Spall>,
     /// What a surface of it does when something meets it (`docs/design/effects.md`): the
     /// burst a projectile's hit raises, and what wheels rolling on it raise when it is not
     /// `hard`: a preset and its overrides, or `none` to raise nothing. Left out: the engine's
@@ -192,6 +276,9 @@ impl Material {
                     " joules",
                 )?;
             }
+        }
+        if let Some(spall) = &self.spall {
+            spall.validate(ctx, &format!("{at}.spall"))?;
         }
         if let Some(effect) = &self.effect {
             effect.validate_material(crate::error::Ctx::WORLD, at)?;

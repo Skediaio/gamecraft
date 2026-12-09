@@ -245,6 +245,7 @@ pub(crate) fn define_material(world: &mut World, material: &str) {
             ricochet_deg: 0.0,
             deflect_mrad_per_m: 0.0,
             density_kg_m3: None,
+            spall: None,
             wear: None,
             effect: None,
         },

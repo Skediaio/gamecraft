@@ -23,6 +23,7 @@ fn material(effect: Option<Effect>, hard: bool) -> Material {
         ricochet_deg: 0.0,
         deflect_mrad_per_m: 300.0,
         density_kg_m3: None,
+        spall: None,
         wear: None,
     }
 }

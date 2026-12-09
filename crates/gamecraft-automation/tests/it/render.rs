@@ -1025,6 +1025,7 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     world.materials.insert(
         "drywall".into(),
         Material {
+            spall: None,
             effect: None,
             resistance_mpa: 270.0,
             hard: false,

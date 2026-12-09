@@ -105,6 +105,7 @@ fn ground() -> World {
     world.materials.insert(
         "leather".into(),
         Material {
+            spall: None,
             effect: None,
             resistance_mpa: 60.0,
             hard: false,
