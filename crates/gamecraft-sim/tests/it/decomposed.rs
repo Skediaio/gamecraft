@@ -926,6 +926,7 @@ fn zz_diagnostics() {
     let north_low = box_hull([-0.032, -0.032, -0.032], [2.032, 0.806, 0.29]);
     text += &scene(
         "the slab twice",
+        DEFAULT,
         [0.0; 3],
         Some([1.0, 3.0, 1.0]),
         Some(vec![slab_box.clone(), slab_box]),
@@ -934,6 +935,7 @@ fn zz_diagnostics() {
     );
     text += &scene(
         "slab and north low",
+        DEFAULT,
         [0.0; 3],
         Some([1.0, 3.0, 1.0]),
         Some(vec![
