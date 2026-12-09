@@ -11987,7 +11987,7 @@ pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
     // The landings, by the rule: the soft entry costs nothing; the hard one is the line over
     // the safe entry speed, by the speed of 17 m of air (the pond is 3 m deep); the boots
     // take the armour off it, once; 60 m is all of it, from the water's fatal entry speed;
-    // and a metre of water is ground, by the speed of the landing on its bed.
+    // and a metre of water is ground: the whole 20 m, by the speed of the landing on its bed.
     fn event_of(e: &Value) -> Option<&str> {
         e.get("event").and_then(Value::as_str)
     }
@@ -12023,7 +12023,7 @@ pub fn fall_into_water(hashes: &mut Hashes) -> Result<(), String> {
         && said(fatal, "speed_mps")? >= gamecraft_sim::WATER_FATAL_ENTRY_MPS
         && (said(fatal, "speed_mps")? - impact(57.0)).abs() <= ONE_TICK_MPS + 1e-9
         && said(fatal, "damage")? == 100.0
-        && (said(puddled, "speed_mps")? - impact(19.0)).abs() <= ONE_TICK_MPS + 1e-9
+        && (said(puddled, "speed_mps")? - impact(20.0)).abs() <= ONE_TICK_MPS + 1e-9
         && said(puddled, "damage")? == 100.0;
     if !held {
         return Err(format!(
