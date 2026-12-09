@@ -66,7 +66,9 @@ is read first, an older document is brought up and a newer one refused: `design/
   a world with, optionally solid; or a prism, an outline with holes extruded over a height, a
   building that keeps its footprint: `gamecraft-world`'s `prism` module checks the rings, cuts
   the caps into triangles and gives the surface, and every other crate reads them through
-  `Shape::prism_rings`), `plant` (a species of the plant library, a seed and a growth stage)
+  `Shape::prism_rings`; a prism with a `body` is the hull of its extrusion and one with `base`
+  `terrain` has its walls down to the ground under its corners, both read through the shape
+  too: `Shape::extrusion`, `Shape::bottoms_on`), `plant` (a species of the plant library, a seed and a growth stage)
   and `character` (a body that an input can move).
 
 Since then: scenario data (zones, objectives, timers, triggers; `design/scenarios.md`), combat
@@ -191,7 +193,8 @@ and the steps with their ticks and hashes, so a directed session replays to the 
 (the CLI's is `gamecraft-render` on a headless wgpu device) to draw the world of the running
 simulation, or else the document. The adapter turns the height field into terrain chunks, each
 plant into meshes and textures from VisionCraft's generator, each shape into a mesh (a prism:
-its walls and roof, merged per cell and colour near, into the far levels as the other shapes),
+its walls and roof, merged per cell and colour near, into the far levels as the other shapes,
+except one on the terrain, which follows the ground and is never merged),
 and the environment into sun, sky, the moon and the stars of its clock, clouds, mist, wind and
 exposure (the automatic exposure, which follows the sun and in a dark night the moon and the
 lamps at the eye, and the environment's `exposure` in stops, unless the picture has one of its
@@ -310,7 +313,8 @@ shape, or its model's bounding box, a dynamic body: every tick with a body in th
 physics steps once after the characters have moved and each body's pose is written into its
 entity; while there is one, the terrain and the solid shapes and models are fixed colliders
 (the terrain as the library's height field, cut along the engine's own diagonal; a prism as a
-fixed triangle mesh, its checked surface), and a world without one has no physics in its tick at all. The state hash covers the bodies from the
+fixed triangle mesh, its checked surface; a rigid prism as the hull of its extrusion), and a
+world without one has no physics in its tick at all. The state hash covers the bodies from the
 library's own state, under their own mark, only when there is one. What a step did is not
 state: `physics::Work` counts, from the library's islands and narrow phase after the step, the
 awake and the sleeping dynamic bodies, the contact pairs and those that touch, and the joints

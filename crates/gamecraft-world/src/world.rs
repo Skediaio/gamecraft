@@ -2478,6 +2478,11 @@ impl World {
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
                 }
+                // A terrain gained or lost: a prism on it is checked again, as it would
+                // stand on nothing (its rule asks only whether there is a terrain).
+                if before.is_some_and(|b| b.terrain.is_some() != self.terrain.is_some()) {
+                    keys = merged(keys, self.on_the_ground());
+                }
                 if let Some(before) = before {
                     // An entity that lost its body leaves a joint to it with nothing to hold.
                     let unbodied: Vec<EntityId> = keys
@@ -2667,6 +2672,40 @@ impl World {
 
     /// The checks of one entity stored under `key`: its id, its own fields and components,
     /// its prefab and its parents.
+    /// The rule of a prism on the terrain (`shape.base` `terrain`, 2026-12-08): the world
+    /// has a terrain for its walls to be taken down to. A corner off the terrain stands on
+    /// the entity's base ([`crate::prism::bottoms`]), so nothing else is refused here.
+    fn check_prism_base(&self, key: EntityId, entity: &Entity) -> Result<(), WorldError> {
+        if self.terrain.is_some() {
+            return Ok(());
+        }
+        let on_the_ground = entity
+            .shape()
+            .filter(|shape| shape.kind == crate::ShapeKind::Prism && !shape.base.is_flat());
+        if on_the_ground.is_none() {
+            return Ok(());
+        }
+        Err(Ctx::entity(key).invalid(
+            "shape.base",
+            "\"terrain\"",
+            "a prism whose bottom follows the ground stands on a terrain, and this world has \
+             no terrain; give the world a terrain (terrain.set) before it, or leave `base` out",
+        ))
+    }
+
+    /// The entities with a prism on the terrain ([`Self::check_prism_base`]), in id order.
+    fn on_the_ground(&self) -> Vec<EntityId> {
+        self.entities
+            .iter()
+            .filter(|(_, entity)| {
+                entity.shape().is_some_and(|shape| {
+                    shape.kind == crate::ShapeKind::Prism && !shape.base.is_flat()
+                })
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     fn check_entity(
         &self,
         key: EntityId,
@@ -2691,6 +2730,7 @@ impl World {
             });
         }
         entity.validate()?;
+        self.check_prism_base(key, entity)?;
         if let Some(made_of) = entity.made_of()
             && !self.materials.contains_key(&made_of.material)
         {

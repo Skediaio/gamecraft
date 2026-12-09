@@ -32,8 +32,9 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::inventory_ui::{
-    DEFAULT_TEXT_SIZE, ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS,
-    RefusalView, ScreenOp, ScreenView, Scroll, SlotView, rows_shown, scroll_max,
+    BoxScroll, DEFAULT_TEXT_SIZE, ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS,
+    RefusalView, ScreenOp, ScreenView, Scroll, SlotTarget, SlotView, SlotWindow, rows_shown,
+    scroll_max,
 };
 use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::ActionRow;
@@ -82,9 +83,24 @@ struct Open {
     started: BTreeMap<EntityId, u64>,
     /// How far each pane's list is scrolled down, in rows.
     scroll: Scroll,
+    /// How far the box of each slot the layout draws in a box is scrolled down, in rows
+    /// (2026-12-08).
+    boxes: BoxScroll,
+    /// The count entry of a split while one is open (2026-12-08).
+    split: Option<SplitEntry>,
     /// The containers whose fold was toggled from how their item starts ([`ItemView::folded`];
     /// `item.starts_folded`, else folded): by id, until the screen closes or the item is gone.
     toggled: BTreeSet<EntityId>,
+}
+
+/// The count entry of a split: the stack and how many units the split takes off it. Half the
+/// stack when the entry opens; its plus and minus move it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SplitEntry {
+    /// The stack.
+    item: EntityId,
+    /// The units the split takes.
+    count: u32,
 }
 
 /// The window's screens: the layout of the inventory screen and the one open. Outside the
@@ -138,6 +154,8 @@ impl Session {
             refusal: None,
             started: BTreeMap::new(),
             scroll: Scroll::default(),
+            boxes: BoxScroll::new(),
+            split: None,
             toggled: BTreeSet::new(),
         });
         self.ui.closed = None;
@@ -160,7 +178,9 @@ impl Session {
         inventory || menu
     }
 
-    /// What the open inventory screen shows now; `None` when it is closed.
+    /// What the open inventory screen shows now; `None` when it is closed. With what is the
+    /// window's beside the world's: the last refusal, the count entry of a split, each box's
+    /// list from its scroll and each pane's scroll kept to its list.
     pub fn ui_view(&self) -> Option<ScreenView> {
         let open = self.ui.open.as_ref()?;
         let mut view = screen_view(
@@ -173,8 +193,24 @@ impl Session {
         )
         .ok()?;
         view.refusal = open.refusal.clone();
+        view.split = open
+            .split
+            .and_then(|entry| view.split_kept(entry.item.0, entry.count));
+        view.show_windows(self.ui.layout.as_deref(), &open.boxes, self.ui_scale());
         view.scroll = self.ui_scroll_kept(&view, view.scroll);
         Some(view)
+    }
+
+    /// The list the box of slot `slot` of the top container of `pane` shows, for a slot the
+    /// layout draws in a box ([`SlotView::window`]); `None` for any other.
+    pub fn ui_box_window(&self, pane: Pane, slot: &str) -> Option<SlotWindow> {
+        let view = self.ui_view()?;
+        let shown = view.pane(pane);
+        shown
+            .slots
+            .iter()
+            .find(|s| s.depth == 0 && shown.entity == Some(s.container) && s.slot == slot)
+            .and_then(|s| s.window)
     }
 
     /// What the inventory screen of `who` with `other` would show now, open or not: what a
@@ -193,6 +229,7 @@ impl Session {
             .filter(|o| o.who == who && o.other == other);
         let empty = BTreeMap::new();
         let none = BTreeSet::new();
+        let unscrolled = BoxScroll::new();
         let scroll = open.map_or_else(Scroll::default, |o| o.scroll);
         let mut view = screen_view(
             self,
@@ -203,6 +240,14 @@ impl Session {
             scroll,
         )?;
         view.refusal = open.and_then(|o| o.refusal.clone());
+        view.split = open
+            .and_then(|o| o.split)
+            .and_then(|entry| view.split_kept(entry.item.0, entry.count));
+        view.show_windows(
+            self.ui.layout.as_deref(),
+            open.map_or(&unscrolled, |o| &o.boxes),
+            self.ui_scale(),
+        );
         view.scroll = self.ui_scroll_kept(&view, view.scroll);
         Ok(view)
     }
@@ -237,21 +282,60 @@ impl Session {
     /// for it (`inventory.move`, `inventory.pickup`, `inventory.drop` with `who` = the player),
     /// each recorded in the journal as if sent. Answers each command with its params and its
     /// result or error; a refusal is kept and shown until an operation goes through. A scroll
-    /// moves the list of a pane and a fold unfolds a container or folds it again: both are the
+    /// moves the list of a pane or of a slot's box, a fold unfolds a container or folds it
+    /// again, and the count entry of a split opens, changes and closes: all of them are the
     /// window's state and send nothing. An error for a closed screen or an item the
     /// screen does not show.
     pub fn ui_apply(&mut self, op: &ScreenOp) -> Result<Vec<Value>, String> {
         let Some(open) = self.ui.open.clone() else {
             return Err("no screen is open; open the inventory screen with ui.open".into());
         };
-        if let ScreenOp::Scroll { pane, by } = op {
-            self.ui_scroll(*pane, *by);
-            return Ok(Vec::new());
+        match op {
+            ScreenOp::Scroll {
+                pane,
+                by,
+                slot: None,
+            } => {
+                self.ui_scroll(*pane, *by);
+                return Ok(Vec::new());
+            }
+            ScreenOp::Scroll {
+                pane,
+                by,
+                slot: Some(slot),
+            } => {
+                self.ui_scroll_box(*pane, slot, *by)?;
+                return Ok(Vec::new());
+            }
+            ScreenOp::Fold { item } => {
+                self.ui_fold(*item)?;
+                return Ok(Vec::new());
+            }
+            ScreenOp::SplitCount { by } => {
+                self.ui_split_count(*by)?;
+                return Ok(Vec::new());
+            }
+            ScreenOp::SplitCancel => {
+                self.ui_split_close();
+                return Ok(Vec::new());
+            }
+            _ => {}
         }
-        if let ScreenOp::Fold { item } = op {
-            self.ui_fold(*item)?;
-            return Ok(Vec::new());
-        }
+        // A press on a stack without a count opens the count entry, or confirms it when the
+        // entry is open for that stack: the split is made with the entry's count.
+        let with_entry;
+        let op = if let ScreenOp::Split { item, count: None } = op {
+            let Some(count) = self.ui_split_entry(*item)? else {
+                return Ok(Vec::new());
+            };
+            with_entry = ScreenOp::Split {
+                item: *item,
+                count: Some(count),
+            };
+            &with_entry
+        } else {
+            op
+        };
         let view = screen_view(
             self,
             open.who,
@@ -261,6 +345,8 @@ impl Session {
             open.scroll,
         )?;
         let sends = plan(self.current_world(), &view, &open, op)?;
+        // The count entry closes when anything goes through the screen.
+        self.ui_split_close();
         let mut out = Vec::new();
         for (command, params) in sends {
             let outcome = self.run_as_sent(command, &params);
@@ -305,6 +391,137 @@ impl Session {
             .clamp(0, most);
         if let Some(open) = self.ui.open.as_mut() {
             open.scroll.set(pane, u32::try_from(to).unwrap_or(0));
+        }
+    }
+
+    /// Moves the list of the box of slot `slot` of the top container of `pane` `by` rows down
+    /// (negative: up): item `scroll` of the slot is the first one the box draws. Kept to what
+    /// the slot holds beyond the rows its box shows
+    /// ([`gamecraft_project::inventory_ui::scroll_max`]), from the scroll as it is kept. An
+    /// error naming `slot` for a slot the pane does not have at its top or that the layout
+    /// does not draw in a box: the rows of such a slot are the pane's list, which scrolls
+    /// without `slot`.
+    fn ui_scroll_box(&mut self, pane: Pane, slot: &str, by: i64) -> Result<(), String> {
+        let view = self.ui_view().ok_or_else(|| {
+            "the screen shows nothing now, since its player is gone; ui.close, then ui.open again"
+                .to_string()
+        })?;
+        let shown = view.pane(pane);
+        let found = shown
+            .slots
+            .iter()
+            .find(|s| s.depth == 0 && shown.entity == Some(s.container) && s.slot == slot);
+        let Some(found) = found else {
+            return Err(format!(
+                "`slot`: the {} pane has no slot named {slot:?} at its top; ui.state lists its \
+                 slots",
+                pane.name()
+            ));
+        };
+        let Some(window) = found.window else {
+            return Err(if self.ui.layout.is_none() {
+                format!(
+                    "`slot`: no pack layout draws a slot in a box; the {} pane's list scrolls \
+                     without `slot`",
+                    pane.name()
+                )
+            } else {
+                format!(
+                    "`slot`: slot {slot:?} of the {} pane is not drawn in a box; its rows are the \
+                     pane's list, which scrolls without `slot` (ui.state marks a slot in a box \
+                     with `window`)",
+                    pane.name()
+                )
+            });
+        };
+        let most = i64::try_from(window.max_scroll()).unwrap_or(i64::MAX);
+        let to = i64::try_from(window.first)
+            .unwrap_or(i64::MAX)
+            .saturating_add(by)
+            .clamp(0, most);
+        if let Some(open) = self.ui.open.as_mut() {
+            open.boxes.insert(
+                SlotTarget {
+                    container: found.container,
+                    slot: found.slot.clone(),
+                },
+                u32::try_from(to).unwrap_or(0),
+            );
+        }
+        Ok(())
+    }
+
+    /// A press on the stack `item` without a count: `Ok(None)` when the count entry opened
+    /// for it, with half the stack; `Ok(Some(count))` when the entry was open for that stack
+    /// already, which the press confirms with its count. An error naming `item` for what is
+    /// not on the screen or is no stack.
+    fn ui_split_entry(&mut self, item: u64) -> Result<Option<u32>, String> {
+        let view = self.ui_view().ok_or_else(|| {
+            "the screen shows nothing now, since its player is gone; ui.close, then ui.open again"
+                .to_string()
+        })?;
+        let (_, shown) = view.shown_item(item).ok_or_else(|| {
+            format!("`item`: item {item} is not on the screen; ui.state lists what it shows")
+        })?;
+        if shown.count < 2 {
+            return Err(format!(
+                "`item`: item {item} ({}) is one unit, not a stack: there is nothing to split",
+                shown.name
+            ));
+        }
+        let entry = self.ui.open.as_ref().and_then(|o| o.split);
+        if let Some(entry) = entry.filter(|e| e.item.0 == item) {
+            // The stack may have shrunk since the entry opened: the count as it is kept.
+            return Ok(Some(
+                view.split_kept(item, entry.count)
+                    .map_or(shown.count / 2, |kept| kept.count),
+            ));
+        }
+        if let Some(open) = self.ui.open.as_mut() {
+            open.split = Some(SplitEntry {
+                item: EntityId(item),
+                count: shown.count / 2,
+            });
+        }
+        Ok(None)
+    }
+
+    /// The plus or the minus of the count entry: its count moves `by` units, kept from 1 to
+    /// one less than the stack's units. An error naming `by` when no entry is open or its
+    /// stack is no longer on the screen.
+    fn ui_split_count(&mut self, by: i64) -> Result<(), String> {
+        let entry = self.ui.open.as_ref().and_then(|o| o.split).ok_or_else(|| {
+            "`by`: no count entry is open; ui.act {op: \"split\", item} opens one for a \
+                 stack"
+                .to_string()
+        })?;
+        let view = self.ui_view().ok_or_else(|| {
+            "the screen shows nothing now, since its player is gone; ui.close, then ui.open again"
+                .to_string()
+        })?;
+        let kept = view.split_kept(entry.item.0, entry.count).ok_or_else(|| {
+            format!(
+                "`by`: the stack of the count entry (item {}) is no longer on the screen, or \
+                 has one unit left; the entry closed",
+                entry.item.0
+            )
+        })?;
+        let to = i64::from(kept.count)
+            .saturating_add(by)
+            .clamp(1, i64::from(kept.of - 1));
+        if let Some(open) = self.ui.open.as_mut() {
+            open.split = Some(SplitEntry {
+                item: entry.item,
+                count: u32::try_from(to).unwrap_or(1),
+            });
+        }
+        Ok(())
+    }
+
+    /// Closes the count entry of a split, when one is open.
+    fn ui_split_close(&mut self) {
+        if let Some(open) = self.ui.open.as_mut() {
+            open.split = None;
         }
     }
 
@@ -684,6 +901,7 @@ impl Show<'_> {
                 weapon_key: slot.weapon_key,
                 items,
                 max_count: slot.max_count,
+                window: None,
             });
             for id in unfolds {
                 if let Some(inner) = self.world.entity(id)
@@ -789,6 +1007,7 @@ fn screen_view(
         refusal: None,
         time_s: session.live().map_or(0.0, gamecraft_sim::Sim::time_s),
         scroll,
+        split: None,
     })
 }
 
@@ -939,7 +1158,27 @@ fn plan(
             Ok(out)
         }
         // Handled before anything is planned (`Session::ui_apply`): nothing is sent.
-        ScreenOp::Scroll { .. } | ScreenOp::Fold { .. } => Ok(Vec::new()),
+        ScreenOp::Scroll { .. }
+        | ScreenOp::Fold { .. }
+        | ScreenOp::Split { count: None, .. }
+        | ScreenOp::SplitCount { .. }
+        | ScreenOp::SplitCancel => Ok(Vec::new()),
+        ScreenOp::Split {
+            item,
+            count: Some(count),
+        } => {
+            shown(*item)?;
+            if world.inside(EntityId(*item)).is_none() {
+                return Err(format!(
+                    "`item`: item {item} is on the ground; a split takes units off a stack in a \
+                     slot (inventory.move with `to` takes part of a stack from the ground)"
+                ));
+            }
+            Ok(vec![(
+                "inventory.move",
+                json!({"who": who, "item": item, "count": count}),
+            )])
+        }
         ScreenOp::Drop { item } => {
             shown(*item)?;
             if world.inside(EntityId(*item)).is_none() {
@@ -997,6 +1236,7 @@ fn screen_json(session: &Session, actions: Option<&[ActionRow]>) -> Value {
                         json!({"own": view.scroll.own, "other": view.scroll.other}),
                     );
                     out.insert("folded".into(), json!(view.folded_ids()));
+                    out.insert("split".into(), json!(view.split));
                     out.insert("time_s".into(), json!(view.time_s));
                 }
                 None => {
@@ -1160,7 +1400,10 @@ fn state_spec() -> CommandSpec {
          for an item with nothing to fold) and how many items it then holds (`holds`), the \
          player's moves under way with \
          their progress, the last refusal with the pack's words for its reason, how far \
-         each pane's list is scrolled down (`scroll`, in rows) and the containers shown folded \
+         each pane's list is scrolled down (`scroll`, in rows), for a slot the layout draws \
+         in a box what its box shows (`window`: the first item drawn, how many it holds and \
+         how many rows the box has), the count entry of a split while one is open (`split`: the \
+         stack, the units the split takes and the stack's units) and the containers shown folded \
          (`folded`, by id). What the \
          renderer draws is exactly this. In every state: the language in use and how it was \
          chosen (`lang`, `source`), the player's settings (`settings`: lang, ui_scale, palette, \
@@ -1180,9 +1423,9 @@ fn state_spec() -> CommandSpec {
          out), panes: {own, other: \
          {kind (container | ground), entity, title, slots: [{container, slot, depth, of, worn, \
          weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
-         held, folded, holds}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
-         to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
-         null, scroll: {own, other}, folded: [id], time_s}, or closed {open: false, screen: null, menu: null, \
+         held, folded, holds}], max_count, window: {first, total, fits}}], ground: [items], mass_kg}}, \
+         moving: [{item, by, kind, to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
+         null, scroll: {own, other}, folded: [id], split: {item, count, of} | null, time_s}, or closed {open: false, screen: null, menu: null, \
          layout, closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
          texts: {key: text}, refusals: {reason: text}}",
         json!({}),
@@ -1213,10 +1456,16 @@ fn act_spec() -> CommandSpec {
          `take_all` (everything of the other pane, one move each), `drop` (onto the ground), \
          `scroll` (the list of `pane` moves `by` rows down, negative up; kept to that pane's \
          own list and the rows the pane shows at once, so its last row is the last one drawn: \
-         a list that fits does not scroll) and `fold` (the \
+         a list that fits does not scroll; with `slot`, the box of that slot moves instead, kept \
+         to the slot's items in the same way), `fold` (the \
          container `item` shows its slots under its row, or folds them into it again: a \
          container shown inside a container starts folded, one row with a count of what it \
-         holds, unless its item sets `starts_folded: false`); scroll and fold are the window's \
+         holds, unless its item sets `starts_folded: false`), and `split` (the stack `item` \
+         gives `count` units off into a new item beside it, in its own slot; without `count` the \
+         count entry opens for the stack at half of it, and a second press on the stack, or on \
+         the entry's button, makes the split with the entry's count: `split_count` with `by` \
+         moves that count, `split_cancel` closes the entry); scroll, fold, the entry's plus and \
+         minus and its closing are the window's \
          state and send nothing; each other operation \
          becomes the inventory.move, inventory.pickup or inventory.drop with `who` = the \
          screen's character that an agent would send, recorded in the journal as sent; \
@@ -1242,9 +1491,9 @@ fn act_spec() -> CommandSpec {
                 "op",
                 T::String,
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
-                 drop, scroll or fold; on a menu resume, hud, language, text_size, palette, \
-                 reduce_motion, rebind, cancel_rebind, scroll, volume, quit, restart, open, \
-                 command or back.",
+                 drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
+                 language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
+                 volume, quit, restart, open, command or back.",
             )
             .required()
             .allowed(&[
@@ -1256,6 +1505,9 @@ fn act_spec() -> CommandSpec {
                 "drop",
                 "scroll",
                 "fold",
+                "split",
+                "split_count",
+                "split_cancel",
                 "resume",
                 "hud",
                 "language",
@@ -1276,7 +1528,8 @@ fn act_spec() -> CommandSpec {
                 "item",
                 T::Entity,
                 "The item: its id as ui.state lists it, or its name. For fold: a container \
-                 shown inside a container (ui.state marks it with `folded`).",
+                 shown inside a container (ui.state marks it with `folded`). For split: a stack \
+                 with two units or more in a slot.",
             ),
             param(
                 "to",
@@ -1330,7 +1583,8 @@ fn act_spec() -> CommandSpec {
                 "by",
                 T::Integer,
                 "For scroll: the rows to move the list down by, a whole number; negative moves \
-                 it up.",
+                 it up. For split_count: the units to add to the count of the entry; negative \
+                 takes off it.",
             ),
             param(
                 "bus",
@@ -1371,9 +1625,22 @@ fn act_spec() -> CommandSpec {
                  tick comes without a player's control. Default false.",
             )
             .default(json!(false)),
+            param(
+                "slot",
+                T::String,
+                "For scroll: a slot of the pane's top container that the layout draws in a box \
+                 (ui.state marks it with `window`); its box scrolls, not the pane's list.",
+            ),
+            param(
+                "count",
+                T::Integer,
+                "For split: how many units to take off the stack `item`. Left out, the count \
+                 entry opens for the stack (half of it), or confirms when it is open for it.",
+            ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
-         | null, scroll: {own, other}, folded: [id]}; on a menu {sent, rebinding, refusal, scroll}",
+         | null, scroll: {own, other}, folded: [id], window: {pane, slot, first, total, fits} | \
+         null, split: {item, count, of} | null}; on a menu {sent, rebinding, refusal, scroll}",
         json!({"op": "take_all"}),
     )
     .play()
@@ -1421,6 +1688,19 @@ fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         },
         |v| v.scroll,
     );
+    // The scroll of a box as kept to its slot, and the count entry: what `ui.state` says.
+    let window = match &op {
+        ScreenOp::Scroll {
+            pane,
+            slot: Some(slot),
+            ..
+        } => session
+            .ui_box_window(*pane, slot)
+            .map(|w| json!({"pane": pane.name(), "slot": slot, "first": w.first, "total": w.total, "fits": w.fits})),
+        _ => None,
+    };
+    let split = session.ui_view().and_then(|v| v.split);
     Ok(json!({"sent": sent, "refusal": refusal, "folded": folded,
-              "scroll": {"own": scroll.own, "other": scroll.other}}))
+              "scroll": {"own": scroll.own, "other": scroll.other},
+              "window": window, "split": split}))
 }

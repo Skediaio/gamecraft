@@ -77,14 +77,52 @@ folded), or a text that grew, leaves the scroll it had only in memory: what `ui.
 what `ui.state` reports, the row a picture draws from and where the wheel goes on are the
 scroll as kept to the list (`ScreenView::scroll_kept`).
 
+**A slot in a box is a list of its own** (2026-12-08; a rucksack of forty items showed a
+handful and nothing else). A slot the layout draws in a box shows as many item rows as its box
+is tall, by the same rule as a pane's rows: `gamecraft_project::inventory_ui::box_rows` counts
+them from the box's height, the layout's text size and the player's, never from the picture's
+size, so the engine, a window and a headless picture agree. When the slot holds more than the
+box shows, the box scrolls: the wheel over it moves its list three rows a notch, and
+`ui.act {op: "scroll", pane, slot, by}` does the same for a test or an agent (`slot` names a
+slot of the pane's top container that the layout draws in a box; anything else is refused
+naming `slot`). The scroll is bounded to the box's own list, ending where its last row is its
+last item, and a list that shrank under it is answered as it is. `ui.state` says what each box
+shows: the slot carries `window: {first, total, fits}` (the first item drawn, counting from 0,
+how many the slot holds and how many rows the box has), and nothing for a slot not in a box.
+The picture draws a sign at the right of the box's name for what is left out: a small triangle
+pointing up with the number of items above the first one drawn, and one pointing down with the
+number below the last one. The pane's own list does not move with a box, and a box with the
+pane's list.
+
+**A stack splits** (2026-12-08; a stack of sixty rounds could not be halved to give some
+away). The command is `inventory.move {item, count}` without `to`: `count` units come off the
+stack into a new item beside it, in the stack's own slot (`design/inventory.md`, *Rules*). On
+the screen a stack is split through its count entry: the key bound to
+`inventory_split` over a stack, or the left button on it with Shift held, opens the entry at
+half the stack (`Split 30 of 60: Rounds`, with a minus, a plus and a *Split* button, on the
+band under the panes, where the moves under way show one row fewer while it is open); its minus,
+plus and the wheel over the line move the count, kept from 1 to one less than the stack's
+units; the *Split* button, the key again over the stack, Shift on the stack again or
+`ui.act {op: "split", item}` a second time makes the split with the entry's count; `ui.act
+{op: "split_count", by}` moves the count; Escape, `ui.act {op: "split_cancel"}` or anything
+else that goes through the screen closes the entry. With its count the split is made at once:
+`ui.act {op: "split", item, count}`. The entry is **the window's state**: nothing is sent until
+the split is made, `ui.state` reports it as `split: {item, count, of}` (absent when none is
+open), and a stack that has one unit left or left the screen ends it. The split itself is the
+command: it becomes `inventory.move {who, item, count}` with `who` = the screen's character,
+journaled as sent, and lands after the slot's access time while the simulation runs. A refusal
+of the command is the screen's: `{"count": 30}` on a stack of thirty is refused with
+"`count` is 30; item … is a stack of 30: without `to` a split takes 1 to 29 units off it (give
+`to` to move the whole stack)", an item on the ground or a single unit naming `item`.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `ui.open {screen: "inventory", for?, other?}` | Opens the screen. Refused, naming `for` or `other`, for a character that is down or has no container, or another it may not reach or take from |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle; `scroll` says how far each pane's list is scrolled, in rows; each item that folds says `folded` and `holds`, and `folded` lists the containers shown folded |
-| `ui.act {op, item?, to?, pane?, by?}` | What a drag, a double click, a key or the wheel does on it (`scroll`: `pane` and `by`; `fold`: `item`, which toggles) |
+| `ui.state {}` | What it shows, the oracle; `scroll` says how far each pane's list is scrolled, in rows; a slot in a box says `window` (what its box shows); each item that folds says `folded` and `holds`, and `folded` lists the containers shown folded; `split` is the count entry of a split while one is open |
+| `ui.act {op, item?, to?, pane?, slot?, by?, count?}` | What a drag, a double click, a key or the wheel does on it (`scroll`: `pane` and `by`, and `slot` for the box of a slot; `fold`: `item`, which toggles; `split`: `item`, with `count` at once and without it through the count entry; `split_count`: `by`; `split_cancel`) |
 | `view.render {ui: "inventory", for?, other?}` | A picture with the screen over it; the answer's `ui` says `{screen, drawn}` |
 
 The screen is **window state**: it is in neither the document, the state hash nor the journal.
@@ -108,7 +146,12 @@ of these, with `who` = the screen's character:
 | `inventory_take_all` | each item of the other pane into the own pane, one command each (at most 64) |
 | An item dropped on the own pane, from a slot | `inventory.move` to the first slot that takes it among those the own container's `pickup_order` names: its own slots first, then those of what it wears (`design/inventory.md`) |
 | The wheel over a pane | `ui.act {op: "scroll", pane, by}`: nothing is sent to the world |
+| The wheel over the box of a slot | `ui.act {op: "scroll", pane, slot, by}`: nothing is sent to the world |
 | `inventory_fold` over a container's row, or the right button on it | `ui.act {op: "fold", item}`: nothing is sent to the world |
+| `inventory_split` over a stack, or the left button on it with Shift held | `ui.act {op: "split", item}`: the first opens the count entry (nothing is sent), the second sends `inventory.move {who, item, count}` with the entry's count |
+| The minus, the plus or the wheel over the count entry | `ui.act {op: "split_count", by}`: nothing is sent to the world |
+| The entry's *Split* button | `ui.act {op: "split", item}` with the entry's stack: `inventory.move {who, item, count}` |
+| Escape while the entry is open | `ui.act {op: "split_cancel"}`: the entry closes and the screen stays |
 
 Each command runs as if an agent sent it and is journaled as sent; `ui.act` itself is not
 journaled. So a session driven through the screen and one driven by the same commands give the
@@ -141,7 +184,9 @@ Optional. Without it the panes are plain lists of slots and items. With it:
 - `slot_boxes`: a slot's name to a box `[x, y, w, h]` as shares of the pane's content area
   (each inside 0..1, at most 32 per pane). A slot of the character's own container with a box is
   drawn as a frame on the background with its items in it; slots without a box are listed beside
-  the boxes.
+  the boxes. A box shows as many item rows as it is tall (`box_rows`: a fifth of the pane is
+  three rows, half of it nine) and is a list of its own when the slot holds more: it scrolls,
+  and a sign above and below its name says what is left out (2026-12-08).
 - `text_size`: the height of the text as a share of the picture's height (0.008 to 0.06).
 - `colors`: `text`, `dim`, `panel`, `slot`, `highlight`, `refusal`, `progress`, each RGBA 0..1.
 - `reasons`: the words for a refusal's reason: one for each of the twelve the engine names
@@ -159,9 +204,13 @@ last pack that has one lays the screen out.
 
 - `inventory` (no default key) opens the screen of the player with the ground as the other
   pane, and closes it. `interact` on a body or crate with a container opens it on that
-  container. Escape closes it. `inventory_fold` (no default key) unfolds the container under
-  the pointer or folds it again; the right mouse button does the same on its row (while the
-  map and the game master's camera are not up, which have that button of their own).
+  container. Escape closes it, the count entry of a split first when one is open.
+  `inventory_fold` (no default key) unfolds the container under the pointer or folds it again;
+  the right mouse button does the same on its row (while the map and the game master's camera
+  are not up, which have that button of their own). `inventory_split` (no default key) opens
+  the count entry of a split on the stack under the pointer, and makes the split when the
+  entry is open; the left button with Shift held opens it too. The wheel over a slot's box
+  scrolls that box.
 - While it is open the pointer is free, the character stands still and does not fire (the
   window sends a still input record), and the simulation runs on. This is window state: it
   changes no hash.
@@ -174,12 +223,12 @@ last pack that has one lays the screen out.
 ## Approximations and open points
 
 - The text is the pack's font when its pack names one (*Fonts* below), else egui's default.
-- A slot box with more items than fit in the box shows only those that fit; the lists scroll,
-  the boxes do not.
 - Unfolding a container near the bottom of a full list does not scroll to bring its rows into
   view: the wheel does.
 - A container on the ground (a pack lying there) is a plain row: the ground list shows no slots.
-- A stack is moved whole; splitting a stack on the screen is not built.
+- A split goes into the stack's own slot. To put the units elsewhere, move the new stack: text
+  input is open, so the count entry starts at half and has a plus and a minus, not a field.
+- A slot in a box cannot be folded or unfolded as a row can: a container in a box shows one row.
 
 # Menus
 

@@ -8589,6 +8589,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
         Seat {
@@ -8600,6 +8601,7 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
     ];
@@ -10183,6 +10185,185 @@ pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A prism with a `body` is a rigid body, and one on the terrain is met down to the ground
+/// (`prism-body`, 2026-12-08): a world on a slope of 12 degrees rising along x; a prism 12 m
+/// along x with its base at the ground of its high end, on the terrain, its low end 2.55 m over
+/// the ground; a character walks uphill and stops a radius from the wall where it goes down
+/// to the ground, and a ray uphill meets that wall under the base; a prism 1 m square and 3 m
+/// high with a body of 1 kg is pushed high up, tips over its bottom edge and comes to lie on
+/// its side face, turned as far as the slope leans and a quarter turn more; then the ground is
+/// made half as steep again under them and the character stands off the wall on the new
+/// ground. The hash every second; where each one ended, checked against what the outlines
+/// say, and hashed.
+pub fn prism_body(hashes: &mut Hashes) -> Result<(), String> {
+    /// The tangent of 12 degrees, to the last bit.
+    const K: f64 = 0.21255656167002213;
+    let ground = |x: f64| x * K;
+    let mut session = Session::new(World::new("prism-body", 44));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2,
+                "heights": [ground(-32.0), ground(32.0), ground(-32.0), ground(32.0)],
+                "size_m": 64, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ramp",
+            "position": [4, ground(10.0), 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 4,
+                "base": "terrain",
+                "outline": [[-6, -3], [6, -3], [6, 3], [-6, 3]],
+            }],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Walker", "position": [-6, ground(-6.0), 0], "components": [{"type": "character"}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Tall",
+            "position": [-20, ground(-20.0), 20],
+            "components": [
+                {"type": "shape", "kind": "prism", "height_m": 3,
+                 "outline": [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]},
+                {"type": "body", "mass_kg": 1},
+            ],
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": -90}),
+    )?;
+    play.step(10 * CHECKPOINT_TICKS)?;
+    // Where an entity stands and how it is turned, from `entity.get`.
+    let read = |play: &mut Play<'_>, name: &str| -> Result<([f64; 3], f64, f64), String> {
+        let entity = run(play.session_mut(), "entity.get", &json!({"id": name}))?;
+        let number = |field: &str| entity.get(field).and_then(Value::as_f64);
+        let position =
+            entity
+                .get("position")
+                .and_then(Value::as_array)
+                .map_or([f64::NAN; 3], |p| {
+                    [
+                        p.first().and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                        p.get(2).and_then(Value::as_f64).unwrap_or(f64::NAN),
+                    ]
+                });
+        Ok((
+            position,
+            number("pitch_deg").unwrap_or(f64::NAN),
+            number("roll_deg").unwrap_or(f64::NAN),
+        ))
+    };
+    let (walker, _, _) = read(&mut play, "Walker")?;
+    // A radius (0.3 m) from the wall at x = -2, on the ground there.
+    if walker
+        .iter()
+        .zip([-2.3, ground(-2.3), 0.0])
+        .any(|(a, e)| (a - e).abs() > 1e-6)
+    {
+        return Err(format!(
+            "the walker ended at {walker:?}, not a radius from the wall of the ramp that \
+             goes down to the ground"
+        ));
+    }
+    // A ray uphill, a quarter metre up and beside the walker: under the base of the ramp,
+    // into its wall.
+    let hit = run(
+        &mut play.session,
+        "query.raycast",
+        &json!({"origin": [-5.0, 0.25, 1.5], "direction": [1.0, 0.0, 0.0], "max_m": 20}),
+    )?;
+    let normal: Option<Vec<f64>> = hit
+        .get("normal")
+        .and_then(Value::as_array)
+        .map(|n| n.iter().filter_map(Value::as_f64).collect());
+    let normal_good = normal.as_ref().is_some_and(|n| {
+        n.iter()
+            .zip([-1.0, 0.0, 0.0])
+            .all(|(a, e)| (a - e).abs() <= 1e-9)
+    });
+    if hit.get("name").and_then(Value::as_str) != Some("Ramp")
+        || hit
+            .get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 3.0).abs() > 1e-9)
+        || !normal_good
+    {
+        return Err(format!(
+            "the ray uphill met {hit}, not the ramp's wall at 3 m facing -x"
+        ));
+    }
+    let ray = json!([
+        hit.get("name").cloned(),
+        hit.get("distance_m").cloned(),
+        normal
+    ]);
+    // The tall prism is pushed at its top edge up the slope: it tips and lies down, its axis
+    // along the slope, 12 degrees off a quarter turn, its origin half a metre over the ground
+    // along the slope's normal.
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": "Tall", "impulse_ns": [2, 0, 0], "at": [-20, ground(-20.0) + 3.0, 20]}),
+    )?;
+    play.step(5 * CHECKPOINT_TICKS)?;
+    let (tall, pitch, roll) = read(&mut play, "Tall")?;
+    let quarter = (70.0..=110.0).contains(&pitch.abs()) || (70.0..=110.0).contains(&roll.abs());
+    let over = tall[1] - ground(tall[0]);
+    if !quarter || !(0.45..=0.52).contains(&over) {
+        return Err(format!(
+            "the tall prism ended at {tall:?} turned {pitch}/{roll}: not on a side face, \
+             half a metre over the ground"
+        ));
+    }
+    let mut ended = vec![
+        json!(["Walker", walker]),
+        json!(["Tall", tall, pitch, roll]),
+    ];
+    // The ground is made half as steep again under them: the walker comes down onto it, still
+    // off the wall, which now goes further down; the tall prism drops with it.
+    run(
+        &mut play.session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2,
+                "heights": [1.5 * ground(-32.0), 1.5 * ground(32.0), 1.5 * ground(-32.0), 1.5 * ground(32.0)],
+                "size_m": 64, "cell_m": 2}),
+    )?;
+    play.step(3 * CHECKPOINT_TICKS)?;
+    let (walker, _, _) = read(&mut play, "Walker")?;
+    if walker[0] > -2.3 + 1e-6 || (walker[1] - 1.5 * ground(walker[0])).abs() > 1e-3 {
+        return Err(format!(
+            "on the steeper ground the walker ended at {walker:?}: in the wall or off the \
+             ground"
+        ));
+    }
+    let (tall, _, _) = read(&mut play, "Tall")?;
+    ended.push(json!(["Walker", walker]));
+    ended.push(json!(["Tall", tall]));
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&json!(ended).to_string()),
+    ));
+    hashes.push(("the ray".to_owned(), hash_text(&ray.to_string())));
+    Ok(())
+}
+
 /// The corners of the wedge of `convex-hulls`: a triangular prism 1 m tall, a right triangle
 /// in plan with its right angle at (3, 0), its legs 3 m along x and z and its hypotenuse
 /// from (0, 0) to (3, 3). Its inside is where z is below x; the rest of its box, towards +z,
@@ -11200,6 +11381,7 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: None,
         },
         Seat {
@@ -11211,6 +11393,7 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             camera: None,
             eye: None,
             door: true,
+            weapons: true,
             mount: Some(mount),
         },
     ];
@@ -11481,6 +11664,7 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         camera: None,
         eye: None,
         door: true,
+        weapons: true,
         mount: None,
     }];
     let car = world

@@ -96,6 +96,7 @@ fn mount_car(
         camera: None,
         eye: None,
         door: true,
+        weapons: true,
         mount: None,
     };
     let front = |x: f64| Wheel {

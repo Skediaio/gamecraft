@@ -232,6 +232,20 @@ impl Sim {
             .map(|(_, seat)| seat.is_driver())
     }
 
+    /// Whether the character `id` may use the weapon it carries of its own: a seat's
+    /// `weapons` says so of whoever sits in it ([`Seat::weapons`]; `docs/design/physics.md`,
+    /// *Seats*). True on foot, in a seat whose `weapons` is true and in one that is gone
+    /// (the character is about to stand where it was); false in a seat whose `weapons` is
+    /// false, from the tick the character sits there. It says nothing of a seat's ring mount,
+    /// which its gunner serves whatever `weapons` says, and nothing of anything else that
+    /// keeps a weapon from firing (a run, a reload, a body in the hands). A read: asking
+    /// changes no state.
+    pub fn may_use_own_weapon(&self, id: EntityId) -> bool {
+        self.seated(id)
+            .and_then(|seated| self.seat_of(seated))
+            .is_none_or(|(_, seat)| seat.own_weapons())
+    }
+
     /// Who sits in each seat of the `vehicle`: one entity per seat, `None` for a free one.
     pub fn seat_occupants(&self, vehicle: EntityId) -> Vec<Option<EntityId>> {
         let seats = self

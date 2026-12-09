@@ -634,6 +634,78 @@ impl World {
         Ok((id, inside))
     }
 
+    /// The name of the slot `inside` names (the index of it in its container's slots), or
+    /// `None` when the container or the slot is gone.
+    pub fn slot_name(&self, inside: Inside) -> Option<String> {
+        self.entity(inside.container)
+            .and_then(Entity::container)
+            .and_then(|c| c.slots.get(inside.slot))
+            .map(|s| s.name.clone())
+    }
+
+    /// Where a split of the stack `item` lands: the slot it is in, and that slot's name
+    /// (2026-12-08). `inventory.move` with `count` and without `to` takes `units` units off a
+    /// stack into a new item beside it, in its own slot, for the game master's hand and for a
+    /// character alike. The slot must hold the stack as a whole: a split leaves what the slot
+    /// holds, in units, volume and mass, as it was, so the stack is checked as if it left and
+    /// came back whole ([`World::check_stow`]). An item on the ground, one that is a single
+    /// unit, `units` that are the whole stack and a stack out of endless stock (a copy would
+    /// land and grow the stock) are refused, naming `count` and the nearest valid value.
+    /// Nothing changes.
+    pub fn split_in_place(
+        &self,
+        item: EntityId,
+        units: u32,
+    ) -> Result<(EntityId, String), StowError> {
+        let Some(entity) = self.entity(item) else {
+            return Err(crate::transfer::refuse(
+                Reason::Missing,
+                format!("item {item} is gone"),
+            ));
+        };
+        let named = label(entity);
+        let Some(part) = entity.item() else {
+            return Err(StowError::Bad(format!(
+                "entity {item} ({named}) has no `item` component, so there is nothing to split \
+                 (give `to` to move it into a slot)"
+            )));
+        };
+        let count = part.count;
+        let Some(inside) = self.inside(item) else {
+            return Err(StowError::Bad(format!(
+                "item {item} ({named}) is on the ground; a split takes units off a stack in a \
+                 slot (give `to` to move part of a stack from the ground)"
+            )));
+        };
+        let Some(slot) = self.slot_name(inside) else {
+            return Err(crate::transfer::refuse(
+                Reason::Missing,
+                format!("the slot of item {item} ({named}) is gone"),
+            ));
+        };
+        if count < 2 {
+            return Err(StowError::Bad(format!(
+                "`count` is {units}; item {item} ({named}) is one unit, not a stack: there is \
+                 nothing to split (give `to` to move it)"
+            )));
+        }
+        if units >= count {
+            return Err(StowError::Bad(format!(
+                "`count` is {units}; item {item} ({named}) is a stack of {count}: without `to` \
+                 a split takes 1 to {} units off it (give `to` to move the whole stack)",
+                count - 1
+            )));
+        }
+        if self.is_endless_stock(item) {
+            return Err(StowError::Bad(format!(
+                "item {item} ({named}) comes out of a container with endless stock: a split \
+                 would land a copy beside it and grow the stock (give `to` to take units out)"
+            )));
+        }
+        self.check_stow(item, inside.container, &slot, count)?;
+        Ok((inside.container, slot))
+    }
+
     /// Every entity inside `id`, at any depth (the contents of its slots, theirs, ...), in the
     /// order found, at most the walks' depth.
     pub fn contents(&self, id: EntityId) -> Vec<EntityId> {
