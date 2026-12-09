@@ -790,3 +790,90 @@ fn ai_inspect_and_query_cover_show_concealment() {
         "{running}"
     );
 }
+
+/// `crouch_when_wary` is set on its own and answers, is written to the document only when
+/// true, shows in `ai.inspect`, and has a wary patrol ask for the crouch until it is calm
+/// again (2026-12-08).
+#[test]
+fn ai_set_takes_crouch_when_wary_and_a_wary_patrol_crouches() {
+    let mut s = Session::new(World::new("Field", 19));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut s,
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [60, 10], "components": [{"type": "launcher", "sound_range_m": 400}]}),
+    );
+    let patrol = ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Patrol", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "patrol", "team": "red", "route": [[0, 0], [0, -6]],
+             "crouch_when_wary": true}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let doc = behaviour(&mut s, patrol);
+    assert_eq!(doc["crouch_when_wary"], true, "{doc}");
+    let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
+    assert_eq!(v["behaviour"]["crouch_when_wary"], true, "{v}");
+    // Setting it false writes nothing, and the answer says so.
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Patrol", "crouch_when_wary": false}),
+    );
+    assert_eq!(answer["set"][0]["behaviour"]["crouch_when_wary"], false);
+    let doc = behaviour(&mut s, patrol);
+    assert!(doc.get("crouch_when_wary").is_none(), "{doc}");
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Patrol", "crouch_when_wary": true}),
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Patrol", "crouch_when_wary": "yes"}),
+        &["`crouch_when_wary` must be boolean"],
+    );
+    let stance = |s: &mut Session| {
+        let answer = ok(s, "sim.state", json!({}));
+        answer["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == patrol)
+            .unwrap_or_else(|| panic!("{answer}"))["stance"]
+            .clone()
+    };
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 5}));
+    assert_eq!(stance(&mut s), "stand", "calm: it stands");
+    // The flag alone is one of the numbers: a patrol with it knows its enemies gradually.
+    let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
+    assert!(!v["alertness"].is_null(), "{v}");
+    ok(&mut s, "sim.fire", json!({"entity": "Gun", "yaw_deg": -90}));
+    // Half a second: wary at once, and the body the time to sink into the crouch.
+    ok(&mut s, "sim.step", json!({"ticks": 30}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
+    assert_eq!(v["patrol"]["mode"], "wary", "{v}");
+    assert_eq!(stance(&mut s), "crouch", "wary: it crouches");
+    ok(&mut s, "sim.step", json!({"ticks": 600}));
+    assert_eq!(
+        stance(&mut s),
+        "crouch",
+        "wary for as long as it remembers the shot"
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 420}));
+    assert_eq!(stance(&mut s), "stand", "calm again");
+}

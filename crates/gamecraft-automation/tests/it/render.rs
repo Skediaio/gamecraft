@@ -1098,6 +1098,50 @@ fn configured_picture_cameras_override_the_world_without_editing_it() {
     );
 }
 
+/// Through a character's eyes, the request carries the magnification the mounts of the weapon
+/// it holds declare (`aim_zoom`), from the running simulation: 1 while nothing plays, behind
+/// nobody, and once the mount is taken off while the world plays.
+#[test]
+fn a_first_person_picture_carries_the_zoom_of_the_followed_character_s_weapon() {
+    use gamecraft_world::Component;
+    use gamecraft_world::Model;
+    use gamecraft_world::attachments::Attachment;
+
+    let mut world = gamecraft_engine::example_world();
+    let scout = world.find("Scout").unwrap();
+    let mut model = Model::of("models/soldier.glb");
+    model.attachments.push(Attachment {
+        aim_zoom: Some(4.0),
+        ..Attachment::new("rifle", "models/sight.glb")
+    });
+    world
+        .entity_mut(scout)
+        .unwrap()
+        .set_component(Component::Model(model));
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    let eyes = json!({"follow": {"entity": 3, "view": "first_person"}});
+    let behind = json!({"follow": {"entity": 3, "view": "third_person"}});
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.aim_zoom, 1.0);
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "view.render", eyes.clone());
+    assert_eq!(seen.borrow().last().unwrap().request.aim_zoom, 4.0);
+    // From behind, the picture is not through its weapon: nothing is magnified.
+    ok(&mut h, "view.render", behind);
+    assert_eq!(seen.borrow().last().unwrap().request.aim_zoom, 1.0);
+    // The mount taken off while the world plays: the next picture is at 1 again.
+    ok(
+        &mut h,
+        "attachment.remove",
+        json!({"entity": 3, "path": ["rifle"]}),
+    );
+    ok(&mut h, "view.render", eyes);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.aim_zoom, 1.0);
+    assert_eq!(last.hidden, Some(EntityId(3)));
+}
+
 /// The world of the engine's `vehicle_hud` test helper in a host without file access: a car
 /// with a passenger's, a driver's and a bench seat and a drivetrain, and `Scout` (the player),
 /// `Driver` and `Passenger` beside it.

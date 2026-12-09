@@ -178,7 +178,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      (third_person only); held_view (first_person only) looks through what the \
                      character carries, raised as the window's raise_held key raises it: the \
                      field of view narrowed, the overlay and the compass face over the picture \
-                     (design/held-weapon.md, *Held view*). Focus (first_person only) sets the \
+                     (design/held-weapon.md, *Held view*). Through its eyes the picture is the \
+                     aimed one while its stored input holds `aiming`: the field of view \
+                     narrowed as the window narrows it, and magnified by the `aim_zoom` of the \
+                     mounts of the weapon it holds (attachment.add; design/attachments.md, *What \
+                     an attachment changes about its weapon*). Focus (first_person only) sets the \
                      visual focus amount, not simulation input. Or {\"map\": name | {sheet: name, \
                      centre_m: [x, z], zoom: 1 to 8, cursor_px: [x, y], entity: id or name, \
                      compass_at_m: [x, z], notes: {strokes: [[[x, z], ...]], markers: [{at: [x, \
@@ -1002,6 +1006,7 @@ impl Host {
             natural: self.session.current_ground().and_then(|g| g.natural),
             hidden: None,
             aiming: false,
+            aim_zoom: 1.0,
             focus: 0.0,
             held_view: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1390,6 +1395,13 @@ impl Host {
         // The reloads under way, as the simulation says of them: the followed character's
         // for what it holds in the first person, and every character's for the pose.
         let followed = hidden.and_then(|_| camera.followed().map(|(id, _)| id));
+        // What the mounts of the followed character's weapon magnify its aim with, as the
+        // simulation says of them: 1 without such a mount, behind nobody, and while nothing
+        // plays.
+        let aim_zoom = followed
+            .filter(|_| hidden.is_some())
+            .and_then(|id| self.session.live().map(|sim| sim.aim_zoom(id)))
+            .unwrap_or(1.0);
         let reloads = self.live_reloads();
         let reload = self.session.live().and_then(|sim| {
             followed
@@ -1593,6 +1605,7 @@ impl Host {
             hidden,
             plays: self.live_plays(),
             aiming,
+            aim_zoom,
             reload,
             focus,
             held_view,

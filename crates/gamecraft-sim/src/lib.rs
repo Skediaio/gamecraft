@@ -246,8 +246,8 @@ use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Deformation, Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors,
-    Part, PartRole, PartStates, Task, WalkStyle, World,
+    Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
+    LoadFactors, Part, PartRole, PartStates, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -368,7 +368,10 @@ pub use stance::{Posture, Stance};
 pub use steer::Steer;
 pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
-pub use teams::Overwatch;
+pub use teams::{
+    CONTACT_LOST_S, LINE_SIDE_SHARE, Overwatch, WAIT_FOR_M, WAIT_MAX_S, WAIT_UNTIL_M,
+    WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, WaitingFor, offsets,
+};
 pub use throw::{
     ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
     Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
@@ -1490,6 +1493,9 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
+    /// What is kept to say `contact` and `contact_lost` once each, for every team and every
+    /// behaviour on its own ([`teams`]): a report of the state, in no hash.
+    contacts: teams::Contacts,
     /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
     /// task as it was taken and its stand point.
     task_minds: BTreeMap<EntityId, TaskMind>,
@@ -1899,6 +1905,7 @@ impl Sim {
             graphs_handed: false,
             refusals_said: false,
             teams: BTreeMap::new(),
+            contacts: teams::Contacts::default(),
             task_minds: BTreeMap::new(),
             tasks_done: BTreeMap::new(),
             tasks_stalled: BTreeMap::new(),
@@ -2792,6 +2799,13 @@ impl Sim {
     /// [`Sim::overwatch`] reads them.
     pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
         self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
+    }
+
+    /// The follower the leader of the team `team` waits for, out of contact, and since which
+    /// tick ([`teams::waiting`]): `None` while it leads on, before the first tick and for a
+    /// team without a member that acts.
+    pub fn waiting_for(&self, team: EntityId) -> Option<teams::WaitingFor> {
+        self.teams.get(&team).and_then(|m| m.waiting)
     }
 
     /// What the worker `id` does with the task it holds, as the last tick left it
@@ -3824,6 +3838,7 @@ impl Sim {
         let elevation_deg = self.cached_elevation(zero);
         let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
         let sway = self.sway_mrad(id);
+        let factors = self.weapon_factors(id);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if kit::is_kit(entity) || (entity.item().is_some() && entity.launcher().is_some()) {
             return Err(SimError::NotReady(format!(
@@ -3961,15 +3976,17 @@ impl Sim {
             magazine,
             weapons::is_fresh(&magazine, capacity),
         );
-        // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]).
+        // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]),
+        // by the share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
         if fired.fires()
             && let Some(recoil) = recoil
         {
             let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
-            self.kicks
-                .entry(id)
-                .or_default()
-                .kicked(up, side, recoil.recovery_s);
+            self.kicks.entry(id).or_default().kicked(
+                up * factors.recoil_scale,
+                side * factors.recoil_scale,
+                recoil.recovery_s,
+            );
         }
         let flies = matches!(pulled, combat::Pulled::Projectile(_));
         let blank = matches!(pulled, combat::Pulled::Blank);
@@ -4332,8 +4349,8 @@ impl Sim {
     }
 
     /// The behaviours decide: each writes its character's input, and so does each worker
-    /// ([`tasks`]): the task it goes to or works on. What the workers raised comes back:
-    /// `task_started`, `task_done`.
+    /// ([`tasks`]): the task it goes to or works on. What the teams and the workers raised
+    /// comes back: `contact`, `contact_lost`, `task_started`, `task_done`.
     fn think(&mut self) -> Vec<EventKind> {
         let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
@@ -4369,6 +4386,23 @@ impl Sim {
             &self.taken_over,
             &mut self.teams,
         );
+        // Out of contact, a leader that waits for a follower stands this tick; and what the
+        // teams and the behaviours on their own came to know says `contact` once.
+        teams::waiting(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            &mut self.teams,
+            self.tick,
+        );
+        raised.extend(self.contacts.report(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            self.tick,
+        ));
         // How many workers hold each task, as the tick began: kept as they take and let go.
         let mut claims: BTreeMap<EntityId, u32> = BTreeMap::new();
         for held in self.task_minds.values() {
@@ -4551,6 +4585,7 @@ impl Sim {
             let elevation_deg = self.cached_elevation(zero);
             let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
             let sway = self.sway_mrad(id);
+            let factors = self.weapon_factors(id);
             let Some(keeping) = self.acting_slot(id) else {
                 continue;
             };
@@ -4748,15 +4783,17 @@ impl Sim {
                 }
                 self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
                 // The shot kicked the shooter's aim where its launcher has recoil: the next
-                // leaves along it, and it comes back from now ([`weapon::Kick`]).
+                // leaves along it, and it comes back from now ([`weapon::Kick`]), by the
+                // share the mounts of the weapon leave of it ([`Sim::weapon_factors`]).
                 if fired.fires()
                     && let Some(recoil) = recoil
                 {
                     let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
-                    self.kicks
-                        .entry(id)
-                        .or_default()
-                        .kicked(up, side, recoil.recovery_s);
+                    self.kicks.entry(id).or_default().kicked(
+                        up * factors.recoil_scale,
+                        side * factors.recoil_scale,
+                        recoil.recovery_s,
+                    );
                 }
                 // The held parts move with what it did, and a launcher that throws parts
                 // throws them: once the shooter is no longer borrowed.
@@ -5029,9 +5066,56 @@ impl Sim {
         self.kicks.get(&id).copied()
     }
 
+    /// What the attachments of the weapon of the entity `id` change about it
+    /// ([`gamecraft_world::Factors`]; `docs/design/attachments.md`, *What an attachment
+    /// changes about its weapon*): the factors of every mount of the weapon's tree, multiplied
+    /// in the order of the tree. The weapon is the launcher that acts for the entity
+    /// ([`Sim::launcher_of`]): the mounts of the entity's own `model`, of the weapon item in
+    /// its hands (the item's `model`) or of the `weapons` slot in its hands (the slot's
+    /// `attachments`). A gunner serving a ring mount fires the mount's launcher, which has no
+    /// mounts; nothing acts for an entity without a launcher. Read from the document every
+    /// time, so a mount added, swapped or taken off while the world plays changes the factors
+    /// from the next shot, the next tick's sway and the next frame's view; without such a
+    /// mount every factor is 1 and nothing is as it was not, bit for bit.
+    pub fn weapon_factors(&self, id: EntityId) -> Factors {
+        if self.mount_at(id).is_some() {
+            return Factors::NONE;
+        }
+        let Some(entity) = self.world.entity(id) else {
+            return Factors::NONE;
+        };
+        let nothing: &[gamecraft_world::Attachment] = &[];
+        let mounts = match keeping_of(&self.world, entity, self.slot_in_hands(id)) {
+            Some(Keeping::Own) => entity
+                .model()
+                .map_or(nothing, |model| model.attachments.as_slice()),
+            Some(Keeping::Slot(slot)) => entity
+                .weapons()
+                .and_then(|weapons| weapons.slots.get(slot))
+                .map_or(nothing, |slot| slot.attachments.as_slice()),
+            Some(Keeping::Item(weapon)) => self
+                .world
+                .entity(weapon)
+                .and_then(Entity::model)
+                .map_or(nothing, |model| model.attachments.as_slice()),
+            None => return Factors::NONE,
+        };
+        Factors::of(mounts)
+    }
+
+    /// The magnification of the first-person view while the entity `id` aims through the
+    /// weapon in its hands: the `aim_zoom` of the mounts of its weapon, combined
+    /// ([`Sim::weapon_factors`]); 1 without such a mount, and for anything that carries no
+    /// weapon. The view's field of view is narrowed through the tangent by it, as a lens's
+    /// magnification is (`gamecraft_render::held`), met along the aim's way.
+    pub fn aim_zoom(&self, id: EntityId) -> f64 {
+        self.weapon_factors(id).aim_zoom
+    }
+
     /// The amplitude of the sway of the sight line of the character `id`, milliradians: its
-    /// `sway` by the stance it is in, times what its load does to its aim and the share of
-    /// its dispersion its breath leaves ([`sway`] docs). 0 for anything that is not a
+    /// `sway` by the stance it is in, times what its load does to its aim, the share of
+    /// its dispersion its breath leaves, the run it took and what the mounts of its weapon
+    /// leave of it ([`sway`] docs; [`Sim::weapon_factors`]). 0 for anything that is not a
     /// character with a body, or with its sway set to nothing.
     pub fn sway_amplitude_mrad(&self, id: EntityId) -> f64 {
         let Some(body) = self.bodies.get(&id) else {
@@ -5050,7 +5134,10 @@ impl Sim {
         // After a run the sway is greater by the run's factor, in the share of it the
         // character still carries ([`Sim::after_run`]).
         let after_run = 1.0 + (sway.after_run - 1.0) * self.after_run(id);
-        let amplitude = stance * self.breath_share(id) * load.sway * after_run;
+        // What the mounts of the weapon in the hands leave of the sway: 1 without such a
+        // mount, and then the product is the one it was, bit for bit.
+        let sway_scale = self.weapon_factors(id).sway_scale;
+        let amplitude = stance * self.breath_share(id) * load.sway * after_run * sway_scale;
         if amplitude.is_finite() {
             amplitude.max(0.0)
         } else {

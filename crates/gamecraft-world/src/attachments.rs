@@ -23,12 +23,21 @@
 //! mass and in what a character carries); without them it has no collider and no mass of its
 //! own. The renderer draws it as its own item at the full rotation. A world without
 //! attachments keeps its text and its hash: the field is written only when there is one.
+//!
+//! **What a mount changes about its weapon** ([`Factors`]): beside `silences_db`, an attachment
+//! declares a factor of the kick of its launcher's shots (`recoil_scale`), of the sway of the
+//! aim (`sway_scale`) and a magnification of the first-person view while aiming through it
+//! (`aim_zoom`); each written only when set, and the factors of every mount of a weapon's tree
+//! multiply, in the order of the tree. The simulation applies them where the kick and the sway
+//! are computed, and the window and `view.render` narrow the view by the zoom; the kick is
+//! hashed as it is, so a world that declares no factor keeps every hash it had.
 
 use crate::error::{Ctx, Field};
+use crate::held::{LENS_MAGNIFICATION_MAX, LENS_MAGNIFICATION_MIN};
 use crate::held_view::HeldView;
 use crate::limits::{
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, SCALE_MAX, SCALE_MIN, SHAPE_SIZE_MAX_M,
-    SHAPE_SIZE_MIN_M, SILENCING_MAX_DB,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, MOUNT_FACTOR_MAX, MOUNT_FACTOR_MIN,
+    SCALE_MAX, SCALE_MIN, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M, SILENCING_MAX_DB,
 };
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
@@ -162,6 +171,21 @@ pub struct Attachment {
     /// written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_kg: Option<f64>,
+    /// How much of its launcher's kick a shot gives while this mount is on it, a factor:
+    /// 0.7 is a foregrip that leaves 70 % of the recoil ([`Factors`]). 0.1 to 10. Default none
+    /// (the whole kick); written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recoil_scale: Option<f64>,
+    /// How much of the sway of the aim stays while this mount is on the weapon held, a
+    /// factor: 0.6 is a bipod that leaves 60 % of the wander of the sight line. 0.1 to 10.
+    /// Default none (the whole sway); written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway_scale: Option<f64>,
+    /// The magnification of the first-person view while the character aims through this
+    /// mount, 1 ([`LENS_MAGNIFICATION_MIN`], none) to [`LENS_MAGNIFICATION_MAX`]: the tangent
+    /// of half the aimed field of view is divided by it. Default none; written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim_zoom: Option<f64>,
 }
 
 /// How far an attachment is drawn from the camera: the value of [`Attachment::draw_distance`],
@@ -234,6 +258,9 @@ impl Attachment {
             held_view: None,
             collider: None,
             mass_kg: None,
+            recoil_scale: None,
+            sway_scale: None,
+            aim_zoom: None,
         }
     }
 
@@ -353,10 +380,112 @@ impl Attachment {
                 " kilograms",
             )?;
         }
+        for (name, factor) in [
+            ("recoil_scale", self.recoil_scale),
+            ("sway_scale", self.sway_scale),
+        ] {
+            if let Some(factor) = factor {
+                ctx.range(
+                    format!("{field}.{name}"),
+                    factor,
+                    MOUNT_FACTOR_MIN,
+                    MOUNT_FACTOR_MAX,
+                    "",
+                )?;
+            }
+        }
+        if let Some(zoom) = self.aim_zoom {
+            ctx.range(
+                format!("{field}.aim_zoom"),
+                zoom,
+                LENS_MAGNIFICATION_MIN,
+                LENS_MAGNIFICATION_MAX,
+                "",
+            )?;
+        }
         for (i, child) in self.attachments.iter().enumerate() {
             child.validate(ctx, depth + 1, &format!("{field}.attachments[{i}]"), count)?;
         }
         Ok(())
+    }
+}
+
+/// What the mounts of a weapon change about it ([`Attachment::recoil_scale`],
+/// [`Attachment::sway_scale`], [`Attachment::aim_zoom`]; `docs/design/attachments.md`, *What an
+/// attachment changes about its weapon*): the factors of every mount of the tree that declares
+/// one, multiplied in the order of the tree (each mount, then what is mounted on it, as the
+/// file lists them), so the same tree gives the same bits on every platform. Nothing declared is
+/// [`Factors::NONE`]: every factor 1, and a weapon with such a mount kicks, sways and aims as it
+/// did, bit for bit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Factors {
+    /// The share of its launcher's `recoil` a shot of the weapon gives: the kick drawn for the
+    /// shot, up and sideways, times this.
+    pub recoil_scale: f64,
+    /// The share of the sway of the sight line that stays while the weapon is held.
+    pub sway_scale: f64,
+    /// The magnification of the first-person view while aiming through the weapon: 1 is none.
+    pub aim_zoom: f64,
+    /// Whether any mount of the tree declared a factor, one of 1 included: what an answer
+    /// shows (`entity.get`, `sim.state`); a factor of exactly 1 changes nothing all the same.
+    pub declared: bool,
+}
+
+impl Factors {
+    /// Nothing declared: every factor 1.
+    pub const NONE: Factors = Factors {
+        recoil_scale: 1.0,
+        sway_scale: 1.0,
+        aim_zoom: 1.0,
+        declared: false,
+    };
+
+    /// The factors of every attachment of `mounts` (what is mounted on the weapon), depth first
+    /// in the order given: [`Factors::NONE`] for a weapon without such a mount.
+    pub fn of(mounts: &[Attachment]) -> Factors {
+        let mut factors = Factors::NONE;
+        factors.combine_all(mounts);
+        factors
+    }
+
+    /// Multiplies in what every attachment of `mounts` declares, itself first and then what is
+    /// mounted on it, as the list gives them.
+    pub fn combine_all(&mut self, mounts: &[Attachment]) {
+        for mount in mounts {
+            self.combine(mount);
+            self.combine_all(&mount.attachments);
+        }
+    }
+
+    /// Multiplies in what `attachment` declares and not what is mounted on it:
+    /// `Factors::combine_all` does both. A number that is not finite or not above 0 is no
+    /// factor: a document is checked against its range and a world built in code is not, so
+    /// one is left out as if never declared, and nothing it reaches is poisoned.
+    pub fn combine(&mut self, attachment: &Attachment) {
+        combine(
+            attachment.recoil_scale,
+            &mut self.recoil_scale,
+            &mut self.declared,
+        );
+        combine(
+            attachment.sway_scale,
+            &mut self.sway_scale,
+            &mut self.declared,
+        );
+        combine(attachment.aim_zoom, &mut self.aim_zoom, &mut self.declared);
+    }
+
+    /// Whether the factors change nothing: every one is exactly 1.
+    pub fn changes_nothing(&self) -> bool {
+        self.recoil_scale == 1.0 && self.sway_scale == 1.0 && self.aim_zoom == 1.0
+    }
+}
+
+/// [`Factors::combine`]'s one step: `declared` multiplies `factor` and marks `any` declared.
+fn combine(declared: Option<f64>, factor: &mut f64, any: &mut bool) {
+    if let Some(declared) = declared.filter(|v| v.is_finite() && *v > 0.0) {
+        *factor *= declared;
+        *any = true;
     }
 }
 
