@@ -368,7 +368,7 @@ bounced off or whose body the round broke up in)}`, `{"event": "plate_failed", "
 that landed)}` (since 2026-12-09: a landing after a fall cost it health, on the ground or in
 deep water, and only such a landing; `$who` is the character and there is no `$target`;
 `design/falls.md`, *The event*), `{"event": "treated", "who"?, "target"?}` (a
-treatment was applied: `who` is the character that applied it, `target` the character treated), `{"event": "treatment_interrupted", "who"?, "target"?}` (a treatment was being applied and ended before it was done: nothing was applied), `{"event": "died", "who"?, "target"?}` (a character that was down and alive died: `who` the character that downed it or the shooter that finished it, `target` the character), `{"event": "revived", "who"?, "target"?}` (a revive stood a character that was down and alive up: `who` the treater, `target` the character), `{"event": "dived" | "surfaced", "who"?, "target"?}` (the eye of a swimming character went under the surface of the water area `target`, and came out again: `who` the character; each said once a dive: `design/water.md`, *Diving and breath*) or `{"event": "heard", "who"? (the
+treatment was applied: `who` is the character that applied it, `target` the character treated), `{"event": "treatment_interrupted", "who"?, "target"?}` (a treatment was being applied and ended before it was done: nothing was applied), `{"event": "died", "who"?, "target"?}` (a character that was down and alive died: `who` the character that downed it or the shooter that finished it, `target` the character), `{"event": "revived", "who"?, "target"?}` (a revive stood a character that was down and alive up: `who` the treater, `target` the character), `{"event": "dived" | "surfaced", "who"?, "target"?}` (the head of a character on its feet went under the surface of the water area `target`, wading, swimming or diving, with a `swim` block or without (2026-12-09), and came out again: `who` the character; each said once a going under: `design/water.md`, *Diving and breath*) or `{"event": "heard", "who"? (the
 listener), "target"? (the one whose sound was heard: the shooter, or in a world with `sound`
 settings the character that stepped)}`, `{"event": "splash", "who"? (the shooter of the round
 or the character that landed), "target"? (the water area), "min_speed_mps"?, "max_speed_mps"?}`
@@ -464,9 +464,10 @@ character with hit zones, and none without (`design/falls.md`, *Hit zones*); or,
 ran out, ten seconds or minutes after the hit that started it, and for a bleed-out or a
 drowning: `design/ballistics.md`,
 *A wound's clock*), `{tick, event: "dived", who, target}` and `{tick, event: "surfaced", who,
-target}` (since 2026-12-08: the eye of the character `who` went under the surface of the water
-area `target` while it swims, and came out; said once a dive: `design/water.md`, *Diving and
-breath*), `{tick, event: "wounded", who
+target}` (since 2026-12-08, and since 2026-12-09 for any character on its feet, with a
+`swim` block or without: the eye of the character `who` went under the surface of the water
+area `target`, wading, swimming or diving, and came out; said once a going under:
+`design/water.md`, *Diving and breath*), `{tick, event: "wounded", who
 (the shooter), target, zone, down_at_tick}` (a hit started such a clock: the character will be
 down from `down_at_tick` unless it goes down earlier; `zone` is the zone of this hit), `{tick,
 event: "bleeding", who (the shooter), target, zone, ml_per_min, down_at_tick}` (a hit opened a

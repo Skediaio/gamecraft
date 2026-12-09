@@ -243,12 +243,12 @@ pub(crate) fn grace_ticks(entity: &Entity, count: u32) -> Option<u32> {
         .map(|_| count)
 }
 
-/// What a character's report says of its dive, only while it keeps a breath (the same words
-/// as in [`CHARACTERS_DOC`]).
-pub(crate) const DIVING_DOC: &str = "diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (a diver: from the tick its eye went under water until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*)";
+/// What a character's report says of its breath under water, a diver's or a wader's, only
+/// while it keeps one (the same words as in [`CHARACTERS_DOC`]).
+pub(crate) const DIVING_DOC: &str = "diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (from the tick its head went under water, wading, swimming or diving, until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*)";
 
-/// Puts what is said of a diver in the `fields` of its report, only while it keeps a breath
-/// ([`DIVING_DOC`]). Nothing for every other character.
+/// Puts what is said of a character under water in the `fields` of its report, only while
+/// it keeps a breath ([`DIVING_DOC`]). Nothing for every other character.
 pub(crate) fn put_diving(fields: &mut serde_json::Map<String, Value>, sim: &Sim, id: EntityId) {
     let Some(diving) = sim.diving(id) else {
         return;

@@ -1406,9 +1406,9 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
-    /// The breath of a diver, from the tick its eye went under water until it is whole again
-    /// ([`dive`]): only the characters with any, so every world where nobody goes under
-    /// hashes as it did.
+    /// The breath of a character under water, a diver's or a wader's, from the tick its head
+    /// went under water until it is whole again ([`dive`]): only the characters with any, so
+    /// every world where no head goes under hashes as it did.
     divers: BTreeMap<EntityId, dive::Diver>,
     /// The speed a character that is falling under the surface of deep water entered it
     /// with, metres per second, by character ([`falls`]): from the tick its feet crossed the
@@ -7266,10 +7266,9 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
-        // The breath of a diver belongs to a character that still has its `swim` block
-        // ([`dive`]).
-        self.divers
-            .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
+        // The breath of a character under water belongs to a character that is still there,
+        // with the `swim` block or without ([`dive`]).
+        self.divers.retain(|id, _| self.bodies.contains_key(id));
         // The speed of an entry into deep water belongs to the fall a body is in: a character
         // the change wrote on its own starts another ([`falls`]).
         let written = changes.as_ref().map(|c| c.changed.clone());

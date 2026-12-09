@@ -374,8 +374,9 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     the round or the one who landed), \"target\"? (the water area), \"min_speed_mps\"?, \
     \"max_speed_mps\"?} (something met the surface of water: by its speed, in metres a second, a \
     landing is told from a round; design/water.md), {\"event\": \"dived\"|\"surfaced\", \"who\"? (the \
-    character), \"target\"? (the water area)} (the eye of a swimming character went under the \
-    surface, and came out: design/water.md, Diving and breath), {\"event\": \"nav.held\", \"who\"? (a character held \
+    character), \"target\"? (the water area)} (the head of a character went under the \
+    surface of the water, wading, swimming or diving, and came out: design/water.md, Diving \
+    and breath), {\"event\": \"nav.held\", \"who\"? (a character held \
     back on its way over the navigation mesh), \"target\"? (what holds it, when it is known; \
     design/navigation.md, *Held back by what the mesh does not know*)}, {\"event\": \"contact\", \
     \"who\"? (the member that first knew the enemy), \"target\"? (the enemy: the contact of a team, \

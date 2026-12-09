@@ -941,7 +941,9 @@ pub enum EventKind {
     },
     /// The character `who` went under the surface of the water area `target`: its eye is
     /// below the surface (`docs/design/water.md`, *Diving and breath*), and from this tick it
-    /// spends its breath. Said once a dive, the tick the eye went under; the `surfaced` of the
+    /// spends its breath, whether it dived or waded into it (a character on its feet, with
+    /// the `swim` block or without since 2026-12-09). Said once a going under, the tick the
+    /// eye went under; the `surfaced` of the
     /// same water says when it is over. A trigger waits for it with `{"event": "dived",
     /// "who"?, "target"?}`.
     Dived {
@@ -951,9 +953,10 @@ pub enum EventKind {
         target: EntityId,
     },
     /// The character `who` came out of the water area `target`: its eye was under its surface
-    /// and no longer is (it rose, walked ashore from under, or the water went), and from this
-    /// tick its breath comes back (`docs/design/water.md`, *Diving and breath*). Said once a
-    /// dive, the tick the eye came out. A trigger waits for it with `{"event": "surfaced",
+    /// and no longer is (it rose, walked ashore from under, stood up, or the water went), and
+    /// from this tick its breath comes back (`docs/design/water.md`, *Diving and breath*).
+    /// Said once a going under, the tick the eye came out. A trigger waits for it with
+    /// `{"event": "surfaced",
     /// "who"?, "target"?}`.
     Surfaced {
         /// The character (`$who`).

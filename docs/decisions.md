@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-09: The breath under water is every character's whose head is under, a wader's as a diver's, with the `swim` block or without
+
+Roadmap M3 water, *The breath of a character that wades with its head under water*
+(`design/water.md`, *Diving and breath*). It takes back the decision of 2026-12-08 below that
+the breath was a swimmer's only. Decisions:
+
+- **The water is asked of the head of every character on its feet**, where its eye is by its
+  stance and size (`Sim::eye`), and of every character that keeps a breath, so that what it
+  spent comes back; never of a body that was down before its head went under. Wading,
+  swimming and diving are one rule, as the roadmap item asks: a character standing on the bed
+  of deep water with its head under it was the odd one out. A head over the surface costs
+  nothing, however deep the water is at the feet: a default character wades dry up to 1.5 m,
+  as deep as it wades.
+- **The capacity is the `swim` block's `breath_s`, the block on or off**, else
+  `SWIM_BREATH_DEFAULT_S` (30 s): the number lives in the block, and `enabled` only says
+  whether it swims.
+- **A wader that goes down keeps its record and spends nothing**, as a diver that is down
+  does, and drowning while wading is the same death: `cause: "drowning"`. In deep water such
+  a body floats with its chest at the surface, as any body that is down does (2026-12-09,
+  *The pose in the water*); where the simulation then puts its eye over the surface it is
+  said to surface, and its breath comes back though it is down, as for a diver.
+- **The record, the events and the hash are as they were**, so a world where no head goes
+  under water keeps every hash. A character on the bed of deep water keeps a breath from now
+  on, and the checkpoints of such a scenario move with it.
+- **Per-character wading depths stay open** (a pack's numbers).
+
 ### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
 
 M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one
@@ -507,7 +533,8 @@ breath*). Decisions:
   back whole in `BREATH_RECOVER_S` (6 s, as the held breath of a shot). A character that only
   wades, block or none, drowns not whatever its head is under: the wading depths are one
   rule for every character, and a short character in chest-deep water must not start dying
-  the day the block exists (*Open* of `design/water.md`).
+  the day the block exists (*Open* of `design/water.md`). (Taken back 2026-12-09: the breath
+  is a wader's too, see above.)
 - **It drowns through the health it has**, `DROWN_DAMAGE_PER_S` (10) a second once the breath
   is spent, and goes down by the path every down takes, with `cause: "drowning"` (`who` and
   `target` the character itself, `delayed: true`): a character with the `incapacitation`

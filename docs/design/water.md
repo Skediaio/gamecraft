@@ -75,8 +75,9 @@ changes them, as the solids are) and, for each character, the depth at its feet
   beyond: `1 - 0.6 * clamp((depth - 0.5) / 1.0, 0, 1)`.
 - **Deeper than 1.5 m is refused**: a character on dry or wadeable ground does not step into it,
   as a wall blocks it; the step is not taken. A character that is in it (placed or dropped there,
-  or the water rose under it) may move, at the slowest share, and so gets out. Without the
-  `swim` block a character keeps the ground under the water (*Swimming*).
+  or the water rose under it) may move, at the slowest share, and so gets out, spending its
+  breath while its head is under the surface (*Diving and breath*, since 2026-12-09). Without
+  the `swim` block a character keeps the ground under the water (*Swimming*).
 
 Rays pass through water unchanged; lines of sight did until 2026-12-09 (*Sight under water*) and
 projectiles until 2026-12-08 (*Rounds in water*). A world without water moves as before, to the
@@ -143,9 +144,11 @@ means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::
 ## Diving and breath
 
 Since 2026-12-08 a swimmer goes under the surface by its input and holds its breath there
-(`gamecraft_sim::dive`; the M3 item *Diving, breath under water and drowning*). Nothing of it is
-in the document but `breath_s`: the rest follows from where the character is and what its input
-asks, as swimming does.
+(`gamecraft_sim::dive`; the M3 item *Diving, breath under water and drowning*), and since
+2026-12-09 the breath is every character's whose head is under water, wading as much as
+swimming or diving (the M3 item *The breath of a character that wades with its head under
+water*). Nothing of it is in the document but `breath_s`: the rest follows from where the
+character is and what its input asks, as swimming does.
 
 **A diver is a swimmer whose feet are below the level it floats at.** There the water is ground
 to it from the bed up to that level:
@@ -166,12 +169,13 @@ to it from the bed up to that level:
 A diver's eye is 0.15 m over the water at the level it floats at (a default character: 1.65 m at
 the eye, 1.5 m under the surface), so it goes under in the first 9 ticks of a dive.
 
-**Its eye going under starts the breath.** From the tick a swimming character's eye is under the
-surface (`dived`) to the tick it comes out (`surfaced`), and until its breath is whole again, it
-keeps a breath:
+**A head under water starts the breath.** The head is where the eye is by the character's stance
+and size (`Sim::eye`), and from the tick a character's eye is under the surface (`dived`) to the
+tick it comes out (`surfaced`), and until its breath is whole again, it keeps a breath. It wades,
+swims or dives, with the `swim` block or without:
 
-- Under water it spends a second of breath a second: `breath_s` in all, the block's number (left
-  out: 30 s, `SWIM_BREATH_DEFAULT_S`).
+- Under water it spends a second of breath a second: `breath_s` in all, the block's number, the
+  block on or off (left out, or no block: 30 s, `SWIM_BREATH_DEFAULT_S`).
 - Out of the water the breath comes back, the whole of it in `BREATH_RECOVER_S` (6 s), however
   long it is: a long breath comes back faster, per second, than a short one.
 - **Out of breath it drowns**: it loses `DROWN_DAMAGE_PER_S` (10) health a second through the
@@ -182,17 +186,23 @@ keeps a breath:
 - **A character that is down spends no breath and drowns not**: a drowned body rises as any
   body without an input does, at the buoyancy speed, and comes to rest where a body lying in
   the water floats, not where a living one hangs: below.
-- A character that only wades, block or none, drowns not, whatever its head is under: the breath
-  is a diver's (*Open*).
+- **A wader drowns as a diver does** (2026-12-09): a short character in water deeper than its eye
+  height, a tall one crouched in waist-deep water and a character dropped into water too deep to
+  wade out of spend their breath there, and drowning while wading is the same death. A head that
+  stays over the surface costs nothing, however deep the water is at the feet: a default
+  character (1.65 m at the eye) wades dry up to 1.5 m, as deep as it wades. The water is never
+  asked of a character that is down before its head went under: a body lying in the water keeps
+  no breath and says nothing.
 
 **It shows, and it hashes only where it is.** `sim.state`, `sim.step` and `entity.get` give a
-diver `diving: {under, eye_depth_m, breath_left_s, breath_s, share}` from the tick its eye went
-under until its breath is whole again, and say nothing otherwise. The state hash counts the
+character under water, a diver's or a wader's, `diving: {under, eye_depth_m, breath_left_s,
+breath_s, share}` from the tick its eye went under until its breath is whole again, and say
+nothing otherwise. The state hash counts the
 breath that is left and whether the eye is under only while such a record exists, as it counts
 the held breath of a shot: a world where nobody goes under water reads and hashes as it did. The
 HUD reads it as `breath.share`, `breath.left_s`, `breath.under` and `breath.eye_depth_m`
-(`hud.md`, *Bindings*). A trigger or a script waits for the edges, each said once a dive, with
-`{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
+(`hud.md`, *Bindings*). A trigger or a script waits for the edges, each said once a going under,
+with `{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
 the character, `target` the water area; `control-protocol.md`).
 
 **A drowned body floats with its chest at the surface** (2026-12-09). In deep water the water
@@ -548,9 +558,6 @@ standing in the water) and `render-swim-pose-poses.png` (the same five without t
   simulation's model of a diver would have to change for the two to agree.
 - Currents beyond a river's profile (a flow that varies over an area, an eddy behind a rock, a
   flow that changes over time, a river that widens and narrows: its width is one number); boats.
-- The breath of a character that wades with its head under water (a short character in its
-  deepest wading water): it drowns not, with the block or without; per-character wading depths
-  when a pack needs them.
 - The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath,
   a drowned body 0.3 m under the surface) are estimates, to be measured.
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
