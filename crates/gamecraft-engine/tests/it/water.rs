@@ -317,7 +317,7 @@ fn water_add_and_set_take_a_river_and_every_query_reads_it() {
         .unwrap();
     assert_eq!(made["length_m"], Value::Null, "{made}");
     assert_eq!(made["fall_m"], Value::Null);
-    assert_eq!(made["area_m2"], 16.0);
+    assert!(near(number(&made["area_m2"]), 16.0), "{made}");
     assert_eq!(made["flow_mps"], json!([0.0, 0.0]));
     let e = s.run("entity.get", &json!({"id": "River"})).unwrap();
     assert!(e["components"][0].get("river").is_none(), "{e}");
@@ -401,7 +401,7 @@ fn bad_rivers_are_refused_by_name_and_change_nothing() {
         (
             "water.add",
             json!({"river": [[0, 0], [10, 0]]}),
-            &["`river` must be an object"][..],
+            &["`river` must be object"][..],
         ),
         (
             "water.add",

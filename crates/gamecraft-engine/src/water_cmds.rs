@@ -199,8 +199,8 @@ fn level(p: Params<'_>) -> Result<Option<f64>, CommandError> {
     }
 }
 
-/// `name` as a list of world `[x, z]` points: empty, or `min` to `max` finite points within
-/// the coordinate limit, each `[x, z]`. (The gaps between points the component checks.)
+/// `name` as a list of world `[x, z]` points: `min` to `max` finite points within the
+/// coordinate limit, each `[x, z]`. (The gaps between points the component checks.)
 fn world_points(
     name: &str,
     v: &Value,
@@ -214,7 +214,7 @@ fn world_points(
             kind_of(v)
         ))
     })?;
-    if (!items.is_empty() || min > 0) && !(min..=max).contains(&items.len()) {
+    if !(min..=max).contains(&items.len()) {
         return Err(bad(format!(
             "`{name}` has {} points; give {min} to {max}{advice}",
             items.len()
@@ -246,6 +246,9 @@ fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
     let Some(v) = p.value("outline") else {
         return Ok(None);
     };
+    if v.as_array().is_some_and(Vec::is_empty) {
+        return Ok(Some(Vec::new()));
+    }
     world_points(
         "outline",
         v,

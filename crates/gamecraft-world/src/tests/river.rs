@@ -128,11 +128,15 @@ fn at_a_bend_the_water_downstream_counts_and_the_course_is_followed_exactly() {
     // are as near; the downstream one says the water turns with the river, at the bend's level.
     let place = area.river.as_ref().unwrap().place(41.0, -2.5).unwrap();
     assert!(close(place.level, 9.8), "{}", place.level);
-    assert!(close(place.along[0], 0.7071067811865476) && close(place.along[1], 0.7071067811865476));
+    assert!(
+        close(place.along[0], std::f64::consts::FRAC_1_SQRT_2)
+            && close(place.along[1], std::f64::consts::FRAC_1_SQRT_2)
+    );
     let [fx, fz] = flow_at(&areas, 41.0, -2.5).unwrap();
     let speed = flow_profile(7.25f64.sqrt(), 3.0);
     assert!(
-        close(fx, 0.7071067811865476 * speed) && close(fz, 0.7071067811865476 * speed),
+        close(fx, std::f64::consts::FRAC_1_SQRT_2 * speed)
+            && close(fz, std::f64::consts::FRAC_1_SQRT_2 * speed),
         "{fx} {fz}"
     );
     // Exactly on the vertex: in the water, at its level, along the piece that leaves it.
@@ -141,7 +145,7 @@ fn at_a_bend_the_water_downstream_counts_and_the_course_is_followed_exactly() {
     assert_eq!(area.level_at(40.0, 0.0), Some(9.8));
     let [fx, fz] = flow_at(&areas, 40.0, 0.0).unwrap();
     assert!(
-        close(fx, 0.7071067811865476) && close(fz, 0.7071067811865476),
+        close(fx, std::f64::consts::FRAC_1_SQRT_2) && close(fz, std::f64::consts::FRAC_1_SQRT_2),
         "{fx} {fz}"
     );
     // On the inside of the bend the first piece is the nearer, and says its own level.
