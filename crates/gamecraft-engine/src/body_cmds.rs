@@ -11,7 +11,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::MAX_TILT_DEG;
 use gamecraft_math::Orientation;
 use gamecraft_sim::Sim;
-use gamecraft_world::{Body, Component};
+use gamecraft_world::{Body, Component, Entity, ModelCollider, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -40,7 +40,21 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a rigid body in the answers.
 pub(crate) const BODY_DOC: &str = "{id, name, position, rotation_y_deg, pitch_deg, roll_deg, \
-    velocity_mps, angular_velocity_dps, sleeping, mass_kg, centre_of_mass}";
+    velocity_mps, angular_velocity_dps, sleeping, mass_kg, centre_of_mass, parts}";
+
+/// How many convex parts the collider of `entity`'s model is made of while its model takes
+/// the `decomposed` collider and the simulation made its parts
+/// ([`World::model_decomposition`]): `None` for any other model, and for one whose parts
+/// are not made (it collides as its box; `sim.state`'s `problems` say why).
+pub(crate) fn collider_parts(world: &World, entity: &Entity) -> Option<usize> {
+    let model = entity.model()?;
+    let ModelCollider::Decomposed(settings) = world.model_collider(entity)? else {
+        return None;
+    };
+    world
+        .model_decomposition(&model.asset, *settings)
+        .map(|made| made.parts.hulls.len())
+}
 
 /// A body's component as `body.add` hands it back: what is set, and `null` for a default.
 fn component_json(body: &Body) -> Value {
@@ -55,7 +69,13 @@ fn component_json(body: &Body) -> Value {
 
 /// One rigid body of the running world as the answers show it.
 fn rigid_json(sim: &Sim, rigid: gamecraft_sim::Rigid) -> Value {
-    let name = sim.world().entity(rigid.id).map_or("", |e| e.name.as_str());
+    let entity = sim.world().entity(rigid.id);
+    let name = entity.map_or("", |e| e.name.as_str());
+    // How many convex parts the body's own collider is made of: one for a box, a ball, a
+    // cylinder or the hull of a `convex` model, one per part of a `decomposed` model.
+    let parts = entity
+        .and_then(|e| collider_parts(sim.world(), e))
+        .unwrap_or(1);
     json!({
         "id": rigid.id.0,
         "name": name,
@@ -70,6 +90,7 @@ fn rigid_json(sim: &Sim, rigid: gamecraft_sim::Rigid) -> Value {
         // body's own mass and the attachments' that declare one (attachment.add, mass_kg).
         "mass_kg": rigid.mass_kg,
         "centre_of_mass": rigid.centre_of_mass,
+        "parts": parts,
     })
 }
 

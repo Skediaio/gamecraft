@@ -14,9 +14,12 @@
 
 use crate::attachments::Attachment;
 use crate::component::{default_true, is_true};
+use crate::decompose::Decompose;
 use crate::error::Ctx;
 use crate::hull::ConvexHull;
-use crate::limits::{SCALE_MAX, SCALE_MIN};
+use crate::limits::{
+    DECOMPOSE_PARTS_MAX, DECOMPOSE_RESOLUTION_MAX, DECOMPOSE_RESOLUTION_MIN, SCALE_MAX, SCALE_MIN,
+};
 use crate::trimesh::TriMesh;
 use crate::{Entity, WorldError};
 use gamecraft_math::Orientation;
@@ -96,6 +99,22 @@ pub enum ModelCollider {
         /// every collision part of the file.
         from: Option<String>,
     },
+    /// The convex parts of each collision mesh of its file ([`crate::decompose`]): every
+    /// collision part the `mesh` collider has (a `*_collider` node, else a mesh of the finest
+    /// level that draws) split into convex parts where it is not convex. For a model that
+    /// moves: a crate with an open top, an L-shaped beam or a chair is a body whose hollow
+    /// stays open, where the hull of its mesh (`convex`) had a lid over it. The simulation
+    /// computes the parts from the triangles the host hands over for the `trimesh` collider,
+    /// the first time a model of the asset takes the collider
+    /// ([`crate::World::set_model_decompositions`]); the same triangles give the same parts
+    /// on every platform. Until the parts are made, or for a mesh that has none (it has no
+    /// triangle, it is flat or on a line, it has too many triangles), the model collides as
+    /// its bounding box and the simulation says why. Written `"decomposed"`, or
+    /// `{"shape": "decomposed", "resolution": 48, "max_parts": 8}` (`resolution`: voxels
+    /// along the longest side of the mesh, [`crate::limits::DECOMPOSE_RESOLUTION`] left out;
+    /// `max_parts`: the most parts a mesh is split into,
+    /// [`crate::limits::DECOMPOSE_MAX_PARTS`] left out).
+    Decomposed(Decompose),
     /// The triangles of each collision mesh of its file ([`crate::trimesh`]): every collision
     /// part the `mesh` collider has (a `*_collider` node, else a mesh of the finest level that
     /// draws), as the triangles they are, placed where the node places them. A ruin, an arch,
@@ -111,8 +130,8 @@ pub enum ModelCollider {
     /// The asset's own default, as its file says it in `asset.extras.gamecraft.collider` (the
     /// host hands it over with [`crate::World::set_model_defaults`]); [`ModelCollider::Box`]
     /// when the file says nothing. The default of a model: what a component written without a
-    /// `collider` takes. The file may say `box`, `mesh`, `convex`, `trimesh` or `none`, not
-    /// `auto`.
+    /// `collider` takes. The file may say `box`, `mesh`, `convex`, `decomposed`, `trimesh` or
+    /// `none`, not `auto`.
     Auto,
 }
 
@@ -133,6 +152,7 @@ impl ModelCollider {
             ModelCollider::Box => "box",
             ModelCollider::Mesh => "mesh",
             ModelCollider::Convex { .. } => "convex",
+            ModelCollider::Decomposed(_) => "decomposed",
             ModelCollider::Trimesh => "trimesh",
             ModelCollider::None => "none",
             ModelCollider::Auto => "auto",
@@ -153,6 +173,14 @@ impl ModelCollider {
             _ => None,
         }
     }
+
+    /// The settings of a `decomposed` collider, when it is one.
+    pub fn decompose(&self) -> Option<Decompose> {
+        match self {
+            ModelCollider::Decomposed(decompose) => Some(*decompose),
+            _ => None,
+        }
+    }
 }
 
 impl Serialize for ModelCollider {
@@ -169,6 +197,27 @@ impl Serialize for ModelCollider {
                 let mut map = serializer.serialize_map(Some(2))?;
                 map.serialize_entry("shape", "convex")?;
                 map.serialize_entry("from", name)?;
+                map.end()
+            }
+            ModelCollider::Decomposed(Decompose {
+                resolution: None,
+                max_parts: None,
+            }) => serializer.serialize_str("decomposed"),
+            ModelCollider::Decomposed(Decompose {
+                resolution,
+                max_parts,
+            }) => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(
+                    1 + usize::from(resolution.is_some()) + usize::from(max_parts.is_some()),
+                ))?;
+                map.serialize_entry("shape", "decomposed")?;
+                if let Some(resolution) = resolution {
+                    map.serialize_entry("resolution", resolution)?;
+                }
+                if let Some(max_parts) = max_parts {
+                    map.serialize_entry("max_parts", max_parts)?;
+                }
                 map.end()
             }
         }
@@ -214,7 +263,73 @@ impl<'de> serde::de::Visitor<'de> for MeshName {
     }
 }
 
-/// Reads a collider: a string, or the object form of a `convex` one.
+/// A whole number a `decomposed` collider gives: its `resolution` or its `max_parts` (read
+/// through [`serde::de::MapAccess::next_value_seed`], so that a wrong value is said to be
+/// that field of the collider).
+struct Setting(&'static str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Setting {
+    type Value = Option<u32>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<u32>, D::Error> {
+        deserializer.deserialize_option(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Setting {
+    type Value = Option<u32>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the collider's `{}`: a whole number, left out for the default",
+            self.0
+        )
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Option<u32>, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Option<u32>, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<u32>, D::Error> {
+        deserializer.deserialize_u32(self)
+    }
+
+    fn visit_u32<E: serde::de::Error>(self, value: u32) -> Result<Option<u32>, E> {
+        Ok(Some(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Option<u32>, E> {
+        u32::try_from(value)
+            .map(Some)
+            .map_err(|_| E::custom(self.not_a_count(value.to_string())))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Option<u32>, E> {
+        Err(E::custom(self.not_a_count(value.to_string())))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Option<u32>, E> {
+        Err(E::custom(self.not_a_count(value.to_string())))
+    }
+}
+
+impl Setting {
+    /// The sentence for a value that is no count from 1 up.
+    fn not_a_count(&self, value: String) -> String {
+        format!(
+            "the collider's `{}` is {value}; it must be a whole number from 1 up, left out for \
+             the default",
+            self.0
+        )
+    }
+}
+
+/// Reads a collider: a string, or the object form of a `convex` or a `decomposed` one.
 struct ColliderVisitor;
 
 impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
@@ -223,8 +338,9 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "a collider: \"box\", \"mesh\", \"convex\", \"trimesh\", \"none\" or \"auto\", or \
-             {{\"shape\": \"convex\", \"from\": \"<a mesh of the asset>\"}}"
+            "a collider: \"box\", \"mesh\", \"convex\", \"decomposed\", \"trimesh\", \"none\" \
+             or \"auto\", or {{\"shape\": \"convex\", \"from\": \"<a mesh of the asset>\"}}, or \
+             {{\"shape\": \"decomposed\", \"resolution\": 48, \"max_parts\": 8}}"
         )
     }
 
@@ -233,13 +349,16 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
             "box" => Ok(ModelCollider::Box),
             "mesh" => Ok(ModelCollider::Mesh),
             "convex" => Ok(ModelCollider::Convex { from: None }),
+            "decomposed" => Ok(ModelCollider::Decomposed(Decompose::DEFAULT)),
             "trimesh" => Ok(ModelCollider::Trimesh),
             "none" => Ok(ModelCollider::None),
             "auto" => Ok(ModelCollider::Auto),
-            other => Err(E::unknown_variant(
-                other,
-                &["box", "mesh", "convex", "trimesh", "none", "auto"],
-            )),
+            // Not serde's own `unknown variant`, which would not say what was wrong.
+            other => Err(E::custom(format!(
+                "unknown collider `{other}`: a collider is \"box\", \"mesh\", \"convex\", \
+                 \"decomposed\", \"trimesh\", \"none\" or \"auto\", or an object such as \
+                 {{\"shape\": \"convex\", \"from\": \"<a mesh of the asset>\"}}"
+            ))),
         }
     }
 
@@ -251,6 +370,8 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
     ) -> Result<ModelCollider, A::Error> {
         let mut shape: Option<String> = None;
         let mut from: Option<Option<String>> = None;
+        let mut resolution: Option<Option<u32>> = None;
+        let mut max_parts: Option<Option<u32>> = None;
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "shape" => {
@@ -269,9 +390,26 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
                     }
                     from = Some(map.next_value_seed(MeshName)?);
                 }
+                "resolution" => {
+                    if resolution.is_some() {
+                        return Err(<A::Error as serde::de::Error>::custom(
+                            "the collider says `resolution` twice",
+                        ));
+                    }
+                    resolution = Some(map.next_value_seed(Setting("resolution"))?);
+                }
+                "max_parts" => {
+                    if max_parts.is_some() {
+                        return Err(<A::Error as serde::de::Error>::custom(
+                            "the collider says `max_parts` twice",
+                        ));
+                    }
+                    max_parts = Some(map.next_value_seed(Setting("max_parts"))?);
+                }
                 other => {
                     return Err(<A::Error as serde::de::Error>::custom(format!(
-                        "unknown field `{other}` in the collider, expected `shape` or `from`"
+                        "unknown field `{other}` in the collider, expected `shape`, `from`, \
+                         `resolution` or `max_parts`"
                     )));
                 }
             }
@@ -281,13 +419,35 @@ impl<'de> serde::de::Visitor<'de> for ColliderVisitor {
                 "the collider says no `shape`: expected `{\"shape\": \"convex\"}`",
             ));
         };
+        let (resolution, max_parts) = (resolution.flatten(), max_parts.flatten());
         match shape.as_str() {
-            "convex" => Ok(ModelCollider::Convex {
-                from: from.flatten(),
-            }),
+            "convex" => {
+                if resolution.is_some() || max_parts.is_some() {
+                    return Err(<A::Error as serde::de::Error>::custom(
+                        "the collider is `convex`, which takes a `from` and no `resolution` or \
+                         `max_parts`: those are the `decomposed` collider's",
+                    ));
+                }
+                Ok(ModelCollider::Convex {
+                    from: from.flatten(),
+                })
+            }
+            "decomposed" => {
+                if from.is_some() {
+                    return Err(<A::Error as serde::de::Error>::custom(
+                        "the collider is `decomposed`, which takes every collision mesh of the \
+                         asset and no `from`: that is the `convex` collider's",
+                    ));
+                }
+                Ok(ModelCollider::Decomposed(Decompose {
+                    resolution,
+                    max_parts,
+                }))
+            }
             other => Err(<A::Error as serde::de::Error>::custom(format!(
-                "unknown shape `{other}` in the collider, expected `convex`; a box, a mesh, a \
-                 trimesh, `none` or `auto` is written as a string, as `\"collider\": \"box\"`"
+                "unknown shape `{other}` in the collider, expected `convex` or `decomposed`; a \
+                 box, a mesh, a trimesh, `none` or `auto` is written as a string, as \
+                 `\"collider\": \"box\"`"
             ))),
         }
     }
@@ -337,6 +497,8 @@ pub struct Model {
     /// `box` (the asset's bounding box), `mesh` (the asset's own geometry, a box per
     /// `*_collider` node or per mesh of the file), `convex` (the convex hull of a mesh:
     /// `"convex"`, or `{"shape": "convex", "from": "<mesh>"}` for one mesh by name),
+    /// `decomposed` (the convex parts of each collision mesh, for a model that moves:
+    /// `"decomposed"`, or `{"shape": "decomposed", "resolution": 48, "max_parts": 8}`),
     /// `trimesh` (the triangles of each collision mesh: a ruin, an arch or an L-shaped wall;
     /// a fixed model only), `none`,
     /// or `auto` (the asset's own default, as its file says in `asset.extras.gamecraft.collider`;
@@ -459,6 +621,30 @@ impl Model {
             ));
         }
         ctx.range("model.scale", self.scale, SCALE_MIN, SCALE_MAX, "")?;
+        if let ModelCollider::Decomposed(Decompose {
+            resolution,
+            max_parts,
+        }) = self.collider
+        {
+            if let Some(resolution) = resolution {
+                ctx.range(
+                    "model.collider.resolution",
+                    f64::from(resolution),
+                    f64::from(DECOMPOSE_RESOLUTION_MIN),
+                    f64::from(DECOMPOSE_RESOLUTION_MAX),
+                    " (voxels along the longest side of the mesh)",
+                )?;
+            }
+            if let Some(max_parts) = max_parts {
+                ctx.range(
+                    "model.collider.max_parts",
+                    f64::from(max_parts),
+                    1.0,
+                    f64::from(DECOMPOSE_PARTS_MAX),
+                    " (convex parts a mesh is split into)",
+                )?;
+            }
+        }
         if let ModelCollider::Convex { from: Some(from) } = &self.collider
             && (from.trim().is_empty() || from.chars().count() > MAX_COLLIDER_NAME_CHARS)
         {
