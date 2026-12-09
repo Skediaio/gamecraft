@@ -922,6 +922,27 @@ fn zz_diagnostics() {
         300,
         30,
     );
+    let slab_box = box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032]);
+    let north_low = box_hull([-0.032, -0.032, -0.032], [2.032, 0.806, 0.29]);
+    text += &scene(
+        "the slab twice",
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(vec![slab_box.clone(), slab_box]),
+        300,
+        30,
+    );
+    text += &scene(
+        "slab and north low",
+        [0.0; 3],
+        Some([1.0, 3.0, 1.0]),
+        Some(vec![
+            box_hull([-0.032, -0.032, -0.032], [2.032, 0.29, 2.032]),
+            north_low,
+        ]),
+        300,
+        30,
+    );
     assert!(text.is_empty(), "{text}");
 }
 
