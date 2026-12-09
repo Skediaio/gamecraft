@@ -11805,7 +11805,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     // Three decimals of a number, as text.
     let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
     // The best candidate of an answer: its source, stance, protection and concealment.
-    let best = |v: &Value| -> Result<(&str, &str, f64, f64), String> {
+    fn best(v: &Value) -> Result<(&str, &str, f64, f64), String> {
         let c = v
             .get("candidates")
             .and_then(Value::as_array)
@@ -11816,7 +11816,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("the best candidate says no {key}: {c}"))
         };
-        let number = |key: &str| {
+        let number = |key: &str| -> Result<f64, String> {
             c.get(key)
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("the best candidate says no {key}: {c}"))
@@ -11827,8 +11827,8 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
             number("protection")?,
             number("concealment")?,
         ))
-    };
-    let places = |v: &Value, source: &str| -> usize {
+    }
+    fn places(v: &Value, source: &str) -> usize {
         v.get("candidates")
             .and_then(Value::as_array)
             .map_or(0, |a| {
@@ -11836,7 +11836,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
                     .filter(|c| c.get("source").and_then(Value::as_str) == Some(source))
                     .count()
             })
-    };
+    }
     // On the document: the hedge is one wall of leaves, the log a cover for a lying body.
     let v = run(
         &mut session,
@@ -11915,7 +11915,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
     ) = (None, None, None, None);
     let (mut hits_east, mut hits_west) = (0usize, 0usize);
     let mut best_known: f64 = 0.0;
-    let ground_z = |state: &Value, name: &str| -> Result<f64, String> {
+    fn ground_z(state: &Value, name: &str) -> Result<f64, String> {
         who(state, name)?
             .get("position")
             .and_then(Value::as_array)
@@ -11923,7 +11923,7 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
             .and_then(Value::as_f64)
             .ok_or_else(|| format!("no z for {name} in sim.state"))
     };
-    let stance_of = |state: &Value, name: &str| -> Result<&str, String> {
+    fn stance_of(state: &Value, name: &str) -> Result<&str, String> {
         who(state, name)?
             .get("stance")
             .and_then(Value::as_str)
