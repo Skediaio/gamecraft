@@ -63,7 +63,7 @@ pub const DROWNED_FLOAT_DEPTH_M: f64 = 0.3;
 /// What keeps a character that finds itself below the level it floats at from floating up to
 /// it in the tick ([`crate::motion::Surroundings::step`]): it is a diver, or it is down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Under {
+pub(crate) struct Under {
     /// Its eye was under water at the end of the last tick: a diver, which goes where its
     /// input asks.
     pub diver: bool,

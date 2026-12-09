@@ -4090,18 +4090,18 @@ pub fn drowned_float(hashes: &mut Hashes) -> Result<(), String> {
     for (name, position, components) in [
         (
             "Diver",
-            [-51, 1.5, -5],
+            [-51.0, 1.5, -5.0],
             json!([{"type": "character", "swim": {"enabled": true, "breath_s": 1}}, {"type": "health"}]),
         ),
         (
             "Floater",
-            [-51, 0, 5],
+            [-51.0, 0.0, 5.0],
             json!([{"type": "character"}, {"type": "health", "current": 0}]),
         ),
-        ("Wader", [-40, 0, -15], json!([{"type": "character"}])),
+        ("Wader", [-40.0, 0.0, -15.0], json!([{"type": "character"}])),
         (
             "Drifter",
-            [-5, 0, 0],
+            [-5.0, 0.0, 0.0],
             json!([{"type": "character"}, {"type": "health", "current": 0}]),
         ),
     ] {

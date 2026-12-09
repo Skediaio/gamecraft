@@ -341,7 +341,8 @@ impl Skeleton {
         };
         let layers = [(played.before, out), (played.clip, played.share)];
         for (layer, weight) in layers {
-            if let (Some((at, t)), true) = (layer, weight > 0.0)
+            if weight > 0.0
+                && let Some((at, t)) = layer
                 && let Some(clip) = clips.get(at)
             {
                 drew |= self.water_clip(drawn, clip, t, motion, weight, pivot);
