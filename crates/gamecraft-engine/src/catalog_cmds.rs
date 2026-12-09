@@ -153,7 +153,9 @@ const SHAPE_FIELDS: &[Field] = &[
         "\"box\"|\"sphere\"|\"cylinder\"|\"prism\"",
         None,
         "Required. A box (turned with the entity), a sphere, an upright cylinder, or a prism: an \
-         outline extruded over height_m, upright, a fixed collider never a rigid body.",
+         outline extruded over height_m. A prism stands upright, unless it has a `body`: a \
+         convex outline without holes is then a rigid body, the hull of its extrusion, and \
+         tumbles as it is pushed.",
     ),
     field(
         "size",
@@ -169,6 +171,16 @@ const SHAPE_FIELDS: &[Field] = &[
         Some("m"),
         "A prism's height, 0.001 to 10000, before the entity's y scale: it stands on the \
          entity's position. Only a prism has it.",
+    ),
+    field(
+        "base",
+        "\"flat\"|\"terrain\"",
+        None,
+        "Where the bottom of a prism is; only a prism has it. flat (the default, left out): on \
+         the entity's base. terrain: the bottom follows the ground under each corner of the \
+         outline and of its holes, and the roof stays at height_m, so a building on a hillside \
+         neither floats over its low corner nor sinks at its high one. The world must then have \
+         a terrain, and the prism stands still (no `body`: a rigid prism has a flat bottom).",
     ),
     field(
         "outline",
@@ -613,9 +625,11 @@ const MODEL_FIELDS: &[Field] = &[
         None,
         "The gear a character wears, a plain list in the order it was put on (at most 32): \
          `mesh` (required: the item's glTF), `slot` (one item per slot), `layer` (a higher layer \
-         covers a lower one), `mount` (`skeleton`, the default, for a skinned item, or a socket \
-         of the character's model such as `socket_head` for a rigid one), `hides` (body regions \
-         not drawn: `body_torso`), `covers` (sockets whose lower items are dropped), \
+         covers a lower one; left out, the slot's usual one: a shirt 20, armour 40), `mount` \
+         (`skeleton`, the default, for a skinned item, or a socket of the character's model such \
+         as `socket_head` for a rigid one), `hides` (the body regions it covers fully, by name: \
+         `body_torso`; not drawn in the body nor in any lower layer while it is worn), `covers` \
+         (sockets whose lower items are dropped), \
          `provides_sockets`, `wants_variant` (`{uniform_top: deflated}`), `variants` (name to \
          mesh) and `first_person` (`both` or `third_only`); the keys of a pack's `items.json` \
          item, whose other keys are ignored. A skinned item follows every pose of the body, a \
@@ -2355,7 +2369,8 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "body",
         summary: "A rigid body: while a simulation runs the physics moves the entity's `shape` \
-                  (a box, a cylinder or a sphere) or, without one, its `model`'s bounding box. It \
+                  (a box, a cylinder, a sphere, or a convex prism without holes) or, without one, \
+                  its `model`'s bounding box. It \
                   falls, tumbles, lands and sleeps, and every tick its position and three angles \
                   are written back into the entity. body.add, body.set_velocity, body.impulse and \
                   body.teleport drive it while playing. Not on a character (one stands upright), nor \
@@ -2658,15 +2673,26 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "shape",
-        &[|| {
-            json!({
-                "type": "shape",
-                "kind": "prism",
-                "height_m": 3,
-                "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
-                "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
-            })
-        }],
+        &[
+            || {
+                json!({
+                    "type": "shape",
+                    "kind": "prism",
+                    "height_m": 3,
+                    "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                    "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
+                })
+            },
+            || {
+                json!({
+                    "type": "shape",
+                    "kind": "prism",
+                    "height_m": 3,
+                    "base": "terrain",
+                    "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                })
+            },
+        ],
     ),
     (
         "treatment",

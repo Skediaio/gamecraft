@@ -398,6 +398,11 @@ pub struct ModelStats {
     /// distances without the far level's margin (the same as `until_m` for a character, or
     /// where no cell has a merged mesh).
     pub own_until_m: Vec<f64>,
+    /// Triangles the instances drawn leave out because a layer worn over the model covers
+    /// their body region (`design/characters.md`, *Layers hide what they cover*): the
+    /// triangles their meshes would submit if the garment under were drawn whole. Zero for a
+    /// model nothing is worn over, and always was before 2026-12-08.
+    pub covered_triangles: u64,
 }
 
 /// Counts of the last live frame ([`WorldRenderer::draw`]); a picture leaves them as they

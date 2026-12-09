@@ -166,6 +166,10 @@ pub struct Prim {
 /// Influences kept per vertex: the heaviest of the file's sets ([`gamecraft_project::skin::INFLUENCES`]).
 pub const INFLUENCES: usize = skin::INFLUENCES;
 
+// The region of a triangle is found from as many influences per corner as are kept
+// (`gamecraft_world::gear::triangle_regions`).
+const _: () = assert!(INFLUENCES == gamecraft_world::gear::INFLUENCES);
+
 /// A skin of a model's file, as the renderer poses it: the joints of one palette, in its order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkinData {

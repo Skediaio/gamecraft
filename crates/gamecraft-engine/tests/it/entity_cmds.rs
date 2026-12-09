@@ -214,7 +214,7 @@ fn add_refuses_wrong_components_by_type_and_field() {
         at(json!({"type": "shape", "kind": "prism", "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]})),
         &["shape.height_m"],
     );
-    // It stands upright, and is never a rigid body.
+    // Without a `body` it stands upright.
     refuse(
         &mut s,
         "entity.add",
@@ -223,15 +223,72 @@ fn add_refuses_wrong_components_by_type_and_field() {
         ]}),
         &["pitch_deg", "upright"],
     );
+    // A rigid prism is convex and has no holes: the L is refused naming its inner corner, a
+    // courtyard naming its holes, and one on the terrain naming its base.
     refuse(
         &mut s,
         "entity.add",
         json!({"position": [0, 0, 0], "components": [
-            {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]},
+            {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [2, 4], [2, 2], [0, 2]]},
             {"type": "body"}
         ]}),
-        &["body", "fixed"],
+        &["shape.outline[4] is [2,2]", "convex"],
     );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"position": [0, 0, 0], "components": [
+            {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]],
+             "holes": [[[1, 1], [1, 3], [3, 3], [3, 1]]]},
+            {"type": "body"}
+        ]}),
+        &["shape.holes is 1 holes", "no holes"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"position": [0, 0, 0], "components": [
+            {"type": "shape", "kind": "prism", "height_m": 3, "base": "terrain",
+             "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]},
+            {"type": "body"}
+        ]}),
+        &["shape.base is \"terrain\"", "flat bottom"],
+    );
+    // A convex prism with a `body` is taken, tilted as it tumbles.
+    let r = s
+        .run(
+            "entity.add",
+            &json!({"position": [0, 0, 0], "pitch_deg": 10, "components": [
+                {"type": "shape", "kind": "prism", "height_m": 3, "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]},
+                {"type": "body"}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(r["id"], json!(4));
+    assert_eq!(r["position"], json!([0.0, 0.0, 0.0]));
+    let e = s.document().entity(EntityId(4)).unwrap();
+    assert_eq!(e.pitch_deg, 10.0);
+    assert!(e.body().is_some());
+    // And one on the terrain stands still, on the ground of the example world.
+    let r = s
+        .run(
+            "entity.add",
+            &json!({"at": [10, 5], "components": [
+                {"type": "shape", "kind": "prism", "height_m": 3, "base": "terrain",
+                 "outline": [[0, 0], [4, 0], [4, 4], [0, 4]]}
+            ]}),
+        )
+        .unwrap();
+    let id = EntityId(5);
+    assert_eq!(r["id"], json!(5));
+    let e = s.document().entity(id).unwrap();
+    let gamecraft_world::Shape {
+        base: gamecraft_world::prism::Base::Terrain,
+        ..
+    } = e.shape().unwrap()
+    else {
+        panic!("on the terrain: {:?}", e.shape());
+    };
 }
 
 #[test]

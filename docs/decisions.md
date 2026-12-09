@@ -8,6 +8,69 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-08: A prism with a convex outline is a rigid body as the hull of its extrusion, and a prism on the terrain has its walls taken down to the ground
+
+Roadmap M3, item 22, the open line *a prism that is a rigid body, a prism tilted or swept
+along a slope* (the decision of 2026-12-06 left it open). An agent that gives a block, a wedge
+or a kerb a `body` expects it to fall and tumble like the box next to it, and a building
+placed on a hillside at anything but the lowest ground floats over its low corner. Decisions:
+
+- **A rigid prism is the convex hull of its extrusion, and nothing the hull would misdescribe
+  is taken.** The outline at the base and at the height, hulled by the engine's own quickhull
+  (`Shape::extrusion`), as a model's one hull is a body; the mass is the hull's volume at the
+  material's density, as every shape's is. The document refuses, naming the fault: a concave
+  outline (`shape.outline[3] is [2,2]`, the inner corner the hull would fill), holes (the hull
+  would fill the courtyard), more than 128 outline points (the hull has twice the corners; the
+  library caps a polyhedron at 256), and `base: "terrain"` (a rigid prism has a flat bottom).
+  The check builds the very hull the simulation builds and refuses one the library could not
+  meet, so the document never holds a body the simulation cannot make. Chosen over a dynamic
+  triangle mesh (the library has none: a mesh has no volume and no inside) and over keeping
+  the refusal of 2026-12-06. A decomposition of a concave outline into convex parts stays
+  open: it is derived data with a solver of its own, for outlines an agent rarely gives a body.
+- **A prism that stands still stays upright, and one with a `body` is tilted as it tumbles.**
+  The upright rule of 2026-12-06 now holds only without a `body`. Turned, a prism is what a
+  ray cuts as its hull (`ray::cut_convex`, as a model's hull), what a character is pushed out
+  of as out of a tipped box (the facets of the placed hull), what the navigation raster takes
+  as the upright prism around the turned corners, and what the spatial index boxes around the
+  corners of both caps. Upright, every cut, solid and collider is built as before, to the bit.
+- **`base: "terrain"`: the bottom follows the ground under each corner, the roof stays at
+  `height_m`, the walls stay vertical.** A sheared prism: each wall runs from its corner's
+  bottom, the ground there less the entity's base, up to the roof. Chosen over tilting the
+  whole prism to the slope (a wedge of gap under one side, the roof tilted, a courtyard's floor
+  sloped) and over the import's rule of the lowest ground (right for a building, which is
+  buried where the ground rises; wrong for a prism an agent places at the mean or the high
+  ground, which would float). A corner off the terrain stands on the entity's base; a corner
+  under ground above the roof is buried to the roof and its wall triangles are left out. A
+  wall's bottom is straight between its ends' ground, so the detail of the ground within a
+  wall's length is not followed (a corner goes where the ground turns). The world must have
+  a terrain (`shape.base` is refused, naming it), and the prism must stand still.
+- **One function gives the corners to every reader**: `Shape::bottoms_on`. The collider (the
+  triangle mesh of that surface), a ray (`ray::cut_prism_on`), a walking character's solid
+  (from the lowest corner up), the navigation raster and the renderer all ask it, so they
+  meet and draw the same walls.
+- **The collider and the solid follow the ground.** The ground changes under a running world
+  by another terrain (a whole take-over) and by a road that starts or stops levelling it (a
+  take-over kept to what the change touched). Neither makes the collider of a prism on the
+  terrain again by itself: a whole take-over keeps the collider of an entity it finds
+  unchanged, and the other renews only what was touched. So whenever the field is another
+  one, every fixed collider is made again, in id order (`Sim::sync_footing`), and the solids
+  of the prisms on it too (`Solids::set_ground`): the library holds the same colliders in the
+  same order after either, and both step to the same hash. A world without a prism on the
+  terrain makes none again.
+- **The renderer never merges a prism on the terrain into a far level.** What it draws follows
+  the ground, which a cell's content hash does not hold, so a cached level could be stale
+  after a sculpt; its own item draws at every distance, as a cable's does. A flat prism is
+  merged as before. (Chosen over hashing the ground into every cell: the far cache's keys are
+  files on disk, and a field is megabytes.)
+- **No hash moved.** `base` is written only when it is `terrain`, the kind stays last of the
+  enum, and a world without a prism, or with flat ones, serialises, hashes and steps as
+  before. The oracle across targets is `prism-body` of `gamecraft-wasmcheck`: a character and
+  a ray meet a wall down to the ground under its base, a rigid prism pushed high up tips over
+  and lies on a side face, and the ground is made steeper under them while the world plays.
+- **The import keeps flat bottoms.** `geodata.import` stands a building on the lowest ground
+  under it, which is the same picture as walls taken down to the ground there, so it leaves
+  `base` out.
+
 ### 2026-12-08: A diver is a swimmer below the level it floats at; the breath is state, hashed only while it is kept
 
 Roadmap M3, *Diving, breath under water and drowning* (`design/water.md`, *Diving and
@@ -48,6 +111,58 @@ breath*). Decisions:
 Why: the engine has the mechanism and a pack the numbers (rule 16); what an agent can see and
 hash it can test (rules 4 and 11); and the three estimates (1 m/s, 0.5 m/s, 10 health a
 second) are named constants, as `WADE_MAX_DEPTH_M` is, until a pack measures them.
+
+### 2026-12-08: A layer hides what it covers: the regions of the body as one table, the region of a triangle by the joints that weigh most on it, and the slot's usual layer where an item sets none
+
+The roadmap's characters item left "the hidden-under-layer rules" open: where a layer covers
+another, the one under it poked through when the skin moved (a shirt's chest through a vest
+at a shoulder, in a crouch), because the two are weighted to different joints and the vest
+could only hide the body's own nodes by name (`design/characters.md`, *Layers hide what they
+cover*). Decisions:
+
+- **The regions an item covers are its `hides`**, the field it had since 2026-12-03 ("the
+  body regions it hides fully"), not a new `covers`: `covers` is the list of sockets whose
+  lower items are dropped, and a garment saying what it covers in one word for the body and
+  for the layers under it is one rule, not two. The list is the sixteen of `skeleton.md`
+  (`gamecraft_world::gear::REGIONS`, every canonical joint in exactly one, held to
+  `tools/characters/canonical-humanoid.json` by a test) and the mannequin's region nodes are
+  named by it, so a garment's `hides` hides the body's nodes by name as before *and* the
+  triangles of every lower layer by their region.
+- **A triangle's region is where its corners weigh most**, summed per region over the three
+  corners, the lowest region on a tie: the rule of `tools/characters/base_body.py`, so a body
+  the script split and the same body's triangles at run time agree. A palette row counts for
+  the canonical joint it follows (the rig check's name: a joint map applied, an extra joint
+  under its nearest canonical ancestor). A rigid part, a triangle the lists do not hold
+  whole, a weight that is not a number and a joint the table does not name are of no region
+  and are drawn. One function decides ([`Regions::hides`]), in `gamecraft-world`, with no
+  GPU; the renderer filters each skinned prim's indices through it in a variant of the model.
+- **Only a higher layer hides; equal layers both draw.** For each worn item the regions of
+  the items above it are left out of its triangles; the body is under everything (the union,
+  as before). An item hides nothing of itself.
+- **An item whose `layer` is 0 takes the usual layer of its slot** (the *Layer* column of the
+  gear table: `uniform_top` 20, `armour` 40, ...), so a pack that names slots and no layers
+  gets clothing under a vest under plates. Chosen over keeping 0: the brief's "base clothing
+  1, vest 2, plates 3, pouches 4" is the table's own order, and an explicit layer still wins.
+  The order within the list is unchanged for any list that set layers, as every example did.
+- **A `hides` entry that is no region is refused** by the world's validation, naming the
+  field, the value and the nearest region: it was a silent no-op before (nothing was hidden),
+  and rule 4 asks for a sentence. A list that never went through validation resolves without
+  a panic and hides nothing by such a name.
+- **Nothing hidden, nothing hashed.** `entity.get` answers `gear` with each item's layer, the
+  regions it hides, those a higher layer hides of it and by which; `view.render`'s model rows
+  carry `covered_triangles`. It is all render-side: `wears` is data as before, the
+  `postcard` form of the component does not change, and no pinned hash moves (the full gate's
+  wasm-hash job names none).
+- **Not done:** a partial cover (a short sleeve, a low-cut vest) still needs the lower item's
+  `deflated` variant or a finer split of the regions; a gear attachment on a socket (the
+  older path) hides the body by its file's declaration and has no layer; the regions are the
+  canonical body's.
+
+Evidence: `gamecraft-world`'s `gear::tests` (the triangle's region from its weights, a vest
+over a shirt hiding the shirt's torso and not its sleeves, equal layers both drawing, the
+nearest region), `gamecraft-engine`'s `tests/it/models.rs` (`entity.get`'s `gear`, the
+refusal), and the GPU test `gear_worn::a_vest_hides_the_shirt_under_it` with its stills
+`gear-layers-before.png` and `gear-layers-after.png`, crouched.
 
 ### 2026-12-08: Water with a flow carries what is in it: a swimmer at the whole flow, a wader by a share that grows with the depth, a loose body by drag
 
