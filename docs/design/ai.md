@@ -304,11 +304,12 @@ behind the wood, and **prone**, with its head end at the wood and its feet as fa
 as the body is long (`height - 2 * radius`). The body is the one the simulation puts there:
 `stance.rs`'s chest, eyes and head end of the notch a name asks for. A behaviour that takes
 the place goes down into that stance when it hides there, keeps it on its way to the peek
-and rises at the peek to fire; a body that was ordered lower (`gm.order` with a `stance`)
-stays where it was ordered, and the crouch of a wary patrol (`crouch_when_wary`) does not
-stand up a body a cover asked to lie. Every other candidate says `stance: "stand"`. A low
-wall is still no cover for a standing soldier: its places are weighed standing (*What is not
-here yet*).
+and rises at the peek to fire: it rises to look before it sees, for from down behind the wood
+nothing is in view (until 2026-12-09 it rose only for an enemy it saw, and so never rose); a
+body that was ordered lower (`gm.order` with a `stance`) stays where it was ordered, at the
+peek too, and the crouch of a wary patrol (`crouch_when_wary`) does not stand up a body a
+cover asked to lie. Every other candidate says `stance: "stand"`. A low wall is still no
+cover for a standing soldier: its places are weighed standing (*What is not here yet*).
 
 ### The cycle
 

@@ -63,7 +63,9 @@
 //! vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
 //! enemy is within `concealed_fire_range_m` or engages it, and is not drawn out by a shot it
 //! hears or by an enemy it still knows but cannot see; once what it knew of it has faded it
-//! searches as anyone does.
+//! searches as anyone does. Behind a fallen trunk, whose place hides only a crouched or lying
+//! body, it goes down into that stance to hide and rises at the peek point to fire, where it
+//! sees the enemy again; ordered lower (`gm.order` with a `stance`), it stays down.
 //!
 //! A member of a team, a `team` component that lists it ([`crate::teams`], `docs/design/ai.md`,
 //! *Teams*), is one of a squad before it is on its own. Out of contact a follower keeps its
@@ -1226,6 +1228,15 @@ impl Mind<'_> {
                 // down in the stance of its cover until it is there, where it rises to fire.
                 let (input, steering) = match enemy {
                     Some(t) if at(peek, ai::COVER_ARRIVE_M) => (fight(t), false),
+                    // There, and no enemy in view from down in the stance its cover asked for
+                    // (a lying body behind a fallen trunk sees nothing over the wood): it
+                    // rises into the stance it was ordered to, to look and to fire from
+                    // there as it does for an enemy it sees; ordered lower, it stays down.
+                    // Until 2026-12-09 it waited for an enemy only a standing body could see,
+                    // and never rose.
+                    None if at(peek, ai::COVER_ARRIVE_M) && hide != self.stance() => {
+                        (self.stand(face), false)
+                    }
                     _ => {
                         let (input, steering) = stepping(peek);
                         (in_stance(input, hide), steering)
