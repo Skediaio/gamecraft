@@ -49,6 +49,12 @@ pub enum NetError {
         /// What it is, and what it may be.
         detail: String,
     },
+    /// The client's prediction could not go on: why, as a sentence.
+    Predict(String),
+    /// No seat has this number.
+    UnknownSeat(u32),
+    /// The session cannot do what was asked: the sentence says why and what to do.
+    Session(String),
 }
 
 impl fmt::Display for NetError {
@@ -82,6 +88,14 @@ impl fmt::Display for NetError {
             NetError::Config { field, detail } => {
                 write!(f, "the configuration's `{field}` is invalid: {detail}")
             }
+            NetError::Predict(why) => write!(f, "the prediction cannot go on: {why}"),
+            NetError::UnknownSeat(seat) => {
+                write!(
+                    f,
+                    "no seat {seat}; net.state lists the seats of the session"
+                )
+            }
+            NetError::Session(why) => write!(f, "{why}"),
         }
     }
 }

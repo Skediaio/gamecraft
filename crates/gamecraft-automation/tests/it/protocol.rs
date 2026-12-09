@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 37] = [
+const HOST_COMMANDS: [&str; 42] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -40,9 +40,14 @@ const HOST_COMMANDS: [&str; 37] = [
     "input.conflicts",
     "input.reset",
     "input.unbind",
+    "journal.epoch",
     "journal.save",
     "map.list",
     "model.check",
+    "net.kick",
+    "net.role",
+    "net.save",
+    "net.state",
     "pack.add_dependency",
     "project.cells",
     "project.export",
@@ -56,6 +61,94 @@ const HOST_COMMANDS: [&str; 37] = [
     "view.render",
     "view.screenshot",
 ];
+
+/// A network session that knows one thing.
+struct StubNet;
+
+impl gamecraft_automation::NetBackend for StubNet {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "server", "seats": []}))
+    }
+
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        Ok(json!({"seat": seat, "role": role, "entities": []}))
+    }
+
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        Ok(json!({"seat": seat, "kicked": true, "reason": reason}))
+    }
+}
+
+/// A network session this host joined as a client: it gives no roles.
+struct ClientNet;
+
+impl gamecraft_automation::NetBackend for ClientNet {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "client"}))
+    }
+}
+
+#[test]
+fn net_role_and_kick_are_the_serving_hosts_and_name_their_parameters() {
+    let mut h = host();
+    for (id, params) in [
+        ("net.role", json!({"seat": 1, "role": "player"})),
+        ("net.kick", json!({"seat": 1})),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains("no network session"), "{error}");
+        let listed = commands(&mut h, json!({"id": id}));
+        assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+        assert_eq!(listed[0]["right"], "host", "{}", listed[0]);
+    }
+    h.set_net(Some(Box::new(StubNet)));
+    let given = ok(
+        &mut h,
+        "net.role",
+        json!({"seat": 2, "role": "game_master"}),
+    );
+    assert_eq!(given["role"], "game_master");
+    let bad = err(&mut h, "net.role", json!({"seat": 2, "role": "king"}));
+    assert!(bad.contains("role"), "{bad}");
+    let bad = err(&mut h, "net.role", json!({"seat": -1, "role": "player"}));
+    assert!(bad.contains("seat"), "{bad}");
+    let bad = err(&mut h, "net.kick", json!({}));
+    assert!(bad.contains("seat"), "{bad}");
+    let kicked = ok(&mut h, "net.kick", json!({"seat": 3}));
+    assert_eq!(kicked["kicked"], true);
+    // A client's session gives no roles: the default answer says whose they are.
+    h.set_net(Some(Box::new(ClientNet)));
+    let error = err(&mut h, "net.role", json!({"seat": 2, "role": "player"}));
+    assert!(error.contains("does not serve"), "{error}");
+    assert!(!h.is_dirty());
+}
+
+#[test]
+fn net_state_says_what_the_session_knows_or_that_none_runs() {
+    let mut h = host();
+    let error = err(&mut h, "net.state", json!({}));
+    assert!(
+        error.contains("net.state") && error.contains("no network session"),
+        "{error}"
+    );
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    assert!(
+        listed[0]["disabledReason"]
+            .as_str()
+            .unwrap()
+            .contains("no network session")
+    );
+    let bad = err(&mut h, "net.state", json!({"seat": 1}));
+    assert!(bad.contains("seat"), "{bad}");
+    h.set_net(Some(Box::new(StubNet)));
+    let state = ok(&mut h, "net.state", json!({}));
+    assert_eq!(state, json!({"role": "server", "seats": []}));
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], true, "{}", listed[0]);
+    // The document does not change.
+    assert!(!h.is_dirty());
+}
 
 #[test]
 fn a_command_that_succeeds_has_a_time() {
@@ -322,6 +415,10 @@ fn every_listed_example_runs() {
             || id.starts_with("pack.")
             || id.starts_with("asset.")
             || id == "journal.save"
+            || id == "journal.epoch"
+            || id == "net.save"
+            // A round in flight is the engine's examples' to make (tests/it/examples.rs).
+            || id == "projectile.place"
             || id == "map.list"
             || id == "terrain.import"
             || id.starts_with("geodata.")
@@ -922,6 +1019,10 @@ fn every_listed_example_runs() {
             }
             fresh.session_mut().replace_document(world);
             ok(&mut fresh, "sim.start", json!({}));
+        }
+        // The network session is the host's to give.
+        if id.starts_with("net.") {
+            fresh.set_net(Some(Box::new(StubNet)));
         }
         // The window's frame is the window's to give (the bridge tests give one too).
         if id == "view.screenshot" {

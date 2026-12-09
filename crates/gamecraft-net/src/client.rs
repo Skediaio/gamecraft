@@ -14,10 +14,12 @@
 //! acknowledged, so the server never takes it for a baseline; that baseline ages out and the
 //! entity then comes whole.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gamecraft_world::EntityId;
 
+use crate::control::Check;
+use crate::interest::interest_hash;
 use crate::packet::{InputPacket, RecordBody, StatePacket};
 use crate::replica::Replica;
 use crate::{ACK_WINDOW, HISTORY_KEEP, NetError};
@@ -120,6 +122,9 @@ pub struct Client {
     tombstones: BTreeMap<EntityId, u64>,
     /// The number of the last input packet sent.
     input_seq: u64,
+    /// The state packets received whole and acknowledged, back to [`HISTORY_KEEP`]: what the
+    /// interest hash counts ([`Client::interest`]).
+    marked: BTreeSet<u64>,
     stats: ClientStats,
 }
 
@@ -187,8 +192,47 @@ impl Client {
         false
     }
 
+    /// The interest hash of what the client holds as of the state packet `through`
+    /// ([`crate::interest`]): for every entity, the newest state from a packet up to `through`
+    /// that it acknowledged. The server's [`Server::interest`](crate::Server::interest) of the
+    /// same packet is equal unless something went wrong.
+    pub fn interest(&self, through: u64) -> Check {
+        let states = self.tracks.iter().filter_map(|(id, track)| {
+            let held = track
+                .history
+                .iter()
+                .rev()
+                .find(|held| held.seq <= through && self.marked.contains(&held.seq))?;
+            Some((*id, held.seq, &held.replica))
+        });
+        let (count, hash) = interest_hash(states);
+        Check {
+            through,
+            count,
+            hash,
+        }
+    }
+
+    /// Writes `replica` over the newest state held of `id`, as a protocol bug or a memory gone
+    /// wrong would: what the interest hash is there to find. For tests and tools; `false` when
+    /// the entity is not held.
+    pub fn overwrite(&mut self, id: EntityId, replica: Replica) -> bool {
+        match self
+            .tracks
+            .get_mut(&id)
+            .and_then(|track| track.history.back_mut())
+        {
+            Some(held) => {
+                held.replica = replica;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Marks the packet numbered `seq` as received, for the next acknowledgement.
     fn mark(&mut self, seq: u64) {
+        self.marked.insert(seq);
         if seq > self.newest_seq {
             let shift = seq - self.newest_seq;
             self.mask = if shift >= 64 { 0 } else { self.mask << shift };
@@ -292,25 +336,47 @@ impl Client {
         }
         let horizon = self.newest_seq.saturating_sub(HISTORY_KEEP);
         self.tombstones.retain(|_, left| *left >= horizon);
+        self.marked = self.marked.split_off(&horizon);
         Ok(())
     }
 
     /// The next packet to the server: the acknowledgement of what was received, and `input`
-    /// for the client's tick `tick` (empty for an acknowledgement alone). An input above
+    /// for the tick `tick` (empty for an acknowledgement alone). An input above
     /// [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) is an error.
     pub fn input_packet(&mut self, tick: u64, input: &[u8]) -> Result<Vec<u8>, NetError> {
+        let inputs = if input.is_empty() {
+            Vec::new()
+        } else {
+            vec![input.to_vec()]
+        };
+        self.input_packet_of(tick, inputs)
+    }
+
+    /// The next packet to the server with several inputs: those of the ticks up to `tick`,
+    /// oldest first, the last for `tick` ([`InputPacket::inputs`]). At most
+    /// [`MAX_INPUTS_PER_PACKET`](crate::MAX_INPUTS_PER_PACKET).
+    pub fn input_packet_of(
+        &mut self,
+        tick: u64,
+        inputs: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>, NetError> {
         let packet = InputPacket {
             seq: self.input_seq.saturating_add(1),
             ack: self.newest_seq,
             ack_mask: self.mask,
             tick,
-            input: input.to_vec(),
+            inputs,
         };
         let bytes = packet.encode()?;
         self.input_seq = packet.seq;
         count(&mut self.stats.packets_sent, 1);
         count(&mut self.stats.bytes_sent, bytes.len() as u64);
         Ok(bytes)
+    }
+
+    /// The number of the last input packet built; 0 for none.
+    pub fn input_seq(&self) -> u64 {
+        self.input_seq
     }
 }
 

@@ -83,6 +83,14 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
             "the journal was truncated; this run cannot be saved",
         ));
     }
+    if let Some(epoch) = &journal.epoch {
+        return Err(failed(format!(
+            "this run's journal is epoch {} (from tick {}): a save holds the history from tick \
+             0, and the epochs before it were written away; replay the epochs in order instead \
+             (`gamecraft-cli replay EPOCH0 EPOCH1 ...`)",
+            epoch.index, epoch.start.tick
+        )));
+    }
     if !sim.world().ammo_catalog().values().eq(&journal.ammo) {
         return Err(failed(
             "the host changed the ammunition catalog after play started",

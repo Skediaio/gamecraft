@@ -17,7 +17,7 @@ use gamecraft_math::Rng;
 use gamecraft_net::replica::{FLAG_GROUNDED, quantise_mm};
 use gamecraft_net::{
     Client, ClientId, Kind, Link, Loopback, PeerStats, Profile, Replica, Server, ServerConfig,
-    StatePacket, capture,
+    StatePacket, Work, capture,
 };
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
@@ -589,9 +589,10 @@ fn two_players_of_a_running_simulation_see_each_other_and_not_the_one_far_away()
                 if let Some(input) = server.receive(*client, &frame).unwrap() {
                     // The input of this test: whether to walk, and which way to face, in
                     // quarter turns. The engine's own input record is step 2.
+                    let bytes = input.newest().unwrap();
                     let record = Input {
-                        forward: f64::from(input.bytes[0]),
-                        yaw_deg: f64::from(input.bytes[1]) * 90.0,
+                        forward: f64::from(bytes[0]),
+                        yaw_deg: f64::from(bytes[1]) * 90.0,
                         ..Input::default()
                     };
                     sim.set_input(*entity, record).unwrap();
@@ -763,4 +764,70 @@ fn the_bytes_of_128_players_are_measured() {
 }
 
 /// What [`the_bytes_of_128_players_are_measured`] measured.
-const MEASURED: &str = "spread: 128 clients over 300 ticks: down 8223256 bytes (busiest client 92739), up 359296 bytes, largest packet 1199 bytes, 11860 relevant in all, 0 deferred, 27238400 distance tests\ncrowd: 128 clients over 300 ticks: down 15281202 bytes (busiest client 119462), up 359296 bytes, largest packet 1199 bytes, 80384 relevant in all, 6863905 deferred, 8038400 distance tests";
+const MEASURED: &str = "spread: 128 clients over 300 ticks: down 8223256 bytes (busiest client 92739), up 359296 bytes, largest packet 1199 bytes, 11860 relevant in all, 0 deferred, 2214236 distance tests\ncrowd: 128 clients over 300 ticks: down 15281202 bytes (busiest client 119462), up 359296 bytes, largest packet 1199 bytes, 80384 relevant in all, 6863905 deferred, 8038400 distance tests";
+
+/// Step 9: 128 clients and 5000 moving entities in one process. The grid tests a small share
+/// of the pairs, every client's packets stay within the budget, and the work of a packet tick
+/// is counted and printed for the report.
+#[test]
+fn a_server_of_128_clients_and_5000_moving_entities_tests_a_tenth_of_the_pairs() {
+    let players = 128u64;
+    let entities = 5000u64;
+    let mut rng = Rng::new(5000);
+    // Sixteen kilometres square, every entity walking, the players among them.
+    let movers: Vec<Mover> = (1..=entities)
+        .map(|id| {
+            let home = [rng.below(16_000) as i64, 0, rng.below(16_000) as i64];
+            Mover::walking(id, home, 20 + (id % 80) as i64, (id % 2) as usize * 2)
+        })
+        .collect();
+    let owned: Vec<Vec<u64>> = (1..=players).map(|id| vec![id]).collect();
+    let owned: Vec<&[u64]> = owned.iter().map(Vec::as_slice).collect();
+    let profile = Profile {
+        latency_ticks: 3,
+        ..Profile::default()
+    };
+    let config = ServerConfig::default();
+    let budget = config.packet_budget_bytes;
+    let mut rig = Rig::new(config, profile, &owned, 9);
+    rig.check = false;
+    let ticks = 300u64;
+    let mut busiest = Work::default();
+    let (mut tests, mut pairs) = (0u64, 0u64);
+    for tick in 1..=ticks {
+        rig.step(world_at(&movers, tick, u64::MAX));
+        let work = rig.server.work();
+        if work.tick == tick {
+            assert_eq!(work.clients, players);
+            assert_eq!(work.entities, entities);
+            assert!(
+                work.distance_tests * 10 <= work.all_pairs,
+                "tick {tick}: {work:?}"
+            );
+            tests += work.distance_tests;
+            pairs += work.all_pairs;
+            if work.distance_tests > busiest.distance_tests {
+                busiest = work;
+            }
+        }
+    }
+    let mut largest = 0;
+    let mut down = 0;
+    for seat in 0..rig.seats.len() {
+        let stats = rig.stats(seat);
+        largest = largest.max(stats.largest_packet_bytes);
+        down += stats.bytes_sent;
+        // The budget, and a client's own entity on top of it.
+        assert!(
+            stats.largest_packet_bytes as usize <= budget + 64,
+            "seat {seat}: {stats:?}"
+        );
+    }
+    println!(
+        "scale: {players} clients, {entities} moving entities, {ticks} ticks: {tests} distance \
+         tests of {pairs} pairs ({:.1} %); busiest packet tick {busiest:?}; largest packet \
+         {largest} bytes, {:.0} bytes a client a second",
+        tests as f64 * 100.0 / pairs as f64,
+        down as f64 / players as f64 / (ticks as f64 / 60.0)
+    );
+}

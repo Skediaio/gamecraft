@@ -1023,6 +1023,20 @@ impl Default for Input {
     }
 }
 
+/// What a tick of a character's movement reads and writes: the position and the yaw of its
+/// entity and its [`Body`]. A client that predicts its own character compares the server's
+/// with its own and writes the server's into a copy of its simulation
+/// (`docs/design/networking.md`, *Prediction and reconciliation*).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CharacterState {
+    /// Where its base is, metres.
+    pub position: [f64; 3],
+    /// Its yaw, degrees.
+    pub rotation_y_deg: f64,
+    /// Its body.
+    pub body: Body,
+}
+
 /// The moving state of one character that is not in the document. A new body is at rest and
 /// not yet grounded: it settles on the ground in its first tick, with sound limbs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -3334,6 +3348,39 @@ impl Sim {
         &self.projectiles
     }
 
+    /// Puts the projectile `id` in flight at `position` with `velocity`: from the next step it
+    /// flies from there, its age, card and shooter unchanged (a network server's lag
+    /// compensation, `projectile.place`). A position or velocity that is not finite is
+    /// refused, and so is a projectile that is not in flight.
+    pub fn place_projectile(
+        &mut self,
+        id: u64,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), SimError> {
+        if !position
+            .iter()
+            .chain(velocity.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err(SimError::BadInput(
+                "a round is placed at a finite position with a finite velocity".into(),
+            ));
+        }
+        let round = self
+            .projectiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "no round {id} is in flight; sim.state lists the projectiles"
+                ))
+            })?;
+        round.position = position;
+        round.velocity = velocity;
+        Ok(())
+    }
+
     /// The running world as its sight tests take it ([`perception::Sight`]).
     fn sight(&self) -> perception::Sight<'_> {
         perception::Sight {
@@ -5079,6 +5126,54 @@ impl Sim {
     /// The body of a character, `None` when the entity is not one.
     pub fn body(&self, id: EntityId) -> Option<&Body> {
         self.bodies.get(&id)
+    }
+
+    /// The state a tick of the character `id`'s movement reads and writes; `None` when the
+    /// entity is not a character of the running world.
+    pub fn character_state(&self, id: EntityId) -> Option<CharacterState> {
+        let body = *self.bodies.get(&id)?;
+        let entity = self.world.entity(id)?;
+        Some(CharacterState {
+            position: entity.position,
+            rotation_y_deg: entity.rotation_y_deg,
+            body,
+        })
+    }
+
+    /// Puts the character `id` in `state`, as a tick would leave it: its entity's position and
+    /// yaw, and its body. A character is looked up everywhere it may be (the spatial index
+    /// tests it always), so nothing else needs to follow. Refused, with nothing changed, for
+    /// an entity that is not a character of the running world and for a position, a yaw or a
+    /// velocity that is not finite.
+    pub fn set_character_state(
+        &mut self,
+        id: EntityId,
+        state: &CharacterState,
+    ) -> Result<(), SimError> {
+        if self.world.entity(id).is_none() {
+            return Err(SimError::NoEntity(id));
+        }
+        if !self.bodies.contains_key(&id) {
+            return Err(SimError::NotACharacter(id));
+        }
+        let numbers = state
+            .position
+            .iter()
+            .chain(state.body.velocity.iter())
+            .chain(std::iter::once(&state.rotation_y_deg));
+        if numbers.into_iter().any(|n| !n.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the state of character {id} has a position, yaw or velocity that is not a \
+                 finite number: {:?}, {}, {:?}",
+                state.position, state.rotation_y_deg, state.body.velocity
+            )));
+        }
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = state.position;
+            entity.rotation_y_deg = state.rotation_y_deg;
+        }
+        self.bodies.insert(id, state.body);
+        Ok(())
     }
 
     /// The actions a pack declares that are on for the character `id`, by name with their

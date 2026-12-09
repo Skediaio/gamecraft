@@ -279,6 +279,79 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
+            "net.state",
+            "Network State",
+            "Everything the network session this host takes part in knows, as JSON \
+             (docs/design/networking.md). On a server: per seat its role (`player`, \
+             `spectator`, `game_master`), its state (`connected`, `absent`), the entities it \
+             plays, how long it has been silent, its inputs (buffered, applied in their tick, \
+             missing when their tick came), its reliable channel (units pending and resent), \
+             the edits of the document and the records of moving entities it was sent, and \
+             the replication's packets, bytes, relevant entities and the records the byte \
+             budget deferred; besides, the journal's length, the hellos refused and the bad \
+             packets. On a client: its seat and role, the server's clock and how far ahead its \
+             inputs are buffered, and what it holds. A host that takes part in no session \
+             refuses it, saying so. The document does not change.",
+            vec![],
+            "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
+             connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
+             document, requests, bad_packets, bad_messages, replication}], connections, \
+             journal, document_edits, refused, bad_packets} or {role: \"client\", state, seat, \
+             seat_role, entities, server_tick, input_depth, inputs_pending, held, document, \
+             channel, replication, bad_packets, bad_messages}",
+            json!({}),
+        ),
+        host_spec(
+            "net.role",
+            "Network Role",
+            "Gives a seat of the session this host serves a role: what it may send from now \
+             on (docs/design/networking.md, *Game masters and rights*; each command's `right` \
+             in engine.commands). A `game_master` changes and directs the world with the \
+             world's commands, a `player` acts for its own characters, a `spectator` only \
+             asks. A seat made a player that plays nothing is given the first free character, \
+             or the change is refused. Only the host that serves the session gives roles; the \
+             document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param("role", T::String, "The role.")
+                    .allowed(&["player", "spectator", "game_master"])
+                    .required(),
+            ],
+            "{seat, role, entities}",
+            json!({"seat": 1, "role": "game_master"}),
+        ),
+        host_spec(
+            "net.kick",
+            "Send Away",
+            "Sends a seat of the session this host serves away: its client is told why, its \
+             connection and seat are dropped and its token no longer brings it back. The \
+             characters it played stay in the world. Only the host that serves the session \
+             sends seats away; the document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param(
+                    "reason",
+                    T::String,
+                    "What the client is told, at most 200 characters. Default: none given.",
+                ),
+            ],
+            "{seat, kicked: true}",
+            json!({"seat": 1, "reason": "the round is over"}),
+        ),
+        host_spec(
+            "net.save",
+            "Save Server",
+            "The save of the session this host serves (docs/design/networking.md, *Joining \
+             late, dropping, coming back*): ends the journal's epoch and writes it to \
+             `epoch-NNNN.json` in `dir`, inside the write root, as journal.epoch does. The \
+             epochs of a dir, replayed in order (`gamecraft-cli replay`), are the server's \
+             history; no client depends on them. Only a host that serves a session saves it; \
+             the world does not change.",
+            vec![param("dir", T::String, "A directory inside the write root.").default(json!("."))],
+            "{path, bytes, epoch, entries, final: {tick, hash}, next_epoch}",
+            json!({"dir": "server-saves"}),
+        ),
+        host_spec(
             "view.screenshot",
             "Screenshot",
             "The window's latest frame as the person at the window sees it: its camera (first \
@@ -459,6 +532,24 @@ fn file_specs() -> Vec<CommandSpec> {
             "{path, bytes, entries, final: {tick, hash}}",
             json!({"path": "session.journal.json"}),
         ),
+        host_spec(
+            "journal.epoch",
+            "End Journal Epoch",
+            "Ends the running simulation's journal epoch (docs/design/journal.md, *Epochs*): \
+             writes the journal as journal.save does, with its epoch, to a .json file inside \
+             the write root, and starts the next epoch where the run stands, empty. A run of \
+             hours, a server's, cuts its journal this way so that none grows past its cap; \
+             `gamecraft-cli replay EPOCH0 EPOCH1 ... --check` replays the epochs in order to the \
+             same hash. sim.save is refused from the second epoch on (a save holds the history \
+             from tick 0). Refused while nothing plays. The world does not change.",
+            vec![
+                param("path", T::String, "A .json file inside the write root.").required(),
+                param("overwrite", T::Boolean, "Replace an existing file.")
+                    .default(json!(false)),
+            ],
+            "{path, bytes, epoch, entries, final: {tick, hash}, next_epoch}",
+            json!({"path": "epoch-0000.json"}),
+        ),
     ]
 }
 
@@ -575,6 +666,7 @@ impl Host {
         docs.extend(host_specs().iter().map(|s| {
             let mut d = from_spec(s);
             d.scope = "host".into();
+            d.right = "host".into();
             d
         }));
         docs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -596,6 +688,11 @@ impl Host {
             "attachment.posed" if self.pictures.is_none() => {
                 Err("this host has no renderer, and posing a body needs one".into())
             }
+            "net.state" | "net.role" | "net.kick" | "net.save" if self.net.is_none() => Err(
+                "this host takes part in no network session: it serves no world to clients and \
+                 joined none"
+                    .into(),
+            ),
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
                  window (gamecraft-cli mcp --bridge) it is the window's"
@@ -609,6 +706,12 @@ impl Host {
             }
             "journal.save" if self.session.journal().is_none() => {
                 Err("there is no journal yet; it starts with sim.start".into())
+            }
+            "journal.epoch" | "net.save" if self.access.write_root.is_none() => {
+                Err("no write root is set (--automation-write-root DIR)".into())
+            }
+            "journal.epoch" | "net.save" if !self.session.is_playing() => {
+                Err("nothing plays, so there is no epoch to end; run sim.start".into())
             }
             "file.save"
             | "project.new"
@@ -790,6 +893,32 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "net.role" | "net.kick" => {
+                let seat = p
+                    .raw("seat")
+                    .and_then(Value::as_u64)
+                    .and_then(|seat| u32::try_from(seat).ok())
+                    .ok_or_else(|| {
+                        format!("{command}: `seat` is not a seat number; net.state lists them")
+                    })?;
+                let net = self.net.as_mut().ok_or_else(|| {
+                    format!("{command}: this host takes part in no network session")
+                })?;
+                if command == "net.role" {
+                    net.set_role(seat, p.required_str("role")?)
+                } else {
+                    net.kick(seat, p.str("reason")?.unwrap_or("none given"))
+                }
+            }
+            "net.state" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| {
+                    "this host takes part in no network session: it serves no world to clients \
+                     and joined none"
+                        .to_string()
+                })?
+                .state(),
             "attachment.posed" => self.attachment_posed(p),
             "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -798,6 +927,46 @@ impl Host {
             "file.open" => self.file_open(p),
             #[cfg(not(target_arch = "wasm32"))]
             "journal.save" => self.journal_save(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "journal.epoch" => {
+                let given = p.required_str("path").map_err(strip_owner)?.to_string();
+                self.journal_epoch(&given, p)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "net.save" => {
+                let serves = self
+                    .net
+                    .as_mut()
+                    .and_then(|net| net.state().ok())
+                    .is_some_and(|state| state.get("role") == Some(&json!("server")));
+                if !serves {
+                    return Err(
+                        "net.save: this host serves no session (it takes part in no \
+                         network session, or only joined one); the host that serves it saves it"
+                            .into(),
+                    );
+                }
+                let dir = p.str("dir").map_err(strip_owner)?.unwrap_or(".");
+                // The folder is made inside the write root, as a relative path without `..`;
+                // anything else is left to the path's own checks.
+                let relative = std::path::Path::new(dir);
+                if let Some(root) = &self.access.write_root
+                    && relative.is_relative()
+                    && relative
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    std::fs::create_dir_all(root.join(relative))
+                        .map_err(|e| format!("net.save: cannot make the folder `{dir}`: {e}"))?;
+                }
+                let epoch = self
+                    .session
+                    .journal()
+                    .and_then(|j| j.epoch.as_ref())
+                    .map_or(0, |e| e.index);
+                let given = format!("{}/epoch-{epoch:04}.json", dir.trim_end_matches('/'));
+                self.journal_epoch(&given, p)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             "file.save" => self.file_save(p),
             "sim.saves" => self.sim_saves(),
@@ -2354,6 +2523,42 @@ impl Host {
             "bytes": text.len(),
             "entries": journal.entries.len(),
             "final": journal.end.as_ref().map(|e| json!({"tick": e.tick, "hash": e.hash})),
+        }))
+    }
+
+    /// Writes the journal's epoch to `given` and starts the next (`journal.epoch`,
+    /// `net.save`): the file first, so that a write that fails loses nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn journal_epoch(&mut self, given: &str, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, resolve, write_whole};
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let journal = self
+            .session
+            .journal()
+            .ok_or("there is no journal yet; it starts with sim.start")?;
+        let end = self
+            .session
+            .journal_end()
+            .ok_or("the journal was cut short at its cap, so it cannot end an epoch")?;
+        let epoch = journal.epoch.as_ref().map_or(0, |e| e.index);
+        let entries = journal.entries.len();
+        let target = resolve(&self.access, given, Direction::Write, "json")?;
+        if target.exists() && !overwrite {
+            return Err(format!(
+                "`{}` exists; give overwrite: true to replace it",
+                target.display()
+            ));
+        }
+        let text = journal.to_json_with_end(Some(&end))?;
+        write_whole(&target, text.as_bytes())?;
+        self.session.begin_epoch()?;
+        Ok(json!({
+            "path": target.display().to_string(),
+            "bytes": text.len(),
+            "epoch": epoch,
+            "entries": entries,
+            "final": {"tick": end.tick, "hash": end.hash},
+            "next_epoch": epoch.saturating_add(1),
         }))
     }
 

@@ -1,0 +1,385 @@
+{
+  "gamecraft_world": 1,
+  "name": "Hearthward",
+  "seed": 11,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 1.0,
+    "layers": [
+      {
+        "color": [
+          0.3,
+          0.33,
+          0.16
+        ],
+        "name": "heath",
+        "roughness": 0.95
+      }
+    ],
+    "size_m": 64.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.35,
+    "day_of_year": 290,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 19.4,
+    "wind_direction_deg": 230.0,
+    "wind_speed_mps": 2.0
+  },
+  "view": {
+    "camera": {
+      "fov_deg": 70.0
+    }
+  },
+  "vars": {
+    "carrier": "none",
+    "last_carrier": "none",
+    "passes": 0.0,
+    "phase": 0.0,
+    "placed": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "hearth",
+      "status": "open",
+      "title": "Carry the ember to the hearth, handing it on at least once"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": {
+              "key": "hearthward.msg_welcome"
+            }
+          }
+        },
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "warden"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "welcome",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.add",
+          "params": {
+            "components": [
+              {
+                "color": [
+                  0.95,
+                  0.42,
+                  0.12
+                ],
+                "kind": "box",
+                "size": [
+                  0.3,
+                  0.3,
+                  0.3
+                ],
+                "type": "shape"
+              },
+              {
+                "friction": 0.8,
+                "mass_kg": 2.0,
+                "restitution": 0.05,
+                "type": "body"
+              },
+              {
+                "color": [
+                  1.0,
+                  0.5,
+                  0.18
+                ],
+                "intensity_cd": 120,
+                "on": true,
+                "range_m": 8,
+                "type": "light"
+              },
+              {
+                "tags": [
+                  "ember"
+                ],
+                "type": "tags"
+              }
+            ],
+            "name": "Ember",
+            "position": [
+              -12.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "placed",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "warden",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "placed"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "warden"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "round"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 6,
+            "text": {
+              "key": "hearthward.msg_placed"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "placed",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "placed"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "placed"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "carrier",
+            "value": "none"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "put-down",
+      "once": false,
+      "when": {
+        "event": "put_down",
+        "target": "tag:ember"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "carrier",
+            "value": "none"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "thrown",
+      "once": false,
+      "when": {
+        "event": "thrown",
+        "target": "tag:ember"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "hearth",
+            "status": "done"
+          }
+        },
+        {
+          "command": "timer.stop",
+          "params": {
+            "id": "round"
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 900,
+              "on": true,
+              "range_m": 18,
+              "type": "light"
+            },
+            "id": "Hearth"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 12,
+            "text": {
+              "key": "hearthward.msg_won"
+            }
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "won",
+      "if": {
+        "all": [
+          {
+            "objective": "hearth",
+            "status": "open"
+          },
+          {
+            "expr": "variable(\"carrier\") == text(id($who)) && variable(\"passes\") >= 1.0"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Hearth"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "role": "warning",
+            "seconds": 5,
+            "text": {
+              "key": "hearthward.msg_hand_on"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "hand-it-on",
+      "if": {
+        "all": [
+          {
+            "objective": "hearth",
+            "status": "open"
+          },
+          {
+            "expr": "variable(\"carrier\") == text(id($who)) && variable(\"passes\") < 1.0"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Hearth"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "hearth",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "warning",
+            "seconds": 12,
+            "text": {
+              "key": "hearthward.msg_lost"
+            }
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 2
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "lost",
+      "if": {
+        "objective": "hearth",
+        "status": "open"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "round"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "picked",
+      "source": "// Hearthward's hand-off rule: the ember was taken. A keeper who is not the one who\n// held it last has had it handed on, and the hearth will take it from them.\nlet who = text(event.who);\nlet last = variable(\"last_carrier\");\nif last != \"none\" && last != who {\n  emit(\"var.set\", #{name: \"passes\", add: 1});\n  emit(\"message.show\", #{text: #{key: \"hearthward.msg_passed\"}, seconds: 4, role: \"objective\"});\n}\nemit(\"var.set\", #{name: \"last_carrier\", value: who});\nemit(\"var.set\", #{name: \"carrier\", value: who});",
+      "when": {
+        "event": "picked_up",
+        "target": "tag:ember"
+      }
+    }
+  ],
+  "timers": [
+    {
+      "duration_s": 15.0,
+      "id": "warden"
+    },
+    {
+      "duration_s": 120.0,
+      "id": "round"
+    }
+  ]
+}

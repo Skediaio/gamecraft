@@ -21,6 +21,7 @@ gamecraft-render = { path = "crates/gamecraft-render" }
 gamecraft-automation = { path = "crates/gamecraft-automation" }
 gamecraft-project = { path = "crates/gamecraft-project" }
 gamecraft-index = { path = "crates/gamecraft-index" }
+gamecraft-net = { path = "crates/gamecraft-net" }
 
 # VisionCraft (MIT): the renderer, the plant generator and the core. One release tag for all three,
 # moved on purpose (docs/development.md, Updating VisionCraft); between releases, the commit of its

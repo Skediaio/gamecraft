@@ -1,0 +1,84 @@
+{
+  "gamecraft_hud": 1,
+  "id": "hearthward",
+  "name": "Hearthward",
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.02,
+        0.03
+      ],
+      "size": 0.032,
+      "bind": "var.passes",
+      "format": {
+        "key": "hearthward.hud_passes"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "<=",
+        "value": 1
+      },
+      "color": [
+        0.95,
+        0.9,
+        0.82,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.05
+      ],
+      "size": 0.028,
+      "bind": "held.body",
+      "format": {
+        "key": "hearthward.hud_held"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "<=",
+        "value": 1
+      },
+      "color": [
+        1.0,
+        0.7,
+        0.4,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.12
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": [
+        0.12,
+        0.08,
+        0.06,
+        0.55
+      ]
+    }
+  ]
+}

@@ -13,6 +13,7 @@ mod bodies;
 mod body_walk;
 mod carry;
 mod centre_of_mass;
+mod character_state;
 mod clock;
 mod colliders;
 mod combat;

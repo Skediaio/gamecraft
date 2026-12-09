@@ -10,8 +10,8 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 
-const SUBCOMMANDS: [&str; 9] = [
-    "commands", "run", "info", "render", "play", "new", "serve", "mcp", "help",
+const SUBCOMMANDS: [&str; 10] = [
+    "commands", "run", "info", "render", "play", "new", "serve", "join", "mcp", "help",
 ];
 
 #[test]

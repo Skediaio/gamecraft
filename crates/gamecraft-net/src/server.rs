@@ -21,10 +21,13 @@
 //! Nothing here is resent because it was lost. An entity whose state was not acknowledged has
 //! news in the next packet, and is sent as it is *then*.
 
+use crate::grid::Grid;
 use std::collections::{BTreeMap, VecDeque};
 
 use gamecraft_world::EntityId;
 
+use crate::control::Check;
+use crate::interest::interest_hash;
 use crate::packet::{InputPacket, Record, RecordBody, StatePacket, is_acknowledged};
 use crate::replica::{Delta, Replica, quantise_mm};
 use crate::wire::{MAX_VARINT_BYTES, Writer};
@@ -159,15 +162,35 @@ impl ServerConfig {
     }
 }
 
-/// A client's input as the server received it, for the host to apply.
+/// A client's inputs as the server received them, for the host to apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Input {
-    /// The number of the packet that carried it.
+    /// The number of the packet that carried them.
     pub seq: u64,
-    /// The client's tick it is for.
+    /// The tick the newest is for.
     pub tick: u64,
-    /// The input, as the client wrote it.
-    pub bytes: Vec<u8>,
+    /// The inputs of the ticks up to `tick`, oldest first, as the client wrote them: the
+    /// last is for `tick`. The earlier ones repeat what earlier packets carried, in case
+    /// those were lost.
+    pub inputs: Vec<Vec<u8>>,
+}
+
+impl Input {
+    /// The newest input: the one for `tick`.
+    pub fn newest(&self) -> Option<&[u8]> {
+        self.inputs.last().map(Vec::as_slice)
+    }
+
+    /// The inputs with the tick each is for, oldest first.
+    pub fn by_tick(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ {
+        let first = self
+            .tick
+            .saturating_sub((self.inputs.len() as u64).saturating_sub(1));
+        self.inputs
+            .iter()
+            .enumerate()
+            .map(move |(i, input)| (first.saturating_add(i as u64), input.as_slice()))
+    }
 }
 
 /// What the server counted for one client (AGENTS.md rules 4 and 18).
@@ -187,8 +210,13 @@ pub struct PeerStats {
     pub leaves_sent: u64,
     /// Records that had news and did not fit the budget of their packet.
     pub deferred: u64,
-    /// Distances computed to decide relevancy: entities times view points, every packet.
+    /// Distances computed to decide relevancy: the entities of the grid's cells near the
+    /// client times its view points, every packet.
     pub distance_tests: u64,
+    /// Distances testing every entity would have cost: entities times view points.
+    pub all_pairs: u64,
+    /// Cells of the grid looked at.
+    pub cells_looked: u64,
     /// Packets received from the client.
     pub packets_received: u64,
     /// Their bytes.
@@ -219,8 +247,30 @@ struct Limits {
     budget: usize,
     enter2: i128,
     leave2: i128,
+    /// The leave radius, millimetres: how far the grid is searched.
+    leave_mm: i64,
     near2: i128,
     max_entities: usize,
+}
+
+/// The server's work in its last packet tick ([`Server::work`]), counted, not timed
+/// (AGENTS.md rule 18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The tick.
+    pub tick: u64,
+    /// The entities replicated.
+    pub entities: u64,
+    /// The clients a packet was built for.
+    pub clients: u64,
+    /// Distances computed to decide relevancy, all clients together.
+    pub distance_tests: u64,
+    /// What testing every entity against every view point of every client would have cost.
+    pub all_pairs: u64,
+    /// Cells of the grid looked at, all clients together.
+    pub cells_looked: u64,
+    /// Bytes of the packets built.
+    pub bytes: u64,
 }
 
 /// What the server knows of one client.
@@ -249,6 +299,8 @@ struct Peer {
     next_seq: u64,
     /// The number of the newest input packet taken.
     input_seq: u64,
+    /// The newest state packet the client acknowledged.
+    acked_through: u64,
     stats: PeerStats,
 }
 
@@ -290,6 +342,7 @@ impl Peer {
             sent: VecDeque::new(),
             next_seq: 1,
             input_seq: 0,
+            acked_through: 0,
             stats: PeerStats::default(),
         }
     }
@@ -311,6 +364,7 @@ impl Peer {
         limits: Limits,
         seq: u64,
         world: &BTreeMap<EntityId, Replica>,
+        grid: &Grid,
     ) -> BTreeMap<EntityId, i128> {
         let mut views: Vec<[i64; 3]> = self
             .owned
@@ -328,7 +382,20 @@ impl Peer {
         let mut distances = BTreeMap::new();
         let mut gone = Vec::new();
         let mut entering: Vec<(i128, EntityId)> = Vec::new();
-        for (id, replica) in world {
+        // Only the entities in the grid's cells within the leave radius of a view point can be
+        // relevant, besides the client's own and what is relevant now (which leaves).
+        let (mut candidates, cells) = grid.near(&views, limits.leave_mm);
+        count(&mut self.stats.cells_looked, cells);
+        count(
+            &mut self.stats.all_pairs,
+            (world.len() as u64).saturating_mul(views.len() as u64),
+        );
+        candidates.extend(self.relevant.keys().copied());
+        candidates.extend(self.owned.iter().copied());
+        for id in &candidates {
+            let Some(replica) = world.get(id) else {
+                continue;
+            };
             let owned = self.owned.contains(id);
             let nearest = nearest2(&views, &replica.position_mm);
             count(&mut self.stats.distance_tests, views.len() as u64);
@@ -366,9 +433,15 @@ impl Peer {
     }
 
     /// Builds the packet of this tick.
-    fn build(&mut self, limits: Limits, tick: u64, world: &BTreeMap<EntityId, Replica>) -> Vec<u8> {
+    fn build(
+        &mut self,
+        limits: Limits,
+        tick: u64,
+        world: &BTreeMap<EntityId, Replica>,
+        grid: &Grid,
+    ) -> Vec<u8> {
         let seq = self.next_seq;
-        let distances = self.update_relevancy(limits, seq, world);
+        let distances = self.update_relevancy(limits, seq, world, grid);
 
         // The entities with news, each having gained for this packet.
         let mut candidates: Vec<(bool, u64, EntityId)> = Vec::new();
@@ -471,6 +544,7 @@ impl Peer {
         if ack == 0 {
             return;
         }
+        self.acked_through = self.acked_through.max(ack);
         let mut kept = VecDeque::with_capacity(self.sent.len());
         for sent in std::mem::take(&mut self.sent) {
             if !is_acknowledged(sent.seq, ack, mask) {
@@ -517,6 +591,7 @@ pub struct Server {
     config: ServerConfig,
     limits: Limits,
     peers: BTreeMap<ClientId, Peer>,
+    work: Work,
 }
 
 /// The square of a radius in metres, as millimetres squared.
@@ -534,6 +609,7 @@ impl Server {
             budget: config.packet_budget_bytes,
             enter2: radius2(config.enter_m),
             leave2: radius2(config.leave_m),
+            leave_mm: quantise_mm(config.leave_m),
             near2: radius2(config.near_m),
             max_entities: config.max_entities,
         };
@@ -541,6 +617,7 @@ impl Server {
             config,
             limits,
             peers: BTreeMap::new(),
+            work: Work::default(),
         })
     }
 
@@ -599,6 +676,20 @@ impl Server {
         Ok(())
     }
 
+    /// The view points of a client as of its last packet, world metres: its own entities and
+    /// the points it was given. Empty for an unknown client.
+    pub fn view_points(&self, id: ClientId) -> Vec<[f64; 3]> {
+        self.peers
+            .get(&id)
+            .map(|peer| {
+                peer.last_views
+                    .iter()
+                    .map(|p| p.map(crate::replica::mm_to_m))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The clients, in id order.
     pub fn clients(&self) -> impl Iterator<Item = ClientId> + '_ {
         self.peers.keys().copied()
@@ -620,6 +711,38 @@ impl Server {
             .map(|(_, replica)| replica)
     }
 
+    /// The interest hash of what the server believes the client holds
+    /// (`docs/design/networking.md`, *What determinism is still for*): every baseline, the
+    /// newest state of a relevant entity the client acknowledged, with its packet's number, as
+    /// of the newest packet it acknowledged. The client hashes the same of what it holds
+    /// ([`Client::interest`](crate::Client::interest)); a difference is a protocol bug.
+    pub fn interest(&self, id: ClientId) -> Result<Check, NetError> {
+        let peer = self.peers.get(&id).ok_or(NetError::UnknownClient(id.0))?;
+        let (count, hash) = interest_hash(
+            peer.baselines
+                .iter()
+                .map(|(entity, (seq, replica))| (*entity, *seq, replica)),
+        );
+        Ok(Check {
+            through: peer.acked_through,
+            count,
+            hash,
+        })
+    }
+
+    /// Forgets every baseline of a client and what is in flight to it, so that every entity
+    /// relevant to it is sent whole again, most urgent first: the repair of a difference the
+    /// interest hash found.
+    pub fn resend_whole(&mut self, id: ClientId) -> Result<(), NetError> {
+        let peer = self
+            .peers
+            .get_mut(&id)
+            .ok_or(NetError::UnknownClient(id.0))?;
+        peer.baselines.clear();
+        peer.in_flight.clear();
+        Ok(())
+    }
+
     /// What was counted for a client.
     pub fn stats(&self, id: ClientId) -> Result<&PeerStats, NetError> {
         self.peers
@@ -639,10 +762,50 @@ impl Server {
             return Vec::new();
         }
         let limits = self.limits;
-        self.peers
+        if self.peers.is_empty() {
+            return Vec::new();
+        }
+        let grid = Grid::new(limits.leave_mm, world);
+        let mut work = Work {
+            tick,
+            entities: world.len() as u64,
+            clients: self.peers.len() as u64,
+            ..Work::default()
+        };
+        let packets = self
+            .peers
             .iter_mut()
-            .map(|(id, peer)| (*id, peer.build(limits, tick, world)))
-            .collect()
+            .map(|(id, peer)| {
+                let before = (
+                    peer.stats.distance_tests,
+                    peer.stats.all_pairs,
+                    peer.stats.cells_looked,
+                );
+                let packet = peer.build(limits, tick, world, &grid);
+                count(
+                    &mut work.distance_tests,
+                    peer.stats.distance_tests.saturating_sub(before.0),
+                );
+                count(
+                    &mut work.all_pairs,
+                    peer.stats.all_pairs.saturating_sub(before.1),
+                );
+                count(
+                    &mut work.cells_looked,
+                    peer.stats.cells_looked.saturating_sub(before.2),
+                );
+                count(&mut work.bytes, packet.len() as u64);
+                (*id, packet)
+            })
+            .collect();
+        self.work = work;
+        packets
+    }
+
+    /// The server's work in its last packet tick: entities, clients, the distances tested
+    /// against what testing every pair would cost, the grid's cells looked at, bytes.
+    pub fn work(&self) -> Work {
+        self.work
     }
 
     /// Takes a packet of a client. Its acknowledgement moves the client's baselines; its
@@ -681,13 +844,13 @@ impl Server {
             return Ok(None);
         }
         peer.input_seq = packet.seq;
-        if packet.input.is_empty() {
+        if packet.inputs.is_empty() {
             return Ok(None);
         }
         Ok(Some(Input {
             seq: packet.seq,
             tick: packet.tick,
-            bytes: packet.input,
+            inputs: packet.inputs,
         }))
     }
 }
@@ -801,7 +964,7 @@ mod tests {
             ack: 5,
             ack_mask: 0,
             tick: 0,
-            input: Vec::new(),
+            inputs: Vec::new(),
         };
         let result = server.receive(ClientId(1), &packet.encode().unwrap());
         assert!(matches!(

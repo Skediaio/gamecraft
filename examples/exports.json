@@ -84,6 +84,12 @@
       "project": "examples/ridgeback-run/project",
       "world": "course",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "hearthward",
+      "project": "examples/hearthward/project",
+      "world": "commons",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

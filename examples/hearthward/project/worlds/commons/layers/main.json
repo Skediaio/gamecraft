@@ -1,0 +1,12 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"warden-s-stone","name":"Warden's Stone","position":[-14.0,0.0,-2.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,1.6,0.6],"color":[0.42,0.41,0.38],"solid":true}]},
+    {"id":"handing-stone","name":"Handing Stone","position":[0.0,0.0,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[1.8,0.05,1.8],"color":[0.62,0.56,0.44],"solid":false}]},
+    {"id":"hearth","name":"Hearth","position":[16.0,0.0,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[2.6,0.4,2.6],"color":[0.26,0.24,0.23],"solid":false},{"type":"zone","shape":"circle","radius_m":2.0,"size":[4.0,4.0],"height_m":2.5},{"type":"light","color":[1.0,0.55,0.2],"intensity_cd":900.0,"range_m":18.0,"on":false}]},
+    {"id":"cairn-north","name":"Cairn North","position":[8.0,0.0,-9.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,1.2,1.0],"color":[0.38,0.37,0.35],"solid":true}]},
+    {"id":"cairn-south","name":"Cairn South","position":[-6.0,0.0,9.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,1.0,1.0],"color":[0.38,0.37,0.35],"solid":true}]},
+    {"id":"ana","name":"Ana","position":[-10.0,0.0,3.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"character","height_m":1.8,"radius_m":0.3,"eye_height_m":1.65,"walk_speed_mps":1.6,"run_speed_mps":5.0,"jump_speed_mps":4.5,"max_slope_deg":45.0,"throw":{}},{"type":"tags","tags":["player"]}]},
+    {"id":"bo","name":"Bo","position":[5.0,0.0,3.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"character","height_m":1.8,"radius_m":0.3,"eye_height_m":1.65,"walk_speed_mps":1.6,"run_speed_mps":5.0,"jump_speed_mps":4.5,"max_slope_deg":45.0,"throw":{}},{"type":"tags","tags":["player"]}]}
+  ]
+}

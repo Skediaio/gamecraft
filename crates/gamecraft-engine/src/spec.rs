@@ -241,6 +241,11 @@ impl CommandSpec {
         self
     }
 
+    /// Who may send it to a shared world ([`crate::rights`]), from its scope and its id.
+    pub fn right(&self) -> crate::rights::Right {
+        crate::rights::right_of(&self.name, self.scope)
+    }
+
     /// A query: reads only, never changes the world or its history.
     pub fn query(mut self) -> Self {
         self.scope = Scope::Query;

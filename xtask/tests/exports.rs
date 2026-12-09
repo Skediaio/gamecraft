@@ -222,7 +222,8 @@ fn the_list_prints_the_games_of_the_repository_one_line_each() {
             "burrow-keeper",
             "mirror-garden",
             "lamplighter-drift",
-            "ridgeback-run"
+            "ridgeback-run",
+            "hearthward"
         ]
     );
     let mut sorted = ids.clone();
