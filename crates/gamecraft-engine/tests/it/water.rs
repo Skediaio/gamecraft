@@ -579,7 +579,10 @@ fn a_walker_fords_a_river_and_is_carried_by_its_current() {
     // The river's speed times the share of its profile where the walker is: a metre and a
     // half from the centre line, between four and nine tenths of the current.
     let current = number(&g["water_flow_mps"][1]);
-    assert!(near(current, flow_profile(x - 6.0, 3.0)), "{g} at x = {x}");
+    assert!(
+        near(current, flow_profile((x - 6.0).abs(), 3.0)),
+        "{g} at x = {x}"
+    );
     assert!(current > 0.8 && current < 0.9, "{g}");
     let still_state = still.run("sim.state", &json!({})).unwrap();
     assert!(

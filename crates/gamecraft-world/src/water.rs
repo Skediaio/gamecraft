@@ -248,11 +248,11 @@ pub struct WaterArea {
     /// course: [`WaterArea::level_at`] at a point).
     pub level: f64,
     /// The outline in world axes; empty: everywhere. A river has none: it is not the sea
-    /// ([`WaterArea::is_river"]).
+    /// ([`WaterArea::is_river`]).
     pub outline: Vec<[f64; 2]>,
     /// How the water flows, `[x, z]` metres per second on the world axes; `[0, 0]` for still
     /// water, and for a flow that is not two finite numbers (validation refuses one). A river's
-    /// water runs along its course instead ([`WaterArea::flow_at"]).
+    /// water runs along its course instead ([`flow_at`]).
     pub flow: [f64; 2],
     /// The river this area is, with its course in world axes; `None` for an area.
     pub river: Option<RiverCourse>,

@@ -214,7 +214,7 @@ fn a_river_is_checked_and_its_faults_name_the_field() {
     );
     assert!(add(straight(WATER_FLOW_MAX_MPS)).is_ok());
     let long: Vec<[f64; 2]> = (0..=RIVER_POINTS_MAX).map(|i| [i as f64, 0.0]).collect();
-    let many = long.iter().map(|p| 1.0).collect();
+    let many = long.iter().map(|_| 1.0).collect();
     for (river, needles) in [
         (
             River::new(vec![[0.0, 0.0]], vec![1.0]),
@@ -287,7 +287,7 @@ fn a_river_is_checked_and_its_faults_name_the_field() {
     }
     assert_eq!(w.entity_count(), 4, "nothing was added");
     // A river is not an area too: an outline, a level or a flow beside it is refused.
-    let both = |water: Water| {
+    let mut both = |water: Water| {
         w.add_entity(EntityDraft {
             name: "Both".into(),
             components: vec![Component::Water(water)],
@@ -386,10 +386,13 @@ fn a_river_round_trips_through_the_file_and_leaves_areas_as_they_were() {
         json,
         r#"{"type":"water","river":{"points":[[0.0,0.0],[100.0,0.0]],"levels_m":[10.0,9.0]}}"#
     );
-    let parsed: Component = serde_json::from_str(
-        r#"{"type":"water","river":{"points":[[0,0],[10,0],[10,10]],"levels":[1,1,0]}}"#,
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type":"water","river":{"points":[[0,0],[10,0],[10,10]],"levels":[1,1,0]}}"#
+        )
+        .is_err(),
+        "levels_m is the field's name"
     );
-    assert!(parsed.is_err(), "levels_m is the field's name");
     let parsed: Component = serde_json::from_str(
         r#"{"type":"water","river":{"points":[[0,0],[10,0]],"levels_m":[1,0.5],"speed_mps":1}}"#,
     )
@@ -414,8 +417,28 @@ fn a_river_round_trips_through_the_file_and_leaves_areas_as_they_were() {
         "{text}"
     );
     assert_eq!(&World::from_json(&text).unwrap(), &w);
-    let plain = World::new("w", 1);
-    let _ = plain.to_json().unwrap();
+    // A world of areas keeps its text.
+    let mut plain = World::new("w", 1);
+    plain
+        .add_entity(EntityDraft {
+            name: "Pond".into(),
+            position: [0.0, 1.0, 0.0],
+            components: vec![Component::Water(
+                Water::new(
+                    0.5,
+                    vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
+                )
+                .with_flow([1.0, 0.0]),
+            )],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let text = plain.to_json().unwrap();
+    assert!(
+        text.contains("\"outline\"") && !text.contains("river"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap().to_json().unwrap(), text);
 }
 
 #[test]

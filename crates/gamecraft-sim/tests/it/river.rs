@@ -274,27 +274,28 @@ fn a_round_coming_down_meets_the_river_where_its_level_is_there() {
 fn hostile_courses_never_panic_and_leave_a_world_that_steps() {
     // A hairpin, a course that crosses itself, one a hair wide, one that turns a right angle:
     // a character in each of them, and the simulation steps, twice alike.
-    let mut cases: Vec<(Vec<[f64; 2]>, Vec<f64>, f64)> = Vec::new();
-    cases.push((
-        vec![[0.0, 0.0], [10.0, 0.0], [0.0, 0.0]],
-        vec![2.0, 1.0, 0.5],
-        4.0,
-    ));
-    cases.push((
-        vec![[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, -20.0]],
-        vec![2.0, 1.5, 1.0, 0.5],
-        6.0,
-    ));
-    cases.push((
-        vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
-        vec![1.0, 1.0, 1.0],
-        0.1,
-    ));
-    cases.push((
-        vec![[-40.0, 0.0], [0.0, 0.0], [0.0, 30.0]],
-        vec![2.0, 1.9, 1.8],
-        8.0,
-    ));
+    let cases: Vec<(Vec<[f64; 2]>, Vec<f64>, f64)> = vec![
+        (
+            vec![[0.0, 0.0], [10.0, 0.0], [0.0, 0.0]],
+            vec![2.0, 1.0, 0.5],
+            4.0,
+        ),
+        (
+            vec![[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, -20.0]],
+            vec![2.0, 1.5, 1.0, 0.5],
+            6.0,
+        ),
+        (
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
+            vec![1.0, 1.0, 1.0],
+            0.1,
+        ),
+        (
+            vec![[-40.0, 0.0], [0.0, 0.0], [0.0, 30.0]],
+            vec![2.0, 1.9, 1.8],
+            8.0,
+        ),
+    ];
     for (points, levels, width) in cases {
         let mut world = flat_world(0.0);
         let (source, level) = (points[0], levels[0]);
