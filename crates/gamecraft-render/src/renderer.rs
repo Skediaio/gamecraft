@@ -12775,21 +12775,26 @@ impl Scene<'_> {
 
     /// Characters without a model: one body and visor mesh per distinct size, an instance per
     /// character. A character with a model is drawn by [`Scene::models`].
-    /// Every outlined area of water as a pond: a flat mesh at its level with the water
-    /// material, one item each ([`crate::water`]). An outline that is not a simple polygon is
-    /// drawn as a fan from its first point and said.
+    /// Every area of water that is not the sea as a pond: a mesh with the water material, one
+    /// item each ([`crate::water`]). An outlined area is a flat mesh at its level; an outline
+    /// that is not a simple polygon is drawn as a fan from its first point and said. A river is
+    /// the strip along its course ([`mesh::water_strip`]), where the simulation says its water
+    /// is.
     fn ponds(&mut self, world: &World, material: vc::MaterialId) {
         for pond in crate::water::plan(world, &world.environment).ponds {
             let named = crate::water::named(world, pond.entity);
-            let mesh = match mesh::water_polygon(&pond.outline, pond.level) {
-                Ok(mesh) => mesh,
-                Err(e) => {
-                    self.problems.push(format!(
-                        "Water {named} at {} m is drawn as a fan from its first point: {e}.",
-                        pond.level
-                    ));
-                    mesh::water_fan(&pond.outline, pond.level)
-                }
+            let mesh = match &pond.course {
+                Some(course) => mesh::water_strip(course),
+                None => match mesh::water_polygon(&pond.outline, pond.level) {
+                    Ok(mesh) => mesh,
+                    Err(e) => {
+                        self.problems.push(format!(
+                            "Water {named} at {} m is drawn as a fan from its first point: {e}.",
+                            pond.level
+                        ));
+                        mesh::water_fan(&pond.outline, pond.level)
+                    }
+                },
             };
             if mesh.triangle_count() == 0 {
                 self.problems.push(format!(

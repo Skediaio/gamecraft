@@ -19,8 +19,8 @@ use gamecraft_nav::{
 };
 use gamecraft_world::LinkKind;
 use gamecraft_world::{
-    Component, EntityDraft, EntityId, GridHeights, HeightField, Shape, ShapeKind, Terrain,
-    TerrainSource, WaterArea, World,
+    Component, EntityDraft, EntityId, GridHeights, HeightField, River, Shape, ShapeKind, Terrain,
+    TerrainSource, Water, WaterArea, World,
 };
 
 /// A flat world of `size_m` with its height field.
@@ -450,6 +450,7 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
         level,
         outline: vec![[-2.0, -20.0], [2.0, -20.0], [2.0, 20.0], [-2.0, 20.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let build_with = |level: f64| {
         let water = vec![WaterBox::of(area(level))];
@@ -485,6 +486,51 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
 }
 
 #[test]
+fn a_river_is_water_at_the_level_of_its_course_there() {
+    // A river 6 m wide along z across the whole terrain, its surface falling from 2 m at
+    // z = -20 to 1 m at z = 20. Where the way at z = -10 crosses it, it is 1.75 m deep: too
+    // deep to wade. A way is found round the south, where the river has fallen below 1.5 m: a
+    // column reads the river's level there, and not the 2 m of its source.
+    let (mut world, field) = flat(40.0);
+    world
+        .add_entity(EntityDraft {
+            name: "River".into(),
+            components: vec![Component::Water(Water::with_river(River::new(
+                vec![[0.0, -20.0], [0.0, 20.0]],
+                vec![2.0, 1.0],
+            )))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, Agent::new());
+    let round = path(
+        &mut set,
+        Agent::new(),
+        place(-10.0, -10.0),
+        place(10.0, -10.0),
+    );
+    assert!(round.length_m > 30.0, "{}", round.length_m);
+    assert_eq!(round.swim_m, 0.0, "it wades where it crosses");
+    // Straight across at z = 10 the river is 1.25 m deep there, and is waded on the way.
+    let straight = path(
+        &mut set,
+        Agent::new(),
+        place(-10.0, 10.0),
+        place(10.0, 10.0),
+    );
+    assert!(near(straight.length_m, 20.0), "{}", straight.length_m);
+    // Its box is its course grown by half its width; its area is its strip, with a disc at
+    // either end.
+    let boxes = water_boxes(&gamecraft_world::water_areas(&world));
+    assert_eq!(boxes.len(), 1);
+    assert!(boxes[0].may_cover(2.9, 0.0) && !boxes[0].may_cover(3.1, 0.0));
+    assert!(!boxes[0].may_cover(0.0, -23.1) && boxes[0].may_cover(0.0, -22.9));
+    assert!(
+        (boxes[0].area.signed_area_m2() - (40.0 * 6.0 + std::f64::consts::PI * 9.0)).abs() < 1e-9
+    );
+}
+
+#[test]
 fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
     // A pond 16 m by 28 m, 2 m deep over flat ground, between the two shores; 6 m of dry
     // ground left on its north and south sides.
@@ -494,6 +540,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
         level: 2.0,
         outline: vec![[-8.0, -14.0], [8.0, -14.0], [8.0, 14.0], [-8.0, 14.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let build_for = |agent: Agent| {
         let key = agent.key().unwrap();
@@ -608,6 +655,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
     // before, and the swum flag stays off there.
     let shallow = WaterArea {
         level: 1.0,
+        river: None,
         ..area.clone()
     };
     let water = vec![WaterBox::of(shallow)];
@@ -660,6 +708,7 @@ fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
         level: 2.0,
         outline: vec![[-10.0, -15.0], [10.0, -15.0], [10.0, 15.0], [-10.0, 15.0]],
         flow: [0.0; 2],
+        river: None,
     };
     let swimmer = Agent {
         swim: Some(Swim::default()),

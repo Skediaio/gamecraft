@@ -192,6 +192,23 @@ impl Stance {
         notch_height(self.default_notch())
     }
 
+    /// The body asked for by name: the posture of the stance's default notch, upright in
+    /// itself (no lean) and the head straight. What a place is judged as that asks for this
+    /// stance ([`crate::cover`]).
+    pub fn posture(self) -> Posture {
+        Posture {
+            upright: notch_upright(self.default_notch()),
+            lean: 0.0,
+            head_yaw_deg: 0.0,
+            head_pitch_deg: 0.0,
+        }
+    }
+
+    /// The upright share of the body asked for by name ([`Stance::posture`]).
+    pub fn upright(self) -> f64 {
+        notch_upright(self.default_notch())
+    }
+
     /// The upright share at `height` within the stance (0 its lowest notch, 1 its highest):
     /// linear in between, and exactly the notch's own share at 0 and 1.
     pub fn upright_at(self, height: f64) -> f64 {

@@ -17,8 +17,10 @@
 //!
 //! `query.ground` is `query.ground_height` for many points at once, for the generator of a
 //! large map that needs the ground under a thousand piers: one call, however many points.
-//! Both also say whether a point is under water (a `water` component) and how deep: the
-//! surface there is water, else ground.
+//! Both also say whether a point is under water (a `water` component: an area or a river) and
+//! how deep: the surface there is water, else ground. A river's level and flow at the point
+//! are those of the nearest piece of its course, read where every reader of water reads them
+//! ([`surface_at`]).
 
 use crate::error::{CommandError, bad};
 use crate::params::Params;
@@ -125,10 +127,11 @@ fn ground_height_spec() -> CommandSpec {
         "query.ground_height",
         "Ground Height",
         "The terrain's height, surface normal and slope at a point of the ground plane of the \
-         current world, and whether the point is under water (a `water` component: the surface \
-         there is \"water\", `water_depth_m` how deep the ground is under it and \
-         `water_flow_mps` how that water moves, else the surface is \"ground\" and all three \
-         are null). A rut the wheels of the run left in soft \
+         current world, and whether the point is under water (a `water` component, an area or \
+         a river: the surface there is \"water\", `water_depth_m` how deep the ground is under \
+         it and `water_flow_mps` how that water moves there (of a river: along its course, \
+         fastest in mid-stream), else the surface is \"ground\" and all three are null). A rut \
+         the wheels of the run left in soft \
          ground (`design/vehicle-dynamics.md`, *Step 4*) is taken off the height, and \
          `rut_depth_m` says how deep: 0 where none is. `material` is what the ground is made \
          of there: the name of the terrain layer's `made_of` where one is painted, else the \
@@ -167,9 +170,10 @@ fn ground_point(
     // Under water when a water area covers the point and its surface is above the ground.
     let wet = height.and_then(|h| depth_at(areas, x, z, h));
     let surface = wet.and_then(|_| surface_at(areas, x, z));
-    let level = surface.map(|a| a.level);
-    // How the water there moves, [x, z] metres per second: [0, 0] where it is still.
-    let flow = surface.map(|a| a.flow);
+    // The height of the surface there (of a river: at the point of its course) and how the
+    // water there moves, [x, z] metres per second: [0, 0] where it is still.
+    let level = surface.map(|s| s.level);
+    let flow = surface.map(|s| s.flow);
     json!({
         "x": x,
         "z": z,

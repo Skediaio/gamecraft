@@ -1,6 +1,6 @@
 //! Water on a real GPU: two ponds at different levels both draw as water (blue where the
-//! grass was), each in the picture's statistics with its tier; the pictures are written to
-//! `out/render-water*.png`. The GPU tests skip without an adapter (and fail with
+//! grass was), each in the picture's statistics with its tier; a river draws as water along
+//! its course and bend, and only there; the pictures are written to `out/render-water*.png`. The GPU tests skip without an adapter (and fail with
 //! `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
 //! triangulation are tested without a GPU in `src/water.rs` and `src/mesh.rs`.
 
@@ -13,7 +13,9 @@
 )]
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
-use gamecraft_world::{Component, EntityDraft, Terrain, TerrainSource, Water, World};
+use gamecraft_world::{
+    Component, EntityDraft, River, RiverCourse, Terrain, TerrainSource, Water, World,
+};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -94,6 +96,85 @@ fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
         }
     }
     sum.map(|s| s / n)
+}
+
+/// That `at` is water over the meadow of `dry`, and by how much: how much darker in red and in
+/// green and how much bluer the picture is there than the dry one, each the mean over a square
+/// of `half` pixels around the pixel. VisionCraft draws a pond as one transparent surface
+/// blended over the opaque scene: the bed shows through, darker (the water transmits
+/// `exp(-0.94 path)` of the light), with the water's dark blue and a little of the sky over it.
+/// Over grass that is teal, red the lowest, and the deeper the darker: the stills of the brook
+/// read 34, 26, 14 at 0.5 m and 13, 10, 9 at 0.1 m. The thresholds sit under the faintest water
+/// of these stills and over the meadow's own variation (1.6). Blue over red by 15, the pond
+/// test's rule, holds for 0.6 m of water in one place: it fails at every point of a brook this
+/// shallow.
+fn is_water(
+    p: &Picture,
+    dry: &Picture,
+    camera: &Camera,
+    at: [f64; 3],
+    half: usize,
+    label: &str,
+) -> [f64; 3] {
+    let Some(pixel) = pixel(camera, at, p) else {
+        panic!("{label} is out of view");
+    };
+    let wet_c = around(p, pixel, half);
+    let dry_c = around(dry, pixel, half);
+    let change = [
+        dry_c[0] - wet_c[0],
+        dry_c[1] - wet_c[1],
+        wet_c[2] - dry_c[2],
+    ];
+    println!(
+        "{label} dry {dry_c:?} wet {wet_c:?}: darker by {} {}, bluer by {}",
+        change[0], change[1], change[2]
+    );
+    assert!(
+        change[0] >= 6.0 && change[1] >= 5.0 && change[2] >= 3.0,
+        "{label} is water: {wet_c:?} over the meadow {dry_c:?}, darker by {} {} and bluer by {}",
+        change[0],
+        change[1],
+        change[2]
+    );
+    change
+}
+
+/// How far from the course the pixel (x, y) of `p` meets the brook's surface: the ray through
+/// the pixel's centre is cast at the surface's height, which the nearest point of the course
+/// gives, twice over.
+fn meets(camera: &Camera, course: &RiverCourse, p: &Picture, x: usize, y: usize) -> f64 {
+    let aspect = f64::from(p.width) / f64::from(p.height);
+    let ndc = [
+        (x as f64 + 0.5) / f64::from(p.width) * 2.0 - 1.0,
+        1.0 - (y as f64 + 0.5) / f64::from(p.height) * 2.0,
+    ];
+    let dir = camera
+        .direction(ndc, aspect)
+        .expect("the camera looks somewhere");
+    let eye = glam::DVec3::from_array(camera.position);
+    let mut level = 0.0;
+    let mut across = f64::MAX;
+    for _ in 0..3 {
+        let hit = eye + dir * ((level - eye.y) / dir.y);
+        if let Some(at) = course.nearest(hit.x, hit.z) {
+            level = at.level;
+            across = at.across_m;
+        }
+    }
+    across
+}
+
+/// Saves a still to `out/` at the workspace root, or to `GAMECRAFT_OUT_DIR` when set.
+fn save(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
+        std::path::PathBuf::from,
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
 }
 
 #[test]
@@ -185,4 +266,228 @@ fn two_ponds_at_different_levels_both_draw_and_say_how_they_were_reflected() {
         assert!((a - b).abs() < 0.5, "{again_c:?} vs {dry_c:?}");
     }
     assert!(again.stats.water.is_empty());
+}
+
+#[test]
+fn a_river_draws_as_water_along_its_course_and_only_there() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat();
+    let camera = Camera {
+        position: [0.0, 20.0, 24.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    assert!(dry.stats.water.is_empty() && dry.stats.water_areas == 0);
+    // A brook 6 m wide from (-10, 4) through (0, 0) to (6, -8): its surface falls from 0.5 m
+    // to 0.3 m to 0.1 m over the flat meadow, running at 1 m/s.
+    let brook = world
+        .add_entity(EntityDraft {
+            name: "Brook".into(),
+            position: [-10.0, 0.5, 4.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(
+                    vec![[0.0, 0.0], [10.0, -4.0], [16.0, -12.0]],
+                    vec![0.0, -0.2, -0.4],
+                )
+                .with_speed(1.0),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let wet = picture(&mut r, camera);
+    save("render-water-river-dry.png", &dry);
+    save("render-water-river.png", &wet);
+    // One water surface in the picture's statistics: the brook, by entity, with the level its
+    // reflection plane was at (the top of what is visible of it: its source) and a planar pass.
+    assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
+    let row = &wet.stats.water[0];
+    assert_eq!(row.entity, brook, "{row:?}");
+    assert!((row.level_m - 0.5).abs() < 0.05, "{row:?}");
+    assert_eq!(row.tier, "planar", "{row:?}");
+    // Water is where the simulation says so: the same surface `gamecraft_world` gives every
+    // reader, at the source, over the bend (the outside of it too) and at the mouth.
+    let areas = gamecraft_world::water_areas(&world);
+    let course = areas[0].river.as_ref().unwrap();
+    assert!(course.covers(-10.0, 4.0) && course.covers(0.0, 0.0) && course.covers(6.0, -8.0));
+    let source = is_water(&wet, &dry, &camera, [-10.0, 0.5, 4.0], 3, "the source");
+    let bend = is_water(&wet, &dry, &camera, [0.0, 0.3, 0.0], 3, "the bend");
+    // The outside of the bend: 2 m from the corner, on the side the course turns away from,
+    // where the strip closes the corner.
+    let place = course.place(1.21, 1.59).expect("in the water");
+    assert!(place.across_m < 3.0);
+    is_water(
+        &wet,
+        &dry,
+        &camera,
+        [1.21, place.level, 1.59],
+        3,
+        "the outside of the bend",
+    );
+    let mouth = is_water(&wet, &dry, &camera, [6.0, 0.1, -8.0], 3, "the mouth");
+    // In proportion to the depth: the brook is 0.5 m deep at its source, 0.3 m at the bend and
+    // 0.1 m at its mouth over the flat meadow, and the deeper the darker.
+    for (k, channel) in ["red", "green"].into_iter().enumerate() {
+        assert!(
+            source[k] > bend[k] + 2.0 && bend[k] > mouth[k] + 2.0,
+            "darker in {channel} along the course: {source:?}, {bend:?}, {mouth:?}"
+        );
+    }
+    // Drawn once. VisionCraft blends a water surface over the scene, so water that two
+    // triangles of the strip cover reads darker: the darkest water of the brook is its deepest,
+    // at its source, and no pixel well inside the course is darker in red than the source's
+    // water by 5. (Inside the bend the two quads overlapped, and a dark kite lay on the inner
+    // bank: 69 pixels of the still at 69 to 72 against 78.)
+    let source_at = pixel(&camera, [-10.0, 0.5, 4.0], &wet).expect("the source is in view");
+    let source_red = around(&dry, source_at, 3)[0] - source[0];
+    let (mut darkest, mut darker) = (f64::MAX, 0_usize);
+    for y in 0..wet.height as usize {
+        for x in 0..wet.width as usize {
+            if meets(&camera, course, &wet, x, y) < 2.5 {
+                let red = f64::from(wet.rgba[(y * wet.width as usize + x) * 4]);
+                darkest = darkest.min(red);
+                darker += usize::from(red < source_red - 5.0);
+            }
+        }
+    }
+    println!(
+        "the brook's darkest water {darkest}; {darker} pixels darker than the source's {source_red} by 5"
+    );
+    assert_eq!(
+        darker, 0,
+        "{darker} pixels of the brook darker than the source's water ({source_red}) by 5; the darkest {darkest}"
+    );
+    // And nowhere else: a metre beyond the bank is still the meadow, pixel for pixel.
+    for (x, z) in [(2.43, 3.18), (-10.0, 8.0), (-3.0, -3.0)] {
+        assert!(!course.covers(x, z), "({x}, {z}) is not water");
+        let pixel = pixel(&camera, [x, 0.0, z], &wet).expect("in view");
+        let wet_c = around(&wet, pixel, 2);
+        let dry_c = around(&dry, pixel, 2);
+        println!("bank ({x}, {z}) dry {dry_c:?} wet {wet_c:?}");
+        assert!(
+            wet_c[1] > wet_c[2] && (wet_c[0] - dry_c[0]).abs() < 12.0,
+            "({x}, {z}) is still grass: {wet_c:?} vs {dry_c:?}"
+        );
+    }
+    // Moving the brook's entity carries its water: its old bed is the meadow again, and its
+    // new course is water.
+    world.entity_mut(brook).unwrap().position = [4.0, 0.5, -12.0];
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let moved = picture(&mut r, camera);
+    save("render-water-river-moved.png", &moved);
+    assert_eq!(moved.stats.water_areas, 1, "{:?}", moved.stats.water);
+    is_water(
+        &moved,
+        &dry,
+        &camera,
+        [4.0, 0.5, -12.0],
+        3,
+        "the source, moved",
+    );
+    for (x, z) in [(-10.0, 4.0), (0.0, 0.0), (1.21, 1.59)] {
+        let pixel = pixel(&camera, [x, 0.0, z], &moved).expect("in view");
+        let moved_c = around(&moved, pixel, 3);
+        let dry_c = around(&dry, pixel, 3);
+        assert!(
+            (moved_c[0] - dry_c[0]).abs() < 12.0,
+            "({x}, {z}) is meadow again: {moved_c:?} vs {dry_c:?}"
+        );
+    }
+}
+
+#[test]
+fn a_river_through_a_valley_is_drawn_in_it() {
+    // The still of the design: the same brook in a meadow that lies just under its surface
+    // and rises into low hills from 5 m off its course, 64 m across at 2 m cells.
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let course = RiverCourse::new(
+        vec![[-10.0, 0.5, 4.0], [0.0, 0.3, 0.0], [6.0, 0.1, -8.0]],
+        6.0,
+        1.0,
+    );
+    let nodes = 33u32;
+    let heights: Vec<f64> = (0..nodes * nodes)
+        .map(|i| {
+            let (x, z) = (
+                -32.0 + 2.0 * f64::from(i % nodes),
+                -32.0 + 2.0 * f64::from(i / nodes),
+            );
+            // The brook's surface along its course, near enough by x; the meadow lies 0.45 m
+            // under it, and the hills (1 to 4 m) stand back from the water.
+            let surface = (0.5 - 0.02 * (x + 10.0)).clamp(0.1, 0.5);
+            let off = course.nearest(x, z).map_or(40.0, |place| place.across_m);
+            let rise = ((off - 5.0) / 12.0).clamp(0.0, 1.0);
+            surface - 0.45 + rise * rise * (2.5 + 1.5 * (x * 0.21).cos() * (z * 0.17).cos())
+        })
+        .collect();
+    let terrain = Terrain::new(
+        64.0,
+        2.0,
+        TerrainSource::Grid {
+            cols: nodes,
+            rows: nodes,
+            heights: heights.into(),
+        },
+    );
+    let hf = terrain.build().unwrap();
+    let mut world = World::new("valley", 1);
+    world.terrain = Some(terrain);
+    world.environment.time_of_day_h = 14.0;
+    let camera = Camera {
+        position: [-2.0, 22.0, 26.0],
+        target: [-2.0, 0.0, -2.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    assert!(dry.stats.water.is_empty());
+    world
+        .add_entity(EntityDraft {
+            name: "Brook".into(),
+            position: [-10.0, 0.5, 4.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(
+                    vec![[0.0, 0.0], [10.0, -4.0], [16.0, -12.0]],
+                    vec![0.0, -0.2, -0.4],
+                )
+                .with_speed(1.0),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let wet = picture(&mut r, camera);
+    save("render-water-river-valley-dry.png", &dry);
+    save("render-water-river-valley.png", &wet);
+    assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
+    // Water where the brook runs, over the meadow it lies in: at its source, the bend and its
+    // mouth, each read from the course the picture was planned from.
+    let planned = gamecraft_world::water_areas(&world);
+    let course = planned[0].river.as_ref().unwrap();
+    for (label, at) in [
+        ("the source", [-10.0, 0.5, 4.0]),
+        ("the bend", [0.0, 0.3, 0.0]),
+        ("the mouth", [6.0, 0.1, -8.0]),
+    ] {
+        assert!(course.covers(at[0], at[2]), "{label}");
+        is_water(&wet, &dry, &camera, at, 2, label);
+    }
 }

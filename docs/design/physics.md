@@ -873,14 +873,19 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   rolled, its spin and its stored slip wait for the vehicle made on the new body when it has as
   many wheels, so a tyre's `tyre_pressure_kpa` changes while the car is driven without a jolt. A spring, a damper or a
   wheel mass too strong for what it acts on at the vehicle's `wheel_substeps` is refused by
-  name with the way out, the least mass or the least substeps; while playing that is a problem
-  sentence in `problems`, and the body goes on without wheels until the vehicle is set right.
+  name with the way out, the least mass or the least substeps; a steering too light for the
+  aligning moment of its tyres is refused the same way, naming `steering.inertia_kg_m2` with
+  the least that stands (vehicle dynamics step 8, `vehicle-dynamics.md`); while playing that is
+  a problem sentence in `problems`, and the body goes on without wheels until the vehicle is
+  set right.
 - **The hash.** A vehicle is text of the document and moves through its body's pose; its input is
   hashed under a mark of its own, only while a vehicle has one, and what its wheels keep (the
   substeps, each spring's compression and rate, the rim strikes, each wheel's spin and stored
-  slip since step 2, and since step 4 a wheel's sinkage, its rut cell, the fresh ground left in
-  it and its load, under a mark of their own and only while a wheel sank, the deformation layer
-  under its own while it has cells) under the body's, so a world without vehicles or on firm
+  slip since step 2, the angle of a `steering` block's wheels and, since vehicle dynamics
+  step 8, how fast they turn, only while they do, and since step 4 a wheel's sinkage, its rut
+  cell, the fresh ground left in it and its load, under a mark of their own and only while a
+  wheel sank, the deformation layer under its own while it has cells) under the body's, so a
+  world without vehicles or on firm
   ground hashes as before: every
   pinned hash stayed when the vehicles came; when step 1 came the two vehicle scenes moved, and
   when step 2 came the four with a car (`vehicles-straight-turn-stop`, `vehicle-seats`,
@@ -928,14 +933,23 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   `tyre_grip` tests); a brake of 40 kN locks all four within a quarter of a second. Brakes
   sized and proportioned for the tyre are a decision still open (`decisions.md`). On ice
   (a tenth of its grip) the same locked stop is 8.5 times longer, and a wheel spun on ice
-  reads a slip ratio near one; asphalt under full rain stops 1.4 times longer.
+  reads a slip ratio near one; asphalt under full rain stops 1.4 times longer. A wheel the
+  handbrake holds slides as a whole (vehicle dynamics step 8, `vehicle-dynamics.md`): its
+  sideways force is the sliding friction along the way its contact slides, not the ellipse's
+  share, so a car at speed with the handbrake and the steering swings its tail: at 15 m/s
+  with the wheel at a third it leads the same turn without by more than 60° within two
+  seconds, its rear wheels at full longitudinal slip from the first ticks
+  (`gamecraft-sim`, `tests/it/drivetrain.rs`; `design/vehicle-dynamics.md`, *Step 8*).
+  A wheel the service brakes lock keeps the ellipse's share, as before.
 - **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
   to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100
   (kept, unread); `peak_friction` 0.01 to 5 (1), `load_sensitivity` 0 to 1 (0.1),
   `reference_load_n` 100 to 1e6 N (4000), `cornering_stiffness_n_per_rad` 100 to 1e7 (46000),
   `slip_stiffness` 0.1 to 500 (20), `relaxation_length_m` 0.01 to 5 m (0.2), `lateral_shape`
   and `longitudinal_shape` 1 to 2 (1.3 and 1.65), `lateral_curvature` and
-  `longitudinal_curvature` -5 to 0.9 (0);
+  `longitudinal_curvature` -5 to 0.9 (0), `pneumatic_trail_m` 0 to 5 m (0.08 of the wheel's
+  radius); the `steering` block's `inertia_kg_m2` 0.05 to 1000 (4.29) and `damping_nm_s` 0 to
+  1e5 (200);
   `max_steer_deg` 0 to 90; the forces 0 to 1e8 N; `rolling_resistance` 0 to 1; `drag` 0 to 1e4;
   `wheel_substeps` 1 to 32; a spring above 0 and at most 1e8 N/m, the dampers 0 to 1e6 N·s/m,
   the travel above 0 and at most 50 m, the bump stop above 0 and within the travel, a wheel 1 to 2000 kg, a tyre 0 to 1500 kPa, 0.05 to 2 m wide, a sidewall of 0.02 to
@@ -1042,9 +1056,11 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   `gamecraft-render`'s `tests/wheels.rs` on a GPU (steered, spun by a spoke's share and half
   of one, sunk under the ground, restored; a model's nodes at rest and steered), with the
   pictures in `out/render-wheels*.png`.
-- **Open.** No handbrake turns (no slip curve). Two vehicles on one
+- **Open.** Two vehicles on one
   another's wheels are untested (the casts see the other chassis, a dynamic body, and the
-  library resolves against it). A vehicle on a character's capsule pushes it as a body does.
+  library resolves against it). The steering's moment comes from the pneumatic trail only:
+  a steering axis that leans (caster) and its mechanical trail, the steering column and its
+  ratio are not modelled (`vehicle-dynamics.md`, *Step 8*). A vehicle on a character's capsule pushes it as a body does.
   No nav mesh for vehicles (`decisions.md`, *Seats*).
 
 ### Vehicle damage (2026-12-08)

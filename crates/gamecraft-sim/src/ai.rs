@@ -1043,6 +1043,7 @@ mod tests {
         CoverPoint {
             point: [x, 0.0, 0.0],
             source: crate::cover::CoverSource::Solid,
+            stance: crate::stance::Stance::Stand,
             protection,
             concealment: 0.0,
             distance_m: x.abs(),

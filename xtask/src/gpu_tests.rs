@@ -193,7 +193,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "top_round", 55),
     gpu("gamecraft-render", "tracers", 85),
     gpu("gamecraft-render", "vault_picture", 50),
-    gpu("gamecraft-render", "water", 68),
+    gpu("gamecraft-render", "water", 95),
     gpu("gamecraft-render", "weapon_states", 445),
     gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
