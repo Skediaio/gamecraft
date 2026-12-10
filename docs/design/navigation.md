@@ -421,7 +421,13 @@ as before.
   the end). Every other tile keeps the `GCNAV02` bytes and the hash it had: a world without
   swimming, or with water nobody was asked to swim in, is cached as it was.
 - `swim_m` in a path's answer is measured along the way: half a voxel at a time, the share of
-  the samples over swum polygons among those the way crosses.
+  the samples over swum polygons among those the way crosses. A sample is over a polygon when
+  it lies in the polygon or in one of its columns: a polygon ends half a voxel inside its
+  columns, and the polygons of two tiles leave a voxel-wide strip along their common border.
+  Until 2026-12-10 a leg of the way that crossed a tile border on the slant lay in that strip
+  for its whole length and counted as nothing, so a river with a flat floor, whose way took a
+  jump down the bank, reported 3.7 m of 7.5 swum. A sample under a jump down is as the one
+  before it.
 
 `gamecraft-wasmcheck`'s `swim-across` scenario pins the ways over a pond and a crossing,
 natively and in the browser.

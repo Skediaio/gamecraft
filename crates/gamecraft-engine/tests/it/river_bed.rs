@@ -327,6 +327,43 @@ fn the_navigation_mesh_wades_the_shallow_bank_swims_the_deep_middle_and_walks_wh
 }
 
 #[test]
+fn the_metres_swum_are_counted_on_both_sides_of_a_way_over_a_flat_floored_bed() {
+    // The river of the test above with banks of 1.5 m out for every metre up: a floor 3 m
+    // wide and banks 4.5 m long. Between the terrain's samples at 2 m and 4 m the field rises
+    // two thirds of a metre per metre, from -2.667 to -1.333, so the water is deeper than the
+    // 1.5 m a character wades up to 3.75 m from the centre line: 7.5 m of the way across lie
+    // over deep water, 3.75 on either side. (Found on 2026-12-10: the way the mesh finds here
+    // takes a jump down the west bank and has a corner on the tile border x = 0, and the leg
+    // beyond that corner crosses the tile border z = 0 on the slant, between the two tiles'
+    // polygons; `swim_m` said 3.732.) Within 0.15 m: half a voxel at either edge of the deep
+    // water.
+    let mut s = meadow(64.0, 2.0, 0.0);
+    s.run(
+        "water.add",
+        &json!({"name": "River", "level_m": 0, "river": {
+            "points": [[0, -100], [0, 100]], "levels_m": [0, 0], "width_m": 12,
+            "bed": {"depth_m": 3, "bank_slope": 1.5, "blend_m": 2}}}),
+    )
+    .unwrap();
+    let way = s
+        .run(
+            "nav.path",
+            &json!({"from": [-12, 0], "to": [12, 0], "agent": {"swim": true}}),
+        )
+        .unwrap();
+    assert_eq!(way["ok"], true, "{way}");
+    assert!(
+        (way["length_m"].as_f64().unwrap() - 24.0).abs() < 0.5,
+        "{way}"
+    );
+    let swim_m = way["swim_m"].as_f64().unwrap();
+    assert!(
+        (swim_m - 7.5).abs() < 0.15,
+        "7.5 m of the way lie over water deeper than wading, 3.75 on either side of the \n         centre line: {way}"
+    );
+}
+
+#[test]
 fn the_ground_of_a_second_session_and_of_a_saved_document_is_the_same_with_a_bed() {
     // A river with a bed that crosses a road that flattens the ground, then a series of edits.
     let mut a = meadow(64.0, 1.0, 1.0);
