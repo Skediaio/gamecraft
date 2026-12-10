@@ -1449,6 +1449,7 @@ dependencies = [
  "gamecraft-engine",
  "gamecraft-gm",
  "gamecraft-math",
+ "gamecraft-net",
  "gamecraft-project",
  "gamecraft-render",
  "gamecraft-sim",
