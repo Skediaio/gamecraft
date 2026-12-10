@@ -16,8 +16,10 @@ use crate::common;
 use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 42] = [
+const HOST_COMMANDS: [&str; 46] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -44,7 +46,11 @@ const HOST_COMMANDS: [&str; 42] = [
     "journal.save",
     "map.list",
     "model.check",
+    "net.host",
+    "net.join",
     "net.kick",
+    "net.leave",
+    "net.profile",
     "net.role",
     "net.save",
     "net.state",
@@ -76,6 +82,79 @@ impl gamecraft_automation::NetBackend for StubNet {
 
     fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
         Ok(json!({"seat": seat, "kicked": true, "reason": reason}))
+    }
+}
+
+/// What a page's socket says of `net.host`.
+const PAGE_CANNOT_SERVE: &str = "a page cannot serve a world: it has no listening socket";
+
+/// A socket that records what it was asked: what a window's or a page's backend does.
+struct Socket {
+    calls: Rc<RefCell<Vec<String>>>,
+    /// A page's socket serves nothing: it only joins.
+    page: bool,
+}
+
+impl Socket {
+    fn new(page: bool) -> (Socket, Rc<RefCell<Vec<String>>>) {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        (
+            Socket {
+                calls: calls.clone(),
+                page,
+            },
+            calls,
+        )
+    }
+
+    fn note(&self, call: String) {
+        self.calls.borrow_mut().push(call);
+    }
+}
+
+impl gamecraft_automation::NetBackend for Socket {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "none"}))
+    }
+
+    fn can(&self, id: &str) -> Result<(), String> {
+        // A page: it joins, and cannot serve.
+        if self.page && id == "net.host" {
+            return Err(PAGE_CANNOT_SERVE.to_string());
+        }
+        Ok(())
+    }
+
+    fn host(&mut self, port: u16, document: &gamecraft_world::World) -> Result<Value, String> {
+        if self.page {
+            return Err(PAGE_CANNOT_SERVE.to_string());
+        }
+        self.note(format!("host {port} {}", document.entity_count()));
+        Ok(json!({"url": "ws://127.0.0.1:7000/", "port": 7000}))
+    }
+
+    fn join(
+        &mut self,
+        url: &str,
+        seat: Option<u32>,
+        document: &gamecraft_world::World,
+    ) -> Result<Value, String> {
+        self.note(format!(
+            "join {url} {} {}",
+            seat.map_or("-".to_string(), |s| s.to_string()),
+            document.entity_count()
+        ));
+        Ok(json!({"role": "client", "state": "connecting", "seat": seat, "url": url}))
+    }
+
+    fn leave(&mut self) -> Result<Value, String> {
+        self.note("leave".to_string());
+        Ok(json!({"left": "client"}))
+    }
+
+    fn profile(&mut self) -> Result<Value, String> {
+        self.note("profile".to_string());
+        Ok(json!({"role": "client", "rtt_ms": 16}))
     }
 }
 
@@ -120,6 +199,118 @@ fn net_role_and_kick_are_the_serving_hosts_and_name_their_parameters() {
     h.set_net(Some(Box::new(ClientNet)));
     let error = err(&mut h, "net.role", json!({"seat": 2, "role": "player"}));
     assert!(error.contains("does not serve"), "{error}");
+    assert!(!h.is_dirty());
+}
+
+#[test]
+fn a_socket_hosts_joins_leaves_and_profiles_and_the_rest_names_why_it_cannot() {
+    let mut h = host();
+    for (id, params) in [
+        ("net.host", json!({})),
+        ("net.join", json!({"url": "ws://127.0.0.1:7000/"})),
+        ("net.leave", json!({})),
+        ("net.profile", json!({})),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains("no socket"), "{id}: {error}");
+        let listed = commands(&mut h, json!({"id": id}));
+        assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+        assert_eq!(listed[0]["right"], "host", "{}", listed[0]);
+        assert!(
+            listed[0]["disabledReason"]
+                .as_str()
+                .unwrap()
+                .contains("no socket"),
+            "{}",
+            listed[0]
+        );
+    }
+    let (socket, _) = Socket::new(true);
+    h.set_net(Some(Box::new(socket)));
+    // A page's socket: it cannot serve, and the listing says why.
+    let error = err(&mut h, "net.host", json!({}));
+    assert!(
+        error.contains("net.host") && error.contains("cannot serve"),
+        "{error}"
+    );
+    let listed = commands(&mut h, json!({"id": "net.host"}));
+    assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    assert_eq!(listed[0]["disabledReason"], PAGE_CANNOT_SERVE);
+
+    // Bad parameters name the parameter.
+    for (id, params, word) in [
+        ("net.host", json!({"port": 70000}), "port"),
+        ("net.host", json!({"port": -1}), "port"),
+        ("net.host", json!({"port": "seven"}), "port"),
+        ("net.join", json!({}), "url"),
+        ("net.join", json!({"url": 7}), "url"),
+        (
+            "net.join",
+            json!({"url": "ws://127.0.0.1:7000/", "seat": -1}),
+            "seat",
+        ),
+        (
+            "net.join",
+            json!({"url": "ws://127.0.0.1:7000/", "seat": "one"}),
+            "seat",
+        ),
+        ("net.leave", json!({"seat": 1}), "seat"),
+        ("net.profile", json!({"seat": 1}), "seat"),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains(id) && error.contains(word), "{id}: {error}");
+    }
+    assert!(!h.is_dirty(), "no network command changes the document");
+}
+
+#[test]
+fn the_examples_of_the_network_commands_run_as_they_say() {
+    let mut h = host();
+    let (socket, asked) = Socket::new(false);
+    h.set_net(Some(Box::new(socket)));
+    let entities = h.session().document().entity_count();
+    let list = commands(&mut h, json!({"filter": "net."}));
+    let mut ran = 0;
+    for c in &list {
+        let id = c["id"].as_str().unwrap();
+        if matches!(id, "net.host" | "net.join" | "net.leave" | "net.profile") {
+            let example = c["example"].clone();
+            let _ = ok(&mut h, id, example);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, 4);
+    let given = ok(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 2}),
+    );
+    assert_eq!(given["seat"], 2);
+    assert_eq!(given["state"], "connecting");
+    let served = ok(&mut h, "net.host", json!({"port": 0}));
+    assert_eq!(served, json!({"url": "ws://127.0.0.1:7000/", "port": 7000}));
+    let profile = ok(&mut h, "net.profile", json!({}));
+    assert_eq!(profile["rtt_ms"], 16);
+    assert_eq!(
+        ok(&mut h, "net.leave", json!({})),
+        json!({"left": "client"})
+    );
+    // What the socket was asked, in order: the examples first (net.host's with any port,
+    // net.join's without a seat, net.leave's, net.profile's).
+    let calls = asked.borrow().clone();
+    assert_eq!(
+        calls,
+        vec![
+            format!("host 0 {entities}"),
+            format!("join ws://127.0.0.1:7000/ - {entities}"),
+            "leave".to_string(),
+            "profile".to_string(),
+            format!("join ws://127.0.0.1:7000/ 2 {entities}"),
+            format!("host 0 {entities}"),
+            "profile".to_string(),
+            "leave".to_string(),
+        ]
+    );
     assert!(!h.is_dirty());
 }
 
@@ -417,6 +608,12 @@ fn every_listed_example_runs() {
             || id == "journal.save"
             || id == "journal.epoch"
             || id == "net.save"
+            // They need a socket: `a_socket_hosts_joins_leaves_and_profiles` runs their
+            // examples behind one.
+            || id == "net.host"
+            || id == "net.join"
+            || id == "net.leave"
+            || id == "net.profile"
             // A round in flight is the engine's examples' to make (tests/it/examples.rs).
             || id == "projectile.place"
             || id == "map.list"
