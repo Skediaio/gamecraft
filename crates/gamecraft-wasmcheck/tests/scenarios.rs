@@ -3176,46 +3176,53 @@ fn the_plate_width_scenario_stops_on_the_plate_and_the_brow_and_not_beside_them(
 /// every second to tick 1320, tick 1380, the fourth braking and every second to tick 1500.
 const SURFACE_DRIES_HASHES: usize = 32;
 
-/// The native hashes of the surface-dries scene (`surface-dries`).
+/// The native hashes of the surface-dries scene (`surface-dries`), written on 2026-12-09 on the
+/// step as it was then.
+/// Re-pinned 2026-12-10: a wheel's strut is stepped once the tyres' grip is known, so its
+/// mount takes the body's true acceleration (before, a car that turned or braked seemed to
+/// roll or to pitch where it did not, and the two struts of an axle shared their load
+/// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
+/// before.
 const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "a0d23bc2e3d98126",
-    "0dbba3cf562d6aeb",
-    "21cf43795252d074",
-    "8ac87da5006d9f77",
-    "9d9e0428aab772f5",
-    "c5a5bce53bcdbc2e",
-    "82c119553213261a",
-    "eda44f942d641ef9",
-    "5ddbe1f1fd6f7ab2",
-    "f8f55fa5aab23d38",
-    "5f588cefdea88835",
-    "cc2d2c0bbdf09be4",
-    "0d8cfd053b332a74",
-    "5610ebd0ab547e1e",
-    "b2f6bddf7181623a",
-    "40131dfde777c01a",
-    "8e86d0e998a5fb86",
-    "e519cc7e7c9ee9a9",
-    "1ec4e0e9bababe3b",
-    "3eca65b2aadee1c8",
-    "fce8f9cea31691ea",
-    "8b3dc74a77ff6d13",
-    "8095f877e55c2fec",
-    "c89d31166d56fb45",
-    "2eb1d383389c2fe6",
-    "782e8b433349590a",
-    "d9880b9dd5af965a",
-    "574fa6136cf15657",
-    "0321092655531a8a",
-    "d3812d6fd97bb91e",
-    "e0dcfc453a3a11fa",
-    "d0088264553da5e8",
+    "a142627327c0acb8",
+    "08abaff13ed73563",
+    "cf332bf4adb28112",
+    "c6fea48406ff6981",
+    "d5e280deabdf1fe7",
+    "42302070d049c44c",
+    "2e0e12edb6cb5706",
+    "70b8be1f1abeee3c",
+    "7b4537237f58ed19",
+    "95634cb2d8aaf7f4",
+    "befb6ca3cd9598cc",
+    "50029edf40bf6337",
+    "e7e43909bbdd9a2a",
+    "e72bc92253534506",
+    "5f382078d2e5d266",
+    "e0c92415d2670272",
+    "182b3420cb480625",
+    "e89b77bc9a8f6efb",
+    "c65c37172882ec10",
+    "d33c9e3488f66d76",
+    "704e881446775396",
+    "8d0b9907381a7964",
+    "4cd4e4b6ae929bdb",
+    "98d2ce23d997e4b5",
+    "184fdb32ac92f44c",
+    "c7663144aa27219c",
+    "c44e6c969be8233d",
+    "5a87ec62649f83cf",
+    "a23cfa1f42f9b853",
+    "260edb4fa3f35166",
+    "95150470e4959a24",
 ];
 
 /// The surface-dries scene (`surface-dries`, `docs/design/vehicle-dynamics.md`, *Step 2*): the
 /// ground wets by a fifth in a second, is soaked in five and dries in ten, the car stops
-/// furthest on soaked ground and least on dry ground; the hashes and the readings are those
-/// of the day the scene was written (2026-12-09).
+/// furthest on soaked ground and least on dry ground; the wetness and the grips it reads are
+/// those of the day the scene was written (2026-12-09), and its hashes and its stops were
+/// re-pinned on 2026-12-10, when a wheel's strut came to be stepped after the tyres' grip.
 #[test]
 fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
     let o = outcome("surface-dries");
@@ -3281,20 +3288,23 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
     // What the scene read: the ground a fifth wet after a second, listed only where it was
     // not as wet as the rain; the tyre's grip 0.851 when the brakes came on while it wet
     // (0.497 wet, a tick behind), 0.7 soaked, 0.895 half dry (0.352 wet by then) and 1 on
-    // dry ground; and the stops 1.642 m, 1.935 m, 1.532 m and 1.391 m.
+    // dry ground; and the stops 1.642 m, 1.935 m, 1.532 m and 1.391 m on 2026-12-09.
+    // Re-pinned 2026-12-10 with the hashes, the struts now stepped after the grip: 1.639 m,
+    // 1.932 m, 1.529 m and 1.387 m, each three or four millimetres shorter; the soaked stop
+    // is 1.393 times the dry one (1.391 before), still furthest, the dry one still least.
     assert_eq!(
         &got[SURFACE_DRIES_HASHES..],
         [
             "200",
             "200 | absent | 500 | absent",
             "851",
-            "1642",
+            "1639",
             "700",
-            "1935",
+            "1932",
             "895",
-            "1532",
+            "1529",
             "1000",
-            "1391",
+            "1387",
             "",
         ],
         "{got:?}"
