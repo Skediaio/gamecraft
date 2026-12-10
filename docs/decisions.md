@@ -10355,3 +10355,66 @@ pieces of 5.625 J on top of the blow of a stopped round; the cap binds on a plat
 millimetre thick), rule 12 (a bad block is refused by name; a world built in code with one
 throws nothing rather than dividing by zero).
 
+### 2026-12-10: A wheel's strut is stepped once the tyres' grip is known; the load a turn or a stop moves is the closed form's, a car lifts its inside wheels where the closed form says, and the pins of four vehicle scenes move
+
+The limit circle as an oracle (`gamecraft-sim`: `tests/it/limit_circle.rs`, 2026-12-09) found
+the default car running wide on asphalt at 0.74 g with 1.42 times the rigid load on its outer
+wheels. The cause is in vehicle dynamics step 2 (`design/vehicle-dynamics.md`, *Step 2*, *As
+built*): in `VehicleModel::step_inner` the body's acceleration and its angular acceleration,
+which every strut's equation takes for the wheel's mount, were summed from the forces and the
+torques gathered before the tyres' grip was added.
+
+- **The grip first, then the struts.** In a turn or a stop the grip is most of what the body
+  feels sideways and lengthways, so each mount seemed to accelerate in a roll or a pitch that
+  was not there, and its wheel took that for a force along its strut: `m_w (m_b h / I) (t/2)
+  a`, 80 N per m/s^2 on each of the default car's wheels (464 N at 0.60 g). The wheel loop
+  now runs after the grip loop, on the body's true acceleration. Nothing else in the order
+  moved: the grip loop reads only the slip and the spin it writes itself, and the strut loop
+  reads no steering.
+- **What the step gives now.** The load a steady turn moves is `m (a + g sin(roll)) h / (2 t)`
+  within 1 per cent above 1 m/s^2 (it was 1.19 to 1.21 times it), on asphalt and on ice; in a
+  steady stop the front gains `m a h / (2 L)` within 1 per cent. On asphalt the car lifts its
+  inside wheels at 8.64 m/s^2 (0.88 g) where the closed form puts the lift at 8.97, and at
+  8.03 with wheels of 8 kg where it puts 8.23; before, it was wide at 7.26 (0.71 of the
+  closed form), and the light wheels, with less of the false force, went further than the
+  heavy ones, which the statics do not allow. On ice nothing visible moved: 1.12 m/s^2 against
+  a closed form of 1.11.
+- **The bands go.** `ASPHALT_REACHED` and `LIGHT_REACHED`, kept on 2026-12-09 for the
+  limitation, are replaced by the oracle: the highest steady lateral acceleration is the
+  closed form's within ten per cent on both surfaces, and the transfer has an oracle of its
+  own (red at 21 per cent off, green within 2).
+- **Hashes: four scenes move, pinned anew here, natively.** `vehicle-suspension-drop`,
+  `vehicle-soft-ground` (one reading with them: a millimetre more of rut under the fourth
+  wheel where it stopped, 30 for 29), `vehicle-drivetrain` and `handbrake-turn`. Only the pin
+  of tick 0 is that of before in each; every reading they assert still holds.
+  `vehicles-straight-turn-stop`, `vehicle-seats`, `vehicle-slope` and `vehicle-damage` kept
+  their hashes. The two plays of Ridgeback Run move as well, and the recorded laps of its car
+  no longer won: a stop now dives as it should, and the driver of those laps brakes in its
+  corners (53 of its 933 input records, 41 of them steering, as counted on 2026-12-09), so on
+  gravel the rear lets go: the recorded dry lap spun in the braking turn into the hollow (its
+  heading swung 338 degrees where the road turns 27), took 16 s backing out, and was still
+  open at 97 s.
+- **The car of Ridgeback Run is retuned, and its laps recorded again with the same driver**
+  (`tools/drive.py`, pure pursuit and slowing for the corners ahead): brake bias 0.6 to 0.86
+  and the tyres 190 to 150 kPa, the pack's numbers in `tools/car.py`, not the engine's
+  defaults; 94.0 s dry and 116.6 s in the rain, for 95.0 and 115.5, all eight gates and no
+  penalty. On the review of the fix: an example a player drives should not spin under
+  ordinary trail braking, and the laps first recorded again on the untuned car (117.5 s dry,
+  139.3 s in the rain) spun in the hollow. Measured with 26 s of the same driver through the
+  hollow: the heading swings 28.2 degrees there dry and 23.7 in the rain, under the 30 asked
+  (the road's own turn is 27; the spinning lap: 338), and so does it for every neighbour of
+  the tune (bias 0.84 to 0.88, 140 to 170 kPa), which matters because the driver's on-and-off
+  control either catches this car in that bend or does not: a bias alone passes from 0.78
+  dry but slides at 0.84 and runs off the road from 0.88, and in the rain it slides up to
+  0.85. The tyre is a second spring of air, and the softer one keeps its patch on the bumps
+  of the descent; the front now locks first, so the car runs wide, which a driver catches.
+  A bias of 0.70 on the same tyres also passes the hollow but runs off the road further on,
+  in the dry lap. The plays end at 97 s and 118 s; the pins of the two plays, of the clock
+  lost and of the rolled loss (`tools/pin.py`) move with them.
+- **Chosen over** leaving the order and subtracting the grip's share in the strut's equation:
+  the same numbers, two places to keep equal.
+
+Why: rule 3 (the same order of sums everywhere, the state hash the oracle: the pins move once,
+with the reason), rule 11 (the oracle stayed an oracle: the bands it could not explain were
+kept until the cause was found, then replaced by the closed form), rule 12 (no path was added:
+the loops were reordered).

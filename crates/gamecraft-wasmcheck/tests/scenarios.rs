@@ -1437,13 +1437,13 @@ fn the_lamplighter_crash_script_loses() {
     assert_eq!(lost, "failed");
 }
 
-/// The state hash after the Ridgeback Run playthrough (95 s) and 97 s in all, as the CLI test
+/// The state hash after the Ridgeback Run playthrough (94.0 s) and 97 s in all, as the CLI test
 /// of the example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same
-/// world, the same 930 inputs, the scripts and the seconds after them.
-const RIDGEBACK_END_HASH: &str = "4fcd89f63040e207";
+/// world, the same 923 inputs, the scripts and the seconds after them.
+const RIDGEBACK_END_HASH: &str = "84d277212fe98a06";
 /// After the script that puts the car on its roof, which runs to 14 s (the CLI test plays it
 /// to 13 s and the script's own steps go on to tick 840).
-const RIDGEBACK_ROOFED_HASH: &str = "aa19e8a704a23350";
+const RIDGEBACK_ROOFED_HASH: &str = "9a42cba4bae4abb4";
 
 #[test]
 fn the_ridgeback_run_playthrough_is_won() {
@@ -2370,28 +2370,33 @@ fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
 /// CI's `wasm-hash` job. Last re-pinned 2026-12-04 for the tyre forces of step 2: its car's
 /// tyres grip from their slip now (the library's grip is retired), and it reaches 6.9 m/s in
 /// three seconds where 7.3 was the closed form without the wheels' spin.
+/// Re-pinned 2026-12-10: a wheel's strut is stepped once the tyres' grip is known, so its
+/// mount takes the body's true acceleration (before, a car that turned or braked seemed to
+/// roll or to pitch where it did not, and the two struts of an axle shared their load
+/// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
+/// before.
 const SUSPENSION_HASHES: [&str; 21] = [
     "3e9676477599b77d",
-    "0fc9c376fb5a2c8a",
-    "d7225ddb2a425403",
-    "85dc49b95804c96f",
-    "f113a510c1ee41f4",
-    "eb8a3a41e5a996a7",
-    "348d5dc19a5d817d",
-    "982fd32a383fa330",
-    "687310a36ce0db8b",
-    "7caf3d1d3e7bf7fe",
-    "1045dcb77fe360f8",
-    "31e588c2ae5cba2c",
-    "9ed1ddf028624d3b",
-    "7cf9b1bce520948a",
-    "4f0c77b7ff4e0434",
-    "f66a6ff7d3d646d9",
-    "04386f2d10bf4645",
-    "cb91aed31e7a36a5",
-    "131307e456baba39",
-    "56baa616253da537",
-    "01256c4f4ee17e98",
+    "82cea33bf69fceba",
+    "e7fec6388b17b66b",
+    "99c6693ff68389d7",
+    "fe1b4feb6d9deea4",
+    "d3fa210e8cff9120",
+    "d2e0b269a193e07c",
+    "64ff22ad73fe8214",
+    "b2607f9efb64fef6",
+    "e29444c466c4cd0b",
+    "b8afd8bd38866471",
+    "8ab21972e1545597",
+    "f1a9f8f6f8e2c084",
+    "d6a86b6fb01c2ada",
+    "563c1b49f19692df",
+    "3fa24a83739c5799",
+    "a000cb7a58967b85",
+    "aa3a3b4b0b416f0d",
+    "7705234931b25bf1",
+    "af65ce4a9ba231d7",
+    "42239fc34209c05c",
 ];
 
 #[test]
@@ -2583,22 +2588,27 @@ const SLOPE_HASHES: [&str; 30] = [
 const SOFT_GROUND_HASHES: usize = 15;
 
 /// The native hashes of the soft-ground scene (`vehicle-soft-ground`).
+/// Re-pinned 2026-12-10: a wheel's strut is stepped once the tyres' grip is known, so its
+/// mount takes the body's true acceleration (before, a car that turned or braked seemed to
+/// roll or to pitch where it did not, and the two struts of an axle shared their load
+/// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
+/// before.
 const SOFT_GROUND_PINS: [&str; SOFT_GROUND_HASHES] = [
     "ed4da7649ee26569",
-    "6e5997605a59b8f5",
-    "c4ae95f6a54ef57d",
-    "c82361eca61c4e86",
-    "47cddb50273bfe21",
-    "8747e8ecd21d81c5",
-    "909f3b95de657cf9",
-    "7d6728ae1501d6a4",
-    "6f418d94a0cb2db8",
-    "f2a6a5b84c0eb330",
-    "095d15b1d3c8727d",
-    "01df4ffcfc2a9028",
-    "dcc3ce69ba01b741",
-    "d846aa692bbebded",
-    "241cb3f1c3a79ce5",
+    "c13c765cabc7517a",
+    "b3b9b7cba3b4e146",
+    "509456b5a333048c",
+    "aec8cce8b00836ae",
+    "41688bb33c4afbc5",
+    "4abfde5c4892f6f9",
+    "e5d7d85d5de9f8ab",
+    "5381491e18aa3e46",
+    "e4e3745cb8404a02",
+    "83bba6f6c34eafcd",
+    "80320c8646336e41",
+    "c40634ada310fa8b",
+    "0650b43361c03fee",
+    "1b5ddd8b9e8386df",
 ];
 
 /// The soft-ground scene (`vehicle-soft-ground`, `docs/design/vehicle-dynamics.md`, *Step
@@ -2663,7 +2673,9 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
     assert_eq!(values[0], "30", "{}", values[0]);
     assert_eq!(values[1], "130516", "{}", values[1]);
     assert_eq!(values[2], "567", "{}", values[2]);
-    assert_eq!(values[8], "29", "{}", values[8]);
+    // Re-pinned 2026-12-10 with the hashes: a millimetre more of rut, the turn and the stop
+    // having put the loads where the closed form says.
+    assert_eq!(values[8], "30", "{}", values[8]);
     // The kept document has the layer the run left, and the next run starts from it.
     assert_eq!(values[9], values[10], "the kept document lost cells");
     assert_eq!(values[12], values[10], "the second run lost cells");
@@ -2680,29 +2692,34 @@ const DRIVETRAIN_HASHES: usize = 22;
 /// launch speed, then passes what the engine gives, never more than its capacity) the small
 /// car starts more gently than when a slipping clutch passed its whole capacity; the pins
 /// of the settle and of the first tick under the throttle are those of before.
+/// Re-pinned 2026-12-10: a wheel's strut is stepped once the tyres' grip is known, so its
+/// mount takes the body's true acceleration (before, a car that turned or braked seemed to
+/// roll or to pitch where it did not, and the two struts of an axle shared their load
+/// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
+/// before.
 const DRIVETRAIN_PINS: [&str; DRIVETRAIN_HASHES] = [
     "e8351fa2f132ca1b",
-    "d12a69ae2a6aeb3b",
-    "2de324c7ce12e5ff",
-    "29af4067879f12af",
-    "d4bb34c2421a9dbe",
-    "2bf51fc93215aaa3",
-    "5f786529344569af",
-    "d02196b80775b919",
-    "e4e63e2aa87f0251",
-    "d8c65ea6f67a5adb",
-    "8cec74ff3f137e63",
+    "5cee99e54c5cb765",
+    "14552c5b55fa946d",
+    "4c1ba6446a20a16c",
+    "18ef5de728979e71",
+    "88b638a94e736fce",
+    "486c2d1fdd4ce570",
+    "9ac74700cad9a853",
+    "47d533aaa9f14253",
+    "9d9fddc10c0d1a4b",
+    "25c7fc4d0d7f6f5f",
     "af86c1099818cfba",
-    "d77af71dfb190add",
-    "a27d5beb9c4ee975",
-    "2a98771b1e16b3a5",
-    "0a993c01e3837e50",
-    "a45c547eea464318",
-    "dee695071400900c",
-    "7c7e4f72437cd3ad",
-    "61818e4752e8ac62",
-    "9bd8da9a55741ca8",
-    "e04b04c21d0b3239",
+    "b4b3f198f52f0f09",
+    "c22233668a7e2d49",
+    "4ec356399259a9fa",
+    "0af4056b0a800dbe",
+    "7b61e8963b291dbe",
+    "e7ad06a4a262919e",
+    "42c9f4b354ae5b5b",
+    "c72d948eda61353b",
+    "1b4a7018473de602",
+    "69dc9f6a72562c06",
 ];
 
 /// The drivetrain scene (`vehicle-drivetrain`, `docs/design/vehicle-dynamics.md`, *Step 3*)
@@ -2962,26 +2979,31 @@ fn recoil_and_sway_hashes_as_pinned() {
 const HANDBRAKE_TURN_HASHES: usize = 19;
 
 /// The native hashes of the handbrake-turn scene (`handbrake-turn`).
+/// Re-pinned 2026-12-10: a wheel's strut is stepped once the tyres' grip is known, so its
+/// mount takes the body's true acceleration (before, a car that turned or braked seemed to
+/// roll or to pitch where it did not, and the two struts of an axle shared their load
+/// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
+/// before.
 const HANDBRAKE_TURN_PINS: [&str; HANDBRAKE_TURN_HASHES] = [
     "898e8da9e32a8719",
-    "7e6131779b211105",
-    "eaf4f1db111d0a2e",
-    "a779a59572151656",
-    "c674c11e2721a180",
-    "0558aa1dee63f559",
-    "b86a35fdfb61587a",
-    "4ba63cb7e9bbcabb",
-    "897eb7ca57fda155",
-    "19a701ab37c35133",
-    "ad8dd8f55a8820ae",
-    "1fd3f43f76de23b1",
-    "c13ceb30c4ed7d50",
-    "53e998b99f2c9c25",
-    "50f186e7b9398f19",
-    "0a9af7c25e932113",
-    "9707e8d2dcff948d",
-    "8d70fa5e3d6e998c",
-    "1fc2c438482d8d94",
+    "48a958c49aea0a65",
+    "c4893523761d810e",
+    "743504c20609a2cb",
+    "81439b24587c7493",
+    "04e472c9788e945b",
+    "743b4451bc51a5a5",
+    "15e342a3dc5294ea",
+    "40e2dc7eedf70108",
+    "e280b374b0bc7a75",
+    "cbfb832f653034ac",
+    "99f2f635bba89bf5",
+    "2ae96c3b5b6a1777",
+    "d99c889fcc13ef90",
+    "9bc08ff47b21127c",
+    "a68ddd963944a042",
+    "b2e7b0d3ab8f71ec",
+    "8b775af28453e374",
+    "10aa59af0f977358",
 ];
 
 /// The handbrake-turn scene (`handbrake-turn`, `docs/design/vehicle-dynamics.md`, *Step 8*):

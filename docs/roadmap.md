@@ -147,7 +147,12 @@ found these gaps, now part of the milestones named:
   and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
-  asphalt to ice, wet under rain, read by every wheel. Open of it: the limit circle; a
+  asphalt to ice, wet under rain, read by every wheel. Open of it: none: ~~the limit circle~~ (an
+  oracle since 2026-12-09: on ice the car ends at its tyres' circle within 1 per cent and a
+  stop in a turn stays inside it; on asphalt it lifts its inside wheels at 0.88 g, where the
+  closed form puts the lift, within 4 per cent. The oracle found the step moving 1.42 times
+  the load a turn moves, and what caused it (the struts were stepped before the tyres' grip
+  was known; fixed 2026-12-10); `design/vehicle-dynamics.md`, *Step 2*, *As built*); a
   wet surface that dries is done (2026-12-09, below). Steps 3 and 4 are done (2026-12-06:
   the M4 row above).
   **Vehicle dynamics step 8, the steering's own state and the handbrake turn, is done
@@ -2415,7 +2420,7 @@ condition.
    a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
    the course is terrain built by commands; the rules are five pack scripts and a trigger (the
    reset key runs `body.teleport`), the best time of each weather a record; the laps of
-   `tools/drive.py` (95.0 s dry, 115.5 s in the rain) replay to one state hash natively and
+   `tools/drive.py` (94.0 s dry, 116.6 s in the rain) replay to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9. **Built headless 2026-12-09** as **Hearthward**

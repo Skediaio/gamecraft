@@ -991,15 +991,15 @@ fn lamplighter_drift_is_lost_when_the_night_falls() {
 /// The state hash after the Ridgeback Run playthrough (the course driven dry: eight gates, the
 /// jump, no penalty, the race won) and 97 s in all. A change means the simulation, the vehicle
 /// model, the rules or the course of the example changed.
-const RIDGEBACK_WON_HASH: &str = "4fcd89f63040e207";
+const RIDGEBACK_WON_HASH: &str = "84d277212fe98a06";
 /// After the playthrough in the rain (`wet` set, the rain at its fullest: 0.7 of the grip)
-/// and 117 s in all.
-const RIDGEBACK_WET_HASH: &str = "77ce42f0aef41993";
+/// and 118 s in all.
+const RIDGEBACK_WET_HASH: &str = "4da2d5e48b4440fb";
 /// After the script that starts the race and drives nothing, and 242 s in all: the clock
 /// ran out.
-const RIDGEBACK_SLOW_HASH: &str = "8be312f98be6c4cc";
+const RIDGEBACK_SLOW_HASH: &str = "6ef9439fbf7d8fb0";
 /// After the script that puts the car on its roof and leaves it there, and 13 s in all.
-const RIDGEBACK_ROOFED_HASH: &str = "aa19e8a704a23350";
+const RIDGEBACK_ROOFED_HASH: &str = "9a42cba4bae4abb4";
 
 #[test]
 fn ridgeback_run_world_is_what_its_build_script_builds() {
@@ -1061,7 +1061,7 @@ fn ridgeback_run_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
 #[test]
 fn ridgeback_run_is_won_in_the_rain_by_its_own_playthrough() {
     let script = text(&game("ridgeback-run").join("playthrough-wet.json"));
-    let first = play("ridgeback-run", Some(&script), "117");
+    let first = play("ridgeback-run", Some(&script), "118");
     assert_eq!(status(&first, "course"), "done", "{first}");
     assert_eq!(first["trigger_errors"], json!([]), "{first}");
     assert_eq!(first["problems"], json!([]), "{first}");
@@ -1070,7 +1070,7 @@ fn ridgeback_run_is_won_in_the_rain_by_its_own_playthrough() {
         first["hash"], RIDGEBACK_WON_HASH,
         "the rain changes the race"
     );
-    let second = play("ridgeback-run", Some(&script), "117");
+    let second = play("ridgeback-run", Some(&script), "118");
     assert_eq!(first["hash"], second["hash"]);
 }
 
@@ -1306,7 +1306,7 @@ fn ridgeback_run_s_rules_are_a_penalty_a_reset_and_a_time_per_weather() {
     );
     let wet = race_time(&mut s);
     let (dry_s, wet_s) = (record(&mut s, "best_dry_s"), record(&mut s, "best_wet_s"));
-    assert!((dry_s - 95.0).abs() < 0.2, "{dry_s} ({dry})");
+    assert!((dry_s - 94.0).abs() < 0.2, "{dry_s} ({dry})");
     assert!(
         wet_s > dry_s + 5.0,
         "{wet_s} ({wet}) is not slower than {dry_s} ({dry})"

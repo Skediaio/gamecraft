@@ -118,7 +118,7 @@ const RIDGEBACK_PLAYTHROUGH: &str =
     include_str!("../../../examples/ridgeback-run/playthrough.json");
 /// The script that loses Ridgeback Run: the car on its roof, and nobody presses R.
 const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/lose-rolled.json");
-/// Ridgeback Run is played to 97 s (its playthrough wins at 94.1 s) and its loss to 14 s: the
+/// Ridgeback Run is played to 97 s (its playthrough wins at 94.0 s) and its loss to 14 s: the
 /// script that rolls the car steps to tick 840 by itself.
 const RIDGEBACK_END_S: u64 = 97;
 const RIDGEBACK_ROOFED_END_S: u64 = 14;
@@ -521,7 +521,7 @@ pub fn lamplighter_crash(hashes: &mut Hashes) -> Result<(), String> {
 }
 
 /// Ridgeback Run won by its playthrough: the lap of the Ridge course through eight gates, over
-/// the ford and the jump, in 95.6 s, the vehicle dynamics the same bit for bit as wasm.
+/// the ford and the jump, in 94.0 s, the vehicle dynamics the same bit for bit as wasm.
 pub fn ridgeback(hashes: &mut Hashes) -> Result<(), String> {
     prototype(
         hashes,

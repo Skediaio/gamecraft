@@ -232,7 +232,7 @@ fn the_stills_show_the_start_screen_the_race_the_win_the_two_game_overs_and_the_
     assert_eq!(state["menu"], json!("won"), "{state}");
     assert_eq!(state["pause"], json!(true), "{state}");
     let shown = words(&state).join(" | ");
-    assert!(shown.contains("1:35.0"), "{shown}");
+    assert!(shown.contains("1:34.0"), "{shown}");
     let won = s.ok("view.render", still("won.png", Some("won")));
     assert_eq!(won["ui"]["menu"], json!("won"), "{won}");
     assert_eq!(won["problems"], json!([]), "{won}");

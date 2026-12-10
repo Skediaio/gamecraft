@@ -11,7 +11,9 @@ the rules are this game's own: nothing is taken from an existing game.
 The car is the engine's vehicle dynamics as they are (`docs/design/vehicle-dynamics.md`): one
 rigid body of 1350 kg on four wheels of the engine's tyre, spring and damper model, an
 engine with a torque curve, an automatic gearbox of five gears, a locked transfer box and a
-lockable rear differential. The ground is the engine's surfaces: grass, gravel and mud, and
+lockable rear differential. Its brakes put 0.86 of their torque on the front and its tyres
+hold 150 kPa, a gravel pressure (`tools/car.py`): braked in a corner on gravel, the car runs
+wide instead of spinning. The ground is the engine's surfaces: grass, gravel and mud, and
 all of them hold less in the rain. The engine has no code for this game:
 the course is terrain built by commands, the rules are five pack scripts and one trigger, and
 the HUD, the menus and the words are data.
@@ -39,7 +41,7 @@ the HUD, the menus and the words are data.
   is kept per weather (`records.json`, beside the saves): the HUD shows the best of the
   weather the player drives in.
 
-A first lap takes two to four minutes. The planned laps take 95.0 s dry and 115.5 s in the
+A first lap takes two to four minutes. The planned laps take 94.0 s dry and 116.6 s in the
 rain.
 
 ## Controls
@@ -138,8 +140,8 @@ committed world). Run cargo on a build server.
 world over `gamecraft-cli serve`, reads the car's state and the road's samples, and sends
 `sim.input` and `sim.step` line by line: a pure-pursuit driver on a bicycle model that
 brakes for the corners from the curvature of the road ahead, holds the throttle back when a
-wheel slips, and reverses when it faces the wrong way. It wins in 95.0 s; `--wet` starts in
-the rain and wins in 115.5 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
+wheel slips, and reverses when it faces the wrong way. It wins in 94.0 s; `--wet` starts in
+the rain and wins in 116.6 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
 that lose and the ones that test the rules: `lose-rolled.json` rolls the car and leaves it
 there (lost at 13 s), `lose-clock.json` never touches the throttle (lost at 242 s),
 `miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/trace.py`
