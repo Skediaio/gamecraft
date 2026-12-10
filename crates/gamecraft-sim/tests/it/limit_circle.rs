@@ -61,17 +61,12 @@ const OVER_CIRCLE: f64 = 0.05;
 const KEPT_RADIUS: f64 = 0.02;
 /// How much less of the turn the strongest brake keeps than a gentle one, at least.
 const DROPS: f64 = 0.02;
-
-/// What the default car reaches of its tyres' limit on asphalt, a share, as measured on
-/// 2026-12-09 (`docs/design/vehicle-dynamics.md`, *Step 2*, *As built*): it rolls onto its
-/// outer wheels at 0.74 g, long before its tyres peak. A recorded limitation, not the oracle:
-/// when the step no longer lifts the inside wheels this band breaks, and the oracle of ice
-/// below then holds for asphalt too.
-const ASPHALT_REACHED: [f64; 2] = [0.68, 0.74];
-/// The same with wheels of [`LIGHT_WHEEL_KG`]: they reach a tenth more of their limit (0.78 g
-/// against 0.74 g), by a share the statics do not give (a wheel's weight only adds to the
-/// load it rests on).
-const LIGHT_REACHED: [f64; 2] = [0.78, 0.84];
+/// The lowest lateral acceleration, m/s^2, whose steady second counts in a turn: below it
+/// the load moved is under a hundred newtons, and the few newtons the form leaves out
+/// (the body's roll is small, but not nothing) weigh more in it.
+const TURN_READS_FROM_MPS2: f64 = 0.3;
+/// How far the load a steady turn moves to its outer wheels may lie from the closed form.
+const OFF_CLOSED_FORM: f64 = 0.03;
 
 fn car(world: &mut gamecraft_world::World, brake_force_n: f64, wheel_mass_kg: f64) -> EntityId {
     let front = |x: f64| Wheel {
@@ -144,29 +139,14 @@ fn circle_mps2(loads: [f64; 4], share: f64) -> f64 {
     loads.iter().map(|&load| peak_n(load, share)).sum::<f64>() / MASS_KG
 }
 
-/// The lateral acceleration at which all four tyres are at their peak in a steady turn, from
-/// the tyre's data and the car's geometry, in a closed form.
-///
-/// A tyre's peak at the load `F` is `mu (1 + k) F - mu k F^2 / F_ref`, with `mu` the peak
-/// friction on the surface and `k` the load sensitivity. In a turn the body rolls: its mass
-/// at `h` over the ground takes `m a h / (2 t)` off each inside wheel and puts it on the
-/// outside one opposite, `t` the track. As the peak is a quadratic of the load, the four
-/// peaks then sum to `4 p(F0)` less `mu k m^2 a^2 h^2 / (F_ref t^2)`, whatever the axle:
-/// a tyre gains less at the heavier load than it loses at the lighter one. All four at their
-/// peak give `m a`, so `A a^2 + m a - b = 0` with `A = mu k m^2 h^2 / (F_ref t^2)` and
-/// `b = 4 p(F0)`, whose root is the limit. Without load sensitivity it is `b / m`.
-fn limit_of_tyres(share: f64, load_n: f64, com_height_m: f64) -> f64 {
-    let mu = share * TYRE_PEAK_FRICTION_DEFAULT;
-    let k = TYRE_LOAD_SENSITIVITY_DEFAULT;
-    let reference = TYRE_REFERENCE_LOAD_DEFAULT_N;
-    let a =
-        mu * k * MASS_KG * MASS_KG * com_height_m * com_height_m / (reference * TRACK_M * TRACK_M);
-    let b = 4.0 * mu * load_n * (1.0 + k - k * load_n / reference);
-    if a > 0.0 {
-        (-MASS_KG + (MASS_KG * MASS_KG + 4.0 * a * b).sqrt()) / (2.0 * a)
-    } else {
-        b / MASS_KG
-    }
+/// The load each outer wheel gains, and each inner one loses, in a steady turn, by the closed
+/// form: the body's mass at its lateral acceleration `a`, at the height of its centre of mass,
+/// and its weight leaning as the body rolls `roll` radians, over the two sides of the track.
+/// The body leans over its tyres' contacts, where its tyres' grip enters it, so its centre of
+/// mass stands `h sin(roll)` outboard of them. The body's mass only: the wheels hang from it,
+/// and their weight is in what they carry at rest.
+fn load_moved_n(a: f64, roll_rad: f64, com_height_m: f64) -> f64 {
+    MASS_KG * com_height_m * (a + GRAVITY_MPS2 * roll_rad.psin()) / (2.0 * TRACK_M)
 }
 
 /// The radius the steering gives, where the tyres do not slip: the wheelbase over the
@@ -192,6 +172,8 @@ struct Sample {
     /// The same acceleration along the car's facing and towards its left before the step.
     long_mps2: f64,
     side_mps2: f64,
+    /// How far the body rolls off the vertical, radians, whichever way.
+    roll_rad: f64,
 }
 
 /// The default car on a flat pad of `material`, stepped tick by tick.
@@ -267,7 +249,7 @@ impl Run {
     }
 
     /// The car's facing and its left, level with the ground.
-    fn axes(&self) -> ([f64; 3], [f64; 3]) {
+    fn axes(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
         let orientation = self.sim.rigid_body(self.car).unwrap().orientation;
         let level = |v: [f64; 3]| {
             let length = (v[0] * v[0] + v[2] * v[2]).sqrt();
@@ -276,6 +258,7 @@ impl Run {
         (
             level(orientation.turn([0.0, 0.0, -1.0])),
             level(orientation.turn([-1.0, 0.0, 0.0])),
+            orientation.turn([0.0, 1.0, 0.0]),
         )
     }
 
@@ -317,7 +300,7 @@ impl Run {
         self.sim.step(1);
         let rigid = self.sim.rigid_body(self.car).unwrap();
         let state = self.sim.vehicle(self.car).unwrap();
-        let (facing, left) = self.axes();
+        let (facing, left, up) = self.axes();
         // What the step held the body back with outside its tyres goes back out: the air's
         // drag against the way it moved, over the speed squared, and the rolling resistance
         // of its wheels against the way it rolls. Each as the step gives it: one impulse
@@ -386,6 +369,9 @@ impl Run {
             forces_mps2,
             long_mps2: accel[0] * facing[0] + accel[1] * facing[2],
             side_mps2: accel[0] * left[0] + accel[1] * left[2],
+            roll_rad: (up[0] * left[0] + up[1] * left[1] + up[2] * left[2])
+                .abs()
+                .pasin(),
         }
     }
 
@@ -464,20 +450,52 @@ struct Pad {
     /// each wheel carries at rest.
     inside_share_at_loss: f64,
     com_height_m: f64,
+    /// How far its body rolled per metre per second squared of lateral acceleration, radians,
+    /// over the second of its limit.
+    roll_gradient: f64,
     /// What each wheel carries at rest, its own weight included.
     static_load_n: f64,
     share: f64,
 }
 
 impl Pad {
-    /// The limit of its tyres by the closed form.
-    fn tyres_limit_mps2(&self) -> f64 {
-        limit_of_tyres(self.share, self.static_load_n, self.com_height_m)
+    /// The load each outer wheel gains per metre per second squared, N.
+    fn load_moved_n(&self) -> f64 {
+        load_moved_n(1.0, self.roll_gradient, self.com_height_m)
+    }
+
+    /// The lateral acceleration at which the load moved empties an inside wheel, m/s^2.
+    fn lift_mps2(&self) -> f64 {
+        self.static_load_n / self.load_moved_n()
+    }
+
+    /// The lateral acceleration at which all four tyres are at their peak under the load the
+    /// turn moved, m/s^2, by the closed form: the four peaks sum to `4 p(F0)` less
+    /// `4 mu k c^2 a^2 / F_ref`, with `c` the load moved per metre per second squared, as a
+    /// tyre gains less at the heavier load than it loses at the lighter one; all four at
+    /// their peak give `m a`, so `A a^2 + m a - b = 0`.
+    fn tyres_mps2(&self) -> f64 {
+        let moved = self.load_moved_n();
+        let mu = self.share * TYRE_PEAK_FRICTION_DEFAULT;
+        let a = 4.0 * mu * TYRE_LOAD_SENSITIVITY_DEFAULT * moved * moved
+            / TYRE_REFERENCE_LOAD_DEFAULT_N;
+        let b = 4.0 * peak_n(self.static_load_n, self.share);
+        if a > 0.0 {
+            (-MASS_KG + (MASS_KG * MASS_KG + 4.0 * a * b).sqrt()) / (2.0 * a)
+        } else {
+            b / MASS_KG
+        }
+    }
+
+    /// The limit by the closed form: the car holds a turn only while its inside wheels carry
+    /// something, so the lesser of the tyres' limit and the lift.
+    fn closed_form_mps2(&self) -> f64 {
+        self.lift_mps2().min(self.tyres_mps2())
     }
 }
 
 /// The mean of a column of a window.
-fn mean_of(window: &VecDeque<[f64; 2]>, slot: usize) -> f64 {
+fn mean_of(window: &VecDeque<[f64; 3]>, slot: usize) -> f64 {
     window.iter().map(|&pair| pair[slot]).sum::<f64>() / window.len() as f64
 }
 
@@ -490,8 +508,9 @@ fn skid_pad(material: &str, wheel_mass_kg: f64) -> Pad {
     run.input(0.0);
     let ramp = RAMP_SPEED_SHARE * run.rest_circle_mps2;
     let mut tow = Tow::default();
-    let mut window: VecDeque<[f64; 2]> = VecDeque::with_capacity(WINDOW as usize + 1);
+    let mut window: VecDeque<[f64; 3]> = VecDeque::with_capacity(WINDOW as usize + 1);
     let (mut held_m, mut lost_at, mut best, mut best_at) = (0.0, 0, [0.0; 3], 0);
+    let mut roll_at_best = 0.0;
     let mut inside_at_loss = 0.0;
     let mut tick = 0;
     while tick < MAX_TICKS && (lost_at == 0 || tick < lost_at + WINDOW) {
@@ -509,7 +528,7 @@ fn skid_pad(material: &str, wheel_mass_kg: f64) -> Pad {
         if lost_at != 0 {
             continue;
         }
-        window.push_back([sample.speed_mps, sample.heading_rad]);
+        window.push_back([sample.speed_mps, sample.heading_rad, sample.roll_rad.psin()]);
         if window.len() > WINDOW as usize {
             window.pop_front();
         }
@@ -540,6 +559,7 @@ fn skid_pad(material: &str, wheel_mass_kg: f64) -> Pad {
             if lateral > best[1] {
                 best = [v, lateral, radius];
                 best_at = tick;
+                roll_at_best = mean_of(&window, 2);
             }
         } else {
             lost_at = tick;
@@ -571,6 +591,7 @@ fn skid_pad(material: &str, wheel_mass_kg: f64) -> Pad {
         most_of_circle: run.most_of_circle,
         inside_share_at_loss: inside_at_loss,
         com_height_m: run.com_height_m,
+        roll_gradient: roll_at_best.pasin() / best[1],
         static_load_n,
         share: run.share,
     }
@@ -684,22 +705,26 @@ fn brake_in_turn(material: &str, brake_force_n: f64, share: f64, pad: &Pad) -> B
     }
 }
 
-/// On ice the default car reaches its tyres' limit, whatever its wheels weigh: the highest
-/// steady lateral acceleration is the closed form of the four peaks under the load transfer
-/// within ten per cent, no tick at speed asks more of the circle than five per cent over,
-/// and the limit is the surface's share of the circle of the same wheels on asphalt.
+/// On ice the default car reaches its tyres' limit, whatever its wheels weigh: its inside
+/// wheels stay on the ground, and the highest steady lateral acceleration is the closed form
+/// of the four peaks under the load the turn moved within ten per cent; no tick at speed
+/// asks more of the circle than five per cent over; and the limit is the surface's share of
+/// the circle of the same wheels on asphalt.
 #[test]
 fn a_skid_pad_on_ice_ends_at_the_tyres_circle() {
     for wheels in [WHEEL_MASS_DEFAULT_KG, LIGHT_WHEEL_KG] {
         let pad = skid_pad("ice", wheels);
-        let tyres = pad.tyres_limit_mps2();
+        let closed = pad.closed_form_mps2();
         let dry = circle_mps2([pad.static_load_n; 4], 1.0);
         println!(
-            "ice, wheels {wheels} kg: limit {:.4} m/s^2 ({:.4} g) at {:.4} m/s on {:.4} m; tyres {tyres:.4}; held {:.4}; most of circle {:.4}; inside at the loss {:.3}; lost at {:.1} s",
+            "ice, wheels {wheels} kg: limit {:.4} m/s^2 ({:.4} g) at {:.4} m/s on {:.4} m; closed form {closed:.4} (tyres {:.4}, lift {:.4}; roll gradient {:.5} rad per m/s^2); held {:.4}; most of circle {:.4}; inside at the loss {:.3}; lost at {:.1} s",
             pad.limit_mps2,
             pad.limit_mps2 / GRAVITY_MPS2,
             pad.speed_mps,
             pad.radius_m,
+            pad.tyres_mps2(),
+            pad.lift_mps2(),
+            pad.roll_gradient,
             pad.held_m,
             pad.most_of_circle,
             pad.inside_share_at_loss,
@@ -717,10 +742,10 @@ fn a_skid_pad_on_ice_ends_at_the_tyres_circle() {
             pad.most_of_circle
         );
         assert!(
-            (pad.limit_mps2 / tyres - 1.0).abs() < WITHIN,
-            "ice, wheels {wheels} kg: the limit {:.4} m/s^2, the tyres' {:.4}",
+            (pad.limit_mps2 / closed - 1.0).abs() < WITHIN,
+            "ice, wheels {wheels} kg: the limit {:.4} m/s^2, the closed form's {:.4}",
             pad.limit_mps2,
-            tyres
+            closed
         );
         assert!(
             (pad.limit_mps2 / (pad.share * dry) - 1.0).abs() < WITHIN,
@@ -731,26 +756,26 @@ fn a_skid_pad_on_ice_ends_at_the_tyres_circle() {
     }
 }
 
-/// On asphalt the default car never leaves the circle, but it does not reach its tyres' limit
-/// either: it rolls onto its outer wheels at 0.74 g and runs wide, at seven tenths of the
-/// closed form. A recorded limitation of the wheel model's step (2026-12-09,
-/// `docs/design/vehicle-dynamics.md`, *Step 2*, *As built*), kept here so that a change
-/// either way is seen.
+/// On asphalt the car lifts its inside wheels where the closed form says: its body rolls
+/// onto its outer wheels, and from the lateral acceleration at which the load moved empties
+/// an inside wheel it runs wide, before its tyres peak. The highest steady lateral
+/// acceleration is the closed form's within ten per cent, whatever its wheels weigh; its
+/// inside wheels carry almost nothing when it runs wide; and no tick at speed asks more of
+/// the circle than five per cent over.
 #[test]
-fn on_asphalt_the_default_car_lifts_its_inside_wheels_before_its_tyres_peak() {
-    for (wheels, reached) in [
-        (WHEEL_MASS_DEFAULT_KG, ASPHALT_REACHED),
-        (LIGHT_WHEEL_KG, LIGHT_REACHED),
-    ] {
+fn on_asphalt_the_car_lifts_its_inside_wheels_at_the_closed_forms_point() {
+    for wheels in [WHEEL_MASS_DEFAULT_KG, LIGHT_WHEEL_KG] {
         let pad = skid_pad("asphalt", wheels);
-        let tyres = pad.tyres_limit_mps2();
-        let share = pad.limit_mps2 / tyres;
+        let closed = pad.closed_form_mps2();
         println!(
-            "asphalt, wheels {wheels} kg: limit {:.4} m/s^2 ({:.4} g) at {:.4} m/s on {:.4} m; tyres {tyres:.4}; reached {share:.4}; held {:.4}; most of circle {:.4}; inside at the loss {:.3}; lost at {:.1} s",
+            "asphalt, wheels {wheels} kg: limit {:.4} m/s^2 ({:.4} g) at {:.4} m/s on {:.4} m; closed form {closed:.4} (tyres {:.4}, lift {:.4}; roll gradient {:.5} rad per m/s^2); held {:.4}; most of circle {:.4}; inside at the loss {:.3}; lost at {:.1} s",
             pad.limit_mps2,
             pad.limit_mps2 / GRAVITY_MPS2,
             pad.speed_mps,
             pad.radius_m,
+            pad.tyres_mps2(),
+            pad.lift_mps2(),
+            pad.roll_gradient,
             pad.held_m,
             pad.most_of_circle,
             pad.inside_share_at_loss,
@@ -768,10 +793,10 @@ fn on_asphalt_the_default_car_lifts_its_inside_wheels_before_its_tyres_peak() {
             pad.most_of_circle
         );
         assert!(
-            (reached[0]..=reached[1]).contains(&share),
-            "asphalt, wheels {wheels} kg: the car reaches {share:.4} of its tyres' limit {:.4} m/s^2, not {:?}",
-            tyres,
-            reached
+            (pad.limit_mps2 / closed - 1.0).abs() < WITHIN,
+            "asphalt, wheels {wheels} kg: the limit {:.4} m/s^2, the closed form's {:.4}",
+            pad.limit_mps2,
+            closed
         );
         assert!(
             pad.inside_share_at_loss < 0.05,
@@ -838,6 +863,108 @@ fn braking_in_a_turn_stays_inside_the_circle() {
             stops[0].kept(),
             stops[1].kept(),
             stops[2].kept()
+        );
+    }
+}
+
+/// A steady second of a turn: the path's lateral acceleration, the load each outer wheel
+/// gained (both axles, over what each wheel carries at rest), the body's roll, the height of
+/// its centre of mass and what its four wheels carried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn {
+    lateral_mps2: f64,
+    moved_n: f64,
+    roll_rad: f64,
+    com_height_m: f64,
+    loads: [f64; 4],
+}
+
+/// The default car towed round the skid pad of `material` from rest up to `upto` of its
+/// circle, a reading for every steady second. Each reading's loads and roll are the means
+/// over its second.
+#[allow(clippy::too_many_lines)]
+fn turns(material: &str, upto: f64) -> Vec<Turn> {
+    let wheel_mass_kg = WHEEL_MASS_DEFAULT_KG;
+    let mut run = Run::new(material, DEFAULT_BRAKE_N, wheel_mass_kg);
+    run.input(0.0);
+    let ramp = RAMP_SPEED_SHARE * run.rest_circle_mps2;
+    let mut tow = Tow::default();
+    // The second's rows: the way it goes, its speed, the load the front axle and the rear one
+    // moved to their left wheels, and the sine of the body's roll to the left.
+    let mut window: VecDeque<[f64; 5]> = VecDeque::with_capacity(WINDOW as usize + 1);
+    let mut turns = Vec::new();
+    for tick in 1..=MAX_TICKS {
+        let sample = run.step(tow.push(&run, ramp * tick as f64 * DT));
+        let wheels = &run.sim.vehicle(run.car).unwrap().wheels;
+        window.push_back([
+            sample.heading_rad,
+            sample.speed_mps,
+            (wheels[1].ground_force_n - wheels[0].ground_force_n) / 2.0,
+            (wheels[3].ground_force_n - wheels[2].ground_force_n) / 2.0,
+            sample.roll_rad.psin(),
+        ]);
+        if window.len() > WINDOW as usize {
+            window.pop_front();
+        }
+        if window.len() < WINDOW as usize {
+            continue;
+        }
+        let mean =
+            |slot: usize| window.iter().map(|&row| row[slot]).sum::<f64>() / f64::from(WINDOW);
+        let turn =
+            (window.back().unwrap()[0] - window.front().unwrap()[0]) / (WINDOW as f64 - 1.0) / DT;
+        let lateral = mean(1) * turn;
+        if tick % WINDOW == 0 && lateral >= TURN_READS_FROM_MPS2 {
+            turns.push(Turn {
+                lateral_mps2: lateral,
+                moved_n: (mean(2) + mean(3)) / 2.0,
+                roll_rad: mean(4).pasin(),
+                com_height_m: run.com_height_m,
+                loads: std::array::from_fn(|i| wheels[i].ground_force_n),
+            });
+        }
+        if lateral >= upto * run.rest_circle_mps2 {
+            break;
+        }
+    }
+    assert!(
+        !turns.is_empty(),
+        "{material}: no steady second of {TURN_READS_FROM_MPS2} m/s^2 under {upto} of the circle"
+    );
+    turns
+}
+
+/// In a steady turn the load moved to the outer wheels is the closed form's: the body's mass
+/// at its acceleration at its centre of mass, and its weight leaning as it rolls, within three
+/// per cent. From [`TURN_READS_FROM_MPS2`] to two thirds of the circle, on asphalt and on
+/// ice: the ice's roll is small, the asphalt's is not, and both follow the same form.
+#[test]
+fn in_a_steady_turn_the_load_moved_to_the_outer_wheels_is_the_closed_form_s() {
+    for material in ["asphalt", "ice"] {
+        let mut count = 0;
+        let mut worst: f64 = 0.0;
+        for turn in turns(material, 0.65) {
+            let closed = load_moved_n(turn.lateral_mps2, turn.roll_rad, turn.com_height_m);
+            println!(
+                "{material}: a {:.4} m/s^2, roll {:.3} deg: moved {:.0} N, the closed form {:.0} N, ratio {:.3}; loads {:.0} {:.0} {:.0} {:.0}",
+                turn.lateral_mps2,
+                turn.roll_rad.to_degrees(),
+                turn.moved_n,
+                closed,
+                turn.moved_n / closed,
+                turn.loads[0],
+                turn.loads[1],
+                turn.loads[2],
+                turn.loads[3]
+            );
+            worst = worst.max((turn.moved_n / closed - 1.0).abs());
+            count += 1;
+        }
+        assert!(count >= 8, "{material}: only {count} steady seconds");
+        assert!(
+            worst < OFF_CLOSED_FORM,
+            "{material}: the load moved is off the closed form by {:.3}",
+            worst
         );
     }
 }

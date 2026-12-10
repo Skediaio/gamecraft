@@ -244,35 +244,58 @@ our own measurements, never from another engine's code, files or numbers.
     2026-12-09). The default car is towed along the way it goes, as a cable would, so that
     no tyre force is spent on gaining speed: its steering held at 5 degrees on a flat pad,
     its speed raised by 2 per cent of its circle a second until it no longer holds the
-    radius. The closed form of the limit is in the test: the four tyres' peaks under the load
-    transfer `m a h / (2 t)`, which give `A a^2 + m a - 4 p(F0) = 0`. A tick under a metre a
-    second is not counted: a tyre reads its slip at no less (`SLIP_SPEED_MIN_MPS`).
+    radius. The closed form of the limit is in the test: the load a steady turn at `a` moves
+    to the outer wheels, `c a`, and the four tyres' peaks under it, which give
+    `A a^2 + m a - 4 p(F0) = 0` with `A = 4 mu k c^2 / F_ref`; the car holds the turn only
+    while its inside wheels carry something, so the lesser of that root and the lift `F0 / c`.
+    A tick under a metre a second is not counted: a tyre reads its slip at no less
+    (`SLIP_SPEED_MIN_MPS`).
     - **On ice the car reaches it.** The highest steady lateral acceleration is 1.12 m/s^2
       (0.11 g) with the default wheels and 1.03 m/s^2 with wheels of 8 kg, where the closed
       form gives 1.11 and 1.03; the radius held is 29.9 m where the steering gives 29.7 m; no
       tick at speed asks more than 1.7 per cent over the circle; the limit is the surface's
       share (0.1) of the same wheels' circle on asphalt within 1 per cent.
-    - **On asphalt it does not: a limitation of the step as built.** The car never leaves the
-      circle (the most any tick asks of it is 0.72 with the default wheels, 0.82 with 8 kg
-      ones), but it runs wide at 7.26 m/s^2 (0.74 g, 15.1 m/s on 31.4 m) where the closed form
-      gives 10.25 m/s^2 (1.05 g): 0.71 of its tyres' limit (0.81 with the light wheels). As
-      measured, from 0.26 g on the suspension moves 1.42 times the load the rigid form moves
-      to the outer wheels (at 0.60 g the inside wheels carry 687 and 557 N and the outside
-      ones 6009 and 5878 N, of 3286 N at rest), so at 0.74 g the rear inside wheel is in the
-      air and the front one carries 60 N, where the rigid form keeps them loaded up to
-      1.04 g. The cause is not
-      established; the test keeps the band (0.68 to 0.74 of the limit, 0.78 to 0.84 with
-      light wheels) so that a change either way is seen, and the oracle of ice then holds for
-      asphalt once the step no longer lifts them.
+    - **On asphalt it lifts its inside wheels where the closed form says** (since 2026-12-10;
+      before, the next bullet). The load moved is `c a` with
+      `c a = m (a + g sin(roll)) h / (2 t)`: the body leans over its tyres' contacts, where its
+      grip enters it. It rolls 0.0146 radians per m/s^2 (0.84 degrees per tenth of a g), so `c`
+    is 366 N per m/s^2 and an inside wheel is empty at 8.97 m/s^2 with the default wheels and
+    8.23 m/s^2 with 8 kg ones, both under the tyres' root (10.0 and 9.3 m/s^2). The car runs
+    wide at 8.64 m/s^2 (0.88 g, 16.4 m/s on 31.0 m) and at 8.03 m/s^2 (0.82 g): 0.96 and 0.98
+    of the closed form, its inside wheels carrying nothing when it does. No tick at speed asks
+    more than 0.87 and 0.86 of the circle.
+    - **The load a steady turn moves is the closed form's** (`2026-12-10`). From 0.3 to 7.1
+    m/s^2 on asphalt and from 0.3 to 0.7 on ice, a reading a second: within 1 per cent of
+    `m (a + g sin(roll)) h / (2 t)` above 1 m/s^2, and within 2 per cent at 0.3. The roll
+    gradient is read in the pad, not derived: it is the springs and the tyres in series (the
+      springs' 36 kN/m, about 32 kN/m for the two together by that gradient, over a track of
+      1.6 m) with the body's weight leaning. In a steady stop the front wheels gain `m a h / (2 L)` within 1 per cent (556 N against 558 at
+    2.8 m/s^2, measured once): in pitch the lean adds nothing measurable, in roll it is a
+    seventh of the whole at 0.7 g.
+    - **What was wrong until 2026-12-10: 1.42 times the load moved, and the car wide at
+    0.74 g.** In the step as first built the body's acceleration and its angular acceleration,
+    which every strut's equation takes for the wheel's mount, were summed from the forces and
+    the torques gathered before the tyres' grip was added. In a turn or a stop the grip is
+    most of what the body feels sideways and lengthways, so each mount seemed to accelerate in
+    a roll or a pitch that was not there, and its wheel took that for a force along its strut:
+    `m_w (m_b h / I) (t / 2) a`, 80 N per m/s^2 on each of the default car's wheels. The car
+    ran wide at 7.26 m/s^2 (0.74 g), 0.71 of the closed form, the light wheels (less of the
+    false force) at 0.81. The struts are stepped after the grip now; the test was red at 1.19
+    to 1.21 times the closed form and is green. A stop dove under a quarter too little for
+    the same reason.
     - **Braking in a turn stays inside it.** From 0.7 of the pad's limit, braked at full pedal
       with a third of the circle's force, with the default brakes (10 kN) and with four times
-      those, the steering kept, on asphalt and on ice: no tick at speed asks more than 0.6 per
+      those, the steering kept, on asphalt and on ice: no tick at speed asks more than 3 per
       cent over the circle, and the lateral part drops as the braking rises. The share of the
-      turn kept, from 0.2 to 0.6 s after the brake: on asphalt 1.01, 0.79 and 0.61; on ice
+      turn kept, from 0.2 to 0.6 s after the brake: on asphalt 1.02, 0.83 and 0.65; on ice
       0.95, then 0.91 for both, which lock the wheels.
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
-    `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.
+    `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed. Re-pinned natively
+    on 2026-12-10, with the struts stepped after the grip: `vehicle-suspension-drop`,
+    `vehicle-soft-ground` (a millimetre more of rut under its fourth wheel where it stopped),
+    `vehicle-drivetrain` and `handbrake-turn`; the four above kept theirs. The two plays of
+    Ridgeback Run moved too (`decisions.md` of that date).
 
 ## Step 3: the drivetrain
 

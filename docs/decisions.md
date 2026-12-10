@@ -10263,3 +10263,45 @@ pieces of 5.625 J on top of the blow of a stopped round; the cap binds on a plat
 millimetre thick), rule 12 (a bad block is refused by name; a world built in code with one
 throws nothing rather than dividing by zero).
 
+### 2026-12-10: A wheel's strut is stepped once the tyres' grip is known; the load a turn or a stop moves is the closed form's, a car lifts its inside wheels where the closed form says, and the pins of four vehicle scenes move
+
+The limit circle as an oracle (`gamecraft-sim`: `tests/it/limit_circle.rs`, 2026-12-09) found
+the default car running wide on asphalt at 0.74 g with 1.42 times the rigid load on its outer
+wheels. The cause is in vehicle dynamics step 2 (`design/vehicle-dynamics.md`, *Step 2*, *As
+built*): in `VehicleModel::step_inner` the body's acceleration and its angular acceleration,
+which every strut's equation takes for the wheel's mount, were summed from the forces and the
+torques gathered before the tyres' grip was added.
+
+- **The grip first, then the struts.** In a turn or a stop the grip is most of what the body
+  feels sideways and lengthways, so each mount seemed to accelerate in a roll or a pitch that
+  was not there, and its wheel took that for a force along its strut: `m_w (m_b h / I) (t/2)
+  a`, 80 N per m/s^2 on each of the default car's wheels (464 N at 0.60 g). The wheel loop
+  now runs after the grip loop, on the body's true acceleration. Nothing else in the order
+  moved: the grip loop reads only the slip and the spin it writes itself, and the strut loop
+  reads no steering.
+- **What the step gives now.** The load a steady turn moves is `m (a + g sin(roll)) h / (2 t)`
+  within 1 per cent above 1 m/s^2 (it was 1.19 to 1.21 times it), on asphalt and on ice; in a
+  steady stop the front gains `m a h / (2 L)` within 1 per cent. On asphalt the car lifts its
+  inside wheels at 8.64 m/s^2 (0.88 g) where the closed form puts the lift at 8.97, and at
+  8.03 with wheels of 8 kg where it puts 8.23; before, it was wide at 7.26 (0.71 of the
+  closed form), and the light wheels, with less of the false force, went further than the
+  heavy ones, which the statics do not allow. On ice nothing visible moved: 1.12 m/s^2 against
+  a closed form of 1.11.
+- **The bands go.** `ASPHALT_REACHED` and `LIGHT_REACHED`, kept on 2026-12-09 for the
+  limitation, are replaced by the oracle: the highest steady lateral acceleration is the
+  closed form's within ten per cent on both surfaces, and the transfer has an oracle of its
+  own (red at 21 per cent off, green within 2).
+- **Hashes: four scenes move, pinned anew here, natively.** `vehicle-suspension-drop`,
+  `vehicle-soft-ground` (one reading with them: a millimetre more of rut under the fourth
+  wheel where it stopped, 30 for 29), `vehicle-drivetrain` and `handbrake-turn`. Only the pin
+  of tick 0 is that of before in each; every reading they assert still holds.
+  `vehicles-straight-turn-stop`, `vehicle-seats`, `vehicle-slope` and `vehicle-damage` kept
+  their hashes. The two plays of Ridgeback Run move as well and their recorded laps no longer
+  win: a stop now dives as it should, and the driver of those laps brakes in its corners.
+- **Chosen over** leaving the order and subtracting the grip's share in the strut's equation:
+  the same numbers, two places to keep equal.
+
+Why: rule 3 (the same order of sums everywhere, the state hash the oracle: the pins move once,
+with the reason), rule 11 (the oracle stayed an oracle: the bands it could not explain were
+kept until the cause was found, then replaced by the closed form), rule 12 (no path was added:
+the loops were reordered).

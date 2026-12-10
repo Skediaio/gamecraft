@@ -2816,146 +2816,6 @@ impl VehicleModel {
                     }
                 }
             }
-            // How the copy accelerates under all of that and its weight: a wheel with a tyre
-            // is stepped in that accelerating frame.
-            let a_c = scale(add(force, scale(gravity, chassis.mass)), inv_mass);
-            let alpha = mat_vec(chassis.inverse_inertia, torque);
-            // The dampers of the wheels with a tyre, solved for the end of the substep, and
-            // every wheel's share of the tick.
-            for (i, wheel) in self.wheels.iter().enumerate() {
-                let (Some(at), Some(sums_i)) = (placing.get(i).copied(), sums.get_mut(i)) else {
-                    return Err(DynamicsError::Mismatch);
-                };
-                match held.get(i) {
-                    Some(Held::Rigid {
-                        spring,
-                        stop,
-                        bar,
-                        f_strut,
-                        f_n,
-                        damper,
-                        rel,
-                        contact,
-                        hit: _,
-                        compression,
-                    }) => {
-                        sums_i.spring += spring * h;
-                        sums_i.stop += stop * h;
-                        sums_i.bar += bar * h;
-                        sums_i.damper += damper * h;
-                        sums_i.strut += f_strut * h;
-                        sums_i.normal += f_n * h;
-                        sums_i.peak = sums_i.peak.max(*f_n);
-                        sums_i.contact = *contact;
-                        sums_i.compression = *compression;
-                        sums_i.rate = -rel;
-                    }
-                    Some(Held::Tyre {
-                        spring,
-                        stop,
-                        bar,
-                        f_tyre,
-                        touching,
-                        deflection,
-                        contact,
-                    }) => {
-                        let (Some(tyre), Some(dynamic)) = (&wheel.tyre, state.wheels.get_mut(i))
-                        else {
-                            return Err(DynamicsError::Mismatch);
-                        };
-                        let m = wheel.mass_kg;
-                        let a_mount = if false {
-                            a_c
-                        } else {
-                            add(a_c, add(cross(alpha, at.r), cross(w, cross(w, at.r))))
-                        };
-                        let a_m = dot(a_mount, axis);
-                        let strut = &wheel.strut;
-                        let c_s = if dynamic.rate_mps >= 0.0 {
-                            strut.bump_n_s_per_m
-                        } else {
-                            strut.rebound_n_s_per_m
-                        };
-                        let g_a = dot(gravity, axis);
-                        let vn = dot(at.v_mount, at.n);
-                        // The wheel's equation along the strut, its damper and the tyre's
-                        // taken at the end of the substep.
-                        let (rate, ddot) = if *touching {
-                            let a0 = m * a_m - (spring + stop + bar) + f_tyre * at.cos - m * g_a;
-                            let denom = m / h + c_s + tyre.damping_n_s_per_m * at.cos * at.cos;
-                            let rhs = m / h * dynamic.rate_mps + a0
-                                - tyre.damping_n_s_per_m * at.cos * vn;
-                            let rate = rhs / denom;
-                            (rate, -rate * at.cos - vn)
-                        } else {
-                            let a0 = m * a_m - (spring + stop + bar) - m * g_a;
-                            ((m / h * dynamic.rate_mps + a0) / (m / h + c_s), 0.0)
-                        };
-                        let compression = dynamic.compression_m + h * rate;
-                        let squashed = deflection + h * ddot;
-                        // The rim lands: the tyre goes past its sidewall in this substep.
-                        if *touching && *deflection <= tyre.sidewall_m && squashed > tyre.sidewall_m
-                        {
-                            dynamic.rim_strikes = dynamic.rim_strikes.saturating_add(1);
-                        }
-                        dynamic.compression_m = compression;
-                        dynamic.rate_mps = rate;
-                        let damper = c_s * rate;
-                        let along = scale(axis, -damper);
-                        add_to(&mut force, along);
-                        add_to(&mut torque, cross(at.r, along));
-                        if *touching {
-                            let across = scale(
-                                sub(at.n, scale(axis, -at.cos)),
-                                tyre.damping_n_s_per_m * ddot,
-                            );
-                            add_to(&mut force, across);
-                            add_to(&mut torque, cross(sub(*contact, p), across));
-                        }
-                        sums_i.spring += spring * h;
-                        sums_i.stop += stop * h;
-                        sums_i.bar += bar * h;
-                        sums_i.damper += damper * h;
-                        sums_i.strut += (spring + stop + bar + damper) * h;
-                        sums_i.normal += f_tyre * h;
-                        sums_i.peak = sums_i.peak.max(*f_tyre);
-                        sums_i.contact = *touching;
-                        sums_i.compression = compression;
-                        sums_i.rate = rate;
-                        sums_i.deflection = squashed.max(0.0);
-                        sums_i.on_rim = *touching && squashed > tyre.sidewall_m;
-                        // The rut the wheel compacts beyond the one it came into, paid for
-                        // over the fresh ground it rolls over: the work of the rut is a force
-                        // on a wheel that moves, and none on one that stands and spins.
-                        if *touching && let Some(plan) = soft.get(i).copied().flatten() {
-                            let fresh = if dynamic.soft.fresh_m.is_finite() {
-                                dynamic.soft.fresh_m.max(0.0)
-                            } else {
-                                0.0
-                            };
-                            let paid = if rolled_m > 0.0 {
-                                fresh.min(rolled_m) / rolled_m
-                            } else {
-                                0.0
-                            };
-                            dynamic.soft.fresh_m = (fresh - rolled_m).max(0.0);
-                            let rut = compaction_n(
-                                dynamic.soft.sinkage_m,
-                                plan.entry_m,
-                                tyre.width_m,
-                                plan.modulus_pa,
-                                plan.n,
-                                plan.pressure_pa,
-                                plan.flat,
-                            );
-                            if rut.is_finite() && rut > 0.0 && paid > 0.0 {
-                                sums_i.compaction += rut * paid * h;
-                            }
-                        }
-                    }
-                    None => return Err(DynamicsError::Mismatch),
-                }
-            }
             // The grip: what each tyre gives from its slip at its contact; the engine's and
             // the brake's torque on the wheel's spin and the slip the tyre store wait for
             // every tyre, a substep further down, so the drivetrain can decide with all of
@@ -3230,6 +3090,150 @@ impl VehicleModel {
                 } else {
                     dynamic.slip_longitudinal = 0.0;
                     dynamic.slip_lateral = 0.0;
+                }
+            }
+            // How the copy accelerates under all of that, its weight and what the tyres gave:
+            // a wheel with a tyre is stepped in that accelerating frame. The struts come
+            // after the grip on purpose: in a turn or a stop the tyres' grip is most of what
+            // the body feels sideways, and a wheel stepped without it would take its mount
+            // for accelerating in a roll or a pitch that is not there, and the two struts of
+            // an axle would share their tyre's load wrongly (`tests/it/limit_circle.rs`).
+            let a_c = scale(add(force, scale(gravity, chassis.mass)), inv_mass);
+            let alpha = mat_vec(chassis.inverse_inertia, torque);
+            // The dampers of the wheels with a tyre, solved for the end of the substep, and
+            // every wheel's share of the tick.
+            for (i, wheel) in self.wheels.iter().enumerate() {
+                let (Some(at), Some(sums_i)) = (placing.get(i).copied(), sums.get_mut(i)) else {
+                    return Err(DynamicsError::Mismatch);
+                };
+                match held.get(i) {
+                    Some(Held::Rigid {
+                        spring,
+                        stop,
+                        bar,
+                        f_strut,
+                        f_n,
+                        damper,
+                        rel,
+                        contact,
+                        hit: _,
+                        compression,
+                    }) => {
+                        sums_i.spring += spring * h;
+                        sums_i.stop += stop * h;
+                        sums_i.bar += bar * h;
+                        sums_i.damper += damper * h;
+                        sums_i.strut += f_strut * h;
+                        sums_i.normal += f_n * h;
+                        sums_i.peak = sums_i.peak.max(*f_n);
+                        sums_i.contact = *contact;
+                        sums_i.compression = *compression;
+                        sums_i.rate = -rel;
+                    }
+                    Some(Held::Tyre {
+                        spring,
+                        stop,
+                        bar,
+                        f_tyre,
+                        touching,
+                        deflection,
+                        contact,
+                    }) => {
+                        let (Some(tyre), Some(dynamic)) = (&wheel.tyre, state.wheels.get_mut(i))
+                        else {
+                            return Err(DynamicsError::Mismatch);
+                        };
+                        let m = wheel.mass_kg;
+                        let a_mount = if false {
+                            a_c
+                        } else {
+                            add(a_c, add(cross(alpha, at.r), cross(w, cross(w, at.r))))
+                        };
+                        let a_m = dot(a_mount, axis);
+                        let strut = &wheel.strut;
+                        let c_s = if dynamic.rate_mps >= 0.0 {
+                            strut.bump_n_s_per_m
+                        } else {
+                            strut.rebound_n_s_per_m
+                        };
+                        let g_a = dot(gravity, axis);
+                        let vn = dot(at.v_mount, at.n);
+                        // The wheel's equation along the strut, its damper and the tyre's
+                        // taken at the end of the substep.
+                        let (rate, ddot) = if *touching {
+                            let a0 = m * a_m - (spring + stop + bar) + f_tyre * at.cos - m * g_a;
+                            let denom = m / h + c_s + tyre.damping_n_s_per_m * at.cos * at.cos;
+                            let rhs = m / h * dynamic.rate_mps + a0
+                                - tyre.damping_n_s_per_m * at.cos * vn;
+                            let rate = rhs / denom;
+                            (rate, -rate * at.cos - vn)
+                        } else {
+                            let a0 = m * a_m - (spring + stop + bar) - m * g_a;
+                            ((m / h * dynamic.rate_mps + a0) / (m / h + c_s), 0.0)
+                        };
+                        let compression = dynamic.compression_m + h * rate;
+                        let squashed = deflection + h * ddot;
+                        // The rim lands: the tyre goes past its sidewall in this substep.
+                        if *touching && *deflection <= tyre.sidewall_m && squashed > tyre.sidewall_m
+                        {
+                            dynamic.rim_strikes = dynamic.rim_strikes.saturating_add(1);
+                        }
+                        dynamic.compression_m = compression;
+                        dynamic.rate_mps = rate;
+                        let damper = c_s * rate;
+                        let along = scale(axis, -damper);
+                        add_to(&mut force, along);
+                        add_to(&mut torque, cross(at.r, along));
+                        if *touching {
+                            let across = scale(
+                                sub(at.n, scale(axis, -at.cos)),
+                                tyre.damping_n_s_per_m * ddot,
+                            );
+                            add_to(&mut force, across);
+                            add_to(&mut torque, cross(sub(*contact, p), across));
+                        }
+                        sums_i.spring += spring * h;
+                        sums_i.stop += stop * h;
+                        sums_i.bar += bar * h;
+                        sums_i.damper += damper * h;
+                        sums_i.strut += (spring + stop + bar + damper) * h;
+                        sums_i.normal += f_tyre * h;
+                        sums_i.peak = sums_i.peak.max(*f_tyre);
+                        sums_i.contact = *touching;
+                        sums_i.compression = compression;
+                        sums_i.rate = rate;
+                        sums_i.deflection = squashed.max(0.0);
+                        sums_i.on_rim = *touching && squashed > tyre.sidewall_m;
+                        // The rut the wheel compacts beyond the one it came into, paid for
+                        // over the fresh ground it rolls over: the work of the rut is a force
+                        // on a wheel that moves, and none on one that stands and spins.
+                        if *touching && let Some(plan) = soft.get(i).copied().flatten() {
+                            let fresh = if dynamic.soft.fresh_m.is_finite() {
+                                dynamic.soft.fresh_m.max(0.0)
+                            } else {
+                                0.0
+                            };
+                            let paid = if rolled_m > 0.0 {
+                                fresh.min(rolled_m) / rolled_m
+                            } else {
+                                0.0
+                            };
+                            dynamic.soft.fresh_m = (fresh - rolled_m).max(0.0);
+                            let rut = compaction_n(
+                                dynamic.soft.sinkage_m,
+                                plan.entry_m,
+                                tyre.width_m,
+                                plan.modulus_pa,
+                                plan.n,
+                                plan.pressure_pa,
+                                plan.flat,
+                            );
+                            if rut.is_finite() && rut > 0.0 && paid > 0.0 {
+                                sums_i.compaction += rut * paid * h;
+                            }
+                        }
+                    }
+                    None => return Err(DynamicsError::Mismatch),
                 }
             }
             if follow

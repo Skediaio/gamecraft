@@ -149,9 +149,11 @@ found these gaps, now part of the milestones named:
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
   asphalt to ice, wet under rain, read by every wheel. Open of it: ~~the limit circle~~ (an
   oracle since 2026-12-09: on ice the car ends at its tyres' circle within 1 per cent and a
-  stop in a turn stays inside it; on asphalt it lifts its inside wheels at 0.74 g and reaches
-  0.71 of the closed form, a limitation of the step as built that the test keeps on record;
-  `design/vehicle-dynamics.md`, *Step 2*, *As built*), and a wet surface that dries. Steps 3
+  stop in a turn stays inside it; on asphalt it lifts its inside wheels at 0.88 g, where the
+  closed form puts the lift, within 4 per cent. The oracle found the step moving 1.42 times
+  the load a turn moves, and what caused it (the struts were stepped before the tyres' grip
+  was known; fixed 2026-12-10); `design/vehicle-dynamics.md`, *Step 2*, *As built*), and a
+  wet surface that dries. Steps 3
   and 4 are done (2026-12-06: the M4 row above).
   **Vehicle dynamics step 8, the steering's own state and the handbrake turn, is done
   (2026-12-09)**: the two items step 2 left open. With a `steering` block, `steer` 0 lets the
