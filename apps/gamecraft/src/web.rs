@@ -308,8 +308,7 @@ impl gamecraft_net::Link for WebLink {
                 "the connection is closed; net.join connects again".to_string(),
             ));
         }
-        let bytes = js_sys::Uint8Array::from(frame.as_slice());
-        self.socket.send_with_u8_array(&bytes).map_err(|e| {
+        self.socket.send_with_u8_array(&frame).map_err(|e| {
             self.ended.borrow_mut().get_or_insert_with(|| {
                 format!("the connection was lost on a write: {}", describe(&e))
             });

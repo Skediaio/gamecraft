@@ -3697,7 +3697,7 @@ impl Game {
         #[cfg(not(target_arch = "wasm32"))]
         let url = self.served_url();
         #[cfg(target_arch = "wasm32")]
-        let url = None;
+        let url: Option<String> = None;
         json!({
             "role": role,
             "url": url,

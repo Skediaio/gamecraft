@@ -174,6 +174,7 @@ impl NetBackend for Net {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
         let mut state = self.state.borrow_mut();
         match &mut *state {
@@ -201,6 +202,7 @@ impl NetBackend for Net {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
         let mut state = self.state.borrow_mut();
         match &mut *state {
@@ -385,6 +387,7 @@ fn settled(own: Option<EntityId>, shown: Option<&World>) -> bool {
 }
 
 /// The error of a role's name that is none.
+#[cfg(not(target_arch = "wasm32"))]
 fn invalid_role(role: &str) -> String {
     format!("net.role: `{role}` is no role; player, spectator or game_master")
 }
@@ -1055,6 +1058,8 @@ impl Game {
             self.told
                 .push("The window serves no network session anymore".to_string());
         }
+        // Only a native window serves (`Net::can` refuses it on a page).
+        #[cfg(not(target_arch = "wasm32"))]
         if !was_serving && self.serving() {
             // A server plays for its seats, whatever menu was open: Play starts it.
             if self.menu_open() {
@@ -1091,7 +1096,11 @@ impl Game {
     }
 
     /// Before the server's step into tick `now`: the connections, the packets and what the
-    /// host must know of them.
+    /// host must know of them. A page serves no world: nothing runs there.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_before_tick(&mut self, _now: u64) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn serve_before_tick(&mut self, now: u64) {
         let events = {
             let mut state = self.net.state.borrow_mut();
@@ -1126,6 +1135,10 @@ impl Game {
     /// After the server's step into tick `now`: what it moved goes to the seats. The
     /// simulation stepping back ends the session: its seats' states are of a run that is
     /// gone.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_after_tick(&mut self, _now: u64) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn serve_after_tick(&mut self, now: u64) {
         let goes_on = {
             let mut state = self.net.state.borrow_mut();
@@ -1147,6 +1160,10 @@ impl Game {
 
     /// A command of the host changed the document a server serves: the seats follow it, and
     /// the character the window plays itself is kept from them.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_host_command(&mut self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn serve_host_command(&mut self) {
         let player = self.player();
         let mut state = self.net.state.borrow_mut();
@@ -1160,6 +1177,10 @@ impl Game {
 
     /// Ends the journal's epoch of a server the window hosts when it must ([`Epoch`]): the
     /// window keeps no epochs, so a full journal starts a new one and drops the old.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_epoch(&mut self, _now: u64) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn serve_epoch(&mut self, now: u64) {
         let due = match &*self.net.state.borrow() {
             State::Serving(server) => server.epoch_due(self.host.session(), now),
