@@ -17,10 +17,11 @@
 //!   loss and duplication are data;
 //! - [`session`]: the session over that core (step 2): [`NetServer`] with its seats, the
 //!   handshake ([`control`]), the reliable channel ([`reliable`]) and its messages
-//!   ([`message`]: requests, replies, the edits of the document and the records of moving
-//!   entities), and the inputs buffered by tick ([`input`]: the binary input record); and
-//!   [`NetClient`], which says hello, keeps its document and sends its inputs with the ones
-//!   not yet acknowledged;
+//!   ([`message`]: requests, replies, the edits of the document, the records of moving
+//!   entities, the notices of messages shown to the players and a seat's role), and the
+//!   inputs buffered by tick ([`input`]: the binary input record); and [`NetClient`], which
+//!   says hello, keeps its document, shows the messages the server shows and sends its
+//!   inputs with the ones not yet acknowledged;
 //! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
 //!   on its own input at once, a ring of copies, and the server's exact state compared and,
 //!   when it differs, written and stepped again from ([`Predictor`]).
@@ -70,7 +71,7 @@ pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, W
 pub use error::NetError;
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use link::{Link, LinkStats, Loopback, Profile};
-pub use message::{DocEdit, Message, ScenarioState};
+pub use message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
 pub use predict::{Exact, PredictStats, Predictor, exact_states};

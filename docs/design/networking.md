@@ -162,7 +162,9 @@ document is the static world plus what is near.
 simulation raises in a tick and nobody can ask for later. The server sends an event to the
 clients it is relevant to (by its place and its reach: a sound by its audible radius), in the
 next packet and not again. A lost muzzle flash is not worth a resend; an event a game must not
-lose (a message on the HUD, an objective) is a document command instead.
+lose (an objective) is a document command instead. A message on the HUD is neither: since
+2026-12-10 it travels the reliable channel, for it is in no document and in no hash (*As
+built: messages and a seat's role*).
 
 **Input, redundantly** (built in steps 1 and 2). A client sends its input record with the tick it is for, thirty to sixty
 times a second, and with it the acknowledgement of the state packets it received (the newest
@@ -629,8 +631,9 @@ a proxy in front.
   characters stay). `gamecraft-cli serve` answers both on its standard input; the window and
   MCP come with the rest of step 5.
 - **Open**: a player's queries are answered from the whole world, not only from what is
-  relevant to it (a modified client may ask where everyone is); a seat whose role changes is
-  not told until its next refusal; `mcp --net`.
+  relevant to it (a modified client may ask where everyone is); ~~a seat whose role changes is
+  not told until its next refusal~~ (told the moment it changes since 2026-12-10, *As built:
+  messages and a seat's role*); `mcp --net`.
 
 | Test | Oracle |
 |---|---|
@@ -758,8 +761,9 @@ a proxy in front.
   socket. A game master's plan sends commands and waits.
 - **The scenario travels with the document**: an edit of the document carries the
   scenario's variables and objectives, whole, whenever one changed (`ScenarioState`; the join
-  edit too), so a client's HUD and menus see a score and a round's end. Messages
-  (`message.show`) are still the session's presentation and do not travel yet.
+  edit too), so a client's HUD and menus see a score and a round's end. ~~Messages
+  (`message.show`) are still the session's presentation and do not travel yet.~~ They travel
+  since 2026-12-10: *As built: messages and a seat's role*.
 - **Rights, corrected**: `body.pick_up` names the body in `entity` and the character in
   `by`, so its right is checked on `by`; `body.put_down` and `body.throw` name only the body,
   so a player may send them for a body one of its own characters holds
@@ -776,8 +780,8 @@ a proxy in front.
   round ends at tick 1559 (26 s); over sockets on one machine both keepers' plans finish in
   about 19 s of wall time, the second keeper takes the ember at its first request.
 - Left for a host with a GPU and Chromium: the round played by two pages and a window
-  (step 5's rest: `net.host`, `net.join`, `?net=`), the stills of the exported bundle, and
-  messages over the network.
+  (step 5's rest: `net.host`, `net.join`, `?net=`) and the stills of the exported bundle;
+  ~~and messages over the network~~ (they travel since 2026-12-10, below).
 
 | Test | Oracle |
 |---|---|
@@ -786,6 +790,67 @@ a proxy in front.
 | `hearthward` `a_dropped_keeper_follows_the_absent_rule_the_warden_set_in_the_world` | after the warden's `network.set {absent: remove, absent_keep_s: 2}` the server reports the world's rule, a silent keeper's character is removed and its seat given up after 120 ticks |
 | `gamecraft-cli` `net_hearthward` | the same round over sockets: `serve --net`, the warden on standard input, two `join --plan` clients whose reports show the round won; `net.state` has `epochs` |
 | `gamecraft-cli` `hearthward` | the world is what `build.json` builds; alone, the stand-in sets the ember down and starts the clock |
+
+## As built: messages and a seat's role (2026-12-10)
+
+- **A message reaches the seats it is for.** `Session::messages_since(after)` gives a host
+  every message the session showed since it last looked, numbered from one over the whole
+  session (never again over a `sim.start` or a `sim.load`; a message a failed transaction took
+  back is not shown and its number is skipped), with its words, `to`, the characters it
+  reaches *now*, its role and the time it has left. `NetServer::note_messages`, which
+  `gamecraft-cli serve` and the test hosts call after every step and after every command of
+  their own (as they call `note_shots`), sends each once to every connected seat it is for:
+  for everyone, or the seats one of whose characters `to` selects, and always a game master
+  and a spectator, who see every message. A seat that joins while a message still shows (five
+  seconds by default) is sent it after its document; the last hundred showing are kept for
+  that.
+- **On the reliable channel, not as an event.** The plan above had a message as an event
+  sent once, or as a document command. It is neither. An event of step 8 is sent in the next
+  packet and not again, so a lost one is lost; a document command is in the journal and the
+  document, and a message is in neither and in no hash (rule 2). So a message is a
+  `Message::Notice` of the reliable channel (*As built: step 2*: numbered, acknowledged, sent
+  again after twelve ticks, handed out once by the inbox), as a game master's command and its
+  reply are: every message arrives, exactly once, in the order it was shown, whatever the link
+  loses. It is capped as every message is (2000 characters of words, 4096 characters it
+  reaches, 64 arguments); one that cannot be written, which the engine's never can, is dropped
+  and counted (`notices_dropped`), and a seat whose channel cannot hold it is let go, as for
+  the document. **No pinned hash moved.**
+- **The client shows it as a session does.** `NetClient::take_notices` hands what came since
+  the last call, oldest first, each once: what a host shows as it comes.
+  `NetClient::messages_json(who)` lists what still shows the way `hud.state` and `sim.state`
+  list a session's (`{text, key?, args?, to, recipients, shown_at_s, until_s, role?}`) with
+  `until_tick` and `left_s`, the time left at the server's tick the client knows; with `who`,
+  what that character sees. The client drops what is over by the server's clock, and all of it
+  when the server's clock jumps far back (a restart). The words are the server's, in its
+  language; `key` and `args` let a client resolve them anew in its own.
+- **A seat's role reaches it at once.** The host's `net.role` sends `Message::Seat {seat,
+  role, entities}` on the same channel. A client follows its own seat's message (its
+  `net.state` shows `seat_role` and `entities`, and counts `role_changes`) and refuses another
+  seat's, which is counted as a bad message. A seat that is away when its role changes hears
+  of it with its welcome when it returns.
+- **Corrected, making a player of a connected spectator.** The replication client was removed
+  and added again for its new character, so its packets were numbered from the first while the
+  client went on acknowledging those it had been sent: each was refused as a bad
+  acknowledgement. `Server::set_owned` now gives the client its character with its packet
+  numbers and its baselines going on.
+- Readings: on the server `net.state` has `notices`, `notices_dropped` and `role_changes`, and
+  per seat `notices_sent` and `role_changes`; on a client `notices_received`, `role_changes`
+  and `messages`.
+- Open: the window's and the page's HUD draw these lines when step 5's rest gives them
+  `net.join` (the widget reads what `messages_json` lists); until then a networked client is
+  `gamecraft-cli join`.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `session` `a_message_reaches_the_seats_it_is_for_and_a_master_and_a_spectator_see_every_one` | a game master's line for `tag:player` reaches the two tagged seats and not the third; the host's line for one character reaches that seat; a game master and a spectator get both; what travelled says `to`, whom it reached and the role; each seat once; a seat joining while both show is sent both after its document; five seconds later they are gone from every list; the counts per seat and in all |
+| `gamecraft-net` `session` `over_a_lossy_link_every_message_arrives_exactly_once_in_order_and_after_a_blackout` | forty-eight lines in two hundred ticks to three seats over links that lose a tenth both ways, one of them dark for forty ticks: every seat has every line, once, in the order shown; nothing dropped; the blackout cost resends |
+| `gamecraft-net` `session` `a_role_change_reaches_the_seat_within_a_packet_interval_lost_packets_or_not` | the role leaves in the next packet (one more session packet) and is reported three ticks later, before the next packet interval is over; a spectator made a player is told its character too; over a link that loses everything nothing comes through, and within the resend time and the latency after it is whole the client reports the role, from a message sent again |
+| `gamecraft-net` `hearthward` `hearthward_is_played_to_its_end_by_a_warden_and_two_keepers_over_lossy_links` | every message of the round (a trigger's, the warden's own over the channel, a script's, the win) reached every seat exactly once, in order, over lossy links; the line of the win still shows with its time left |
+| `gamecraft-net` `loopback` | the pinned bytes and hashes are as they were |
+| `gamecraft-net` `lib` | a notice and a role change come back as they went, arguments in their order; a malformed one is an error; the caps refuse before anything travels; a client follows its own seat's message and refuses another seat's; a client given a character goes on being acknowledged and looks from it |
+| `gamecraft-engine` `it` `scenario_cmds` | the messages are numbered from one over the session and never again over a restart; a host is given only those shown since it looked, with `to`, whom they reach and the role; expired ones are not given |
+| `gamecraft-cli` `net_play` | over sockets: the host's `message.show` is on both clients, once, and still shows; of the two seats the host made one a game master, which reports the role and one change while the other reports none |
+| `gamecraft-cli` `net_hearthward` | over sockets: the keeper that plays to the end was given every message the server counted, none dropped |
 
 ## The step plan
 

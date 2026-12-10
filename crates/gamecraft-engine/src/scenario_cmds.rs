@@ -714,7 +714,8 @@ fn message_show_spec() -> CommandSpec {
          notice on their HUD (`hud.state` lists it) and a line in sim.state. A script shows one \
          with emit(\"message.show\", #{...}), a trigger with a step, a game master with this \
          command. Only while playing, since messages are for players and there are none while \
-         editing. Not in the state hash.",
+         editing. Not in the state hash. Over the network the server sends it to the seats it \
+         is for, reliably (docs/design/networking.md, *As built: messages and a seat's role*).",
         vec![
             param(
                 "text",
@@ -825,7 +826,9 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
     let tick = sim.tick();
     let ticks = ((seconds * f64::from(TICK_HZ)).round() as u64).max(1);
     let shown_at_s = sim.time_s();
-    let message = Message {
+    let mut message = Message {
+        // Given below, once the message is certainly shown: a refused one spends no number.
+        seq: 0,
         text,
         by_key,
         to,
@@ -839,6 +842,7 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
         sim.bodies().map(|(id, _)| id),
         &session.texts(),
     );
+    message.seq = session.next_message_seq();
     let messages = &mut session.play_mut().messages;
     messages.push(message);
     while messages.len() > MAX_MESSAGES {

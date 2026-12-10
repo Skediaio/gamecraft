@@ -658,6 +658,27 @@ impl Server {
             .ok_or(NetError::UnknownClient(id.0))
     }
 
+    /// Gives a connected client other entities to play than it did (a seat made a player
+    /// while it is connected): from its next packet they are its own view points. Its packet
+    /// numbers and its baselines go on, so the acknowledgements of what it was sent before are
+    /// still of packets it was sent (a client added anew numbers its packets from the first).
+    /// At most [`MAX_OWNED`].
+    pub fn set_owned(&mut self, id: ClientId, owned: &[EntityId]) -> Result<(), NetError> {
+        if owned.len() > MAX_OWNED {
+            return Err(NetError::TooLarge {
+                what: "the number of entities a client owns",
+                size: owned.len(),
+                max: MAX_OWNED,
+            });
+        }
+        let peer = self
+            .peers
+            .get_mut(&id)
+            .ok_or(NetError::UnknownClient(id.0))?;
+        peer.owned = owned.to_vec();
+        Ok(())
+    }
+
     /// Gives a client view points besides its own entities, metres: a free camera's place. At
     /// most [`MAX_VIEW_POINTS`]; an empty list takes them away.
     pub fn set_view_points(&mut self, id: ClientId, points: &[[f64; 3]]) -> Result<(), NetError> {
@@ -953,6 +974,56 @@ mod tests {
         ));
         server.remove_client(ClientId(1)).unwrap();
         assert_eq!(server.clients().count(), 0);
+    }
+
+    #[test]
+    fn a_client_given_a_character_goes_on_being_acknowledged_and_sees_from_it() {
+        let empty = BTreeMap::new();
+        let mut server = Server::new(ServerConfig::default()).unwrap();
+        server.add_client(ClientId(1), &[]).unwrap();
+        let ack = |seq: u64| {
+            let packet = InputPacket {
+                seq: seq + 1,
+                ack: seq,
+                ack_mask: 0,
+                tick: 0,
+                inputs: Vec::new(),
+            };
+            packet.encode().unwrap()
+        };
+        // Three packets went out, and the client acknowledged the third.
+        for tick in [0, 3, 6] {
+            assert_eq!(server.send(tick, &empty).len(), 1);
+        }
+        server.receive(ClientId(1), &ack(2)).unwrap();
+        assert!(server.view_points(ClientId(1)).is_empty());
+
+        // Given a character: the next packet is the fourth, and acknowledging it is no error.
+        let character = Replica::from_parts(
+            crate::replica::Kind::Character,
+            [5.0, 0.0, -2.0],
+            [0.0; 3],
+            [0.0; 3],
+            0,
+        );
+        let world = BTreeMap::from([(EntityId(7), character)]);
+        server.set_owned(ClientId(1), &[EntityId(7)]).unwrap();
+        assert_eq!(server.send(9, &world).len(), 1);
+        assert!(server.receive(ClientId(1), &ack(3)).is_ok());
+        assert_eq!(server.stats(ClientId(1)).unwrap().bad_packets, 0);
+        // Its character is where it looks from, and it is told of it.
+        assert_eq!(server.view_points(ClientId(1)), vec![[5.0, 0.0, -2.0]]);
+        assert_eq!(server.relevant(ClientId(1)).unwrap(), vec![EntityId(7)]);
+
+        let too_many = [EntityId(1); MAX_OWNED + 1];
+        assert!(matches!(
+            server.set_owned(ClientId(1), &too_many),
+            Err(NetError::TooLarge { .. })
+        ));
+        assert_eq!(
+            server.set_owned(ClientId(2), &[]),
+            Err(NetError::UnknownClient(2))
+        );
     }
 
     #[test]

@@ -103,9 +103,9 @@ pub(crate) const WHO: &str = "$who";
 /// The placeholder for the entity the event was about.
 pub(crate) const TARGET: &str = "$target";
 
-/// Who a message is for.
+/// Who a message is for (`message.show`'s `to`).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Recipient {
+pub enum Recipient {
     /// One character.
     Entity(EntityId),
     /// Every character with this tag (without the `tag:` prefix), as the tags are when read.
@@ -139,6 +139,10 @@ impl Recipient {
 /// A line shown to the players.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
+    /// Which message this is since the session began, from 1: never given again, also not
+    /// after a `sim.start` or a `sim.load`. What a host keeps to be given only those shown
+    /// since it last looked ([`Session::messages_since`]).
+    pub(crate) seq: u64,
     /// The words as shown when the message was shown; a message by key resolves them anew in
     /// the language in use whenever it is listed.
     pub(crate) text: String,
@@ -158,9 +162,11 @@ pub(crate) struct Message {
 
 /// A message's text by key: the key and its arguments, as `message.show` gave them.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Keyed {
-    pub(crate) key: String,
-    pub(crate) args: Vec<(String, Value)>,
+pub struct Keyed {
+    /// The key in the language files (`notice.message`).
+    pub key: String,
+    /// The arguments the text names, each a short value.
+    pub args: Vec<(String, Value)>,
 }
 
 impl Message {
@@ -223,6 +229,62 @@ impl Message {
     pub(crate) fn is_for(&self, world: &World, entity: EntityId) -> bool {
         self.to.as_ref().is_none_or(|r| r.includes(world, entity))
     }
+
+    /// This message as a host that shows it to players elsewhere reads it
+    /// ([`ShownMessage`]): the words in the language `texts` gives, and the characters of
+    /// `world` it reaches now, among `characters` (its characters' ids, in id order).
+    pub(crate) fn shown(
+        &self,
+        world: &World,
+        characters: &[EntityId],
+        texts: &dyn Translate,
+    ) -> ShownMessage {
+        ShownMessage {
+            seq: self.seq,
+            text: self.words(texts),
+            by_key: self.by_key.clone(),
+            to: self.to.clone(),
+            recipients: self.to.as_ref().map(|to| {
+                to.characters(world, characters.iter().copied())
+                    .into_iter()
+                    .map(EntityId)
+                    .collect()
+            }),
+            role: self.role,
+            shown_at_s: self.shown_at_s,
+            until_s: self.until_s,
+            until_tick: self.until_tick,
+        }
+    }
+}
+
+/// A message shown to the players, as the host that carries it to players elsewhere reads
+/// it (a network server: `gamecraft-net`). It is the session's presentation, like the
+/// message itself: never in the world, the state hash or the journal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownMessage {
+    /// Which message this is since the session began, from 1: never given again, also not
+    /// after a `sim.start` or a `sim.load`. A host that asks [`Session::messages_since`] keeps
+    /// the newest it was given.
+    pub seq: u64,
+    /// The words, in the language in use when the host reads them.
+    pub text: String,
+    /// The key and arguments the words came from, for a message by key: a host shows them in
+    /// its players' own languages.
+    pub by_key: Option<Keyed>,
+    /// Who it is for; everyone when `None`.
+    pub to: Option<Recipient>,
+    /// The characters of the running world it reaches now, in id order; `None` for everyone.
+    pub recipients: Option<Vec<EntityId>>,
+    /// What it is for, which colours it on the HUD (`message.show`'s `role`); `None`: the
+    /// HUD's own colour.
+    pub role: Option<Role>,
+    /// When it was shown, seconds of the simulation.
+    pub shown_at_s: f64,
+    /// Until when, seconds of the simulation.
+    pub until_s: f64,
+    /// Shown while the simulation's tick is below this.
+    pub until_tick: u64,
 }
 
 /// The events and fired triggers of one `sim.step` or `sim.start`.

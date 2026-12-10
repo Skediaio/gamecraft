@@ -350,6 +350,11 @@ pub struct Session {
     /// What the scenario keeps while playing: messages, trigger errors, variables changed
     /// since the last step.
     play: PlayLog,
+    /// The number the next message shown gets (`triggers::Message::seq`), from 1. It belongs to
+    /// the session, not to the play log, so a `sim.start`, a `sim.load` or a new document
+    /// never gives a number again: a host that asks [`Session::messages_since`] keeps the
+    /// newest it was given.
+    message_seq: u64,
     /// The turns of a turn-based world ([`crate::play_cmds`], `docs/design/turns.md`): the
     /// states `sim.undo` can give back, oldest first: the simulation as it stood when the run
     /// started, then as it stood at the end of each of its last ticks (at most
@@ -455,6 +460,7 @@ impl Session {
             in_transaction: false,
             cleared_in_transaction: false,
             play: PlayLog::new(),
+            message_seq: 0,
             turns: Arc::default(),
             journal: None,
             journal_hashes: true,
@@ -1339,6 +1345,42 @@ impl Session {
     /// same shot. Empty while nothing plays and after a start. Never hashed.
     pub fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
         self.play_mut().take_shots()
+    }
+
+    /// The messages shown since the host last asked: those numbered above `after`, oldest
+    /// first ([`crate::ShownMessage::seq`]; 0 for all still showing). A host that shows the
+    /// players what the session shows elsewhere (a network server) calls it after each step
+    /// and after each of its own commands, and keeps the newest number it was given. Empty
+    /// while nothing plays and when nothing was shown since. Like the messages themselves it
+    /// is the session's presentation: it changes no state and no hash.
+    pub fn messages_since(&self, after: u64) -> Vec<crate::ShownMessage> {
+        let mut out = Vec::new();
+        if !self.play.messages.iter().any(|m| m.seq > after) {
+            return out;
+        }
+        let world = self.current_world();
+        // The ids of the characters: the simulation's bodies while playing, so listing them
+        // costs nothing in proportion to the entities.
+        let characters: Vec<gamecraft_world::EntityId> = self
+            .live
+            .iter()
+            .flat_map(|sim| sim.bodies().map(|(id, _)| id))
+            .collect();
+        let texts = self.texts();
+        out.extend(
+            self.play
+                .messages
+                .iter()
+                .filter(|m| m.seq > after)
+                .map(|m| m.shown(world, &characters, &texts)),
+        );
+        out
+    }
+
+    /// The number the next message shown gets: one above the last, never again.
+    pub(crate) fn next_message_seq(&mut self) -> u64 {
+        self.message_seq = self.message_seq.saturating_add(1);
+        self.message_seq
     }
 
     /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty

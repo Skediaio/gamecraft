@@ -23,8 +23,8 @@ use std::path::PathBuf;
 
 use gamecraft_engine::Session;
 use gamecraft_net::{
-    ClientId, ClientState, Event, Hello, Link, Loopback, NetClient, NetServer, Plan, Profile,
-    Replica, Role, ServerConfig, SessionConfig, capture,
+    ClientId, ClientState, Event, Hello, Link, Loopback, NetClient, NetServer, Notice, Plan,
+    Profile, Replica, Role, ServerConfig, SessionConfig, capture,
 };
 use gamecraft_world::{EntityId, ObjectiveStatus, VarValue, World};
 use serde_json::{Value, json};
@@ -66,6 +66,8 @@ struct Peer {
     down: Loopback,
     up: Loopback,
     plan: Plan,
+    /// Every message the server showed this seat, as it came.
+    notices: Vec<Notice>,
 }
 
 struct Host {
@@ -73,6 +75,11 @@ struct Host {
     net: NetServer,
     /// The server's replicas of every tick.
     history: BTreeMap<u64, BTreeMap<EntityId, Replica>>,
+    /// The messages the session showed so far: the key of each (empty for its own words)
+    /// and its words, in their order.
+    shown: Vec<(String, String)>,
+    /// The newest message the session showed.
+    message_seq: u64,
 }
 
 impl Host {
@@ -91,6 +98,8 @@ impl Host {
             session,
             net,
             history,
+            shown: Vec::new(),
+            message_seq: 0,
         }
     }
 
@@ -123,6 +132,7 @@ fn peer(conn: u32, name: &str, role: Role, plan_name: &str, world: &World) -> Pe
         down: Loopback::new(lossy(), u64::from(conn) * 7),
         up: Loopback::new(lossy(), u64::from(conn) * 7 + 100),
         plan: plan(plan_name),
+        notices: Vec::new(),
     }
 }
 
@@ -156,6 +166,17 @@ fn tick(
             .unwrap();
     }
     host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
+    // The messages the step showed (a trigger's, a script's), as the server's host does.
+    host.net.note_messages(now, &host.session);
+    for message in host.session.messages_since(host.message_seq) {
+        host.message_seq = message.seq;
+        let key = message
+            .by_key
+            .as_ref()
+            .map(|keyed| keyed.key.clone())
+            .unwrap_or_default();
+        host.shown.push((key, message.text));
+    }
     let replicas = capture(host.session.live().unwrap());
     host.history.insert(now, replicas.clone());
     host.net.note_owners(now, host.session.live().unwrap());
@@ -168,6 +189,7 @@ fn tick(
         while let Some(frame) = peer.down.receive(now) {
             peer.client.receive(&frame).unwrap();
         }
+        peer.notices.extend(peer.client.take_notices());
         extra(index, &mut peer.client);
         let input = peer.plan.tick(now, &mut peer.client).unwrap();
         let stamped = input.as_ref().map(|input| (now + LEAD, input));
@@ -239,6 +261,10 @@ fn hearthward_is_played_to_its_end_by_a_warden_and_two_keepers_over_lossy_links(
         assert!(peer.plan.done(), "{plans:#?}");
     }
     let end = end.expect("the round ended");
+    // The plans are done: on a few ticks more, so that what the last ones sent arrives.
+    for now in end + 1..=end + 30 {
+        tick(&mut host, &mut peers, now, |_, _| {});
+    }
     let second = own(&peers[1]).unwrap();
     println!("hearthward: the round ended at tick {end}");
 
@@ -313,6 +339,71 @@ fn hearthward_is_played_to_its_end_by_a_warden_and_two_keepers_over_lossy_links(
     assert!(checked >= 4, "{checked}");
     for peer in &peers[..2] {
         assert!(peer.up.stats().lost > 10, "{:?}", peer.up.stats());
+    }
+
+    // Every message the server showed reached every seat exactly once and in order, over the
+    // lossy links: the welcome line of the start (sent with the seats' documents, for it was
+    // shown before they joined), the ember placed (a trigger's), the warden's own line (a
+    // game master's request over the channel), the hand-off (a script's line) and the win (a
+    // trigger's). The session has no language files here, so a keyed line's words are its key.
+    let lines = |key: Option<&gamecraft_engine::Keyed>, text: &str| {
+        (
+            key.map(|k| k.key.clone()).unwrap_or_default(),
+            text.to_string(),
+        )
+    };
+    let shown = &host.shown;
+    let keys: Vec<&str> = shown.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "hearthward.msg_welcome",
+            "hearthward.msg_placed",
+            "",
+            "hearthward.msg_passed",
+            "hearthward.msg_won"
+        ],
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown[2].1,
+        "The warden set the ember down by the cairns. Bring it home."
+    );
+    assert_eq!(host.message_seq, 5, "the session numbers them from one");
+    for (index, peer) in peers.iter().enumerate() {
+        let got: Vec<(String, String)> = peer
+            .notices
+            .iter()
+            .map(|n| lines(n.by_key.as_ref(), &n.text))
+            .collect();
+        assert_eq!(got, *shown, "peer {index}");
+        assert_eq!(
+            peer.client.state_json()["notices_received"],
+            shown.len() as u64,
+            "peer {index}"
+        );
+    }
+    let state = host.net.state_json(end + 30);
+    assert_eq!(state["notices"], shown.len() as u64);
+    assert_eq!(state["notices_dropped"], 0);
+    for peer in &peers {
+        let seat = peer.client.welcome().unwrap().seat;
+        let sent = state["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["seat"] == seat)
+            .unwrap();
+        assert_eq!(sent["notices_sent"], shown.len() as u64, "seat {seat}");
+    }
+    // The line of the win still shows on every client, with its time left.
+    for peer in &peers {
+        let messages = peer.client.messages_json(None);
+        let messages = messages.as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(messages[0]["key"], "hearthward.msg_won");
+        let left = messages[0]["left_s"].as_f64().unwrap();
+        assert!((0.0..=12.0).contains(&left), "{left}");
     }
 
     // The server's run replays to its hash.

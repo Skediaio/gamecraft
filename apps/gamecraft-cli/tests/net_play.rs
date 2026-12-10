@@ -3,7 +3,10 @@
 //! clients open the same world file, take a seat each, walk away from each other for seven
 //! seconds and see each other walk. A client of another world is refused with a sentence; a
 //! plain HTTP request is answered 400; an agent steers the served world on the server's
-//! standard input while it is played, and `net.state` reports the seats.
+//! standard input while it is played, and `net.state` reports the seats. What the agent shows
+//! and the role it gives reach the clients: a line shown by the host is on both clients, and
+//! the seat made a game master reports it without a refusal first (`docs/design/networking.md`,
+//! *As built: messages and a seat's role*).
 
 #![allow(
     clippy::unwrap_used,
@@ -145,6 +148,12 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         r#"{{"id": 4, "method": "engine.execute", "params": {{"command": "net.kick", "params": {{"seat": 99}}}}}}"#
     )
     .unwrap();
+    // The host shows a line, for everyone, that stays a while.
+    writeln!(
+        stdin,
+        r#"{{"id": 5, "method": "engine.execute", "params": {{"command": "message.show", "params": {{"text": "Mind the crate.", "seconds": 60}}}}}}"#
+    )
+    .unwrap();
 
     let report = |child: std::process::Child| -> Value {
         let out = child.wait_with_output().unwrap();
@@ -161,7 +170,34 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     for (who, r) in [("ana", &ana), ("ben", &ben)] {
         assert_eq!(r["net"]["state"], "seated", "{who}: {r}");
         assert_eq!(r["closed"], false, "{who}");
+        // The host's line reached it once, and still shows with its time left.
+        assert_eq!(r["net"]["notices_received"], 1, "{who}: {}", r["net"]);
+        let messages = r["net"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{who}: {messages:?}");
+        assert_eq!(messages[0]["text"], "Mind the crate.");
+        assert_eq!(messages[0]["to"], Value::Null);
+        let left = messages[0]["left_s"].as_f64().unwrap();
+        assert!((0.0..=60.0).contains(&left), "{who}: {left}");
     }
+    // The seat the host made a game master reports the role it was given, once; the other
+    // is still a player and was told nothing.
+    let role = |r: &Value| r["net"]["seat_role"].as_str().unwrap().to_string();
+    let mut roles = vec![role(&ana), role(&ben)];
+    roles.sort();
+    assert_eq!(
+        roles,
+        ["game_master", "player"],
+        "ana: {}, ben: {}",
+        ana["net"],
+        ben["net"]
+    );
+    let (master, player) = if role(&ana) == "game_master" {
+        (&ana, &ben)
+    } else {
+        (&ben, &ana)
+    };
+    assert_eq!(master["net"]["role_changes"], 1, "{}", master["net"]);
+    assert_eq!(player["net"]["role_changes"], 0, "{}", player["net"]);
     // Each sees the other where the other walked, and itself where it walked. A seat is
     // given the first free character, whichever client came first: each report names the
     // one it plays.
@@ -200,6 +236,10 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         kick["error"].as_str().unwrap().contains("no seat 99"),
         "{kick}"
     );
+    let mut fifth = String::new();
+    replies.read_line(&mut fifth).unwrap();
+    let shown: Value = serde_json::from_str(&fifth).unwrap();
+    assert_eq!(shown["ok"], true, "{shown}");
     let _ = server.kill();
     let _ = server.wait();
 }

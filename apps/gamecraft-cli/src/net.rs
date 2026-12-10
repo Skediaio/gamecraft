@@ -367,6 +367,9 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>, epoch_dir: Option<&
         };
         let replicas = capture(sim);
         net.note_owners(now, sim);
+        // What the step showed the players (a trigger's or a script's message, or the host's
+        // own from standard input this tick), to the seats it is for.
+        net.note_messages(now, host.session());
         let world = host.session().current_world();
         for (conn, packet) in net.send(now, world, &replicas) {
             let Some(writer) = writers.get_mut(&conn) else {
