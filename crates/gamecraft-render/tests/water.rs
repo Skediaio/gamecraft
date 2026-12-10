@@ -109,7 +109,9 @@ fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
 /// read 34, 26, 14 at 0.5 m and 13, 10, 9 at 0.1 m. The thresholds sit under the faintest water
 /// of these stills and over the meadow's own variation (1.6). Blue over red by 15, the pond
 /// test's rule, holds for 0.6 m of water in one place: it fails at every point of a brook this
-/// shallow.
+/// shallow. The rule is against ground that is grass: over a bed lighter than grass (the rock
+/// of a river bed's bank) shallow water is bluer than the meadow but brighter, and only its
+/// comparison with its own bed, dry, shows the water.
 fn is_water(
     p: &Picture,
     dry: &Picture,
@@ -490,31 +492,98 @@ fn a_river_with_a_bed_is_drawn_in_the_valley_it_cut() {
     let cut = picture(&mut r, camera);
     save("render-water-river-bed.png", &cut);
     assert_eq!(cut.stats.water_areas, 1, "{:?}", cut.stats.water);
-    // Water in mid-stream, 1.5 m deep, and near either bank, half a metre down at 4.5 m out;
-    // the deeper water is the darker.
+    // What this view makes of the valley. The camera looks down at 35 degrees (40 at the near
+    // crest, 31 at 4 m past the middle), so a sample shows not the point it is taken at but
+    // what the view meets behind it. Through the surface from 4.6 m out on this side to 1.2 m
+    // past the middle the view goes on down to the floor, under all of the water's 1.5 m: dark
+    // blue, water over the meadow's ground by `is_water`'s rule.
     let mid = is_water(&cut, &dry, &camera, [0.0, 0.0, 0.0], 3, "mid-stream");
-    for z in [4.0, -4.0] {
-        is_water(&cut, &dry, &camera, [0.0, 0.0, z], 2, "near the bank");
-    }
-    let shallow = colour(&camera, [0.0, 0.0, 4.5], &cut, 2);
-    let deep = colour(&camera, [0.0, 0.0, 0.0], &cut, 2);
-    println!("mid-stream {deep:?}, 4.5 m out {shallow:?}");
-    assert!(
-        deep[0] < shallow[0] - 6.0 && deep[1] < shallow[1] - 6.0,
-        "1.5 m of water is darker than half a metre: {deep:?} against {shallow:?}"
-    );
-    // The banks are the meadow's grass on a slope, from the water's edge at 5 m out up to
-    // level ground at 7 m: no water there.
-    for (x, z) in [(0.0, 6.0), (0.0, -6.0), (-10.0, 6.0), (10.0, -6.0)] {
-        let bank = colour(&camera, [x, 1.0, z], &cut, 2);
-        println!("bank ({x}, {z}): {bank:?}");
-        assert!(
-            bank[1] > bank[2] + 8.0,
-            "({x}, {z}) is grass on the bank: {bank:?}"
+    for x in [-14.0, 14.0] {
+        is_water(
+            &cut,
+            &dry,
+            &camera,
+            [x, 0.0, 0.0],
+            3,
+            "mid-stream along the course",
         );
     }
-    // Beyond the blend the meadow is what it was, pixel for pixel.
-    for (x, z) in [(0.0, 9.0), (0.0, -9.0), (-12.0, 12.0)] {
+    for x in [-10.0, 10.0] {
+        is_water(
+            &cut,
+            &dry,
+            &camera,
+            [x, 0.0, 4.0],
+            2,
+            "near the bank, this side",
+        );
+    }
+    // The far bank above the water is seen head-on, all along the river. The cut's ground is
+    // steep there, 45 degrees (the bank one for one, and the blend's 2 m over 2 m), and the
+    // picture paints steep ground as rock (`mesh::layer_weights`: grass is gone at 35 degrees,
+    // all rock from 45): light and of little hue, lighter than the meadow it was cut out of,
+    // in red and in blue.
+    let places = [-10.0, 0.0, 10.0];
+    let mut rock = [[0.0; 3]; 3];
+    for (x, slot) in places.iter().zip(rock.iter_mut()) {
+        let meadow = colour(&camera, [*x, 2.0, -6.0], &dry, 2);
+        *slot = colour(&camera, [*x, 1.0, -6.0], &cut, 2);
+        println!("the far bank ({x}, 1, -6): {slot:?} where the meadow was {meadow:?}");
+        assert!(
+            slot[0] > meadow[0] + 20.0 && slot[2] > meadow[2] + 20.0,
+            "({x}, 1, -6) is the light rock of the far bank: {slot:?} against the meadow \
+             {meadow:?}"
+        );
+    }
+    // Near the far edge, a metre inside it, the view meets the bank's slope under 0.4 m of
+    // water: the rock shows through, with a little of the sky's reflection over it. Light rock
+    // under so little water is bluer than the meadow, and brighter, not darker: `is_water`'s
+    // rule against the meadow cannot hold there. Against its own bed the water shows: it
+    // passes less of the rock's light than the dry rock sends up, so over the water the bank
+    // is darker than the dry rock above the edge.
+    for (x, rock) in places.into_iter().zip(rock) {
+        let meadow = colour(&camera, [x, 0.0, -4.0], &dry, 2);
+        let shallow = colour(&camera, [x, 0.0, -4.0], &cut, 2);
+        println!(
+            "near the far edge ({x}, 0, -4): {shallow:?} over the bank's rock {rock:?}, where \
+             the meadow was {meadow:?}"
+        );
+        assert!(
+            shallow[2] > meadow[2] + 3.0 && shallow[0] > meadow[0],
+            "({x}, 0, -4) is shallow water over light rock, bluer than the meadow: {shallow:?} \
+             against {meadow:?}"
+        );
+        assert!(
+            rock[0] > shallow[0] + 6.0 && rock[1] > shallow[1] + 5.0,
+            "({x}, 0, -4) is water over the bank's rock: {shallow:?} against the dry rock \
+             {rock:?}"
+        );
+    }
+    // In proportion to the depth, down the far bank: the view meets the slope under 0.2 m of
+    // water half a metre inside the edge (4.5 m out), under 0.6 m at 3.5 m out, under 1.0 m at
+    // 2.5 m out, and the floor in mid-stream under all 1.5 m. The deeper the darker.
+    let mut shallower = colour(&camera, [0.0, 0.0, -4.5], &cut, 2);
+    println!("the far bank under 0.2 m of water: {shallower:?}");
+    for (z, depth_m) in [(-3.5, 0.6), (-2.5, 1.0), (0.0, 1.5)] {
+        let deeper = colour(&camera, [0.0, 0.0, z], &cut, 2);
+        println!("under {depth_m} m of water: {deeper:?}");
+        assert!(
+            deeper[0] < shallower[0] - 6.0 && deeper[1] < shallower[1] - 6.0,
+            "{depth_m} m of water over the bank is darker than the shallower water before it: \
+             {deeper:?} against {shallower:?}"
+        );
+        shallower = deeper;
+    }
+    // Beyond the valley the meadow is what it was, pixel for pixel: behind the near crest,
+    // which hides the near bank (the view of it is flatter than the slope), a metre past it,
+    // and 2 m past the end of the blend on either side.
+    for (x, z) in [
+        (0.0, 8.0),
+        (-10.0, 8.0),
+        (0.0, -9.0),
+        (0.0, 9.0),
+        (-12.0, 12.0),
+    ] {
         let dry_c = colour(&camera, [x, 2.0, z], &dry, 2);
         let cut_c = colour(&camera, [x, 2.0, z], &cut, 2);
         println!("meadow ({x}, {z}): dry {dry_c:?}, with the valley {cut_c:?}");

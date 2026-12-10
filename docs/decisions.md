@@ -68,8 +68,9 @@ ranges and units), rule 11 (the profile in closed form at the samples, never a f
 slope, the deeper cut where two rivers cross, a road levelled first, a rebuild the bits of the
 whole build, two runs one hash), rule 12 (a hostile bed is refused by name; `panic_hunt`),
 rule 17 (the GPU test that draws `render-water-river-bed.png`, the valley with the river in it
-against the same river buried under the meadow; the picture is looked at in the gate, which
-has no GPU on the machine the bed was built from).
+against the same river buried under the meadow; looked at on 2026-12-10 on a software
+adapter: the water, its edge and the rock of the banks are where the profile says, and a bank
+at 45 degrees is rock, as any ground that steep is).
 
 ### 2026-12-09: The wetness of the ground is state that follows the rain over time, a world loads as wet as it rains, and it is in the hash only while the ground is not as wet as the rain
 
