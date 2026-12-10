@@ -601,7 +601,14 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   A river with a bed (2026-12-10) lies in the valley it cut: the terrain mesh is drawn from
   the ground with the bed in it, and the strip lies at its level over the floor. The strip
   covers the whole width of the river, where the water is and where a bank of the profile
-  stands above the surface; the opaque terrain hides it there.
+  stands above the surface; the opaque terrain hides it there. The banks are painted as any
+  ground is, by its slope (`gamecraft_render::mesh::layer_weights`: all grass to 20 degrees
+  and none past 35, rock from 30 and all rock at 45), so a bank of one for one (`bank_slope`
+  1) and a blend as steep as the ground beside it is high (`blend_m` 2 up a meadow 2 m above
+  the river) read as light rock, and shallow water over that rock is bluer than the meadow
+  but brighter (looked at on a software adapter, 2026-12-10). Grass down to the water wants
+  gentler ground: a `bank_slope` of 3 or more and a `blend_m` of about three times the height
+  of the ground above the river.
   A river that widens and narrows (2026-12-09) is drawn with its widths: each piece is the
   trapezoid between its cross-sections, the half-discs and the slices outside the bends have
   the width at their point. A bend is cut only where the river has one width from the point
