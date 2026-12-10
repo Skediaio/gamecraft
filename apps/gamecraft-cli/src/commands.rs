@@ -763,6 +763,8 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--pack",
             "--bridge",
             "--net",
+            "--name",
+            "--role",
             "--ticks",
             "--epoch-dir",
         ],
@@ -772,9 +774,26 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
     }
     let net = a.value("--net")?;
-    if (net.is_some() || a.value("--ticks")?.is_some()) && mcp_protocol {
+    // An address with a scheme is a server to join, not one to run.
+    let joins = net.is_some_and(|addr| addr.contains("://"));
+    let (name, role) = (a.value("--name")?, a.value("--role")?);
+    if !mcp_protocol && (joins || name.is_some() || role.is_some()) {
         return Err(CliError::Usage(
-            "`--net` serves a world to network clients from `serve`, not from `mcp`".into(),
+            "`--net ADDR` serves a world from serve; a server is joined from mcp: \
+             `gamecraft-cli mcp --net ws://HOST:PORT/ --file WORLD`, with --name and --role"
+                .into(),
+        ));
+    }
+    if mcp_protocol && !joins && (net.is_some() || a.value("--ticks")?.is_some()) {
+        return Err(CliError::Usage(
+            "`--net ADDR` serves a world to network clients from `serve`; from mcp, `--net \
+             ws://HOST:PORT/` joins the server at that address as a seat"
+                .into(),
+        ));
+    }
+    if mcp_protocol && !joins && (name.is_some() || role.is_some()) {
+        return Err(CliError::Usage(
+            "`--name` and `--role` go with `mcp --net ws://HOST:PORT/`: they name the seat".into(),
         ));
     }
     let ticks =
@@ -785,17 +804,33 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             })?),
         };
     let epoch_dir = a.value("--epoch-dir")?.map(str::to_string);
-    if epoch_dir.is_some() && (net.is_none() || a.value("--automation-write-root")?.is_none()) {
+    if epoch_dir.is_some() && (joins || a.value("--automation-write-root")?.is_none()) {
         return Err(CliError::Usage(
-            "`--epoch-dir` is where `--net` writes the server's epochs, inside the write root; \
-             give --net ADDR and --automation-write-root DIR"
+            "`--epoch-dir` is where the server of `serve --net ADDR` writes its epochs, inside \
+             the write root; give --net ADDR (an address, not a server to join) and \
+             --automation-write-root DIR"
                 .into(),
         ));
     }
     if ticks.is_some() && net.is_none() {
         return Err(CliError::Usage(
-            "`--ticks` says how long `--net` serves; give --net ADDR".into(),
+            "`--ticks` says how long `--net` serves (serve) or stays a seat (mcp); give --net"
+                .into(),
         ));
+    }
+    if joins {
+        if a.value("--file")?.is_none() {
+            return Err(CliError::Usage(
+                "give the world the server plays with --file WORLD: both open it".into(),
+            ));
+        }
+        if let Some(role) = role
+            && !matches!(role, "player" | "spectator" | "game_master")
+        {
+            return Err(CliError::Usage(format!(
+                "`--role {role}`: player, spectator or game_master"
+            )));
+        }
     }
     a.positional(0)?;
     let bridge = a.value("--bridge")?;
@@ -835,6 +870,19 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         None => Host::new(World::new("Untitled", 0), access)
             .with_pictures(Box::new(GpuPictures::default())),
     };
+    if let Some(url) = net.filter(|_| joins) {
+        return crate::net::seated(
+            host,
+            url,
+            name.unwrap_or("agent"),
+            match role {
+                Some("spectator") => gamecraft_net::Role::Spectator,
+                Some("game_master") => gamecraft_net::Role::GameMaster,
+                _ => gamecraft_net::Role::Player,
+            },
+            ticks,
+        );
+    }
     if let Some(addr) = net {
         // A port alone listens on this machine only: a network is opened on purpose.
         let addr = if addr.contains(':') {
@@ -868,6 +916,11 @@ fn serve_bridge(mcp_protocol: bool, a: &Args, path: &str) -> Res {
         "--pack",
         "--automation-read-root",
         "--automation-write-root",
+        "--net",
+        "--name",
+        "--role",
+        "--ticks",
+        "--epoch-dir",
     ] {
         if a.has(flag) {
             return Err(CliError::Usage(format!(

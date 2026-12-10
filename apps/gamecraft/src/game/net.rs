@@ -320,7 +320,7 @@ impl NetBackend for Net {
                                     "seat": seat.get("seat").cloned().unwrap_or(Value::Null),
                                     "state": seat.get("state").cloned().unwrap_or(Value::Null),
                                     "rtt_ms": seat.get("rtt_ms").cloned().unwrap_or(Value::Null),
-                                    "counted": counted(seat.get("link").unwrap_or(&Value::Null)),
+                                    "counted": gamecraft_net::counted(seat.get("link").unwrap_or(&Value::Null)),
                                 })
                             })
                             .collect()
@@ -329,7 +329,7 @@ impl NetBackend for Net {
                 Ok(json!({
                     "role": "server",
                     "url": server.url(),
-                    "counted": counted(&server.counters().to_json()),
+                    "counted": gamecraft_net::counted(&server.counters().to_json()),
                     "seats": seats,
                 }))
             }
@@ -348,11 +348,14 @@ impl Remote for Net {
     fn request(&mut self, command: &str, params: &Value) -> Result<Value, String> {
         let mut state = self.state.borrow_mut();
         let State::Joined(joined) = &mut *state else {
-            return Err("this window is no client of a network session".to_string());
+            return Err(format!(
+                "{command}: this window is no client of a network session"
+            ));
         };
         if joined.client.state() != ClientState::Seated {
             return Err(format!(
-                "the window is not seated in the session yet ({}): try again in a moment",
+                "{command}: the window is not seated in the session yet ({}): try again in a \
+                 moment",
                 client_state_name(joined.client.state())
             ));
         }
@@ -505,7 +508,7 @@ impl Joined {
             "interp_ticks": field("/interp_ticks"),
             "render_tick": field("/render_tick"),
             "server_tick": field("/server_tick"),
-            "counted": counted(&state),
+            "counted": self.client.counted_json(),
             "rtt_ms": field("/rtt_ms"),
             "echoes": field("/echoes"),
             "prediction": prediction,
@@ -759,21 +762,6 @@ fn predicted(
     };
     predictor.predict(next, input, proxies.to_vec())?;
     Ok(predictor.stepped().cloned())
-}
-
-/// What a link counted, both ways: `{packets: {sent, received}, bytes: {sent, received}}`
-/// from the flat counters (`packets_sent`, `bytes_sent`, `packets_received`,
-/// `bytes_received`; a client keeps them under `replication`).
-fn counted(counters: &Value) -> Value {
-    let flat = match counters.get("replication") {
-        Some(replication) => replication,
-        None => counters,
-    };
-    let of = |name: &str| flat.get(name).cloned().unwrap_or(Value::Null);
-    json!({
-        "packets": { "sent": of("packets_sent"), "received": of("packets_received") },
-        "bytes": { "sent": of("bytes_sent"), "received": of("bytes_received") },
-    })
 }
 
 /// The client's state, as `net.state` writes it.

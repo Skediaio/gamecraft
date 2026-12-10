@@ -106,7 +106,7 @@ pub use serve::{EPOCH_TICKS, Epoch, Serving};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};
 pub use session::{
     AbsentRule, ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats,
-    SessionConfig, SessionStats, audible_reach_m, total_journal,
+    SessionConfig, SessionStats, audible_reach_m, counted, total_journal,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use socket::{Listener, SocketLink};

@@ -1,6 +1,7 @@
 //! The network over sockets (`docs/design/networking.md`, *Transport*, step 5): a headless
-//! server (`gamecraft-cli serve --file WORLD --net ADDR`) and a headless client
-//! (`gamecraft-cli join ws://ADDR/ --file WORLD`), WebSocket over TCP.
+//! server (`gamecraft-cli serve --file WORLD --net ADDR`), a headless client
+//! (`gamecraft-cli join ws://ADDR/ --file WORLD`) and a seat the protocol servers run on
+//! (`gamecraft-cli mcp --net ws://ADDR/ --file WORLD`), WebSocket over TCP.
 //!
 //! The protocol, its state machines and the socket are `gamecraft-net`'s: [`Serving`] is the
 //! server a host pumps around each tick of its simulation, and the command line, the window
@@ -14,16 +15,18 @@
 //! on purpose. `wss://` (TLS) is not spoken here: put the server behind a proxy that ends TLS.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use gamecraft_automation::{Host, NetBackend, rpc};
+use gamecraft_automation::{Host, NetBackend, Remote, mcp, rpc};
 use gamecraft_net::link::Link;
 use gamecraft_net::{
-    ClientState, Epoch, Hello, NetClient, Plan, Role, Serving, SocketLink, identity,
+    ClientState, Epoch, Hello, NetClient, NetError, Plan, Role, Serving, SocketLink, identity,
 };
+use gamecraft_world::World;
 use serde_json::{Map, Value, json};
 
 use crate::args::Args;
@@ -31,6 +34,15 @@ use crate::{CliError, Res, commands, help};
 
 /// Ticks a second.
 const RATE: u64 = 60;
+
+/// How long a seat waits for the server's answer to a request it sent.
+const ANSWER_TIMEOUT_S: u64 = 10;
+
+/// The answers a seat keeps for requests nobody waits for any more.
+const LATE_KEPT: usize = 64;
+
+/// How long a seat whose standard input ended still hears whether the server seats it.
+const SEATED_WITHIN_S: u64 = 5;
 
 /// What the thread that reads standard input hands the loop.
 enum Note {
@@ -392,6 +404,386 @@ pub fn join(raw: &[String]) -> Res {
     }))?;
     match failed {
         Some(why) => Err(CliError::Failed(format!("the plan failed: {why}"))),
+        None => Ok(()),
+    }
+}
+
+/// A headless seat of a session (`gamecraft-cli mcp --net ws://HOST:PORT/`): a client and its
+/// connection, between two of the host's commands. The loop that runs the protocol pumps it at
+/// the tick ([`Seat::pump`]); the world's commands the host forwards are answered with the
+/// server's own reply ([`Seat::request`]).
+pub struct Seat {
+    /// `None` once the seat left.
+    linked: Option<Linked>,
+    /// The server's address, for `net.profile`.
+    url: String,
+    started: Instant,
+    /// The tokens that return this seat to the seats it held, by seat.
+    tokens: BTreeMap<u32, u64>,
+    /// Answers that came for requests nobody waits for any more, by request.
+    late: BTreeMap<u64, Result<Value, String>>,
+}
+
+/// A seat's client and its connection.
+struct Linked {
+    client: NetClient,
+    link: SocketLink,
+}
+
+impl Seat {
+    /// Joins the server at `url`, which serves `document` (the world this host opened), as
+    /// `name` with `role`; a seat held before is returned to with its token ([`Seat::close`]
+    /// keeps them), a new one is asked for with `token` 0.
+    pub fn join(
+        url: &str,
+        token: u64,
+        name: &str,
+        role: Role,
+        document: &World,
+    ) -> Result<Seat, NetError> {
+        let hello = Hello {
+            fingerprint: identity::fingerprint(document),
+            engine: identity::engine(),
+            target: identity::target().to_string(),
+            name: name.to_string(),
+            role,
+            token,
+        };
+        let client = NetClient::new(hello, document.clone())?;
+        let link = SocketLink::connect(url, u64::from(std::process::id()))?;
+        Ok(Seat {
+            linked: Some(Linked { client, link }),
+            url: url.to_string(),
+            started: Instant::now(),
+            tokens: BTreeMap::new(),
+            late: BTreeMap::new(),
+        })
+    }
+
+    /// The tick the seat is at: sixty a second since it joined.
+    fn now(&self) -> u64 {
+        (self.started.elapsed().as_micros() as u64).saturating_mul(RATE) / 1_000_000
+    }
+
+    /// Whether the seat is in a session.
+    pub fn linked(&self) -> bool {
+        self.linked.is_some()
+    }
+
+    /// The client, once the server seated it.
+    fn seated(&self) -> Option<&NetClient> {
+        self.linked
+            .as_ref()
+            .map(|linked| &linked.client)
+            .filter(|client| client.state() == ClientState::Seated)
+    }
+
+    /// One tick `now`: what came is read and what is due goes out. `false` when the session
+    /// is over, the server having refused the seat or the connection having ended
+    /// ([`Seat::ended`]).
+    pub fn pump(&mut self, now: u64) -> bool {
+        let Some(linked) = &mut self.linked else {
+            return false;
+        };
+        while let Some(frame) = linked.link.receive(now) {
+            // A packet this client cannot read is counted and dropped.
+            let _ = linked.client.receive(&frame);
+        }
+        self.late.extend(linked.client.take_replies());
+        while self.late.len() > LATE_KEPT {
+            match self.late.keys().next().copied() {
+                Some(oldest) => {
+                    let _ = self.late.remove(&oldest);
+                }
+                None => break,
+            }
+        }
+        if let Ok(frames) = linked.client.send(now, None) {
+            for frame in frames {
+                if linked.link.send(now, frame).is_err() {
+                    break;
+                }
+            }
+        }
+        !(linked.link.closed() || linked.client.state() == ClientState::Refused)
+    }
+
+    /// Why the session is over, when the server ended it.
+    pub fn ended(&self) -> Option<String> {
+        let linked = self.linked.as_ref()?;
+        if linked.client.state() == ClientState::Refused {
+            return Some(format!(
+                "the server refused this seat: {}",
+                linked.client.refusal().unwrap_or("no reason given")
+            ));
+        }
+        linked
+            .link
+            .closed()
+            .then(|| "the connection to the server was lost".to_string())
+    }
+
+    /// Leaves: the connection is closed and the seat's token kept for a return.
+    pub fn close(&mut self) {
+        if let Some(mut linked) = self.linked.take() {
+            if let Some(welcome) = linked.client.welcome().cloned() {
+                self.tokens.insert(welcome.seat, welcome.token);
+            }
+            linked.link.close();
+        }
+    }
+
+    /// What the client's link counted (`net.profile`).
+    fn profile(&self) -> Result<Value, String> {
+        let client = self
+            .linked
+            .as_ref()
+            .map(|linked| &linked.client)
+            .ok_or_else(|| {
+                "this host is in no network session; net.profile tells what the link of a client \
+             counted"
+                    .to_string()
+            })?;
+        let state = client.state_json();
+        let field = |path: &str| state.pointer(path).cloned().unwrap_or(Value::Null);
+        Ok(json!({
+            "role": "client",
+            "url": self.url,
+            "seat": field("/seat"),
+            "state": field("/state"),
+            "interp_ticks": field("/interp_ticks"),
+            "render_tick": field("/render_tick"),
+            "server_tick": field("/server_tick"),
+            "counted": client.counted_json(),
+            "rtt_ms": field("/rtt_ms"),
+            "echoes": field("/echoes"),
+        }))
+    }
+}
+
+/// The seat as the host's commands and its `Remote` see it: shared with the loop, which runs
+/// on the same thread and borrows it only between two of the host's commands.
+#[derive(Clone)]
+struct SeatHandle {
+    seat: Rc<RefCell<Seat>>,
+}
+
+impl SeatHandle {
+    fn busy() -> String {
+        "the seat is busy; try again".to_string()
+    }
+}
+
+impl NetBackend for SeatHandle {
+    fn state(&mut self) -> Result<Value, String> {
+        self.seat
+            .try_borrow()
+            .map_err(|_| SeatHandle::busy())?
+            .linked
+            .as_ref()
+            .map(|linked| linked.client.state_json())
+            .ok_or_else(|| {
+                "this host is in no network session; net.join joins a server".to_string()
+            })
+    }
+
+    fn set_role(&mut self, _seat: u32, _role: &str) -> Result<Value, String> {
+        Err(
+            "net.role: this host is a client of the session, as a seat; the host that serves \
+             it gives roles"
+                .to_string(),
+        )
+    }
+
+    fn kick(&mut self, _seat: u32, _reason: &str) -> Result<Value, String> {
+        Err(
+            "net.kick: this host is a client of the session, as a seat; the host that serves \
+             it sends seats away"
+                .to_string(),
+        )
+    }
+
+    fn can(&self, id: &str) -> Result<(), String> {
+        let joined = self
+            .seat
+            .try_borrow()
+            .map_err(|_| SeatHandle::busy())?
+            .linked();
+        match (joined, id) {
+            (true, "net.state" | "net.profile" | "net.leave") | (false, "net.join") => Ok(()),
+            (true, _) => Err(
+                "this host joined a session already, as a seat; net.leave closes it first"
+                    .to_string(),
+            ),
+            (false, "net.host") => Err(
+                "this host has no listening socket: `gamecraft-cli serve --net ADDR` serves a \
+                 world, and this host joins one with net.join"
+                    .to_string(),
+            ),
+            (false, _) => Ok(()),
+        }
+    }
+
+    fn host(&mut self, _port: u16, _document: &World) -> Result<Value, String> {
+        Err(
+            "this host has no listening socket: `gamecraft-cli serve --net ADDR` serves a \
+             world, and this host joins one with net.join"
+                .to_string(),
+        )
+    }
+
+    fn join(&mut self, url: &str, seat: Option<u32>, document: &World) -> Result<Value, String> {
+        let mut seat_here = self.seat.try_borrow_mut().map_err(|_| SeatHandle::busy())?;
+        let token = seat
+            .and_then(|seat| seat_here.tokens.get(&seat).copied())
+            .unwrap_or(0);
+        *seat_here = Seat::join(url, token, "gamecraft-cli", Role::Player, document)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({ "role": "client", "state": "connecting", "seat": seat, "url": url }))
+    }
+
+    fn leave(&mut self) -> Result<Value, String> {
+        let mut seat = self.seat.try_borrow_mut().map_err(|_| SeatHandle::busy())?;
+        if !seat.linked() {
+            return Err("this host is in no network session to leave".to_string());
+        }
+        seat.close();
+        Ok(json!({ "left": "client" }))
+    }
+
+    fn profile(&mut self) -> Result<Value, String> {
+        self.seat
+            .try_borrow()
+            .map_err(|_| SeatHandle::busy())?
+            .profile()
+    }
+}
+
+impl Remote for SeatHandle {
+    fn forwards(&self, _command: &str) -> bool {
+        // Only a seated seat asks the server; which commands go to it, the host decides
+        // (`Host::forwards`: a command of its own, or the player's, stays here).
+        self.seat
+            .try_borrow()
+            .is_ok_and(|seat| seat.seated().is_some())
+    }
+
+    fn request(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        let mut seat = self.seat.try_borrow_mut().map_err(|_| SeatHandle::busy())?;
+        let Some(linked) = seat.linked.as_mut() else {
+            return Err(format!(
+                "{command}: this host is no client of a network session; net.join joins one"
+            ));
+        };
+        if linked.client.state() != ClientState::Seated {
+            return Err(format!(
+                "{command}: the seat is not seated in the session yet ({}): try again in a \
+                 moment",
+                match linked.client.state() {
+                    ClientState::Connecting => "connecting",
+                    ClientState::Seated => "seated",
+                    ClientState::Refused => "refused",
+                }
+            ));
+        }
+        let request = linked
+            .client
+            .request(command, params.clone())
+            .map_err(|e| e.to_string())?;
+        // The server's own answer: the link is pumped until it came.
+        let deadline = Instant::now() + Duration::from_secs(ANSWER_TIMEOUT_S);
+        loop {
+            if let Some(answer) = seat.late.remove(&request) {
+                return answer;
+            }
+            let now = seat.now();
+            if !seat.pump(now) {
+                return Err(seat
+                    .ended()
+                    .unwrap_or_else(|| "the session is over".to_string()));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{command}: the server did not answer within {ANSWER_TIMEOUT_S} s; the \
+                     request is numbered {request}, and net.state and net.profile tell where \
+                     the seat is"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// `gamecraft-cli mcp --net ws://HOST:PORT/ --file WORLD [--name NAME] [--role R]
+/// [--ticks N]`: the MCP server as a seat of the session a server serves. It opens
+/// the world the server plays, joins it, and from then on answers each tool call from the
+/// server: the world's commands go there as requests and their answer is the server's own,
+/// while the host's own commands (`engine.commands`, `net.state`, `net.profile`, `net.leave`)
+/// run here. Standard input ending leaves the session; so does a server that refuses the
+/// seat or disappears, with a sentence on standard error and exit code 1. With `--ticks` the
+/// seat leaves after that many ticks.
+pub fn seated(mut host: Host, url: &str, name: &str, role: Role, ticks: Option<u64>) -> Res {
+    let document = host.session().document().clone();
+    // A new seat: the token that would return it to one it held is the last run's, and went
+    // with that run.
+    let joined = Seat::join(url, 0, name, role, &document)
+        .map_err(|e| CliError::Failed(format!("cannot join the session at {url}: {e}")))?;
+    let seat = Rc::new(RefCell::new(joined));
+    let shared = SeatHandle {
+        seat: Rc::clone(&seat),
+    };
+    host.set_net(Some(Box::new(shared.clone())));
+    host.set_remote(Some(Box::new(shared)));
+    eprintln!("gamecraft-cli: the MCP server is a seat of the session at {url}");
+    let (notes, inbox) = channel();
+    std::thread::spawn(move || read_stdin(notes));
+    let mut out = std::io::stdout().lock();
+    let started = Instant::now();
+    let first = seat.borrow().now();
+    let mut now = first;
+    let (mut ended, mut hear_on) = (None, None);
+    while ended.is_none() {
+        now += 1;
+        // Sixty ticks a second of wall time, from the start.
+        let due = started + Duration::from_micros((now - first) * 1_000_000 / RATE);
+        if ticks.is_some_and(|ticks| now - first > ticks) {
+            break;
+        }
+        let wait = due.saturating_duration_since(Instant::now());
+        match inbox.recv_timeout(wait) {
+            Ok(Note::Line(line)) => {
+                if let Some(reply) = mcp::handle_line_on(&mut host, &line) {
+                    let _ = writeln!(out, "{reply}");
+                    let _ = out.flush();
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                if hear_on.is_none() {
+                    hear_on = Some(Instant::now() + Duration::from_secs(SEATED_WITHIN_S));
+                }
+            }
+        }
+        let pumping = seat.try_borrow_mut().map(|mut seat| seat.pump(now));
+        if matches!(pumping, Ok(false)) {
+            ended = seat.borrow().ended();
+        }
+        if let Some(until) = hear_on {
+            // Standard input ended: a seat the server did not seat yet hears a moment longer
+            // whether it is taken or refused.
+            let connecting = seat
+                .borrow()
+                .linked
+                .as_ref()
+                .is_some_and(|linked| linked.client.state() == ClientState::Connecting);
+            if !connecting || Instant::now() >= until {
+                break;
+            }
+        }
+    }
+    seat.borrow_mut().close();
+    match ended {
+        Some(why) => Err(CliError::Failed(why)),
         None => Ok(()),
     }
 }

@@ -536,6 +536,21 @@ pub fn record(entity: &Entity) -> Entity {
     record
 }
 
+/// What a link counted, both ways (`net.profile`): `{packets: {sent, received}, bytes: {sent,
+/// received}}` from the flat counters `packets_sent`, `bytes_sent`, `packets_received` and
+/// `bytes_received`; a client keeps them under `replication` of its `net.state`.
+pub fn counted(counters: &Value) -> Value {
+    let flat = match counters.get("replication") {
+        Some(replication) => replication,
+        None => counters,
+    };
+    let of = |name: &str| flat.get(name).cloned().unwrap_or(Value::Null);
+    json!({
+        "packets": { "sent": of("packets_sent"), "received": of("packets_received") },
+        "bytes": { "sent": of("bytes_sent"), "received": of("bytes_received") },
+    })
+}
+
 /// How many entries the session's journal has recorded in all its epochs: where the document
 /// stream stands.
 pub fn total_journal(session: &gamecraft_engine::Session) -> u64 {
@@ -2824,6 +2839,16 @@ impl NetClient {
             self.ack_due = false;
         }
         Ok(out)
+    }
+
+    /// What this client's link counted, both ways, as [`counted`] writes it: what
+    /// `net.profile` shows of a client.
+    pub fn counted_json(&self) -> Value {
+        let r = self.replication.stats();
+        json!({
+            "packets": { "sent": r.packets_sent, "received": r.packets_received },
+            "bytes": { "sent": r.bytes_sent, "received": r.bytes_received },
+        })
     }
 
     /// Everything the client knows of its session, as JSON: what `net.state` answers on a

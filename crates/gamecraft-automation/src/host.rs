@@ -924,7 +924,10 @@ pub trait Remote {
 
     /// Sends `command` with `params` to the server as a request. The answer at once says it
     /// was sent (`{sent: true, request: N}`); the server's own answer comes back later
-    /// through the host's channel as a line that names `N`, for whoever asked to read.
+    /// through the host's channel as a line that names `N`, for whoever asked to read. A host
+    /// that has no channel of its own, and can wait, answers with the server's own reply
+    /// instead (`gamecraft-cli mcp --net`): an `Err` is then the server's refusal. Every
+    /// error names the command, as the host adds nothing to it.
     fn request(&mut self, command: &str, params: &Value) -> Result<Value, String>;
 }
 

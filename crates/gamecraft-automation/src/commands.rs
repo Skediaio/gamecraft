@@ -953,9 +953,9 @@ impl Host {
             spec.check(params)
                 .map_err(|why| format!("{command}: bad parameters: {why}"))?;
             if let Some(remote) = self.remote.as_mut() {
-                return remote
-                    .request(command, params)
-                    .map_err(|why| format!("{command}: {why}"));
+                // The error is the server's own sentence, which names the command, or the
+                // remote's, which does too.
+                return remote.request(command, params);
             }
         }
         if self.session.spec(command).is_some() {
