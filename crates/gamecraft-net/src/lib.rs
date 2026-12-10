@@ -99,7 +99,7 @@ pub use link::{Counters, Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
-pub use predict::{Exact, PredictStats, Predictor, exact_states};
+pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::{EPOCH_TICKS, Epoch, Serving};

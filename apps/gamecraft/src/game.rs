@@ -3707,7 +3707,8 @@ impl Game {
                 .player()
                 .and_then(|id| self.session().current_world().entity(id))
                 .map(|entity| entity.position),
-            "tick": self.session().live().map(|sim| sim.tick()),
+            // In a session the prediction's tick, in the server's tick numbers.
+            "tick": self.net.predicted_tick_or(self.session()),
         })
     }
 

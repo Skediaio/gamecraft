@@ -2553,7 +2553,9 @@ impl NetClient {
             TYPE_ECHO => {
                 // The server's request is answered with the next packet; an answer to this
                 // client's own request measures the round trip.
-                self.echo.arrived(bytes, self.now);
+                // Measured at the tick this client is at when it next sends: between two of
+                // its frames it steps many ticks.
+                self.echo.arrived_between_frames(bytes, self.now);
                 self.echo_answers.extend(self.echo.take_answer(self.now));
                 Ok(())
             }

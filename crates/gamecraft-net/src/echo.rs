@@ -59,6 +59,9 @@ pub struct Echo {
     owes: Option<u64>,
     /// The ticks the last round trip took.
     rtt_ticks: Option<u64>,
+    /// The request an answer came for between two of this side's frames: measured at the
+    /// tick it is at when it next sends.
+    unmeasured: Option<u64>,
     /// How many requests were sent, how many came back, and how many were answered.
     sent: u64,
     measured: u64,
@@ -69,6 +72,7 @@ impl Echo {
     /// The packets to send at tick `now`: the answer owed, then a request, one every
     /// [`ECHO_EVERY_TICKS`], the one in flight having come back or not.
     pub fn outgoing(&mut self, now: u64) -> Vec<Vec<u8>> {
+        self.measure(now);
         let mut out = Vec::new();
         out.extend(self.take_answer(now));
         out.extend(self.request(now));
@@ -102,6 +106,19 @@ impl Echo {
     /// [`Echo::take_answer`]; an answer to a request this side no longer waits for changes
     /// nothing, and an answer is never answered.
     pub fn arrived(&mut self, bytes: &[u8], now: u64) -> bool {
+        self.came(bytes, now, false)
+    }
+
+    /// The echo `bytes` arrived for a side that steps several ticks between two of its
+    /// frames (a window's client), when it is at `now`, the tick its last frame ended at: as
+    /// [`Echo::arrived`], but the round trip is measured again at the tick it is at when it
+    /// next sends ([`Echo::outgoing`]). Measured at `now` alone, a frame's time would be
+    /// left out of every round trip, and the window's lead with it.
+    pub fn arrived_between_frames(&mut self, bytes: &[u8], now: u64) -> bool {
+        self.came(bytes, now, true)
+    }
+
+    fn came(&mut self, bytes: &[u8], now: u64, again: bool) -> bool {
         let Some((tick, answers)) = read(bytes) else {
             return false;
         };
@@ -118,9 +135,23 @@ impl Echo {
             return false;
         }
         self.sent_at = None;
-        self.rtt_ticks = Some(now.saturating_sub(answers).min(MAX_RTT_TICKS));
+        self.measure_at(answers, now);
+        if again {
+            self.unmeasured = Some(answers);
+        }
         self.measured = self.measured.saturating_add(1);
         true
+    }
+
+    /// Measures the round trip of the request sent at `answers` at tick `now`.
+    fn measure_at(&mut self, answers: u64, now: u64) {
+        self.rtt_ticks = Some(now.saturating_sub(answers).min(MAX_RTT_TICKS));
+    }
+
+    fn measure(&mut self, now: u64) {
+        if let Some(answers) = self.unmeasured.take() {
+            self.measure_at(answers, now);
+        }
     }
 
     /// The ticks the last round trip took, once one was measured.
@@ -208,6 +239,29 @@ mod tests {
         assert_eq!(two.b.counts(), (3, 3, 3));
         assert_eq!(two.packets, 12);
         assert_eq!(two.a.rtt_ticks(), Some(12));
+    }
+
+    /// A client that steps ten ticks between two frames measures those ten: the tick it is
+    /// at when it next sends, not the one its last frame ended at.
+    #[test]
+    fn a_round_trip_between_frames_is_measured_at_the_next_tick_the_side_is_at() {
+        let mut server = Echo::default();
+        let mut client = Echo::default();
+        let request = client.request(5).expect("a request at 5");
+        assert!(
+            !server.arrived(&request, 7),
+            "a request measures nothing on the side that got it"
+        );
+        let answer = server.take_answer(7).expect("the server owes an answer");
+        assert!(client.arrived_between_frames(&answer, 5));
+        assert_eq!(
+            client.rtt_ticks(),
+            Some(0),
+            "at the tick its frame ended at"
+        );
+        let outgoing = client.outgoing(15);
+        assert!(outgoing.is_empty(), "no request is due at 15: {outgoing:?}");
+        assert_eq!(client.rtt_ticks(), Some(10));
     }
 
     #[test]

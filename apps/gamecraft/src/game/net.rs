@@ -30,12 +30,14 @@ use gamecraft_net::{
 use gamecraft_world::{EntityId, World};
 use serde_json::{Map, Value, json};
 
-/// Besides half the round trip, how far ahead of its own tick a joined window stamps its
-/// inputs: the room a server leaves between an input's arrival and the tick it is for.
+/// Besides a round trip, how far ahead of the server's clock a joined window's prediction runs,
+/// stamping each input for the tick it applies it at: the room a server leaves between an
+/// input's arrival and the tick it is for.
 const LEAD_TICKS: u64 = 2;
 
-/// The most ticks of lead a round trip buys: above it the window no longer leads longer.
-const MAX_LEAD_TICKS: u64 = 30;
+/// The most ticks of lead: a server keeps a seat's inputs up to 120 ticks ahead of its clock
+/// and drops those beyond. A window whose frames take longer than this leads no longer.
+const MAX_LEAD_TICKS: u64 = 100;
 
 /// For how many past ticks a joined window keeps the inputs it made: a predictor that starts,
 /// or starts again, within them steps them again.
@@ -145,6 +147,19 @@ impl Net {
         match &*self.state.borrow() {
             State::Serving(server) => Some(server.url()),
             State::Idle | State::Joined(_) => None,
+        }
+    }
+
+    /// The tick the window's simulation is at: in a joined window the prediction's, in the
+    /// server's tick numbers (the prediction's own simulation counts from its start).
+    pub(crate) fn predicted_tick_or(&self, session: &Session) -> Option<u64> {
+        let own = || session.live().map(|sim| sim.tick());
+        match &*self.state.borrow() {
+            State::Joined(joined) => joined.predicted_tick().or_else(own),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Idle | State::Serving(_) => own(),
+            #[cfg(target_arch = "wasm32")]
+            State::Idle => own(),
         }
     }
 
@@ -433,6 +448,8 @@ struct Joined {
     since: u64,
     /// The server's last exact state of the own character: which one, of which tick, and it.
     exact: Option<(EntityId, u64, Exact)>,
+    /// The server's states of ticks the prediction did not reach yet: compared when it does.
+    late: Vec<(EntityId, u64, Exact)>,
     /// The version of the client's world the predictor, or the session of the proxies,
     /// started over.
     version: u64,
@@ -455,6 +472,7 @@ impl Joined {
             clock_seen: None,
             since: 0,
             exact: None,
+            late: Vec::new(),
             version: 0,
             proxies: None,
             lines: Vec::new(),
@@ -475,11 +493,14 @@ impl Joined {
             .map(|welcome| (welcome.seat, welcome.token))
     }
 
-    /// How far ahead of its own tick the window stamps its inputs: the lead, and half the
-    /// round trip when one was measured.
+    /// How far ahead of the server's clock as this window estimates it its prediction runs
+    /// and stamps its inputs: the lead, and a round trip when one was measured. The estimate
+    /// follows the last state packet, which is one trip old when it came (and older after a
+    /// long frame), and the record needs the trip back: with half a round trip every input
+    /// arrived after its tick, over a link of more than two ticks each way.
     fn lead(&self) -> u64 {
-        let half = self.client.rtt_ticks().unwrap_or(0) / 2;
-        LEAD_TICKS.saturating_add(half).min(MAX_LEAD_TICKS)
+        let round_trip = self.client.rtt_ticks().unwrap_or(0);
+        LEAD_TICKS.saturating_add(round_trip).min(MAX_LEAD_TICKS)
     }
 
     /// What the link and the prediction counted (`net.profile`): the client's packets and
@@ -536,8 +557,8 @@ impl Joined {
 
     /// Steps the window's tick `now` in `session` (the window's own): with `input`, the
     /// record the window made this tick, and `proxies`, where the others are shown. Then
-    /// what goes out goes out: a hello until seated, then the input stamped for the server's
-    /// tick it leads to. The answer is the window's step's, for what it heard and hit;
+    /// what goes out goes out: a hello until seated, then each tick's input, stamped for the
+    /// tick it is applied at. The answer is the window's step's, for what it heard and hit;
     /// `session` ends with the simulation it shows: the prediction's, or the proxies'.
     fn step(
         &mut self,
@@ -546,7 +567,9 @@ impl Joined {
         input: Option<&Map<String, Value>>,
         proxies: &[(EntityId, Pose)],
     ) -> Result<Step, NetError> {
-        self.now = now;
+        // The window's clock is its joined ticks until the prediction runs, and the
+        // prediction's ticks from then on: the server's tick numbers.
+        self.now = self.now.max(now);
         self.stamped = None;
         let stepped = self.tick(session, input, proxies);
         let sent = self.transmit();
@@ -564,7 +587,7 @@ impl Joined {
         proxies: &[(EntityId, Pose)],
     ) -> Result<Option<Value>, NetError> {
         // The server's tick about now: its clock as its last state packet gave it, and this
-        // window's ticks since (both step thirty a second); a new packet starts the count.
+        // window's ticks since (both step sixty a second); a new packet starts the count.
         let server = match self.client.clock() {
             Some(clock) => {
                 if self.clock_seen != Some(clock.tick) {
@@ -577,6 +600,10 @@ impl Joined {
             }
             None => 0,
         };
+        // Where the prediction is to be: the server's tick and the lead, so that an input
+        // goes out for the tick the server is at when it arrives, and is applied here at the
+        // tick the server applies it.
+        let ahead = server.saturating_add(self.lead());
         // The world the window shows follows the server's: what the host or a seat changed
         // there, and which moving entities are near enough to be sent, starts the prediction
         // or the proxies again over the world the client shows.
@@ -587,8 +614,10 @@ impl Joined {
         // ([`settled`]): what ran goes on until the server sent it.
         let world = world.filter(|world| settled(own, Some(world)));
         // The server's states of the own character: where the prediction starts, and what it
-        // is corrected to.
-        let mut states = self.client.take_owner_states();
+        // is corrected to; with those of ticks the prediction did not reach yet, oldest first.
+        let mut states = std::mem::take(&mut self.late);
+        states.extend(self.client.take_owner_states());
+        states.sort_by_key(|(_, tick, _)| *tick);
         if let Some(own) = own {
             states.retain(|(id, _, _)| *id == own);
             if let Some((id, at, exact)) = states.last() {
@@ -635,7 +664,7 @@ impl Joined {
                 &exact,
                 self.sent.get(&at),
             )?);
-            catch_up = (at.saturating_add(1)..server)
+            catch_up = (at.saturating_add(1)..ahead)
                 .map(|tick| self.sent.get(&tick).cloned())
                 .collect();
             self.proxies = None;
@@ -657,25 +686,84 @@ impl Joined {
             // the exchange below.
             session.take_running_from(predictor.session_mut());
         }
-        // The window's session shows the prediction: it hands its simulation to the
-        // predictor for this tick and takes the stepped one back.
+        // Each of the server's states is compared once the prediction reached its tick: a
+        // state compared before would find no copy of a tick that is not predicted yet. Those
+        // of the ticks predicted already are compared now, after the catch-up ticks. The
+        // window's session shows the prediction: it hands its simulation to the predictor and
+        // takes the stepped one back.
+        let mut reached = states.partition_point(|(_, tick, _)| *tick <= predictor.tick());
         session.swap_running(predictor.session_mut());
-        let stepped = predicted(predictor, server, catch_up, &states, input, proxies);
+        let predicted_already = states.get(..reached).unwrap_or(&[]);
+        let caught = caught_up(predictor, catch_up, predicted_already);
         session.swap_running(predictor.session_mut());
-        let answer = stepped?;
-        if answer.is_some() {
+        caught?;
+        // The tick the prediction steps to: the server's when it is behind, the next one
+        // when it is ahead by less than [`SLACK_TICKS`] (the server's clock moves one state
+        // packet at a time), and none when it ran further ahead: the window's clock is the
+        // faster, and the picture waits a tick.
+        let present = predictor.tick();
+        let target = if ahead > present {
+            ahead
+        } else if present < ahead.saturating_add(SLACK_TICKS) {
+            present.saturating_add(1)
+        } else {
+            self.late = states.split_off(reached);
+            return Ok(None);
+        };
+        if target.saturating_sub(present) > gamecraft_net::MAX_CATCH_UP_TICKS {
+            // A window that was away too long to catch up tick by tick starts again from the
+            // server's state.
+            return Err(NetError::Predict(format!(
+                "the server's tick {target} is {} ticks ahead of the prediction at {present}; \
+                 at most {} are stepped at once, so it starts again from the server's state",
+                target.saturating_sub(present),
+                gamecraft_net::MAX_CATCH_UP_TICKS
+            )));
+        }
+        let mut answer = None;
+        // One tick at a time, each with the window's input, each sent as it is stamped: a
+        // frame that took long steps the ticks it missed with them, and the server is given
+        // an input for each.
+        while let Some(predictor) = self.predictor.as_mut() {
+            if predictor.tick() >= target {
+                break;
+            }
+            session.swap_running(predictor.session_mut());
+            let stepped = predicted(predictor, input, proxies).and_then(|answer| {
+                let mut compared = Ok(());
+                while let Some((_, tick, exact)) = states.get(reached)
+                    && *tick <= predictor.tick()
+                {
+                    compared = predictor.reconcile(*tick, exact).map(|_| ());
+                    reached += 1;
+                }
+                compared.map(|()| answer)
+            });
+            session.swap_running(predictor.session_mut());
+            answer = stepped?;
             let next = predictor.tick();
+            self.now = self.now.max(next);
             if let Some(input) = input.cloned() {
                 self.sent.insert(next, input.clone());
                 let oldest = next.saturating_sub(KEPT_INPUT_TICKS).saturating_add(1);
                 self.sent = self.sent.split_off(&oldest);
-                // Sent to the server for the tick it leads to, with the tick the window saw.
+                // Sent to the server for the tick it is applied at here, which is the one the
+                // server is at when it arrives, with it for lag compensation.
                 let mut stamped = input;
                 stamped.insert("view_tick".to_string(), json!(next));
-                self.stamped = Some((next.saturating_add(self.lead()), stamped));
+                self.stamped = Some((next, stamped));
+                self.transmit()?;
+                self.stamped = None;
             }
         }
+        // The states of ticks beyond this one are compared when the prediction reaches them.
+        self.late = states.split_off(reached);
         Ok(answer)
+    }
+
+    /// The tick the prediction is at, in the server's tick numbers; `None` until it runs.
+    fn predicted_tick(&self) -> Option<u64> {
+        self.predictor.as_ref().map(Predictor::tick)
     }
 
     /// What goes out at this tick: the hello while the window is not seated; then the input
@@ -733,18 +821,14 @@ impl Joined {
     }
 }
 
-/// The predictor's work of one tick, while it holds the window's simulation: the ticks from
-/// the server's state it started at to now (the first without a new input), the corrections
-/// to the states the server sent, and the tick itself with its input. The answer is the
-/// window's step's; `None` when the prediction was ahead and waited.
-fn predicted(
+/// What the predictor does before it steps a tick, while it holds the window's simulation:
+/// the ticks from the server's state it started at to now (without a new input), and the
+/// corrections to the states the server sent.
+fn caught_up(
     predictor: &mut Predictor,
-    server: u64,
     catch_up: Vec<Option<Map<String, Value>>>,
     states: &[(EntityId, u64, Exact)],
-    input: Option<&Map<String, Value>>,
-    proxies: &[(EntityId, Pose)],
-) -> Result<Option<Value>, NetError> {
+) -> Result<(), NetError> {
     for input in catch_up {
         let tick = predictor.tick().saturating_add(1);
         predictor.predict(tick, input.as_ref(), Vec::new())?;
@@ -752,18 +836,17 @@ fn predicted(
     for (_, at, exact) in states {
         predictor.reconcile(*at, exact)?;
     }
-    // The tick the prediction steps to: the server's when it is behind, the next one when it
-    // is ahead by less than [`SLACK_TICKS`] (the server's clock moves one state packet at a
-    // time), and none when it ran further ahead: the window's clock is the faster, and the
-    // picture waits a tick.
-    let next = if server > predictor.tick() {
-        server
-    } else if predictor.tick() < server.saturating_add(SLACK_TICKS) {
-        predictor.tick().saturating_add(1)
-    } else {
-        return Ok(None);
-    };
-    predictor.predict(next, input, proxies.to_vec())?;
+    Ok(())
+}
+
+/// The predictor's work of one tick, while it holds the window's simulation: the tick itself
+/// with its input and where the others are shown. The answer is the window's step's.
+fn predicted(
+    predictor: &mut Predictor,
+    input: Option<&Map<String, Value>>,
+    proxies: &[(EntityId, Pose)],
+) -> Result<Option<Value>, NetError> {
+    predictor.predict(predictor.tick().saturating_add(1), input, proxies.to_vec())?;
     Ok(predictor.stepped().cloned())
 }
 
@@ -940,9 +1023,9 @@ impl Game {
         }
     }
 
-    /// One tick of a joined window: its input record, stamped for the server's tick it leads
-    /// to, and its own tick stepped through the prediction. `Ok(false)` when the window is
-    /// joined no longer.
+    /// One tick of a joined window: its input record for each tick the prediction steps,
+    /// and that tick stepped through the prediction. `Ok(false)` when the window is joined
+    /// no longer.
     fn joined_tick(&mut self) -> Result<bool, NetError> {
         self.joined_at = self.joined_at.saturating_add(1);
         let now = self.joined_at;
