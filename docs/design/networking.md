@@ -871,9 +871,11 @@ a proxy in front.
   whose right is `anyone` (the readings, `sim.state` included). What a seat holds
   (`Knowledge::of`) is exactly what its client holds: every entity that does not move, the
   moving entities relevant to it (the step 9 set, as of its last packet), the characters it
-  plays, and what hangs on those (a part of a body). A game master, a spectator, a seat
-  without a connection, the host and a local session are not filtered: they read the whole
-  world, and nothing they are answered changed.
+  plays, and what hangs on those (a part of a body). The world is read once for the readings
+  of a batch and again after a command of it that is not a reading, so a character a game
+  master adds is not answered of in the very batch it was added in. A game master, a
+  spectator, a seat without a connection, the host and a local session are not filtered: they
+  read the whole world, and nothing they are answered changed.
 - **Before the command runs** (`Knowledge::check_params`): a parameter that names a moving
   entity the seat does not hold refuses the reading. A parameter is looked at when its spec
   types it `entity`, or when its key names an entity where the spec cannot say so (`to`,
@@ -945,6 +947,7 @@ a proxy in front.
 | Test | Oracle |
 |---|---|
 | `gamecraft-net` `knowledge` `a_player_is_answered_only_of_what_its_client_holds_and_a_master_of_everything` | over links that lose a tenth: a player's `entity.get` of a character two kilometres off and of a body beside it is refused with the sentence naming the command, the seat, the parameter, the entity and the way out; what does not move, a body's part and a character forty metres off are answered; its `sim.state`, `entity.find`, `gm.overview` and `world.inspect` list only the two characters near it, without a count, while `world.inspect` still has the far crate; a ray through the far character met nothing, and the wall and the terrain are measured as before; the spectator and the game master see everything; the game master brings the character to forty metres and the same readings answer it, then takes it back and they refuse it again; each client's document holds no moving entity its seat is not answered of; the counts are the player's alone |
+| `gamecraft-net` `knowledge` `a_character_the_master_adds_far_off_is_not_answered_of_before_it_comes_near` | in one batch, in seat order: a player lists the characters, a game master adds one two kilometres off, another player lists them: neither list has it, nor does either client's document; the master brings it within reach of both and both are answered of it, by id and by name |
 | `gamecraft-net` `knowledge` `hostile_readings_from_a_player_are_answered_and_never_stop_the_server` | a player sends real readings with ids that are no ids, ids of what it does not hold, points and junk, and a command that does not exist: every one gets its reply, none tells of the far character, the other seats notice nothing and the simulation steps on |
 | `gamecraft-net` `knowledge` `no_reading_a_player_may_send_panics_on_hostile_parameters` | the engine's own hunt through a player seat: every command whose right is `anyone`, picked from the registry, with its example, each parameter alone with a hostile value and in place in the example, and parameters that are no object (more than nine thousand readings): no panic, every reading answered, no answer telling of the far character, the one reply too big for the channel answered with a sentence and counted |
 | `gamecraft-net` `lib` `knowledge` | what a seat holds is the static document, its own, the relevant and what hangs on those; a reading naming what it does not hold is refused with the sentence, by id and by name, for a parameter typed `entity` and for one typed `any`, and not for what does not move, an id that is no entity or a point; lists lose their rows and their counts; a reference becomes null and the record stays; a point is never taken for an id; a ray that met what it does not hold met nothing and a line of sight is clear as long as the line; the reply itself about what it does not hold is refused; the journal and the messages keep what is the seat's; a seat that holds everything changes nothing; random JSON is cut or refused the same way twice and never panics |
