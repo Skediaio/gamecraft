@@ -394,7 +394,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     T::Number,
                     &format!(
                         "A cell enters when its nearest point is this close to the view, metres, \
-                         16 to 20000. Default {DEFAULT_RADIUS_M}."
+                         16 to 20000, measured on the ground from where the view stands (a \
+                         camera high above the ground needs a radius that reaches what it \
+                         looks at). Default {DEFAULT_RADIUS_M}."
                     ),
                 )
                 .unit("metres")

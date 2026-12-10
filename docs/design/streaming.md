@@ -75,6 +75,12 @@ The view stands at a point on the ground (its x and z; the height is not looked 
 - A cell **leaves only beyond `radius_m + band_m`.** The band between the two is hysteresis: a
   cell at the edge of the view does not load and unload again and again while the viewer moves
   a little, and each flap would cost a build.
+- **The radius is measured on the ground, from where the view stands.** A camera high above
+  the ground stands over a point of its own: the cells kept are those round that point,
+  whatever the camera looks at. A picture from far above (an overview, a drone's) needs a
+  radius that reaches what it shows, or streaming off; a view on foot, from a vehicle or from
+  a third person's camera a few metres back never notices. Keeping the cells the camera's
+  frustum meets, up to its far plane, is a change for step 2.
 
 | Constant | Value | Why |
 |---|---|---|
