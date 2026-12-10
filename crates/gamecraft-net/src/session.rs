@@ -40,6 +40,7 @@ use crate::control::{
     Refusal, Role, SessionPacket, Welcome,
 };
 use crate::interest::CHECK_MISSES_TO_REPAIR;
+use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
 use crate::message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 use crate::packet::{
@@ -372,6 +373,15 @@ pub struct SeatStats {
     pub notices_sent: u64,
     /// Roles the host gave the seat, the one it asked for aside.
     pub role_changes: u64,
+    /// Readings refused because they named, or were about, a moving entity the seat does not
+    /// hold ([`crate::Knowledge`]).
+    pub refused_unknown: u64,
+    /// Replies cut down to what the seat holds.
+    pub censored_replies: u64,
+    /// Rows, references, counts and sentences left out of the seat's replies.
+    pub hidden: u64,
+    /// Replies too big for the channel, answered with a sentence instead.
+    pub oversized_replies: u64,
 }
 
 /// What the server counted besides its seats.
@@ -496,7 +506,7 @@ pub fn moving(world: &World) -> BTreeSet<EntityId> {
 }
 
 /// `roots` and everything below them in `children`.
-fn family(
+pub(crate) fn family(
     children: &BTreeMap<EntityId, Vec<EntityId>>,
     roots: impl IntoIterator<Item = EntityId>,
 ) -> BTreeSet<EntityId> {
@@ -1548,6 +1558,9 @@ impl NetServer {
         }
         // A stable sort: each seat's requests stay in the order they arrived.
         requests.sort_by_key(|(seat, ..)| *seat);
+        // What of the world decides what a seat holds, read for the first reading of a player
+        // and again after a command that may have changed the world (`crate::Knowledge`).
+        let mut index: Option<KnowledgeIndex> = None;
         for (seat_id, id, method, params) in requests {
             let Some(seat) = self.seats.get(&seat_id) else {
                 continue;
@@ -1555,7 +1568,7 @@ impl NetServer {
             let (role, owned) = (seat.role, seat.owned.clone());
             if crate::rights::SESSION_COMMANDS.contains(&method.as_str()) {
                 let result = self.session_command(seat_id, role, &method, &params);
-                let _ = self.reply(seat_id, id, result);
+                self.answer(seat_id, id, &method, result);
                 continue;
             }
             if let Err(refusal) =
@@ -1564,7 +1577,28 @@ impl NetServer {
                 if let Some(seat) = self.seats.get_mut(&seat_id) {
                     count(&mut seat.stats.refused_requests, 1);
                 }
-                let _ = self.reply(seat_id, id, Err(refusal));
+                self.answer(seat_id, id, &method, Err(refusal));
+                continue;
+            }
+            // A player is answered only of what its client holds (`crate::Knowledge`): a
+            // reading that names what it does not hold is refused, and its reply is cut down.
+            let reads = session
+                .spec(&method)
+                .is_some_and(|spec| spec.right() == gamecraft_engine::Right::Anyone);
+            let knowledge = if reads {
+                let index =
+                    index.get_or_insert_with(|| KnowledgeIndex::of(session.current_world()));
+                self.knowledge(seat_id, index)
+            } else {
+                None
+            };
+            if let Some(known) = &knowledge
+                && let Err(refusal) = known.check_params(&method, seat_id, &params, session)
+            {
+                if let Some(seat) = self.seats.get_mut(&seat_id) {
+                    count(&mut seat.stats.refused_unknown, 1);
+                }
+                self.answer(seat_id, id, &method, Err(refusal));
                 continue;
             }
             let result = session.run(&method, &params).map_err(|e| e.to_string());
@@ -1572,13 +1606,78 @@ impl NetServer {
             if ok && method == "sound.emit" {
                 self.emit_sound(now, session, &params);
             }
-            let _ = self.reply(seat_id, id, result);
+            let result = match (result, knowledge) {
+                (Ok(reply), Some(known)) => {
+                    let mut hidden = 0u64;
+                    match known.censor(&method, seat_id, reply, &params, session, &mut hidden) {
+                        Ok(cut) => {
+                            if let Some(seat) = self.seats.get_mut(&seat_id)
+                                && hidden > 0
+                            {
+                                count(&mut seat.stats.censored_replies, 1);
+                                count(&mut seat.stats.hidden, hidden);
+                            }
+                            Ok(cut)
+                        }
+                        Err(refusal) => {
+                            if let Some(seat) = self.seats.get_mut(&seat_id) {
+                                count(&mut seat.stats.refused_unknown, 1);
+                            }
+                            Err(refusal)
+                        }
+                    }
+                }
+                (other, _) => other,
+            };
+            self.answer(seat_id, id, &method, result);
             if ok {
+                // A command that is no reading may have changed what moves and what hangs on
+                // what: the next reading reads the world again.
+                if !reads {
+                    index = None;
+                }
                 let journal = total_journal(session);
                 let _ = self.sync_document(now, session.current_world(), Some(&method), journal);
             }
         }
         others
+    }
+
+    /// Answers the request `id` of `seat_id` with a command's result. A reply too big for
+    /// the channel (a reading that lists more than one message holds) is answered with a
+    /// sentence that says so instead of not at all: on a reply that never comes an agent
+    /// waits forever.
+    fn answer(&mut self, seat_id: u32, id: u64, method: &str, result: Result<Value, String>) {
+        let Err(error) = self.reply(seat_id, id, result) else {
+            return;
+        };
+        if matches!(error, NetError::UnknownClient(_)) {
+            return;
+        }
+        if let Some(seat) = self.seats.get_mut(&seat_id) {
+            count(&mut seat.stats.oversized_replies, 1);
+        }
+        let sentence = format!(
+            "{method}: its reply cannot be sent over this connection ({error}); ask for less: \
+             a smaller `limit`, a shorter range or a coarser step"
+        );
+        let _ = self.reply(seat_id, id, Err(sentence));
+    }
+
+    /// What the seat `seat_id` does not hold of the moving entities ([`Knowledge::of`], by
+    /// the `index` of the world): `None` for a seat answered from the whole world (a game
+    /// master, a spectator, a seat without a connection). What a player holds is what its
+    /// client holds: the entities relevant to it as of its last packet, its own, and what
+    /// hangs on them.
+    fn knowledge(&self, seat_id: u32, index: &KnowledgeIndex) -> Option<Knowledge> {
+        let seat = self.seats.get(&seat_id)?;
+        if seat.role != Role::Player {
+            return None;
+        }
+        let conn = seat.conn?;
+        let relevant = self.replication.relevant(conn).ok()?;
+        let enter_m = self.replication.config().enter_m;
+        Some(Knowledge::of(index, &relevant, &seat.owned, enter_m))
     }
 
     /// A command a seat sent to the network session itself.
@@ -2000,6 +2099,10 @@ impl NetServer {
                     "role_changes": s.role_changes,
                     "requests": s.requests,
                     "refused_requests": s.refused_requests,
+                    "refused_unknown": s.refused_unknown,
+                    "censored_replies": s.censored_replies,
+                    "hidden": s.hidden,
+                    "oversized_replies": s.oversized_replies,
                     "bad_packets": s.bad_packets,
                     "bad_messages": s.bad_messages,
                     "replication": replication,

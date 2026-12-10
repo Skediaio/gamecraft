@@ -211,6 +211,17 @@ for what is far.
 **Hidden information** follows: a client never receives what is not relevant to it. What is
 relevant it does receive, also behind a wall; sight-based relevancy is not in M9.
 
+**What a player may read** is the same set, on the server (`gamecraft-net`'s `knowledge`,
+*As built: what a player may read*): a reading a player seat sends is answered only of what
+that seat's client holds, which is every entity that does not move, the moving entities
+relevant to it, its own, and what hangs on those. A reading that names a moving entity outside
+that set is refused with a sentence an agent can act on, and a reading that lists is cut down
+to it. Two decisions are taken there and not left to a reading: how many rows were left out is
+never said, for a count of what is hidden is a radar (ask the count within a disc, move the
+disc), and a ray that met what the seat does not hold is answered as a ray that met nothing,
+for a hit on something unnamed still says where something stands. A game master, a spectator,
+the host and a local session read the whole world.
+
 ## Prediction and reconciliation (built in step 4, *As built: step 4*)
 
 **The client's world is small.** It holds the static document and the entities relevant to it,
@@ -630,10 +641,11 @@ a proxy in front.
   reason}` sends a seat away (its client is refused with the reason, its token is dead, its
   characters stay). `gamecraft-cli serve` answers both on its standard input; the window and
   MCP come with the rest of step 5.
-- **Open**: a player's queries are answered from the whole world, not only from what is
-  relevant to it (a modified client may ask where everyone is); ~~a seat whose role changes is
-  not told until its next refusal~~ (told the moment it changes since 2026-12-10, *As built:
-  messages and a seat's role*); `mcp --net`.
+- ~~**Open**: a player's queries are answered from the whole world, not only from what is
+  relevant to it (a modified client may ask where everyone is)~~ (answered only of what its
+  client holds since 2026-12-10, *As built: what a player may read*); ~~a seat whose role
+  changes is not told until its next refusal~~ (told the moment it changes since 2026-12-10,
+  *As built: messages and a seat's role*); `mcp --net`.
 
 | Test | Oracle |
 |---|---|
@@ -852,6 +864,92 @@ a proxy in front.
 | `gamecraft-cli` `net_play` | over sockets: the host's `message.show` is on both clients, once, and still shows; of the two seats the host made one a game master, which reports the role and one change while the other reports none |
 | `gamecraft-cli` `net_hearthward` | over sockets: the keeper that plays to the end was given every message the server counted, none dropped |
 
+## As built: what a player may read (2026-12-10)
+
+- **A player is answered of what its client holds.** `gamecraft-net`'s `knowledge` module
+  stands beside the `rights` of step 6, and `NetServer::run_requests` asks it of every command
+  whose right is `anyone` (the readings, `sim.state` included). What a seat holds
+  (`Knowledge::of`) is exactly what its client holds: every entity that does not move, the
+  moving entities relevant to it (the step 9 set, as of its last packet), the characters it
+  plays, and what hangs on those (a part of a body). A game master, a spectator, a seat
+  without a connection, the host and a local session are not filtered: they read the whole
+  world, and nothing they are answered changed.
+- **Before the command runs** (`Knowledge::check_params`): a parameter that names a moving
+  entity the seat does not hold refuses the reading. A parameter is looked at when its spec
+  types it `entity`, or when its key names an entity where the spec cannot say so (`to`,
+  `target`, `threat`, `from`, ...: a parameter typed `any` that is a point in one reading and
+  an entity in another). The reply is the sentence, as a refusal of a right is:
+  ``entity.get: refused for seat 3: `id` names entity 57, which is not known to this seat: a
+  player is answered only of the moving entities its client holds (its own, and those that
+  came within 1000 m of them); ask again when it is near, or ask a game master``. What does
+  not move, an id that is no entity and a point are the engine's to answer.
+- **After it ran, the reply is cut down** (`Knowledge::censor`), by the shape of its JSON:
+  - A row or a record **of** an entity names it under `id` with a `name`, or under `entity`,
+    `who`, `item`, `source`, `shooter`, `by`, `attacker`, `mover`, `worker`, `patient` or
+    `healer`. A row of an entity the seat does not hold leaves its list, and a record leaves
+    its field. Is the reply itself about one, the reading is refused with the same sentence
+    (`it is about entity 57`).
+  - A **reference** to an entity (`parent`, `children`, `sees`, `recipients`, `instances`,
+    `held_by`, `downed_by`, `vehicle`, `container`, `treater`, `leader`, ...; `target`,
+    `threat` and `protected_by` when they are one whole number, never a list, a point's
+    coordinates being whole numbers too) becomes null, or leaves the list of ids it is in; the
+    rest of the record stays.
+  - A key that **maps ids** to something (`names`) loses the entries of the entities the seat
+    does not hold.
+  - **How many were left out is never said (decided).** A number that counts entities
+    (`total`, `entity_count`, `omitted`, `truncated`, the teams of `gm.overview` with their
+    `alive`) is left out whole, and no number is put in its place: how many are hidden is
+    itself knowledge of what is hidden, and a count had for the asking turns a reading into a
+    radar (count the characters within a disc, move the disc). That a count is missing says
+    one thing only: that the seat holds a part of the movers, which the seats' comings and
+    goings say anyway. A seat that holds every mover is answered the counts, whole and true.
+  - A **sentence** that may name an entity (`problems`, `trigger_errors`) is left out for a
+    seat that holds a part of the movers.
+  - The **journal** keeps, for a player, the commands it could send itself (`anyone` and
+    `own`) and that name nothing it does not hold: a game master's or the host's command is
+    history it reads in its document, with the movers left out as everywhere.
+  - A **message** stays when it is for everybody or for one of the seat's characters.
+- **A ray that met what the seat does not hold is a ray that met nothing (decided).**
+  `query.raycast` answers `{"hit": false}`, exactly as for empty air: a hit on something
+  unnamed (`entity: null`) would still say at what distance something stands, and so would a
+  point. A line of sight (`query.line_of_sight`) that such a blocker made unclear is clear as
+  far as the seat knows, as long as the line it asked about; `query.overlap` lists what it
+  holds and says of the rest nothing. The world itself is still measured for a player wherever
+  nothing moves: the terrain, the water, the solids and the plants of the static document, the
+  ground under a point, a path, a height.
+- **One place decides, by shape.** No reading is filtered by its id. A reading added later is
+  refused and cut the day it exists, as long as its rows follow the conventions above, which
+  are the ones the readings already follow; what does not follow them passes uncut, so the
+  review of a new reading holds its reply against this list. The parameters are looked at the
+  same way: typed `entity`, or under a key of the list.
+- **What is not covered, written down.** The acts of a player's own characters (`own`) are not
+  cut: what a character's own hand, gun or eyes reach is the engine's business, and their
+  parameters for another's character are the rights' to refuse. `sim.state` still gives the
+  state hash: it is a fingerprint of the whole simulation, says nothing by itself, and could
+  only confirm a guess to a client that knew every input of every seat since the start. In a
+  reply, `from` and `to` are never taken for an entity: they are a point, a slot, a gear or a
+  height as often as an id, and where they are an id (what an item was moved from or to) the
+  seat named it itself in a parameter that was checked. The set is the relevancy as of the
+  client's last packet: a mover that just entered is answered of for the few ticks before its
+  record arrives, and one that just left is refused for the few ticks before its record is
+  gone.
+- **Found on the way.** A reply too big for the channel (`query.flight_table` with a
+  `step_m` of 1e-300: a hundred thousand rows, more than one message holds) was never
+  answered at all: an agent waited forever. `run_requests` now answers it with a sentence that
+  says so and what to ask instead, counted per seat (`oversized_replies`).
+- Readings: `net.state` counts per seat `refused_unknown` (readings refused for naming, or
+  being about, a moving entity the seat does not hold), `censored_replies`, `hidden` (the
+  rows, references, counts and sentences left out) and `oversized_replies`.
+- **No pinned hash moved.**
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `knowledge` `a_player_is_answered_only_of_what_its_client_holds_and_a_master_of_everything` | over links that lose a tenth: a player's `entity.get` of a character two kilometres off and of a body beside it is refused with the sentence naming the command, the seat, the parameter, the entity and the way out; what does not move, a body's part and a character forty metres off are answered; its `sim.state`, `entity.find`, `gm.overview` and `world.inspect` list only the two characters near it, without a count, while `world.inspect` still has the far crate; a ray through the far character met nothing, and the wall and the terrain are measured as before; the spectator and the game master see everything; the game master brings the character to forty metres and the same readings answer it, then takes it back and they refuse it again; each client's document holds no moving entity its seat is not answered of; the counts are the player's alone |
+| `gamecraft-net` `knowledge` `hostile_readings_from_a_player_are_answered_and_never_stop_the_server` | a player sends real readings with ids that are no ids, ids of what it does not hold, points and junk, and a command that does not exist: every one gets its reply, none tells of the far character, the other seats notice nothing and the simulation steps on |
+| `gamecraft-net` `knowledge` `no_reading_a_player_may_send_panics_on_hostile_parameters` | the engine's own hunt through a player seat: every command whose right is `anyone`, picked from the registry, with its example, each parameter alone with a hostile value and in place in the example, and parameters that are no object (more than nine thousand readings): no panic, every reading answered, no answer telling of the far character, the one reply too big for the channel answered with a sentence and counted |
+| `gamecraft-net` `lib` `knowledge` | what a seat holds is the static document, its own, the relevant and what hangs on those; a reading naming what it does not hold is refused with the sentence, by id and by name, for a parameter typed `entity` and for one typed `any`, and not for what does not move, an id that is no entity or a point; lists lose their rows and their counts; a reference becomes null and the record stays; a point is never taken for an id; a ray that met what it does not hold met nothing and a line of sight is clear as long as the line; the reply itself about what it does not hold is refused; the journal and the messages keep what is the seat's; a seat that holds everything changes nothing; random JSON is cut or refused the same way twice and never panics |
+| `gamecraft-net` `session`, `hearthward`, `loopback` | as they were: no pinned hash moved |
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
@@ -889,7 +987,9 @@ nothing of a step keeps its file text and its hash.
    server's check per seat; the order by seat; view points of a free camera; `net.role`,
    `net.kick`; an agent as game master over MCP. **Done when** two masters and a player direct
    and play one scenario with commands in the same tick, a player's world command is refused
-   by its sentence, `engine.commands` shows the `right` and `panic_hunt` is green.
+   by its sentence, `engine.commands` shows the `right` and `panic_hunt` is green. A player's
+   readings are answered only of what its client holds (2026-12-10, *As built: what a player
+   may read*).
 7. **Late join, return and the long run.** Built 2026-12-09, above. The compacted document at join; tokens; the absent
    rule; `journal.epoch`, epochs and `net.save`; the interest hash. **Done when** a client
    joins at tick 100,000 in a time that does not depend on the tick (both numbers in the
