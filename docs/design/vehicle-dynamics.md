@@ -702,9 +702,11 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
     steering let go of does not move at all, in angle or in rate. The moment grows with the
     lateral force, and that with the square of the speed, so it is little at a crawl, where a
     driver turns the wheel by hand. And a tyre that has settled keeps the sideways wind-up of
-    its body's bounce (200 to 400 N on each front tyre of the 4x4 at rest) until it has rolled a
-    relaxation length or two: no moment to steer by. Without the bound that wind-up kept the
-    4x4's released steering at 3.8° after it had settled, and the car crept and veered.
+    its body's bounce (200 to 400 N on each front tyre of the 4x4 at rest after it was dropped
+    from 0.82 m; set down on its wheels it settles with 25 micronewtons, 2026-12-10) until it
+    has rolled a relaxation length or two: no moment to steer by. Without the bound that
+    wind-up kept the 4x4's released steering at 3.8° after it had settled, and the car crept
+    and veered.
 - **What it does.** A steering let go of in a turn comes back towards straight as the vehicle
   rolls, at about the moment over the damping (0.4 rad/s for 80 N·m with the default damping).
   Let go at 10 m/s from 20°, the default car's is home, within two degrees, in six seconds (its
@@ -755,10 +757,17 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   starts back at once, is home within two degrees in a second and a half and never more than
   half a degree past the centre, and with a damping of 1000 N·m·s turns back at the tyres'
   moment over the damping, tick by tick; at a standstill, and from rest, it stays where it
-  is. A parked car holds on its handbrake to the bit on the flat, with the `brakes`
-  block and by force, and two runs end on the same hash on a hill of ten percent. In
-  `gamecraft-engine`: the block and the trail through the commands, refused by name, and a
-  steering let go read back by `vehicle.inspect`. The scene `handbrake-turn` of
+  is. (From rest takes a car that is straight: since 2026-12-10 the 4x4 of those tests is set
+  down on its wheels. Dropped from 0.82 m until then, it bottomed out and its chassis struck
+  the ground, which the library does not answer alike on both sides: three seconds on it
+  still rolled, its front tyres held -65 N and +317 N of sideways wind-up, and from walking
+  pace its released steering turned 0.2 degrees and ended 0.006 or 0.018 degrees off, by the
+  order of the step's loops.
+  `a_4x4_settled_on_its_wheels_is_straight_and_its_steering_let_go_of_stays_so` holds it: 0.0
+  degrees of steering to 20 m/s.) A parked car holds on its handbrake to the bit on the flat,
+  with the `brakes` block and by force, and two runs end on the same hash on a hill of ten
+  percent. In `gamecraft-engine`: the block and the trail through the commands, refused by
+  name, and a steering let go read back by `vehicle.inspect`. The scene `handbrake-turn` of
   `gamecraft-wasmcheck` pins it natively and in wasm: two default cars with a `steering` block
   reach 11.1 m/s in four and a half seconds at full throttle and turn at a fifth of the lock
   for a second and a half, one of them with its handbrake; it has then turned 95.5° and the

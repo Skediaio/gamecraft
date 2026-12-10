@@ -14,7 +14,7 @@
 )]
 
 use crate::common;
-use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_math::{Portable, deg_to_rad, wrap_deg_signed};
 use gamecraft_sim::{Input, PEDAL_STOP_MPS, Sim, VehicleInput};
 use gamecraft_world::{
     Axle, Body, Brakes, Component, Differential, DifferentialKind, Drivetrain, Engine, EntityDraft,
@@ -35,6 +35,10 @@ const COM_M: f64 = 1.05;
 /// The strut's rest length and its travel, metres: a double wishbone's.
 const REST_M: f64 = 0.3;
 const TRAVEL_M: f64 = 0.25;
+/// Where the test vehicle's base stands when its tyres just touch the ground, metres: the
+/// mounts are `COM_M - 0.654` above the base, the struts hang at their rest length, and the
+/// tyres reach their radius below the wheels' centres. It is set down there to settle.
+const ON_WHEELS_M: f64 = COM_M - 0.654 - REST_M + RADIUS_M;
 /// The spring of one corner, newtons per metre: a wheel-hop frequency of 1.5 Hz on a
 /// quarter of the sprung mass (Millikan & Millikan, *Race Car Vehicle Dynamics*, 1995,
 /// table 2.1 gives 1.0 to 1.5 Hz for a passenger car; a heavy off-roader rides at the top).
@@ -252,7 +256,12 @@ pub(crate) fn define_material(world: &mut World, material: &str) {
     );
 }
 
-/// The test vehicle at `[0, COM_M + above, 0]` on flat asphalt, settled on its wheels.
+/// The test vehicle set down on flat asphalt at `[0, ON_WHEELS_M + above, 0]`, its tyres on
+/// the ground, and settled on its wheels: it sags onto its springs, and nothing more. (Until
+/// 2026-12-10 it stood at `COM_M`, 0.82 m in the air: it fell, bottomed out and its chassis
+/// struck the ground, which the library does not answer alike on both sides, so three seconds
+/// on it still rolled and its tyres held a sideways wind-up; see
+/// `a_4x4_settled_on_its_wheels_is_straight_and_its_steering_let_go_of_stays_so`.)
 fn sim_at(above: f64, pitch_deg: f64) -> (Sim, EntityId) {
     let mut world = World::new("test", 7);
     // Eight kilometres square, so a run to the top speed stays on it.
@@ -263,7 +272,7 @@ fn sim_at(above: f64, pitch_deg: f64) -> (Sim, EntityId) {
         ..Default::default()
     });
     define_material(&mut world, "asphalt");
-    let car = add_vehicle(&mut world, [0.0, COM_M + above, 0.0], pitch_deg);
+    let car = add_vehicle(&mut world, [0.0, ON_WHEELS_M + above, 0.0], pitch_deg);
     let mut sim = Sim::new(world).unwrap();
     sim.step(180);
     (sim, car)
@@ -362,6 +371,114 @@ fn the_vehicle_stands_on_its_wheels_at_the_heights_its_numbers_say() {
     }
     assert_eq!(state.steer_deg, 0.0);
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+/// How far the vehicle stands beside its line on flat ground (x, metres), how far it is
+/// rolled and how far it is turned, degrees.
+fn off_line(sim: &Sim, car: EntityId) -> (f64, f64, f64) {
+    let body = sim.rigid_body(car).unwrap();
+    (
+        body.position[0],
+        body.orientation.roll_deg,
+        wrap_deg_signed(body.orientation.yaw_deg),
+    )
+}
+
+#[test]
+fn a_4x4_settled_on_its_wheels_is_straight_and_its_steering_let_go_of_stays_so() {
+    // What the steering tests take for granted, said once: the car `sim` settles is straight,
+    // and a straight car with its steering let go of has no net self-aligning moment. Until
+    // 2026-12-10 the car was dropped from `COM_M` instead of set down on its wheels: it
+    // bottomed out, the box of its chassis struck the ground, and the library's contact with
+    // the triangulated ground is not the same on both sides. Three seconds on the car still
+    // rolled at 0.76 deg/s and stood 2.7 mm beside its line, its front tyres held -65 N and
+    // +317 N of sideways wind-up, and from walking pace its released steering turned 0.2
+    // degrees and stopped wherever the moment fell within the stiction: +0.006 or -0.018
+    // degrees, by the order of the step's loops.
+    let (mut sim, car) = sim();
+    let mut wrong: Vec<String> = Vec::new();
+    let (x, roll, yaw) = off_line(&sim, car);
+    if x.abs() >= 1.0e-6 {
+        wrong.push(format!("settled: {x} m beside its line"));
+    }
+    if roll.abs() >= 1.0e-4 {
+        wrong.push(format!("settled: rolled {roll} deg"));
+    }
+    if yaw.abs() >= 1.0e-4 {
+        wrong.push(format!("settled: turned {yaw} deg"));
+    }
+    let state = sim.vehicle(car).unwrap();
+    for wheel in &state.wheels {
+        if wheel.lateral_force_n.abs() >= 0.01 {
+            wrong.push(format!(
+                "settled: a tyre wound up sideways, {} N",
+                wheel.lateral_force_n
+            ));
+        }
+        if wheel.aligning_torque_nm.abs() >= 1.0e-3 {
+            wrong.push(format!(
+                "settled: {} newton-metres on a wheel's steering axis",
+                wheel.aligning_torque_nm
+            ));
+        }
+    }
+    if state.steer_deg != 0.0 {
+        wrong.push(format!("settled: {} deg of steering", state.steer_deg));
+    }
+    // Let go of (steer 0), from rest to 20 m/s under full throttle: not a bit of steering.
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            throttle: 1.0,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
+    let mut ticks = 0u32;
+    while speed(&sim, car) < 20.0 && ticks < 2400 {
+        sim.step(1);
+        ticks += 1;
+        let steer = sim.vehicle(car).unwrap().steer_deg;
+        if steer != 0.0 {
+            wrong.push(format!(
+                "tick {ticks}: the steering let go of turned to {steer} deg"
+            ));
+            break;
+        }
+    }
+    if ticks >= 2400 {
+        wrong.push("it never reached 20 m/s".to_owned());
+    } else {
+        let (x, _, _) = off_line(&sim, car);
+        if x.abs() >= 1.0e-4 {
+            wrong.push(format!("at 20 m/s: {x} m beside its line"));
+        }
+    }
+    eprintln!(
+        "20 m/s after {ticks} ticks, {} m beside its line",
+        off_line(&sim, car).0
+    );
+    // And a second on a lighter pedal at 20 m/s.
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            throttle: 0.3,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
+    for _ in 0..60 {
+        sim.step(1);
+        ticks += 1;
+        let steer = sim.vehicle(car).unwrap().steer_deg;
+        if steer != 0.0 {
+            wrong.push(format!(
+                "tick {ticks}: the steering let go of turned to {steer} deg"
+            ));
+            break;
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -597,6 +714,10 @@ fn a_lane_change_at_60_kmh_keeps_it_on_its_wheels() {
     }
     let end = at(&sim, car);
     let yaw_end = sim.world().entity(car).unwrap().rotation_y_deg;
+    // The heading comes round to where it started, to within the oracle's five degrees:
+    // read the short way round, as a car that ended a degree to the right of north reads
+    // 359, not 359 degrees of a turn (it read 0 to 358.9 once the car began straight).
+    let turned = wrap_deg_signed(yaw_end - yaw_start);
     let sideways = end[0] - start[0];
     eprintln!(
         "lane change: {sideways:.1} m sideways, heading {:.1} to {:.1}, worst roll \
@@ -609,7 +730,7 @@ fn a_lane_change_at_60_kmh_keeps_it_on_its_wheels() {
         "one lane: {sideways:.1} m"
     );
     assert!(
-        (yaw_end - yaw_start).abs() < 5.0,
+        turned.abs() < 5.0,
         "going the same way at the end: {yaw_start} {yaw_end}"
     );
     assert!(worst_roll < 6.0, "rolled {worst_roll:.1} degrees");
@@ -832,8 +953,8 @@ fn the_back_pedal_brakes_then_reverses_once_stopped() {
     );
 }
 
-/// The test vehicle on flat asphalt, its steering block changed by `steering`, settled on
-/// its wheels.
+/// The test vehicle on flat asphalt, set down on its wheels as `sim` does and settled on them,
+/// its steering block changed by `steering`.
 fn sim_steering(steering: impl FnOnce(&mut Steering)) -> (Sim, EntityId) {
     let mut world = World::new("test", 7);
     world.terrain = Some(gamecraft_world::Terrain {
@@ -848,7 +969,7 @@ fn sim_steering(steering: impl FnOnce(&mut Steering)) -> (Sim, EntityId) {
     let car = world
         .add_entity(EntityDraft {
             name: "4x4".into(),
-            position: [0.0, COM_M, 0.0],
+            position: [0.0, ON_WHEELS_M, 0.0],
             pitch_deg: 0.0,
             components: vec![
                 Component::Shape(Shape {
