@@ -3869,7 +3869,7 @@ impl WorldRenderer {
         // (`WorldRenderer::restream`); when the view was made again, for other cells or
         // another followed character, everything is looked at.
         let (world, changed) = if self.streaming.is_some() {
-            let (view, remade) = self.restream(mounted);
+            let (view, remade) = self.restream(mounted, before.as_ref());
             (Cow::Owned(view), if remade { None } else { changed })
         } else {
             (Cow::Borrowed(mounted), changed)
@@ -3890,9 +3890,11 @@ impl WorldRenderer {
     /// wherever they stand. The view of the sync before is brought level with the world for
     /// the entities that changed, without walking it; it is made again when the resident
     /// cells or the followed or the hidden character changed, or when the world cannot be
-    /// compared with what it was. Says whether it was made again. The renderer keeps the view
+    /// compared with what it was. `before` is the mounted world of the sync before, which the
+    /// view was last brought level with (`None`: the first sync, and the view is made). Says
+    /// whether it was made again. The renderer keeps the view
     /// ([`WorldRenderer::stream_view`]) for the next sync, and counts what it kept.
-    fn restream(&mut self, source: &World) -> (World, bool) {
+    fn restream(&mut self, source: &World, before: Option<&World>) -> (World, bool) {
         let Some(streamer) = self.streaming.as_ref() else {
             return (source.clone(), true);
         };
@@ -3908,7 +3910,7 @@ impl WorldRenderer {
             .take()
             .filter(|cached| cached.cells == cells && cached.kept == kept);
         let mut remade = true;
-        let view = match (cached, self.last_world.as_ref()) {
+        let view = match (cached, before) {
             (Some(cached), Some(before)) => {
                 let mut view = cached.view;
                 match source.refresh_view(&mut view, before, &mut keeps) {
@@ -4171,9 +4173,10 @@ impl WorldRenderer {
             self.stream_view = None;
             return false;
         };
-        let (view, _) = self.restream(&source);
-        let before = self.last_world.clone();
-        let _ = self.sync_with(&source, &view, Some(field), before.as_ref(), None);
+        // The cells changed, not the world: the whole world's parts are looked at against the
+        // same world as before, and what is drawn is built for the new cells.
+        let (view, _) = self.restream(&source, Some(&source));
+        let _ = self.sync_with(&source, &view, Some(field), Some(&source), None);
         true
     }
 

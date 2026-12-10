@@ -20,7 +20,8 @@ use gamecraft_render::{
     headless_gpu,
 };
 use gamecraft_world::{
-    Component, EntityDraft, HeightField, Shape, ShapeKind, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
+    TerrainSource, World, entity_walks,
 };
 use std::collections::BTreeSet;
 
@@ -442,4 +443,54 @@ fn a_picture_finds_the_cells_round_an_eye_that_was_not_said_before_the_sync() {
         stale.problems
     );
     assert_eq!(renderer.streaming().unwrap().point, Some(c.position));
+}
+
+/// A character that walks costs a streamed sync what it costs an unstreamed one: no walk of
+/// the world and no build (AGENTS.md rule 18). The resident cells are the same, so the view is
+/// brought level by the change list; a cell crossed makes the view again and builds once.
+#[test]
+fn a_walking_character_costs_a_streamed_sync_no_walk_of_the_world() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (size, spacing) = (1024.0, 32);
+    let (mut world, heights) = yard(size, spacing, |_, _| true);
+    let walker = world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [12.0, 0.0, 12.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Light(Light::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let (radius, band, cell) = (500.0, 200.0, 128.0);
+    renderer
+        .set_streaming(settings(radius, band, cell, 16))
+        .unwrap();
+    let foot = camera([10.0, 1.7, 10.0], [70.0, 1.7, -190.0]);
+    let first = take(&mut renderer, &world, &heights, foot, "walk-start.png");
+    assert!(first.stats.streaming.entities_left_out > 0);
+    let builds = renderer.rebuild_count();
+    for step in 1..=5 {
+        world.entity_mut(walker).unwrap().position = [12.0 + f64::from(step), 0.0, 12.5];
+        let walks = entity_walks();
+        let problems = renderer.sync(&world, Some(&heights));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            entity_walks() - walks,
+            0,
+            "step {step}: the world was walked for a character that moved"
+        );
+        assert_eq!(renderer.rebuild_count(), builds, "step {step}: built again");
+    }
+    // A cell crossed: the view is made again, walking the world once, and the scene is built.
+    renderer.set_view_point([400.0, 1.7, 10.0]);
+    let walks = entity_walks();
+    let problems = renderer.sync(&world, Some(&heights));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(entity_walks() > walks, "the view was not made again");
+    assert_eq!(renderer.rebuild_count(), builds + 1);
 }
