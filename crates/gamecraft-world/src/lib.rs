@@ -156,6 +156,8 @@ pub mod network;
 mod placement;
 mod prefab;
 pub mod prism;
+/// The world as a host that streams cells keeps it: a copy holding only some entities.
+pub mod resident;
 pub mod ring_mount;
 pub mod river;
 pub mod road;
