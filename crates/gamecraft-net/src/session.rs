@@ -40,8 +40,9 @@ use crate::control::{
     Refusal, Role, SessionPacket, Welcome,
 };
 use crate::interest::CHECK_MISSES_TO_REPAIR;
+use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
-use crate::message::{DocEdit, Message, ScenarioState};
+use crate::message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 use crate::packet::{
     TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
 };
@@ -136,6 +137,17 @@ pub const MAX_PENDING_EVENTS: usize = 1024;
 
 /// The most events a client keeps for its host.
 const EVENTS_KEPT: usize = 256;
+
+/// The most notices a client keeps showing and a server keeps for seats that join: as many
+/// as the session keeps messages (`gamecraft_engine` keeps a hundred); the oldest goes.
+pub const MAX_NOTICES_KEPT: usize = 100;
+
+/// The most notices a client keeps for a host that never takes them.
+const NOTICES_FRESH_KEPT: usize = 256;
+
+/// How far the server's clock must go back for a client to take it for a new run, whose
+/// notices start over: a packet overtaken on the way is a few ticks late, never two seconds.
+pub const RUN_RESTART_TICKS: u64 = 120;
 
 /// What becomes of the characters a seat plays when its client drops
 /// (`docs/design/networking.md`, *Joining late, dropping, coming back*). The server applies it
@@ -356,6 +368,20 @@ pub struct SeatStats {
     pub repairs: u64,
     /// Events sent to the seat.
     pub events_sent: u64,
+    /// Notices sent to the seat: messages shown (`message.show`) it was there for and, when it
+    /// joined, those still showing.
+    pub notices_sent: u64,
+    /// Roles the host gave the seat, the one it asked for aside.
+    pub role_changes: u64,
+    /// Readings refused because they named, or were about, a moving entity the seat does not
+    /// hold ([`crate::Knowledge`]).
+    pub refused_unknown: u64,
+    /// Replies cut down to what the seat holds.
+    pub censored_replies: u64,
+    /// Rows, references, counts and sentences left out of the seat's replies.
+    pub hidden: u64,
+    /// Replies too big for the channel, answered with a sentence instead.
+    pub oversized_replies: u64,
 }
 
 /// What the server counted besides its seats.
@@ -381,6 +407,12 @@ pub struct SessionStats {
     pub rewinds_missed: u64,
     /// Shots whose client showed a tick older than the cap allows: not rewound.
     pub rewinds_refused: u64,
+    /// Messages shown that the host noted ([`NetServer::note_messages`]).
+    pub notices: u64,
+    /// Messages shown that could not be written for the seats.
+    pub notices_dropped: u64,
+    /// Roles the host gave ([`NetServer::set_role`]).
+    pub role_changes: u64,
 }
 
 /// One seat of the server.
@@ -474,7 +506,7 @@ pub fn moving(world: &World) -> BTreeSet<EntityId> {
 }
 
 /// `roots` and everything below them in `children`.
-fn family(
+pub(crate) fn family(
     children: &BTreeMap<EntityId, Vec<EntityId>>,
     roots: impl IntoIterator<Item = EntityId>,
 ) -> BTreeSet<EntityId> {
@@ -540,6 +572,11 @@ pub struct NetServer {
     owner_states: BTreeMap<EntityId, (u64, Exact)>,
     /// Events waiting for the next session packets ([`NetServer::emit`]).
     pending_events: Vec<NetEvent>,
+    /// The newest message of the session the host noted ([`NetServer::note_messages`]).
+    message_seq: u64,
+    /// The notices still showing, newest last: what a seat that joins now is sent, as a
+    /// player who is there sees what still shows.
+    showing: Vec<Notice>,
     /// Where the characters stood, for lag compensation.
     history: PoseHistory,
     /// Shots asked for by inputs that said which tick their client showed: seat, entity, the
@@ -576,6 +613,8 @@ impl NetServer {
             last_environment_check: 0,
             owner_states: BTreeMap::new(),
             pending_events: Vec::new(),
+            message_seq: 0,
+            showing: Vec::new(),
             history: PoseHistory::new(),
             fires: Vec::new(),
             next_input_tick: 0,
@@ -877,6 +916,17 @@ impl NetServer {
             seat_id
         };
         let join = self.join_edit()?;
+        // The messages still showing, as a player who is there sees them: after the document
+        // the seat is sent those it is for.
+        let still: Vec<(Vec<u8>, Notice)> = self
+            .showing
+            .iter()
+            .filter(|notice| notice.until_tick > now)
+            .filter_map(|notice| {
+                let bytes = Message::Notice(Box::new(notice.clone())).encode().ok()?;
+                Some((bytes, notice.clone()))
+            })
+            .collect();
         let Some(seat) = self.seats.get_mut(&seat_id) else {
             return Err(NetError::UnknownClient(seat_id));
         };
@@ -897,6 +947,12 @@ impl NetServer {
         seat.check_misses = 0;
         seat.outbox.push(&join)?;
         count(&mut seat.stats.doc_edits, 1);
+        for (bytes, notice) in &still {
+            if notice_is_for(seat, notice) {
+                seat.outbox.push(bytes)?;
+                count(&mut seat.stats.notices_sent, 1);
+            }
+        }
         let (role, owned) = (seat.role, seat.owned.clone());
         self.conns.insert(conn, Some(seat_id));
         self.events.push(Event::Joined {
@@ -1358,6 +1414,7 @@ impl NetServer {
             }
         }
         self.history.record(now, replicas);
+        self.showing.retain(|notice| notice.until_tick > now);
         let mut out = std::mem::take(&mut self.direct);
         let checking = now.checked_rem(self.config.check_ticks) == Some(0);
         let events = std::mem::take(&mut self.pending_events);
@@ -1501,6 +1558,9 @@ impl NetServer {
         }
         // A stable sort: each seat's requests stay in the order they arrived.
         requests.sort_by_key(|(seat, ..)| *seat);
+        // What of the world decides what a seat holds, read for the first reading of a player
+        // and again after a command that may have changed the world (`crate::Knowledge`).
+        let mut index: Option<KnowledgeIndex> = None;
         for (seat_id, id, method, params) in requests {
             let Some(seat) = self.seats.get(&seat_id) else {
                 continue;
@@ -1508,7 +1568,7 @@ impl NetServer {
             let (role, owned) = (seat.role, seat.owned.clone());
             if crate::rights::SESSION_COMMANDS.contains(&method.as_str()) {
                 let result = self.session_command(seat_id, role, &method, &params);
-                let _ = self.reply(seat_id, id, result);
+                self.answer(seat_id, id, &method, result);
                 continue;
             }
             if let Err(refusal) =
@@ -1517,7 +1577,28 @@ impl NetServer {
                 if let Some(seat) = self.seats.get_mut(&seat_id) {
                     count(&mut seat.stats.refused_requests, 1);
                 }
-                let _ = self.reply(seat_id, id, Err(refusal));
+                self.answer(seat_id, id, &method, Err(refusal));
+                continue;
+            }
+            // A player is answered only of what its client holds (`crate::Knowledge`): a
+            // reading that names what it does not hold is refused, and its reply is cut down.
+            let reads = session
+                .spec(&method)
+                .is_some_and(|spec| spec.right() == gamecraft_engine::Right::Anyone);
+            let knowledge = if reads {
+                let index =
+                    index.get_or_insert_with(|| KnowledgeIndex::of(session.current_world()));
+                self.knowledge(seat_id, index)
+            } else {
+                None
+            };
+            if let Some(known) = &knowledge
+                && let Err(refusal) = known.check_params(&method, seat_id, &params, session)
+            {
+                if let Some(seat) = self.seats.get_mut(&seat_id) {
+                    count(&mut seat.stats.refused_unknown, 1);
+                }
+                self.answer(seat_id, id, &method, Err(refusal));
                 continue;
             }
             let result = session.run(&method, &params).map_err(|e| e.to_string());
@@ -1525,13 +1606,78 @@ impl NetServer {
             if ok && method == "sound.emit" {
                 self.emit_sound(now, session, &params);
             }
-            let _ = self.reply(seat_id, id, result);
+            let result = match (result, knowledge) {
+                (Ok(reply), Some(known)) => {
+                    let mut hidden = 0u64;
+                    match known.censor(&method, seat_id, reply, &params, session, &mut hidden) {
+                        Ok(cut) => {
+                            if let Some(seat) = self.seats.get_mut(&seat_id)
+                                && hidden > 0
+                            {
+                                count(&mut seat.stats.censored_replies, 1);
+                                count(&mut seat.stats.hidden, hidden);
+                            }
+                            Ok(cut)
+                        }
+                        Err(refusal) => {
+                            if let Some(seat) = self.seats.get_mut(&seat_id) {
+                                count(&mut seat.stats.refused_unknown, 1);
+                            }
+                            Err(refusal)
+                        }
+                    }
+                }
+                (other, _) => other,
+            };
+            self.answer(seat_id, id, &method, result);
             if ok {
+                // A command that is no reading may have changed what moves and what hangs on
+                // what: the next reading reads the world again.
+                if !reads {
+                    index = None;
+                }
                 let journal = total_journal(session);
                 let _ = self.sync_document(now, session.current_world(), Some(&method), journal);
             }
         }
         others
+    }
+
+    /// Answers the request `id` of `seat_id` with a command's result. A reply too big for
+    /// the channel (a reading that lists more than one message holds) is answered with a
+    /// sentence that says so instead of not at all: on a reply that never comes an agent
+    /// waits forever.
+    fn answer(&mut self, seat_id: u32, id: u64, method: &str, result: Result<Value, String>) {
+        let Err(error) = self.reply(seat_id, id, result) else {
+            return;
+        };
+        if matches!(error, NetError::UnknownClient(_)) {
+            return;
+        }
+        if let Some(seat) = self.seats.get_mut(&seat_id) {
+            count(&mut seat.stats.oversized_replies, 1);
+        }
+        let sentence = format!(
+            "{method}: its reply cannot be sent over this connection ({error}); ask for less: \
+             a smaller `limit`, a shorter range or a coarser step"
+        );
+        let _ = self.reply(seat_id, id, Err(sentence));
+    }
+
+    /// What the seat `seat_id` does not hold of the moving entities ([`Knowledge::of`], by
+    /// the `index` of the world): `None` for a seat answered from the whole world (a game
+    /// master, a spectator, a seat without a connection). What a player holds is what its
+    /// client holds: the entities relevant to it as of its last packet, its own, and what
+    /// hangs on them.
+    fn knowledge(&self, seat_id: u32, index: &KnowledgeIndex) -> Option<Knowledge> {
+        let seat = self.seats.get(&seat_id)?;
+        if seat.role != Role::Player {
+            return None;
+        }
+        let conn = seat.conn?;
+        let relevant = self.replication.relevant(conn).ok()?;
+        let enter_m = self.replication.config().enter_m;
+        Some(Knowledge::of(index, &relevant, &seat.owned, enter_m))
     }
 
     /// A command a seat sent to the network session itself.
@@ -1563,7 +1709,10 @@ impl NetServer {
 
     /// Gives the seat `seat` the role `role` (the host's `net.role`): what it may send from
     /// now on. A seat made a player that plays nothing is given the first free character of
-    /// the document, or the change is refused; the characters a seat plays stay with it otherwise.
+    /// the document, or the change is refused; the characters a seat plays stay with it
+    /// otherwise. A seat that is connected is told at once ([`Message::Seat`]): a reliable
+    /// message, so its client reports the new role within a packet interval, lost packets or
+    /// not. An absent seat is told by its welcome when it returns.
     pub fn set_role(&mut self, seat_id: u32, role: Role) -> Result<(), NetError> {
         let claim = self.claim(&self.shown);
         let seat = self
@@ -1579,12 +1728,36 @@ impl NetServer {
             };
             seat.owned.push(id);
             if let Some(conn) = seat.conn {
-                // The replication takes the character as the client's own view point.
-                let _ = self.replication.remove_client(conn);
-                self.replication.add_client(conn, &seat.owned)?;
+                // The replication takes the character as the client's own view point. The
+                // client goes on: removed and added again, its packets would be numbered from
+                // the first while the client went on acknowledging the ones it had, which it
+                // was refused for (since 2026-12-10).
+                let set = self.replication.set_owned(conn, &seat.owned);
+                match set {
+                    Err(NetError::UnknownClient(_)) => {
+                        self.replication.add_client(conn, &seat.owned)?;
+                    }
+                    other => other?,
+                }
             }
         }
         seat.role = role;
+        count(&mut seat.stats.role_changes, 1);
+        count(&mut self.stats.role_changes, 1);
+        // The seat is told at once, as a reliable message: its client reports its new role
+        // (and a character it was given) within a packet interval, lost packets or not.
+        if seat.conn.is_some() {
+            let change = SeatChange {
+                seat: seat_id,
+                role,
+                entities: seat.owned.clone(),
+            };
+            let bytes = Message::Seat(change).encode()?;
+            let pushed = seat.outbox.push(&bytes);
+            if pushed.is_err() {
+                self.make_absent(seat_id);
+            }
+        }
         Ok(())
     }
 
@@ -1691,6 +1864,59 @@ impl NetServer {
             .collect();
         for shot in shots {
             self.emit(shot);
+        }
+    }
+
+    /// The messages shown since the last call (`message.show` by a game master's command, a
+    /// trigger or a script; [`gamecraft_engine::Session::messages_since`]). Each goes, once,
+    /// to every seat connected now that is a game master or a spectator (they see every
+    /// message) or plays a character it is for, as a message of the reliable channel
+    /// ([`Message::Notice`]): numbered, acknowledged and sent again until it is, so it arrives
+    /// exactly once whatever the link loses. A seat that joins while a message still shows is
+    /// sent it with its document. A host calls it after each step and after each of its own
+    /// commands, as it calls [`NetServer::note_shots`]. Never part of the state hash. A
+    /// message that cannot be written (the engine's always can) is dropped and counted.
+    pub fn note_messages(&mut self, now: u64, session: &gamecraft_engine::Session) {
+        let shown = session.messages_since(self.message_seq);
+        if shown.is_empty() {
+            return;
+        }
+        self.showing.retain(|notice| notice.until_tick > now);
+        let mut overflowing = Vec::new();
+        for message in shown {
+            self.message_seq = message.seq;
+            count(&mut self.stats.notices, 1);
+            let notice = Notice {
+                until_tick: message.until_tick,
+                text: message.text,
+                by_key: message.by_key,
+                to: message.to,
+                recipients: message.recipients,
+                role: message.role.map(|role| role.name().to_string()),
+                shown_at_s: message.shown_at_s,
+                until_s: message.until_s,
+            };
+            let Ok(bytes) = Message::Notice(Box::new(notice.clone())).encode() else {
+                count(&mut self.stats.notices_dropped, 1);
+                continue;
+            };
+            for (seat_id, seat) in &mut self.seats {
+                if seat.state != SeatState::Connected || !notice_is_for(seat, &notice) {
+                    continue;
+                }
+                match seat.outbox.push(&bytes) {
+                    Ok(()) => count(&mut seat.stats.notices_sent, 1),
+                    Err(_) => overflowing.push(*seat_id),
+                }
+            }
+            while self.showing.len() >= MAX_NOTICES_KEPT {
+                self.showing.remove(0);
+            }
+            self.showing.push(notice);
+        }
+        // As for the document: a client that cannot keep up is let go.
+        for seat in overflowing {
+            self.make_absent(seat);
         }
     }
 
@@ -1869,8 +2095,14 @@ impl NetServer {
                         "misses_in_a_row": seat.check_misses,
                     },
                     "events_sent": s.events_sent,
+                    "notices_sent": s.notices_sent,
+                    "role_changes": s.role_changes,
                     "requests": s.requests,
                     "refused_requests": s.refused_requests,
+                    "refused_unknown": s.refused_unknown,
+                    "censored_replies": s.censored_replies,
+                    "hidden": s.hidden,
+                    "oversized_replies": s.oversized_replies,
                     "bad_packets": s.bad_packets,
                     "bad_messages": s.bad_messages,
                     "replication": replication,
@@ -1893,16 +2125,30 @@ impl NetServer {
             "check_ticks": self.config.check_ticks,
             "events": self.stats.events,
             "events_dropped": self.stats.events_dropped,
+            "notices": self.stats.notices,
+            "notices_dropped": self.stats.notices_dropped,
             "lag_compensation": {
                 "max_rewind_ticks": self.config.max_rewind_ticks,
                 "hit": self.stats.rewinds_hit,
                 "missed": self.stats.rewinds_missed,
                 "refused": self.stats.rewinds_refused,
             },
+            "role_changes": self.stats.role_changes,
             "refused": self.stats.refused,
             "bad_packets": self.stats.bad_packets,
         })
     }
+}
+
+/// Whether the seat is sent the notice: a game master and a spectator see every message, a
+/// player those for everyone and those for a character it plays.
+fn notice_is_for(seat: &Seat, notice: &Notice) -> bool {
+    seat.role != Role::Player
+        || notice.to.is_none()
+        || notice
+            .recipients
+            .as_ref()
+            .is_some_and(|ids| seat.owned.iter().any(|id| ids.contains(id)))
 }
 
 /// The replication's counts of a client, as JSON.
@@ -1954,6 +2200,10 @@ pub struct NetClientStats {
     pub checks_differed: u64,
     /// Events received.
     pub events_received: u64,
+    /// Notices received: messages shown (`message.show`) the server sent this seat.
+    pub notices_received: u64,
+    /// Roles the host gave this seat, as its messages told it.
+    pub role_changes: u64,
 }
 
 /// A client's side of a session.
@@ -1994,6 +2244,11 @@ pub struct NetClient {
     check_answer: Option<Check>,
     /// The events received, waiting for the host ([`NetClient::take_events`]).
     events: Vec<NetEvent>,
+    /// The notices received that still show at the server's clock, oldest first.
+    notices: Vec<Notice>,
+    /// The notices received since the last call, waiting for the host
+    /// ([`NetClient::take_notices`]).
+    fresh: Vec<Notice>,
     stats: NetClientStats,
 }
 
@@ -2027,6 +2282,8 @@ impl NetClient {
             world_version: 0,
             check_answer: None,
             events: Vec::new(),
+            notices: Vec::new(),
+            fresh: Vec::new(),
             stats: NetClientStats::default(),
         })
     }
@@ -2089,7 +2346,8 @@ impl NetClient {
         self.state
     }
 
-    /// The welcome, once seated.
+    /// The welcome, once seated. Its `role` and `owned` are the seat's as they are now: the
+    /// server tells the client each change the host makes with `net.role`.
     pub fn welcome(&self) -> Option<&Welcome> {
         self.welcome.as_ref()
     }
@@ -2114,6 +2372,28 @@ impl NetClient {
     /// client that nobody can ask for later (a shot, a sound).
     pub fn take_events(&mut self) -> Vec<NetEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The messages the server showed since the last call (`message.show` by a game master, a
+    /// trigger or a script), in the order they were shown and each exactly once, whatever the
+    /// link lost: what a host tells its player as it comes.
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// The messages still showing, as `sim.state` lists a session's (`{text, to, recipients,
+    /// shown_at_s, until_s, key?, args?, role?}`) with `left_s`, the time each has left at the
+    /// server's tick the client knows: with `who`, those that character sees (for everyone, or
+    /// among the characters it reached when shown); without, all the client was sent. Empty
+    /// until the server's clock says what still shows.
+    pub fn messages_json(&self, who: Option<EntityId>) -> Value {
+        Value::Array(
+            self.notices
+                .iter()
+                .filter(|notice| who.is_none_or(|id| notice.is_for(id)))
+                .map(|notice| notice.listed(self.clock.map(|clock| clock.tick)))
+                .collect(),
+        )
     }
 
     /// The replicas the client holds, to change: for tests and tools that put a difference in
@@ -2236,10 +2516,20 @@ impl NetClient {
         while self.owner_states.len() > OWNER_STATES_KEPT {
             self.owner_states.remove(0);
         }
-        if let Some(clock) = packet.clock
-            && self.clock.is_none_or(|held| held.tick <= clock.tick)
-        {
-            self.clock = Some(clock);
+        if let Some(clock) = packet.clock {
+            if self
+                .clock
+                .is_some_and(|held| clock.tick.saturating_add(RUN_RESTART_TICKS) < held.tick)
+            {
+                // The server's clock went back by far: a new run, in which what showed before
+                // is over.
+                self.notices.clear();
+                self.fresh.clear();
+            }
+            if self.clock.is_none_or(|held| held.tick <= clock.tick) {
+                self.clock = Some(clock);
+                self.notices.retain(|notice| notice.until_tick > clock.tick);
+            }
         }
         count(&mut self.stats.events_received, packet.events.len() as u64);
         self.events.extend(packet.events);
@@ -2318,7 +2608,53 @@ impl NetClient {
                 what: "reliable message",
                 detail: "a server sends no requests".to_string(),
             }),
+            Message::Notice(notice) => {
+                self.keep_notice(*notice);
+                Ok(())
+            }
+            Message::Seat(change) => {
+                let welcome = self.welcome.as_mut().ok_or_else(|| NetError::Malformed {
+                    what: "reliable message",
+                    detail: "a seat's role reaches a seated client only".to_string(),
+                })?;
+                if change.seat != welcome.seat {
+                    return Err(NetError::Malformed {
+                        what: "reliable message",
+                        detail: format!(
+                            "it tells seat {} of seat {}'s role",
+                            welcome.seat, change.seat
+                        ),
+                    });
+                }
+                welcome.role = change.role;
+                welcome.owned = change.entities;
+                count(&mut self.stats.role_changes, 1);
+                Ok(())
+            }
         }
+    }
+
+    /// Keeps a notice that arrived: among those showing while the server's clock says it
+    /// does, and for the host until it takes it. A seat that returns is sent what still shows
+    /// again; one the client holds already is not kept twice.
+    fn keep_notice(&mut self, notice: Notice) {
+        if self.notices.contains(&notice) {
+            return;
+        }
+        if self
+            .clock
+            .is_none_or(|clock| notice.until_tick > clock.tick)
+        {
+            self.notices.push(notice.clone());
+            while self.notices.len() > MAX_NOTICES_KEPT {
+                self.notices.remove(0);
+            }
+        }
+        self.fresh.push(notice);
+        while self.fresh.len() > NOTICES_FRESH_KEPT {
+            self.fresh.remove(0);
+        }
+        count(&mut self.stats.notices_received, 1);
     }
 
     /// Puts a record into the document held, or takes the entity out.
@@ -2436,6 +2772,9 @@ impl NetClient {
             "refusal": self.refusal,
             "seat": self.welcome.as_ref().map(|w| w.seat),
             "seat_role": self.welcome.as_ref().map(|w| w.role.name()),
+            "role_changes": self.stats.role_changes,
+            "notices_received": self.stats.notices_received,
+            "messages": self.messages_json(None),
             "entities": self
                 .welcome
                 .as_ref()
@@ -2476,5 +2815,95 @@ impl NetClient {
             "bad_packets": self.stats.bad_packets,
             "bad_messages": self.stats.bad_messages,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_seat_follows_the_server_s_word_and_no_other_seat_s() {
+        let hello = Hello {
+            fingerprint: 1,
+            engine: "e".to_string(),
+            target: "native".to_string(),
+            name: "ana".to_string(),
+            role: Role::Player,
+            token: 0,
+        };
+        let mut client = NetClient::new(hello, World::new("m", 1)).unwrap();
+        // Not seated: there is no seat to tell.
+        assert!(
+            client
+                .apply(Message::Seat(SeatChange {
+                    seat: 7,
+                    role: Role::GameMaster,
+                    entities: Vec::new(),
+                }))
+                .is_err()
+        );
+        let welcome = Welcome {
+            seat: 7,
+            token: 5,
+            tick: 0,
+            send_every_ticks: 3,
+            role: Role::Player,
+            owned: vec![EntityId(3)],
+        };
+        client.receive(&welcome.encode().unwrap()).unwrap();
+        assert_eq!(client.stats().role_changes, 0);
+        // Another seat's role is not this client's business: refused, and nothing changed.
+        assert!(
+            client
+                .apply(Message::Seat(SeatChange {
+                    seat: 8,
+                    role: Role::GameMaster,
+                    entities: Vec::new(),
+                }))
+                .is_err()
+        );
+        assert_eq!(client.welcome().unwrap().role, Role::Player);
+        assert_eq!(client.stats().role_changes, 0);
+        // Its own: the seat and what it plays follow.
+        client
+            .apply(Message::Seat(SeatChange {
+                seat: 7,
+                role: Role::GameMaster,
+                entities: vec![EntityId(3), EntityId(9)],
+            }))
+            .unwrap();
+        let welcome = client.welcome().unwrap();
+        assert_eq!(
+            (welcome.seat, welcome.role, welcome.owned.clone()),
+            (7, Role::GameMaster, vec![EntityId(3), EntityId(9)])
+        );
+        assert_eq!(client.stats().role_changes, 1);
+        assert_eq!(client.state_json()["seat_role"], "game_master");
+        assert_eq!(client.state_json()["entities"], json!([3, 9]));
+
+        // A notice the client holds already (sent again to a seat that returns) is kept once.
+        let notice = Notice {
+            until_tick: 480,
+            text: "Back so soon?".to_string(),
+            by_key: None,
+            to: None,
+            recipients: None,
+            role: None,
+            shown_at_s: 0.0,
+            until_s: 8.0,
+        };
+        client
+            .apply(Message::Notice(Box::new(notice.clone())))
+            .unwrap();
+        client.apply(Message::Notice(Box::new(notice))).unwrap();
+        assert_eq!(
+            client.messages_json(None),
+            json!([{
+                "text": "Back so soon?", "to": null, "recipients": null,
+                "shown_at_s": 0.0, "until_s": 8.0, "until_tick": 480, "left_s": null,
+            }])
+        );
+        assert_eq!(client.stats().notices_received, 1);
     }
 }

@@ -3,7 +3,9 @@
 //! input is the warden (a game master: it sets the ember down), and two `gamecraft-cli join`
 //! clients follow the keepers' plans of `examples/hearthward/plans/`. The first takes the
 //! ember and puts it down at the handing stone, the second takes it on and carries it into the
-//! hearth; the round is won on the server and both clients' worlds say so.
+//! hearth; the round is won on the server and both clients' worlds say so. Every message the
+//! server shows (a trigger's, the warden's own, a script's) reaches the clients over the
+//! socket, each once (`docs/design/networking.md`, *As built: messages and a seat's role*).
 
 #![allow(
     clippy::unwrap_used,
@@ -138,6 +140,15 @@ fn hearthward_is_played_to_its_end_over_sockets_by_two_keepers_and_a_warden() {
         .filter(|entry| entry["did"] == "take")
         .collect();
     assert_eq!(taken.len(), 1, "{}", second["plan"]);
+    for r in [&first, &second] {
+        assert_eq!(r["net"]["role_changes"], 0, "{}", r["net"]);
+    }
+    // The second keeper plays to the end: it was given every message the server showed; the
+    // first, whose plan ends earlier, at least the first three (the welcome, the placing and
+    // the warden's line).
+    let received = |r: &Value| r["net"]["notices_received"].as_u64().unwrap();
+    assert!(received(&first) >= 3, "{}", first["net"]);
+    assert!(received(&first) <= received(&second), "{}", second["net"]);
 
     // The server's own word: the objective is done, and its seats.
     id += 1;
@@ -167,6 +178,10 @@ fn hearthward_is_played_to_its_end_over_sockets_by_two_keepers_and_a_warden() {
     assert_eq!(objective["status"], "done", "{state}");
     let net = &answers[answers.len() - 1]["result"];
     assert_eq!(net["epochs"], json!({"dir": null, "dropped": 0}), "{net}");
+    assert_eq!(net["notices_dropped"], 0, "{net}");
+    let shown = net["notices"].as_u64().unwrap();
+    assert!(shown >= 5, "{net}");
+    assert_eq!(shown, received(&second), "second: {}", second["net"]);
     let _ = server.kill();
     let _ = server.wait();
 }

@@ -17,10 +17,11 @@
 //!   loss and duplication are data;
 //! - [`session`]: the session over that core (step 2): [`NetServer`] with its seats, the
 //!   handshake ([`control`]), the reliable channel ([`reliable`]) and its messages
-//!   ([`message`]: requests, replies, the edits of the document and the records of moving
-//!   entities), and the inputs buffered by tick ([`input`]: the binary input record); and
-//!   [`NetClient`], which says hello, keeps its document and sends its inputs with the ones
-//!   not yet acknowledged;
+//!   ([`message`]: requests, replies, the edits of the document, the records of moving
+//!   entities, the notices of messages shown to the players and a seat's role), and the
+//!   inputs buffered by tick ([`input`]: the binary input record); and [`NetClient`], which
+//!   says hello, keeps its document, shows the messages the server shows and sends its
+//!   inputs with the ones not yet acknowledged;
 //! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
 //!   on its own input at once, a ring of copies, and the server's exact state compared and,
 //!   when it differs, written and stepped again from ([`Predictor`]).
@@ -29,6 +30,10 @@
 //! - [`plan`]: a seat's plan (step 10): what an agent playing over the network does, as data
 //!   (walk to, take, put down, wait until near, send a command), carried out against what its
 //!   client shows.
+//! - [`rights`]: the server's check of a seat's command against its right (step 6), and
+//!   [`knowledge`]: what a player seat holds of the entities that move, and how its readings
+//!   are refused and cut down to it, by the shape of their JSON (so a reading is filtered the
+//!   day it exists).
 //! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
 //!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
 //!   a world an engine session reads (`entity.get`) and a renderer draws.
@@ -50,6 +55,7 @@ mod error;
 pub mod grid;
 pub mod input;
 pub mod interest;
+pub mod knowledge;
 pub mod lagcomp;
 pub mod link;
 pub mod message;
@@ -69,8 +75,9 @@ pub use client::{Client, ClientStats, Held};
 pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, Welcome};
 pub use error::NetError;
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
+pub use knowledge::{Knowledge, KnowledgeIndex};
 pub use link::{Link, LinkStats, Loopback, Profile};
-pub use message::{DocEdit, Message, ScenarioState};
+pub use message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
 pub use predict::{Exact, PredictStats, Predictor, exact_states};

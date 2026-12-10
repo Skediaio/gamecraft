@@ -139,3 +139,4 @@ pub use parts_cmds::{LooseState, PartState, PartsState, parts_state};
 pub use rights::{Acts, Right, own_param, own_target, right_of};
 pub use session::{Session, TURN_HISTORY_LIMIT, UNDO_LIMIT};
 pub use spec::{CommandSpec, ParamSpec, ParamType, Scope, param, spec};
+pub use triggers::{Keyed, Recipient, ShownMessage};

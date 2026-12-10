@@ -14,14 +14,36 @@
 //!   records (`[id, entity]`, or `[id, null]` for one that is gone);
 //! - the **records** of moving entities, `{"records": [[id, entity | null], ...]}`: the
 //!   document record of an entity that moves travels to a client with its first replica and
-//!   leaves with it, without its pose, which the replicas carry.
+//!   leaves with it, without its pose, which the replicas carry;
+//! - a **notice**, `{"notice": {until_tick, shown_at_s, until_s, text, key?, args?, to,
+//!   recipients, role?}}`: a line shown to the players (`message.show`, by a game master, a
+//!   trigger or a script), to each seat it is for ([`Notice`]). A message on the HUD must not
+//!   be lost, so it takes the channel the design gives what must arrive, and arrives exactly
+//!   once;
+//! - a seat's **role**, `{"seat": {id, role, entities}}`: what the server tells a seat the
+//!   moment the host changes its role ([`SeatChange`]).
 
 use std::collections::BTreeMap;
 
+use gamecraft_engine::{Keyed, Recipient};
 use gamecraft_world::{Entity, EntityId, Environment, Objective, VarValue};
 use serde_json::{Map, Value, json};
 
 use crate::NetError;
+use crate::control::Role;
+
+/// The most bytes of a notice's words. The engine shows at most 2000 characters, 8000 bytes
+/// at most in UTF-8: this leaves room, so a message the engine shows is never dropped.
+pub const MAX_NOTICE_TEXT_BYTES: usize = 16 * 1024;
+
+/// The most bytes of a notice's key, of the name of one of its arguments, and of its role.
+pub const MAX_NOTICE_NAME_BYTES: usize = 256;
+
+/// The most arguments a text by key takes.
+pub const MAX_NOTICE_ARGS: usize = 64;
+
+/// The most characters a notice says it reaches.
+pub const MAX_RECIPIENTS: usize = 4096;
 
 /// What one command, or the ticks since the last edit, changed of the document every client
 /// holds.
@@ -124,6 +146,50 @@ pub enum Message {
     /// Records of moving entities: the record without its pose, or `None` when the entity
     /// left the client.
     Records(Vec<(EntityId, Option<Entity>)>),
+    /// A line shown to the players, to a seat it is for.
+    Notice(Box<Notice>),
+    /// What the server tells a seat the moment the host changes its role.
+    Seat(SeatChange),
+}
+
+/// A message shown to the players (`message.show`, by a game master, a trigger or a script),
+/// as it travels to each seat it is for: the line `sim.state` lists, with the server's tick
+/// it stops at, so a client shows it as the server's own session does and drops it when its
+/// time is over. Presentation only: never part of the state hash.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// Shown while the server's tick is below this: what a client drops it by.
+    pub until_tick: u64,
+    /// The words, in the language of the server.
+    pub text: String,
+    /// The key and arguments the words came from (`message.show` with a text by key): a
+    /// client shows them in its own language.
+    pub by_key: Option<Keyed>,
+    /// Who it is for; everyone when `None`.
+    pub to: Option<Recipient>,
+    /// The characters it reached when the server sent it, in id order; everyone when `None`.
+    pub recipients: Option<Vec<EntityId>>,
+    /// What the line is for, which colours it on the HUD (`message.show`'s `role`); `None`:
+    /// the HUD's own colour.
+    pub role: Option<String>,
+    /// When it was shown, seconds of the simulation.
+    pub shown_at_s: f64,
+    /// Until when, seconds of the simulation.
+    pub until_s: f64,
+}
+
+/// What the server tells a seat when the host changes its role (`net.role`): its role from now
+/// on and the characters it plays (a seat made a player that played nothing is given the first
+/// free character). A reliable message, so the seat's client reports the change within a
+/// packet interval, lost packets or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatChange {
+    /// The seat: the client's own.
+    pub seat: u32,
+    /// Its role from now on.
+    pub role: Role,
+    /// The characters it plays from now on.
+    pub entities: Vec<EntityId>,
 }
 
 /// A malformed message's error.
@@ -197,6 +263,344 @@ fn number(map: &mut Map<String, Value>, key: &str) -> Result<u64, NetError> {
         .ok_or_else(|| malformed(format!("`{key}` is not a whole number")))
 }
 
+/// Refuses a name over its cap.
+fn short(what: &'static str, name: &str, max: usize) -> Result<(), NetError> {
+    if name.len() > max {
+        return Err(NetError::TooLarge {
+            what,
+            size: name.len(),
+            max,
+        });
+    }
+    Ok(())
+}
+
+impl Notice {
+    /// Whether the line is for `entity`: for everyone, or among the characters it reached.
+    pub(crate) fn is_for(&self, entity: EntityId) -> bool {
+        self.to.is_none()
+            || self
+                .recipients
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&entity))
+    }
+
+    /// The line as `sim.state` lists a message (`{text, to, recipients, shown_at_s,
+    /// until_s, key?, args?, role?}`) with the ticks it was given and `left_s`, the time it
+    /// has left at the server's tick the client knows (`None`: unknown, the words stand).
+    pub(crate) fn listed(&self, server_tick: Option<u64>) -> Value {
+        let left_s = server_tick.map_or(f64::NAN, |tick| {
+            self.until_tick.saturating_sub(tick) as f64 / f64::from(gamecraft_sim::TICK_HZ)
+        });
+        let mut out = self.to_value();
+        if let Value::Object(map) = &mut out {
+            if let Some(keyed) = &self.by_key {
+                let args: Map<String, Value> = keyed.args.iter().cloned().collect();
+                map.insert("args".into(), Value::Object(args));
+            }
+            map.insert("left_s".into(), json!(left_s));
+        }
+        out
+    }
+
+    /// Whether the line is small enough to travel; the error names what is not.
+    fn check(&self) -> Result<(), NetError> {
+        short(
+            "the words of a notice, in bytes,",
+            &self.text,
+            MAX_NOTICE_TEXT_BYTES,
+        )?;
+        if let Some(keyed) = &self.by_key {
+            short(
+                "the key of a notice, in bytes,",
+                &keyed.key,
+                MAX_NOTICE_NAME_BYTES,
+            )?;
+            if keyed.args.len() > MAX_NOTICE_ARGS {
+                return Err(NetError::TooLarge {
+                    what: "the arguments of a notice's text,",
+                    size: keyed.args.len(),
+                    max: MAX_NOTICE_ARGS,
+                });
+            }
+            for (name, value) in &keyed.args {
+                short(
+                    "the name of an argument of a notice, in bytes,",
+                    name,
+                    MAX_NOTICE_NAME_BYTES,
+                )?;
+                let size = value.to_string().len();
+                if size > MAX_NOTICE_TEXT_BYTES {
+                    return Err(NetError::TooLarge {
+                        what: "an argument of a notice's text, in bytes,",
+                        size,
+                        max: MAX_NOTICE_TEXT_BYTES,
+                    });
+                }
+            }
+        }
+        if let Some(Recipient::Tag(tag)) = &self.to {
+            short("the tag of a notice, in bytes,", tag, MAX_NOTICE_NAME_BYTES)?;
+        }
+        if let Some(role) = &self.role {
+            short(
+                "the role of a notice, in bytes,",
+                role,
+                MAX_NOTICE_NAME_BYTES,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The line as it travels. A number of seconds that is not finite is written as null,
+    /// which the reader refuses: it never comes to that, the engine's are finite.
+    fn to_value(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("until_tick".into(), json!(self.until_tick));
+        out.insert("shown_at_s".into(), json!(self.shown_at_s));
+        out.insert("until_s".into(), json!(self.until_s));
+        out.insert("text".into(), Value::String(self.text.clone()));
+        if let Some(keyed) = &self.by_key {
+            // Pairs, in the order they were given: an object would sort them.
+            let args: Vec<Value> = keyed
+                .args
+                .iter()
+                .map(|(name, value)| json!([name, value]))
+                .collect();
+            out.insert("key".into(), Value::String(keyed.key.clone()));
+            out.insert("args".into(), Value::Array(args));
+        }
+        out.insert(
+            "to".into(),
+            match &self.to {
+                None => Value::Null,
+                Some(Recipient::Entity(id)) => json!(id.0),
+                Some(Recipient::Tag(tag)) => json!(format!("tag:{tag}")),
+            },
+        );
+        out.insert(
+            "recipients".into(),
+            match &self.recipients {
+                None => Value::Null,
+                Some(ids) => Value::Array(ids.iter().map(|id| json!(id.0)).collect()),
+            },
+        );
+        if let Some(role) = &self.role {
+            out.insert("role".into(), Value::String(role.clone()));
+        }
+        Value::Object(out)
+    }
+
+    /// Reads a notice; any value whatever gives a notice or an error.
+    fn from_json(mut body: Map<String, Value>) -> Result<Notice, NetError> {
+        let until_tick = number(&mut body, "until_tick")?;
+        let shown_at_s = take(&mut body, "shown_at_s")
+            .as_f64()
+            .ok_or_else(|| malformed("a notice's `shown_at_s` is not a finite number"))?;
+        let until_s = take(&mut body, "until_s")
+            .as_f64()
+            .ok_or_else(|| malformed("a notice's `until_s` is not a finite number"))?;
+        let text = match take(&mut body, "text") {
+            Value::String(text) if !text.is_empty() && text.len() <= MAX_NOTICE_TEXT_BYTES => text,
+            Value::String(text) if text.is_empty() => {
+                return Err(malformed("a notice's `text` is empty"));
+            }
+            Value::String(text) => {
+                return Err(NetError::TooLarge {
+                    what: "the words of a notice, in bytes,",
+                    size: text.len(),
+                    max: MAX_NOTICE_TEXT_BYTES,
+                });
+            }
+            _ => return Err(malformed("a notice's `text` is not text")),
+        };
+        let key = match take(&mut body, "key") {
+            Value::Null => None,
+            Value::String(key) => {
+                short(
+                    "the key of a notice, in bytes,",
+                    &key,
+                    MAX_NOTICE_NAME_BYTES,
+                )?;
+                Some(key)
+            }
+            _ => return Err(malformed("a notice's `key` is not text")),
+        };
+        let args = match (key.as_ref(), take(&mut body, "args")) {
+            (None, Value::Null) => Vec::new(),
+            (None, _) => return Err(malformed("a notice's `args` come with a `key`")),
+            (Some(_), Value::Array(args)) => {
+                if args.len() > MAX_NOTICE_ARGS {
+                    return Err(NetError::TooLarge {
+                        what: "the arguments of a notice's text,",
+                        size: args.len(),
+                        max: MAX_NOTICE_ARGS,
+                    });
+                }
+                let mut out = Vec::with_capacity(args.len());
+                for pair in args {
+                    let (name, value) = match pair {
+                        Value::Array(mut pair) if pair.len() == 2 => {
+                            let value = pair.pop().unwrap_or(Value::Null);
+                            let name = match pair.pop() {
+                                Some(Value::String(name)) => name,
+                                _ => {
+                                    return Err(malformed(
+                                        "the name of an argument of a notice's text is not text",
+                                    ));
+                                }
+                            };
+                            (name, value)
+                        }
+                        _ => {
+                            return Err(malformed(
+                                "an argument of a notice's text is not a `[name, value]` pair",
+                            ));
+                        }
+                    };
+                    short(
+                        "the name of an argument of a notice, in bytes,",
+                        &name,
+                        MAX_NOTICE_NAME_BYTES,
+                    )?;
+                    let short_value = match &value {
+                        Value::String(text) => text.len() <= MAX_NOTICE_TEXT_BYTES,
+                        Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+                        Value::Bool(_) => true,
+                        _ => false,
+                    };
+                    if !short_value {
+                        return Err(malformed(format!(
+                            "the argument `{name}` of a notice's text is not a short value (a \
+                             text, a number or a boolean)"
+                        )));
+                    }
+                    out.push((name, value));
+                }
+                out
+            }
+            (Some(_), _) => return Err(malformed("a notice with a `key` has no `args`")),
+        };
+        let to = match take(&mut body, "to") {
+            Value::Null => None,
+            Value::Number(id) => Some(Recipient::Entity(EntityId(
+                id.as_u64()
+                    .ok_or_else(|| malformed("a notice's `to` is not a character's id"))?,
+            ))),
+            Value::String(reference) => {
+                let tag = reference
+                    .strip_prefix("tag:")
+                    .filter(|tag| !tag.is_empty())
+                    .ok_or_else(|| {
+                        malformed(
+                            "a notice's `to` is neither a character's id, `tag:<tag>` nor null",
+                        )
+                    })?;
+                short("the tag of a notice, in bytes,", tag, MAX_NOTICE_NAME_BYTES)?;
+                Some(Recipient::Tag(tag.to_string()))
+            }
+            _ => {
+                return Err(malformed(
+                    "a notice's `to` is neither a character's id, `tag:<tag>` nor null",
+                ));
+            }
+        };
+        let recipients = match take(&mut body, "recipients") {
+            Value::Null => None,
+            Value::Array(ids) => {
+                if ids.len() > MAX_RECIPIENTS {
+                    return Err(NetError::TooLarge {
+                        what: "the characters a notice reaches,",
+                        size: ids.len(),
+                        max: MAX_RECIPIENTS,
+                    });
+                }
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    out.push(EntityId(id.as_u64().ok_or_else(|| {
+                        malformed("a character a notice reaches is not an id")
+                    })?));
+                }
+                Some(out)
+            }
+            _ => return Err(malformed("a notice's `recipients` is not a list nor null")),
+        };
+        let role = match take(&mut body, "role") {
+            Value::Null => None,
+            Value::String(role) => {
+                short(
+                    "the role of a notice, in bytes,",
+                    &role,
+                    MAX_NOTICE_NAME_BYTES,
+                )?;
+                Some(role)
+            }
+            _ => return Err(malformed("a notice's `role` is not text")),
+        };
+        Ok(Notice {
+            until_tick,
+            text,
+            by_key: key.map(|key| Keyed { key, args }),
+            to,
+            recipients,
+            role,
+            shown_at_s,
+            until_s,
+        })
+    }
+}
+
+impl SeatChange {
+    /// The change as it travels.
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.seat,
+            "role": self.role.name(),
+            "entities": self.entities.iter().map(|id| id.0).collect::<Vec<u64>>(),
+        })
+    }
+
+    /// Reads the change; any value whatever gives one or an error.
+    fn from_json(mut body: Map<String, Value>) -> Result<SeatChange, NetError> {
+        let seat = u32::try_from(number(&mut body, "id")?).map_err(|_| NetError::Malformed {
+            what: "seat",
+            detail: "above the largest seat number".to_string(),
+        })?;
+        let role = match take(&mut body, "role") {
+            Value::String(name) => Role::parse(&name).ok_or_else(|| {
+                malformed(format!(
+                    "`{name}` is no role; it is player, spectator or game_master"
+                ))
+            })?,
+            _ => return Err(malformed("a seat's `role` is not text")),
+        };
+        let entities = match take(&mut body, "entities") {
+            Value::Array(ids) => {
+                if ids.len() > crate::server::MAX_OWNED {
+                    return Err(NetError::TooLarge {
+                        what: "the entities of a seat",
+                        size: ids.len(),
+                        max: crate::server::MAX_OWNED,
+                    });
+                }
+                ids.into_iter()
+                    .map(|id| {
+                        id.as_u64()
+                            .map(EntityId)
+                            .ok_or_else(|| malformed("an entity of a seat is not an id"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            _ => return Err(malformed("a seat's `entities` is not a list")),
+        };
+        Ok(SeatChange {
+            seat,
+            role,
+            entities,
+        })
+    }
+}
+
 impl Message {
     /// The message as bytes.
     pub fn encode(&self) -> Result<Vec<u8>, NetError> {
@@ -228,6 +632,11 @@ impl Message {
                 json!({ "doc": Value::Object(doc) })
             }
             Message::Records(records) => json!({ "records": records_json(records)? }),
+            Message::Notice(notice) => {
+                notice.check()?;
+                json!({ "notice": notice.to_value() })
+            }
+            Message::Seat(change) => json!({ "seat": change.to_json() }),
         };
         serde_json::to_vec(&value).map_err(|e| malformed(format!("cannot be written: {e}")))
     }
@@ -242,7 +651,7 @@ impl Message {
         let mut outer = outer.into_iter();
         let (Some((kind, body)), None) = (outer.next(), outer.next()) else {
             return Err(malformed(
-                "it has not exactly one field: request, reply, doc or records",
+                "it has not exactly one field: request, reply, doc, records, notice or seat",
             ));
         };
         if kind == "records" {
@@ -305,8 +714,10 @@ impl Message {
                     scenario,
                 })))
             }
+            "notice" => Ok(Message::Notice(Box::new(Notice::from_json(body)?))),
+            "seat" => Ok(Message::Seat(SeatChange::from_json(body)?)),
             other => Err(malformed(format!(
-                "`{other}` is no message; request, reply, doc and records are"
+                "`{other}` is no message; request, reply, doc, records, notice and seat are"
             ))),
         }
     }
@@ -316,6 +727,34 @@ impl Message {
 mod tests {
     use super::*;
     use gamecraft_world::{EntityDraft, World};
+
+    fn notice() -> Notice {
+        Notice {
+            until_tick: 480,
+            text: "The ember changed hands.".to_string(),
+            by_key: Some(Keyed {
+                key: "hearthward.msg_passed".to_string(),
+                args: vec![
+                    ("who".to_string(), json!("Ana")),
+                    ("passes".to_string(), json!(2)),
+                    ("cold".to_string(), json!(false)),
+                ],
+            }),
+            to: Some(Recipient::Tag("player".to_string())),
+            recipients: Some(vec![EntityId(3), EntityId(4)]),
+            role: Some("objective".to_string()),
+            shown_at_s: 2.0,
+            until_s: 6.0,
+        }
+    }
+
+    fn seat() -> SeatChange {
+        SeatChange {
+            seat: 7,
+            role: Role::GameMaster,
+            entities: vec![EntityId(9)],
+        }
+    }
 
     fn entity() -> Entity {
         let mut world = World::new("m", 1);
@@ -368,6 +807,25 @@ mod tests {
                 }),
             })),
             Message::Records(vec![(EntityId(1), Some(entity()))]),
+            Message::Notice(Box::new(notice())),
+            Message::Notice(Box::new(Notice {
+                by_key: None,
+                to: None,
+                recipients: None,
+                role: None,
+                ..notice()
+            })),
+            Message::Notice(Box::new(Notice {
+                to: Some(Recipient::Entity(EntityId(12))),
+                recipients: Some(vec![EntityId(12)]),
+                ..notice()
+            })),
+            Message::Seat(seat()),
+            Message::Seat(SeatChange {
+                role: Role::Player,
+                entities: Vec::new(),
+                ..seat()
+            }),
         ];
         for message in messages {
             assert_eq!(
@@ -395,8 +853,89 @@ mod tests {
             r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": {"vars": {"a": null}, "objectives": []}}}"#,
             r#"{"doc": {"journal": 1, "next_entity_id": 1, "entities": [], "scenario": {"vars": {}, "objectives": [{"id": 1}]}}}"#,
             r#"{"nothing": {}}"#,
+            r#"{"notice": 1}"#,
+            r#"{"notice": {}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": ""}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": null, "until_s": 1, "text": "a"}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "to": "tag:"}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "to": "Scout"}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "to": -3}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "recipients": [1, "x"]}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "recipients": 3}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "key": "k"}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "args": {}}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "key": "k", "args": [["x", [1]]]}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "key": "k", "args": [["x"]]}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "key": "k", "args": [["x", 1], 3]}}"#,
+            r#"{"notice": {"until_tick": 2, "shown_at_s": 0, "until_s": 1, "text": "a", "role": 3}}"#,
+            r#"{"notice": {"until_tick": -2, "shown_at_s": 0, "until_s": 1, "text": "a"}}"#,
+            r#"{"seat": 1}"#,
+            r#"{"seat": {"id": 1, "role": "warden", "entities": []}}"#,
+            r#"{"seat": {"id": 1, "role": "player", "entities": ["x"]}}"#,
+            r#"{"seat": {"id": 1, "role": "player"}}"#,
+            r#"{"seat": {"role": "player", "entities": []}}"#,
         ] {
             assert!(Message::decode(text.as_bytes()).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_notice_over_its_caps_is_refused_before_it_travels() {
+        let long = Notice {
+            text: "x".repeat(MAX_NOTICE_TEXT_BYTES + 1),
+            ..notice()
+        };
+        assert!(matches!(
+            Message::Notice(Box::new(long)).encode(),
+            Err(NetError::TooLarge { .. })
+        ));
+        let long = Notice {
+            by_key: Some(Keyed {
+                key: "k".repeat(MAX_NOTICE_NAME_BYTES + 1),
+                args: Vec::new(),
+            }),
+            ..notice()
+        };
+        assert!(matches!(
+            Message::Notice(Box::new(long)).encode(),
+            Err(NetError::TooLarge { .. })
+        ));
+        let many = Notice {
+            recipients: Some(vec![EntityId(1); MAX_RECIPIENTS + 1]),
+            ..notice()
+        };
+        assert!(
+            Message::decode(&Message::Notice(Box::new(many)).encode().unwrap()).is_err(),
+            "the reader caps what the writer did not"
+        );
+    }
+
+    #[test]
+    fn a_notice_is_listed_as_sim_state_lists_a_message() {
+        let listed = notice().listed(Some(300));
+        assert_eq!(listed["text"], "The ember changed hands.");
+        assert_eq!(listed["to"], "tag:player");
+        assert_eq!(listed["recipients"], json!([3, 4]));
+        assert_eq!(listed["key"], "hearthward.msg_passed");
+        assert_eq!(
+            listed["args"],
+            json!({"who": "Ana", "passes": 2, "cold": false})
+        );
+        assert_eq!(listed["role"], "objective");
+        assert_eq!(listed["shown_at_s"], 2.0);
+        assert_eq!(listed["until_s"], 6.0);
+        assert_eq!(listed["until_tick"], 480);
+        assert_eq!(listed["left_s"], 3.0);
+        // Past its time nothing is left, never a negative time.
+        assert_eq!(notice().listed(Some(900))["left_s"], 0.0);
+        assert_eq!(notice().listed(None)["left_s"], Value::Null);
+        assert!(notice().is_for(EntityId(4)));
+        assert!(!notice().is_for(EntityId(5)));
+        let everyone = Notice {
+            to: None,
+            recipients: None,
+            ..notice()
+        };
+        assert!(everyone.is_for(EntityId(5)));
     }
 }

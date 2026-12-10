@@ -289,16 +289,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              the edits of the document and the records of moving entities it was sent, and \
              the replication's packets, bytes, relevant entities and the records the byte \
              budget deferred; besides, the journal's length, the hellos refused and the bad \
-             packets. On a client: its seat and role, the server's clock and how far ahead its \
-             inputs are buffered, and what it holds. A host that takes part in no session \
-             refuses it, saying so. The document does not change.",
+             packets, how many messages it was sent and how often the host changed its role. \
+             Besides, the journal's length, the hellos refused, the bad packets, the messages \
+             sent to the seats and those dropped, and the role changes. On a client: its seat \
+             and role, the server's clock and how far ahead its inputs are buffered, what it \
+             holds, how many messages came and how often its role was changed, and the messages \
+             that still show. A host that takes part in no session refuses it, saying so. The \
+             document does not change.",
             vec![],
             "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
              connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
-             document, requests, bad_packets, bad_messages, replication}], connections, \
-             journal, document_edits, refused, bad_packets} or {role: \"client\", state, seat, \
-             seat_role, entities, server_tick, input_depth, inputs_pending, held, document, \
-             channel, replication, bad_packets, bad_messages}",
+             document, requests, bad_packets, bad_messages, replication, notices_sent, \
+             role_changes}], connections, journal, document_edits, refused, bad_packets, notices, \
+             notices_dropped, role_changes} or {role: \"client\", state, seat, seat_role, \
+             entities, server_tick, input_depth, inputs_pending, held, document, channel, \
+             replication, bad_packets, bad_messages, role_changes, notices_received, messages}",
             json!({}),
         ),
         host_spec(
@@ -309,7 +314,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              in engine.commands). A `game_master` changes and directs the world with the \
              world's commands, a `player` acts for its own characters, a `spectator` only \
              asks. A seat made a player that plays nothing is given the first free character, \
-             or the change is refused. Only the host that serves the session gives roles; the \
+             or the change is refused. The seat's client is told at once, reliably, and reports \
+             the new role in net.state. Only the host that serves the session gives roles; the \
              document does not change.",
             vec![
                 param("seat", T::Integer, "The seat, as net.state lists it.").required(),

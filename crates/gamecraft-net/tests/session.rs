@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use gamecraft_engine::Recipient;
 use gamecraft_engine::Session;
 use gamecraft_math::Rng;
 use gamecraft_net::session::{moving, record};
@@ -28,7 +29,8 @@ use gamecraft_net::{
     SessionConfig, capture, exact_states, total_journal,
 };
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Tags, Terrain, TerrainSource,
+    World,
 };
 use serde_json::{Map, Value, json};
 
@@ -221,6 +223,8 @@ fn run(
         host.compensated
             .extend(host.net.compensate(now, &mut host.session));
         host.net.note_shots(now, &host.session);
+        // The messages shown by the step (a trigger's, a script's), as the server's host does.
+        host.net.note_messages(now, &host.session);
         let replicas = capture(host.session.live().unwrap());
         host.history.insert(now, replicas.clone());
         host.net.note_owners(now, host.session.live().unwrap());
@@ -1230,6 +1234,7 @@ fn step_alone(host: &mut Host, ticks: std::ops::RangeInclusive<u64>) {
     for now in ticks {
         host.handle(now);
         host.session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        host.net.note_messages(now, &host.session);
         let replicas = capture(host.session.live().unwrap());
         host.history.insert(now, replicas.clone());
         host.net.send(now, host.session.current_world(), &replicas);
@@ -1283,6 +1288,7 @@ fn join_at(tick: u64, edits: u64) -> (u64, u64, std::time::Duration) {
         now += ticks;
     }
     assert_eq!(host.tick(), tick);
+    host.net.note_messages(tick, &host.session);
     host.net.connect(ClientId(1)).unwrap();
     let mut peers = vec![peer(
         1,
@@ -1369,6 +1375,16 @@ fn a_dropped_player_returns_by_its_token_to_its_standing_character() {
         && e.params["entity"] == ids[0].0
         && e.params["forward"] == 0.0));
 
+    // A line shown while the seat is away still shows when it returns: it comes with its
+    // document.
+    host.session
+        .run(
+            "message.show",
+            &json!({"text": "Back so soon?", "seconds": 60}),
+        )
+        .unwrap();
+    host.net.note_messages(200, &host.session);
+
     // A stranger with a made-up token is refused; the player's own token brings it back to
     // its seat and its character, on a new connection.
     host.net.connect(ClientId(2)).unwrap();
@@ -1401,6 +1417,11 @@ fn a_dropped_player_returns_by_its_token_to_its_standing_character() {
     assert_eq!(peers[0].client.state(), ClientState::Seated);
     let welcome = peers[0].client.welcome().unwrap();
     assert_eq!((welcome.seat, welcome.owned.clone()), (1, vec![ids[0]]));
+    let messages = peers[0].client.messages_json(None);
+    let messages = messages.as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["text"], "Back so soon?");
+    assert_eq!(peers[0].client.state_json()["notices_received"], 1);
     assert_eq!(peers[1].client.state(), ClientState::Refused);
     assert!(peers[1].client.refusal().unwrap().contains("token"));
     let seats = host.net.seats();
@@ -1779,4 +1800,411 @@ fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
     assert!(sounds(&mut peers[2]).is_empty());
     assert_eq!(gamecraft_net::audible_reach_m(30.0), 1.0);
     assert_eq!(gamecraft_net::audible_reach_m(f64::NAN), 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages and roles (2026-12-10)
+
+/// The world of [`world`] with `first` and `second` tagged `player`: what `tag:player`
+/// reaches.
+fn tagged_world() -> (World, [EntityId; 3], EntityId) {
+    let (mut world, ids, crate_id) = world();
+    for id in &ids[..2] {
+        world
+            .entity_mut(*id)
+            .unwrap()
+            .components
+            .push(Component::Tags(Tags {
+                tags: vec!["player".to_string()],
+            }));
+    }
+    (world, ids, crate_id)
+}
+
+/// The words of the notices, in their order.
+fn words(notices: &[gamecraft_net::Notice]) -> Vec<&str> {
+    notices.iter().map(|notice| notice.text.as_str()).collect()
+}
+
+/// The server's `net.state` of one seat.
+fn seat_json(state: &Value, seat: u32) -> Value {
+    state["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["seat"] == seat)
+        .unwrap()
+        .clone()
+}
+
+/// A message reaches the seats whose characters its `to` selects and nobody else; a game
+/// master and a spectator see every message; each seat is given each once; a seat that joins
+/// while a message still shows is sent it; and what is over leaves the client's list.
+#[test]
+fn a_message_reaches_the_seats_it_is_for_and_a_master_and_a_spectator_see_every_one() {
+    let (world, ids, _) = tagged_world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("bo", Role::Player),
+        ("cy", Role::Player),
+        ("gil", Role::GameMaster),
+        ("mia", Role::Spectator),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    run(&mut host, &mut peers, 1..=30, |_, _, _| None);
+    assert_eq!(peers[1].client.welcome().unwrap().owned, vec![ids[1]]);
+
+    // A game master's line for every character tagged `player`, a request over the channel...
+    let asked = peers[3]
+        .client
+        .request(
+            "message.show",
+            json!({"text": "Keepers, to the hearth.", "to": "tag:player", "role": "objective"}),
+        )
+        .unwrap();
+    run(&mut host, &mut peers, 31..=60, |_, _, _| None);
+    assert!(
+        peers[3]
+            .replies
+            .iter()
+            .any(|(id, result)| *id == asked && result.is_ok()),
+        "{:?}",
+        peers[3].replies
+    );
+    // ...and the host's own line for Bo alone, as `serve` runs one from standard input.
+    host.session
+        .run(
+            "message.show",
+            &json!({"text": "Bo, take the ember.", "to": ids[1].0}),
+        )
+        .unwrap();
+    run(&mut host, &mut peers, 61..=110, |_, _, _| None);
+
+    let taken: Vec<Vec<gamecraft_net::Notice>> =
+        peers.iter_mut().map(|p| p.client.take_notices()).collect();
+    let all = ["Keepers, to the hearth.", "Bo, take the ember."];
+    assert_eq!(
+        words(&taken[0]),
+        ["Keepers, to the hearth."],
+        "Ana is tagged and is not Bo"
+    );
+    assert_eq!(words(&taken[1]), all, "Bo is tagged and is Bo");
+    assert!(
+        words(&taken[2]).is_empty(),
+        "Cy has neither the tag nor the name"
+    );
+    assert_eq!(words(&taken[3]), all, "a game master sees every message");
+    assert_eq!(words(&taken[4]), all, "and so does a spectator");
+
+    // What travelled is what `message.show` answers: who it is for and whom it reached.
+    let first = &taken[1][0];
+    assert_eq!(first.to, Some(Recipient::Tag("player".to_string())));
+    assert_eq!(first.recipients, Some(vec![ids[0], ids[1]]));
+    assert_eq!(first.role.as_deref(), Some("objective"));
+    let shown = host.session.messages_since(0);
+    assert_eq!(shown.len(), 2);
+    assert_eq!(first.until_tick, shown[0].until_tick);
+    assert_eq!(taken[1][1].until_tick, shown[1].until_tick);
+    assert_eq!(first.until_s - first.shown_at_s, 5.0);
+    assert_eq!(taken[1][1].recipients, Some(vec![ids[1]]));
+    assert_eq!(taken[1][1].role, None);
+
+    // Each once: to take again is to take nothing.
+    for p in &mut peers {
+        assert!(p.client.take_notices().is_empty());
+    }
+
+    // A client's list is `sim.state`'s, with the time each has left.
+    let bo = peers[1].client.state_json();
+    assert_eq!(bo["seat_role"], "player");
+    assert_eq!(bo["notices_received"], 2);
+    let messages = bo["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["text"], "Keepers, to the hearth.");
+    assert_eq!(messages[0]["to"], "tag:player");
+    assert_eq!(messages[0]["recipients"], json!([ids[0].0, ids[1].0]));
+    assert_eq!(messages[0]["role"], "objective");
+    assert_eq!(messages[1]["text"], "Bo, take the ember.");
+    assert_eq!(messages[1]["to"], ids[1].0);
+    assert_eq!(messages[1]["recipients"], json!([ids[1].0]));
+    let left = messages[1]["left_s"].as_f64().unwrap();
+    assert!((0.0..=5.0).contains(&left), "{left}");
+    // Only what a character sees: Bo's own line is not Ana's.
+    assert_eq!(
+        peers[1]
+            .client
+            .messages_json(Some(ids[0]))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        peers[1]
+            .client
+            .messages_json(Some(ids[1]))
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // The server counted: per seat what it was sent, in all what was shown.
+    let state = host.net.state_json(110);
+    assert_eq!(state["notices"], 2);
+    assert_eq!(state["role_changes"], 0);
+    for (index, sent) in [1, 2, 0, 2, 2].into_iter().enumerate() {
+        let seat = peers[index].client.welcome().unwrap().seat;
+        assert_eq!(
+            seat_json(&state, seat)["notices_sent"],
+            sent,
+            "peer {index}"
+        );
+    }
+
+    // A seat that joins while both still show is sent them, after its document.
+    host.net.connect(ClientId(6)).unwrap();
+    peers.push(peer(
+        6,
+        NetClient::new(hello("late", Role::Spectator), world.clone()).unwrap(),
+        clean(3),
+        6,
+    ));
+    run(&mut host, &mut peers, 111..=140, |_, _, _| None);
+    assert_eq!(words(&peers[5].client.take_notices()), all);
+    assert_eq!(
+        seat_json(&host.net.state_json(140), 6)["notices_sent"],
+        2,
+        "nothing else was shown since"
+    );
+
+    // Five seconds after they were shown they are over.
+    run(&mut host, &mut peers, 141..=420, |_, _, _| None);
+    for p in &mut peers {
+        assert!(
+            p.client.messages_json(None).as_array().unwrap().is_empty(),
+            "over after five seconds"
+        );
+        assert!(p.client.take_notices().is_empty());
+    }
+    assert_eq!(host.net.state_json(420)["notices"], 2);
+}
+
+/// Over links that lose a tenth of their frames both ways, every message reaches every seat
+/// exactly once and in the order it was shown, through forty ticks in which a link loses
+/// everything: the reliable channel sends a lost one again until it is acknowledged.
+#[test]
+fn over_a_lossy_link_every_message_arrives_exactly_once_in_order_and_after_a_blackout() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("bo", Role::Player),
+        ("gil", Role::GameMaster),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, lossy(), u64::from(conn) * 13));
+    }
+    run(&mut host, &mut peers, 1..=20, |_, _, _| None);
+
+    // The host's own line every eleven ticks and the master's every seven, for two hundred
+    // ticks; Bo's link from the server loses everything for forty ticks in the middle.
+    const LAST: u64 = 220;
+    const DARK: std::ops::RangeInclusive<u64> = 90..=130;
+    let mut shown: u64 = 0;
+    for now in 21..=LAST {
+        if now % 11 == 0 {
+            host.session
+                .run(
+                    "message.show",
+                    &json!({"text": format!("host line {now}"), "seconds": 120}),
+                )
+                .unwrap();
+            shown += 1;
+        }
+        run(&mut host, &mut peers, now..=now, |index, now, client| {
+            if index == 2 && now % 7 == 0 && client.state() == ClientState::Seated {
+                client
+                    .request(
+                        "message.show",
+                        json!({"text": format!("master line {now}"), "seconds": 120}),
+                    )
+                    .unwrap();
+                shown += 1;
+            }
+            None
+        });
+        peers[1].down.set_profile(if DARK.contains(&now) {
+            Profile {
+                loss_per_mille: 1000,
+                ..lossy()
+            }
+        } else {
+            lossy()
+        });
+    }
+    // Time for what was lost to be sent again and acknowledged.
+    run(&mut host, &mut peers, LAST + 1..=520, |_, _, _| None);
+
+    let expected: Vec<String> = host
+        .session
+        .messages_since(0)
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(expected.len() as u64, shown);
+    assert!(expected.iter().any(|t| t.starts_with("host")));
+    assert!(expected.iter().any(|t| t.starts_with("master")));
+    let lost: u64 = peers
+        .iter()
+        .map(|p| p.down.stats().lost + p.up.stats().lost)
+        .sum();
+    assert!(lost > 20, "the links lost {lost} frames");
+    for (index, p) in peers.iter_mut().enumerate() {
+        let got: Vec<String> = p
+            .client
+            .take_notices()
+            .into_iter()
+            .map(|n| n.text)
+            .collect();
+        assert_eq!(got, expected, "peer {index}");
+        assert!(p.client.take_notices().is_empty(), "each once");
+        assert_eq!(p.client.state_json()["notices_received"], shown);
+    }
+    assert_eq!(host.net.stats().notices, shown);
+    assert_eq!(host.net.stats().notices_dropped, 0);
+    let state = host.net.state_json(520);
+    let bo = seat_json(&state, 2);
+    assert!(
+        bo["channel"]["units_resent"].as_u64().unwrap() > 0,
+        "the blackout cost resends: {bo}"
+    );
+    for p in &peers {
+        let seat = p.client.welcome().unwrap().seat;
+        assert_eq!(seat_json(&state, seat)["notices_sent"], shown);
+    }
+}
+
+/// A role the host gives reaches the seat in the next packet, and so within one packet
+/// interval; a spectator made a player is told its character too; and over a link that loses
+/// everything for a while the message is sent again until it is acknowledged.
+#[test]
+fn a_role_change_reaches_the_seat_within_a_packet_interval_lost_packets_or_not() {
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("mia", Role::Spectator),
+        ("gil", Role::Spectator),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    run(&mut host, &mut peers, 1..=40, |_, _, _| None);
+    let seats: Vec<u32> = peers
+        .iter()
+        .map(|p| p.client.welcome().unwrap().seat)
+        .collect();
+    assert_eq!(seats, [1, 2, 3]);
+    for p in &peers {
+        assert_eq!(p.client.state_json()["role_changes"], 0);
+    }
+
+    // Mia is made a game master: the message leaves in the next packet, and three ticks of
+    // latency later her client reports it.
+    host.net.set_role(2, Role::GameMaster).unwrap();
+    let before = host.net.seat_stats(2).unwrap().session_packets;
+    run(&mut host, &mut peers, 41..=41, |_, _, _| None);
+    assert_eq!(
+        host.net.seat_stats(2).unwrap().session_packets,
+        before + 1,
+        "the role left in the next packet"
+    );
+    assert_eq!(
+        peers[1].client.state_json()["seat_role"],
+        "spectator",
+        "still on the way"
+    );
+    run(&mut host, &mut peers, 42..=44, |_, _, _| None);
+    assert_eq!(peers[1].client.welcome().unwrap().role, Role::GameMaster);
+    let mia = peers[1].client.state_json();
+    assert_eq!(mia["seat_role"], "game_master");
+    assert_eq!(mia["role_changes"], 1);
+    assert_eq!(peers[0].client.state_json()["seat_role"], "player");
+    assert_eq!(peers[2].client.state_json()["seat_role"], "spectator");
+
+    // Gil is made a player: given the first free character, and told both.
+    host.net.set_role(3, Role::Player).unwrap();
+    run(&mut host, &mut peers, 45..=48, |_, _, _| None);
+    let gil = peers[2].client.state_json();
+    assert_eq!(gil["seat_role"], "player");
+    assert_eq!(gil["entities"], json!([ids[1].0]));
+    assert_eq!(gil["role_changes"], 1);
+    assert_eq!(peers[2].client.welcome().unwrap().owned, vec![ids[1]]);
+    assert_eq!(
+        host.net.seats().iter().find(|s| s.0 == 3).unwrap().1,
+        Role::Player
+    );
+
+    // Ana is made a spectator while her link from the server loses everything: nothing comes
+    // through, and three ticks after the link is whole again her client reports it, from a
+    // message sent again.
+    peers[0].down.set_profile(Profile {
+        loss_per_mille: 1000,
+        ..clean(3)
+    });
+    host.net.set_role(1, Role::Spectator).unwrap();
+    run(&mut host, &mut peers, 49..=80, |_, _, _| None);
+    assert_eq!(
+        peers[0].client.state_json()["seat_role"],
+        "player",
+        "nothing came through"
+    );
+    assert!(peers[0].down.stats().lost >= 3);
+    peers[0].down.set_profile(clean(3));
+    let mut at = 80;
+    while peers[0].client.state_json()["seat_role"] != "spectator" {
+        at += 1;
+        assert!(
+            at <= 80 + 12 + 3 + 2,
+            "not by tick {at}: a message sent again takes the resend time and the latency"
+        );
+        run(&mut host, &mut peers, at..=at, |_, _, _| None);
+    }
+    assert_eq!(peers[0].client.welcome().unwrap().role, Role::Spectator);
+    assert_eq!(peers[0].client.state_json()["role_changes"], 1);
+    assert_eq!(host.net.stats().role_changes, 3);
+    let state = host.net.state_json(at);
+    assert_eq!(state["role_changes"], 3);
+    assert_eq!(seat_json(&state, 1)["role_changes"], 1);
+    let roles: Vec<&str> = host.net.seats().iter().map(|seat| seat.1.name()).collect();
+    assert_eq!(roles, ["spectator", "game_master", "player"]);
+    assert!(
+        seat_json(&state, 1)["channel"]["units_resent"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "the message was sent again until it was acknowledged"
+    );
 }
