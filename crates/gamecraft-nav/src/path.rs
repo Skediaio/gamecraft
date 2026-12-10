@@ -766,23 +766,43 @@ fn funnel(start: Point, portals: &[(Point, Point)], end: Point) -> Vec<Point> {
 
 /// How many metres of a path are swum: of every stretch between two corners, the share of
 /// samples along it (half a voxel apart) that lie in a swum polygon among `nodes`, the
-/// polygons the path crosses. A sample in a crack between polygons (a tile's corner, the half
-/// voxel a polygon ends inside its columns) counts as the one before it.
+/// polygons the path crosses. A sample lies in a polygon when the polygon contains it or when
+/// it lies in one of its columns ([`TileMesh::column_of`], [`Rect::holds`]): a polygon ends
+/// half a voxel inside its columns, and the polygons of two tiles leave a voxel-wide strip
+/// along their common border that is nobody's while every column of it is somebody's. A way
+/// that crosses a tile border on the slant (a corner on the border, then a corner in the tile
+/// beyond) runs in that strip for the length of a leg: until 2026-12-10 no sample of such a
+/// leg lay in a polygon, and a river 12 m wide lost the 3.8 m east of its centre line. A
+/// sample in no polygon of the way (under a jump down) is as the sample before it in its
+/// stretch, else as the one after it; a stretch with none is as the last sample that lay in
+/// one.
 fn swim_m(tiles: &mut dyn Tiles, points: &[Point], nodes: &[Node]) -> f64 {
     let tile_m = tiles.tile_m();
     let under = |tiles: &mut dyn Tiles, x: i64, z: i64| -> Option<bool> {
         let tile = tile_of_fixed(tile_m, x, z)?;
         let mesh = tiles.tile(tile)?;
-        nodes
+        let column = mesh.column_of(x, z);
+        // The polygon that contains the sample, else the first of the way whose column the
+        // sample lies in.
+        let mut by_column: Option<bool> = None;
+        for rect in nodes
             .iter()
             .filter(|node| node.tile == tile)
-            .find_map(|node| {
-                let rect = mesh.rects.get(node.rect as usize)?;
-                mesh.contains(rect, x, z).then_some(rect.swim)
-            })
+            .filter_map(|node| mesh.rects.get(node.rect as usize))
+        {
+            if mesh.contains(rect, x, z) {
+                return Some(rect.swim);
+            }
+            if by_column.is_none() && column.is_some_and(|(c, r)| rect.holds(c, r)) {
+                by_column = Some(rect.swim);
+            }
+        }
+        by_column
     };
     let half = FIXED / 2;
     let mut swim = 0.0;
+    // The last sample that lay in a polygon of the way: for a stretch that lies in none.
+    let mut last: Option<bool> = None;
     for pair in points.windows(2) {
         let [a, b] = pair else {
             continue;
@@ -794,20 +814,45 @@ fn swim_m(tiles: &mut dyn Tiles, points: &[Point], nodes: &[Node]) -> f64 {
             / i128::from(half))
         .clamp(1, 1_000_000);
         let (mut wet, mut dry) = (0u64, 0u64);
-        let mut last: Option<bool> = None;
+        // The samples before the first one that lies in a polygon of the way, and whether
+        // one did.
+        let (mut lead, mut lain) = (0u64, false);
         for i in 0..=steps {
             let x = a.x as i128 + i128::from(b.x - a.x) * i / steps;
             let z = a.z as i128 + i128::from(b.z - a.z) * i / steps;
             let (Some(x), Some(z)) = (i64::try_from(x).ok(), i64::try_from(z).ok()) else {
                 continue;
             };
-            let found = under(tiles, x, z).or(last);
-            match found {
-                Some(true) => wet += 1,
-                Some(false) => dry += 1,
-                None => continue,
+            match under(tiles, x, z) {
+                Some(swum) => {
+                    // The samples before it, in the crack at the corner the stretch starts
+                    // from, are as it is.
+                    lain = true;
+                    let all = lead.saturating_add(1);
+                    if swum {
+                        wet = wet.saturating_add(all);
+                    } else {
+                        dry = dry.saturating_add(all);
+                    }
+                    lead = 0;
+                    last = Some(swum);
+                }
+                None if lain => match last {
+                    Some(true) => wet = wet.saturating_add(1),
+                    Some(false) => dry = dry.saturating_add(1),
+                    None => {}
+                },
+                None => lead = lead.saturating_add(1),
             }
-            last = found;
+        }
+        // A stretch in no polygon of the way at all (a jump down): as the last sample that
+        // lay in one.
+        if !lain && lead > 0 {
+            match last {
+                Some(true) => wet = lead,
+                Some(false) => dry = lead,
+                None => {}
+            }
         }
         if wet + dry > 0 {
             swim += length * wet as f64 / (wet + dry) as f64;

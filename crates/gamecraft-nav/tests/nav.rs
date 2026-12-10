@@ -13,9 +13,12 @@
 use gamecraft_math::Portable;
 use gamecraft_nav::path::{Found, PathResult, Place, TileSet, find_path};
 use gamecraft_nav::raster::TileInput;
-use gamecraft_nav::tile::{EAST, TileMesh, opposite};
+use gamecraft_nav::tile::{
+    BorderEdge, EAST, Link, NORTH, OffLink, Point, Rect, SOUTH, TileMesh, WEST, opposite,
+};
 use gamecraft_nav::{
-    Agent, DEFAULT_TILE_M, NavCache, Swim, VOXEL_M, WaterBox, solids_of, solids_on, water_boxes,
+    Agent, AgentKey, DEFAULT_TILE_M, NavCache, Swim, VOXEL_M, WaterBox, solids_of, solids_on,
+    water_boxes,
 };
 use gamecraft_world::LinkKind;
 use gamecraft_world::{
@@ -754,6 +757,214 @@ fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
     assert_eq!(jump.links.len(), 1, "{:?}", jump.links);
     assert_eq!(jump.links[0].kind, LinkKind::Drop);
     assert!(jump.swim_m > 0.0, "{:?}", jump.swim_m);
+}
+
+/// A tile of 4 m (16 voxels) built by hand: the polygons given, an edge on every border each
+/// of them reaches, and the off-mesh links given.
+fn hand_made(
+    tile: [i64; 2],
+    key: AgentKey,
+    rects: Vec<Rect>,
+    links: Vec<Link>,
+    offmesh: Vec<OffLink>,
+) -> TileMesh {
+    const N: i64 = 16;
+    let (ox, oz) = (tile[0].saturating_mul(N), tile[1].saturating_mul(N));
+    let mut border: [Vec<BorderEdge>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for (index, rect) in rects.iter().enumerate() {
+        let Ok(index) = u32::try_from(index) else {
+            continue;
+        };
+        let (c0, c1) = (i64::from(rect.c0), i64::from(rect.c1));
+        let (r0, r1) = (i64::from(rect.r0), i64::from(rect.r1));
+        let along = BorderEdge {
+            lo: oz + r0,
+            hi: oz + r1 + 1,
+            rect: index,
+        };
+        let across = BorderEdge {
+            lo: ox + c0,
+            hi: ox + c1 + 1,
+            rect: index,
+        };
+        if c0 == 0 {
+            border[WEST].push(along);
+        }
+        if c1 + 1 == N {
+            border[EAST].push(along);
+        }
+        if r0 == 0 {
+            border[NORTH].push(across);
+        }
+        if r1 + 1 == N {
+            border[SOUTH].push(across);
+        }
+    }
+    TileMesh {
+        tile,
+        n: 16,
+        key,
+        epoch: 0,
+        rects,
+        links,
+        border,
+        offmesh,
+        rejected: Vec::new(),
+        cells: 0,
+        regions: 0,
+        spans: 0,
+        surfaces: 0,
+        micros: 0,
+    }
+}
+
+#[test]
+fn the_metres_swum_survive_a_way_that_runs_between_the_polygons_of_two_tiles() {
+    // Hand-made tiles of 4 m. Water a swimmer floats on at -1.5 m everywhere, but for a dry
+    // bank 0.5 m up over the west 2 m of tile [-1, 0], which it jumps down from (a drop link,
+    // as the raster places one), and a dry column 0.5 m up at the east edge of tile [0, -1].
+    // The way from the bank to that column: over the link, along row 0 of tile [-1, 0] to the
+    // corner (0, 0.125), the north end of the portal over the tile border x = 0, and from
+    // there on the slant to (3.75, -0.125), the north end of the portal onto the dry column.
+    // That last leg lies between the polygons of the two tiles it crosses for its whole
+    // length: a polygon ends half a voxel inside its columns, the polygons of tile [0, 0] end
+    // at z = 0.125 and those of tile [0, -1] at z = -0.125. Until 2026-12-10 no sample of it
+    // lay in a polygon, and 3.8 m of swimming counted as nothing.
+    const N: u32 = 16;
+    let swimmer = Agent {
+        swim: Some(Swim::default()),
+        ..Agent::new()
+    };
+    let key = swimmer.key().unwrap();
+    let rect = |c0: u32, c1: u32, h: i32, swim: bool, links: Vec<u32>| Rect {
+        c0,
+        r0: 0,
+        c1,
+        r1: N - 1,
+        region: 0,
+        k: 0,
+        heights: vec![h; ((c1 - c0 + 1) * N) as usize],
+        swim,
+        links,
+    };
+    let point = |x: f64, z: f64, h: i32| Point {
+        x: gamecraft_nav::to_fixed(x).unwrap(),
+        z: gamecraft_nav::to_fixed(z).unwrap(),
+        h,
+    };
+    let west = hand_made(
+        [-1, 0],
+        key,
+        vec![
+            rect(0, 7, 500, false, Vec::new()),
+            rect(8, 15, -1500, true, Vec::new()),
+        ],
+        Vec::new(),
+        vec![OffLink {
+            kind: LinkKind::Drop,
+            from: 0,
+            to: Some(1),
+            p: point(-2.125, 0.125, 500),
+            q: point(-1.625, 0.125, -1500),
+            entity: None,
+        }],
+    );
+    let north = hand_made(
+        [0, 0],
+        key,
+        vec![rect(0, 15, -1500, true, Vec::new())],
+        Vec::new(),
+        Vec::new(),
+    );
+    let south = hand_made(
+        [0, -1],
+        key,
+        vec![
+            rect(0, 14, -1500, true, vec![0]),
+            rect(15, 15, 500, false, vec![0]),
+        ],
+        vec![Link {
+            a: 0,
+            b: 1,
+            vertical: true,
+            line: 15,
+            lo: -16,
+            hi: 0,
+        }],
+        Vec::new(),
+    );
+    let mut set = TileSet::new(4.0);
+    for mesh in [west, north, south] {
+        set.meshes.insert(mesh.tile, mesh);
+    }
+    // The columns as the mesh counts them: (3.75, -0.125) is the dry column's, though it
+    // lies in a crack of the polygons (the water ends at 3.625, the dry column starts at
+    // 3.875); a point on the line between two columns is in the eastern (the southern) one.
+    let fixed = |v: f64| gamecraft_nav::to_fixed(v).unwrap();
+    let south = set.meshes.get(&[0, -1]).unwrap();
+    assert_eq!(south.column_of(fixed(3.75), fixed(-0.125)), Some((15, 15)));
+    assert_eq!(south.column_of(fixed(3.749), fixed(-3.9)), Some((14, 0)));
+    assert_eq!(
+        south.column_of(fixed(4.0), fixed(-0.125)),
+        None,
+        "the tile beyond"
+    );
+    assert!(south.rects[0].holds(14, 0) && !south.rects[0].holds(15, 0));
+    let found = path(&mut set, swimmer, place(-3.0, 0.125), place(3.875, -0.125));
+    // The way as described: the jump, the corner on the tile border, then the slant.
+    assert_eq!(found.links.len(), 1, "{:?}", found.links);
+    assert_eq!(found.links[0].kind, LinkKind::Drop);
+    assert_eq!(
+        found.points,
+        vec![
+            point(-3.0, 0.125, 500),
+            point(-2.125, 0.125, 500),
+            point(-1.625, 0.125, -1500),
+            point(0.0, 0.125, -1500),
+            point(3.75, -0.125, 500),
+            point(3.875, -0.125, 500),
+        ],
+        "{:?}",
+        corners(&found)
+    );
+    // The last leg but one lies in no polygon of any tile: it is the strip the polygons
+    // leave on either side of the border z = 0.
+    for i in 0..=100 {
+        let t = i as f64 / 100.0;
+        let x = gamecraft_nav::to_fixed(3.75 * t).unwrap();
+        let z = gamecraft_nav::to_fixed(0.125 - 0.25 * t).unwrap();
+        assert!(
+            set.meshes
+                .values()
+                .all(|m| m.rects.iter().all(|r| !m.contains(r, x, z))),
+            "the sample {i} lies in a polygon"
+        );
+    }
+    // The closed form: water from x = -2 (the first swum column of tile [-1, 0]) on, and
+    // south of the tile border z = 0 only up to x = 3.75, where the dry column begins. The
+    // way sampled a millimetre at a time. Within 0.15 m: half a sample at either edge of the
+    // water, and the corner sample that lies in the dry column.
+    let wet = |x: f64, z: f64| x >= -2.0 && (z >= 0.0 || x < 3.75);
+    let mut closed = 0.0;
+    for pair in found.points.windows(2) {
+        let (a, b) = (pair[0].ground(), pair[1].ground());
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let length = (dx * dx + dz * dz).sqrt();
+        let steps = (length * 1000.0).ceil() as usize;
+        for i in 0..steps {
+            let t = (i as f64 + 0.5) / steps as f64;
+            if wet(a[0] + dx * t, a[1] + dz * t) {
+                closed += length / steps as f64;
+            }
+        }
+    }
+    assert!(
+        (found.swim_m - closed).abs() < 0.15,
+        "{} m of {} m swum: {:?}",
+        found.swim_m,
+        closed,
+        corners(&found)
+    );
 }
 
 #[test]
