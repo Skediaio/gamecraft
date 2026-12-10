@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-06. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-10. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -343,8 +343,8 @@ terrain chunk, hit by rays, lines of sight and projectiles with the road's id (`
 pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` levels the ground
 across its width and blends back over a shoulder, a layer derived over the terrain's own field
 and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
-`decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects. After the
+`decisions.md`, *A road can level the ground under it*). Open: streaming cells near the viewer
+(step 2, below), derived children in layer files, cooking projects. After the
 flattening (2026-12-07), done: junction patches where three or more roads meet, cut and fill
 balanced along a road, a retaining wall at a deep cut, and the shoulder painted as dirt by the
 flattening itself. Where three or more flattening roads meet the ground is one level patch,
@@ -354,6 +354,19 @@ gives a road the window mean of the ground under `max_grade`, as much cut as fil
 simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
 `query.road_walls`, `query.road_profile`; done 2026-12-07, the wall set back from the road's
 edge 2026-12-08; `design/roads.md`; `decisions.md`, 2026-12-07).
+Streaming cells near the viewer, step 1 (2026-12-10): the simulation stays authoritative over
+the whole document (a state hash never depends on where a viewer stands), and streaming decides
+what a host keeps drawn and resident. The rule is `gamecraft-project`'s, beside the cells it
+names: a cell enters within a radius of the view and leaves only beyond a band past it, nearest
+first (ties by x, then z), a live frame bringing in a budget of cells and a picture every one
+within the radius. The renderer draws a view of the world holding only the entities (plants
+are entities) of the resident cells and only the terrain chunks they touch, from the command
+line's pictures and the window; the followed character, the environment, the lights, the sea
+and the endless ground stay whole; `view.streaming` sets and reports it, and a small project's
+picture is the same streamed and not. Open: step 2, a client's resident set (the cells' files
+round the view, and a network client's records in step with the relevancy of
+`design/networking.md`), incremental builds and a budget in bytes (`design/streaming.md`;
+`decisions.md`, *Streaming keeps the picture resident, never the simulation*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles

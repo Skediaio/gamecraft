@@ -10355,3 +10355,38 @@ pieces of 5.625 J on top of the blow of a stopped round; the cap binds on a plat
 millimetre thick), rule 12 (a bad block is refused by name; a world built in code with one
 throws nothing rather than dividing by zero).
 
+### 2026-12-10: Streaming keeps the picture resident, never the simulation
+
+The roadmap's *streaming cells near the player in the renderer and the simulation* is split in
+two, and the simulation's half is closed: **the simulation stays authoritative over the whole
+document** (`design/streaming.md`). It was settled before the first step was built, and the
+step follows it.
+
+- **Nothing of streaming reaches the document, the journal or the state hash.** The same
+  world and the same inputs hash the same on every host, wherever a viewer stands and whether
+  anybody looks. A server holds everything: it has no viewer. A world too large for that is
+  not made playable by streaming, and how it could be is not decided here.
+- **Streaming decides what a host keeps drawn and resident.** Step 1 (built): the renderer's
+  scene holds only the entities (plants are entities) of the cells within a radius of the view
+  and only the terrain chunks they touch; the followed character, the environment, the lights,
+  the sea and the endless ground stay whole. Step 2 *(planned)*: a client's resident set.
+- **The rule lives in `gamecraft-project`, beside the cells it names**, not in the renderer
+  and not in the simulation: a cell enters when its nearest point is within `radius_m` (2000 m)
+  of the view and leaves only beyond `radius_m + band_m` (200 m more), nearest first and as
+  near as each other by x then z, with `cells_per_frame` (16) a live frame and every cell at
+  once for a picture. Chosen over an entity's distance from the view (the rule the network's
+  relevancy uses): the files are cells, a client's resident set will be cells, and one rule
+  for both ends of a picture and of a link. Chosen over the cell's centre: with the nearest
+  point nothing within the radius is ever missing.
+- **A host that never says where it looks never streams**: before the first view everything is
+  resident, as it always was, and no existing host changes behaviour.
+- **A change of the resident cells is a whole build of the scene** in step 1. Accepted for
+  now: at a walk it is one build per cell crossed; making a build incremental is step 2.
+
+Why: rule 3 (the hash is the oracle, and a hash that moved with a viewer would make a replay
+a different run), rule 4 (`view.streaming` reports the resident cells and what the last build
+kept, as JSON), rule 6 (the command works while a world plays, and touches no document), rule
+8 (metres, named constants with ranges), rule 11 (the resident set of a camera path against a
+closed form; a small project's picture the same streamed and not), rule 13 (no VisionCraft type
+in the streamer's interface), rule 18 (work counted: a frame costs at most one build, a
+character that walks costs no walk of the world).

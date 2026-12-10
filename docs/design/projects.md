@@ -120,7 +120,8 @@ worlds/city/
 - **Loading reads every cell** and joins them in cell order (x, then z), each cell's lines in
   their order: the authoritative simulation needs the whole world. `Project::load_cells`
   (`project.open` with `cells`) loads only some cells of layers split into cells, for the
-  streamer to come; such a project refuses to save. `cells_in_area` (`project.cells`) lists the
+  streamer of step 2 (`design/streaming.md`: step 1 streams what is drawn, from the whole
+  world); such a project refuses to save. `cells_in_area` (`project.cells`) lists the
   cells an area touches.
 - **Saving** splits each layer by cell, writes the cells whose text changed and removes the files
   of cells that became empty; `project.save {cell_size_m}` switches between one file per layer
