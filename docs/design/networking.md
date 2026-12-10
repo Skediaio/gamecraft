@@ -368,14 +368,16 @@ resends. So one protocol runs on every transport, and the transport is chosen pe
 **What the engine owns and what a host owns.** L0 to L3 keep their invariant: no socket, no
 thread, no clock. `gamecraft-net` (L4) owns the protocol and its state machines, pure, with
 time and links as data, and later the sockets behind `cfg`. The hosts (L5) own the clock, the
-threads, TLS and the bind address: `gamecraft-cli serve --net PORT` *(planned)*, the window
-(`net.host`, and a page that joins with `?net=wss://…`) and `gamecraft-cli mcp --net URL`
-*(planned)*; `gamecraft-cli serve --net ADDR` and `gamecraft-cli join URL` are built. **The bind address is `127.0.0.1` by default** and is opened on purpose.
+threads, TLS and the bind address: `gamecraft-cli serve --net ADDR` and `gamecraft-cli join URL`
+(built 2026-12-09), and the window's `net.host` and `net.join`, a page that joins with
+`?net=ws://…` and `gamecraft-cli mcp --net URL` (built 2026-12-10). **The bind address is
+`127.0.0.1` by default** and is opened on purpose.
 
-**The commands are host commands** *(planned)*: `net.host`, `net.join`, `net.leave`,
-`net.state`, `net.role`, `net.kick`, `net.profile` and `net.save`, their specs owned by
-`gamecraft-automation` behind a trait as `Pictures` is, so every door reaches them (rule 1)
-and a host without a network lists them disabled with the reason. `net.state` reports
+**The commands are host commands** (built, 2026-12-10: `gamecraft-automation`'s `NetBackend`
+and `Remote`): `net.host`, `net.join`, `net.leave`, `net.state`, `net.role`, `net.kick`,
+`net.profile` and `net.save`, their specs owned by `gamecraft-automation` behind a trait as
+`Pictures` is, so every door reaches them (rule 1) and a host without a network lists them
+disabled with the reason. `net.state` reports
 everything the link knows as JSON: per seat the round trip, the packets and bytes each way,
 the relevant entities, what was deferred by the budget, and the bad packets (rule 4).
 
@@ -603,10 +605,10 @@ cannot foresee: the server puts the character two metres aside, as a game master
 - **The fingerprint** of a project is FNV-1a over its document's JSON, the engine's name is
   `gamecraft` and the crate's version: another world or another build is refused.
 
-**Open, the rest of step 5**: the window's `net.host` and `net.join`, the browser's link and
-the page's `?net=` (a `web-sys` WebSocket), `mcp --net`, `net.leave` and `net.profile`, and the
-picture of a window and a Chromium page that see each other. `wss://` is not spoken: TLS ends in
-a proxy in front.
+~~**Open, the rest of step 5**: the window's `net.host` and `net.join`, the browser's link and
+the page's `?net=` (a `web-sys` WebSocket), `mcp --net`, `net.leave` and `net.profile`~~: built
+2026-12-10 (*As built: step 5, the rest*). Still open there: two windows and a page in one
+picture. `wss://` is not spoken: TLS ends in a proxy in front.
 
 | Test | Oracle |
 |---|---|
@@ -952,6 +954,130 @@ a proxy in front.
 | `gamecraft-net` `knowledge` `no_reading_a_player_may_send_panics_on_hostile_parameters` | the engine's own hunt through a player seat: every command whose right is `anyone`, picked from the registry, with its example, each parameter alone with a hostile value and in place in the example, and parameters that are no object (more than nine thousand readings): no panic, every reading answered, no answer telling of the far character, the one reply too big for the channel answered with a sentence and counted |
 | `gamecraft-net` `lib` `knowledge` | what a seat holds is the static document, its own, the relevant and what hangs on those; a reading naming what it does not hold is refused with the sentence, by id and by name, for a parameter typed `entity` and for one typed `any`, and not for what does not move, an id that is no entity or a point; lists lose their rows and their counts; a reference becomes null and the record stays; a point is never taken for an id; a ray that met what it does not hold met nothing and a line of sight is clear as long as the line; the reply itself about what it does not hold is refused; the journal and the messages keep what is the seat's; a seat that holds everything changes nothing; random JSON is cut or refused the same way twice and never panics |
 | `gamecraft-net` `session`, `hearthward`, `loopback` | as they were: no pinned hash moved |
+
+## As built: step 5, the rest (2026-12-10)
+
+The window and the browser host and join (`apps/gamecraft/src/game/net.rs`, `src/web.rs`), the
+MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of a host are
+`gamecraft-automation`'s (`NetBackend`, `Remote`).
+
+- **One served server.** `Serving` (`gamecraft-net`, native only) is the server a host pumps
+  around each of its ticks; `gamecraft-cli serve --net`, a window's `net.host` and the MCP
+  server of `serve` all serve through it. A seat's input is a record the server hands the
+  session, whoever wrote it (rule 5). Each link counts its packets and bytes both ways
+  (`Counters`), and each side asks the other for an echo every thirty ticks (`echo`): the round
+  trip is the answer's tick less the request's, so a browser measures it without a clock.
+- **`net.host {port?}`, `net.join {url, seat?}`, `net.leave` and `net.profile`** are host
+  commands behind `NetBackend`: a window, the JSON-lines protocol and MCP reach them; a host
+  without a socket lists them disabled with the reason, and a page refuses `net.host` in a
+  sentence (it has no listening socket). `net.profile` is `{role, url, counted: {packets:
+  {sent, received}, bytes: {sent, received}}, ...}`: a server per seat with the round trip, a
+  client with its echoes, its lead in ticks and its prediction's counts (predicted, matched,
+  corrected, resimulated, dropped, restarts).
+- **The window serves** from the window: the server is pumped by the window's own thread between
+  its steps, plays whatever menu is open, and the host's commands reach the seats in journal
+  order. **The character the window plays itself is kept from the seats**
+  (`NetServer::set_host_characters`): a seat is given the first free character that is neither
+  another seat's nor the host's own. *Decided*: the person at the hosting window keeps her
+  player, and two inputs never drive one character.
+- **The window joins, and nothing is copied per tick.** The window's session and the predictor
+  exchange the simulation they run (`Session::swap_running`): the predictor steps the very
+  simulation the window shows, and its step's answer (`Predictor::stepped`, a `sim.step` with
+  `hash: false`) is what the window's frame hears and hits. A predictor that starts, or starts
+  again, made itself a new simulation: the window's takes it (`Session::take_running_from`).
+  Until the server's first state of the seat's character, the others are shown from a session of
+  the world the client holds, placed where their replicas are.
+- **The clock of a joined window.** The server's tick is estimated as the clock of its last
+  state packet plus the window's ticks since. The prediction runs that estimate plus the
+  window's **lead**: two ticks and the measured round trip, at most a hundred (`LEAD_TICKS`,
+  `MAX_LEAD_TICKS`: a server keeps a seat's inputs up to 120 ticks ahead of its clock). It
+  steps to it when it is behind, and one tick past it while it is less than eight ahead
+  (`SLACK_TICKS`), else the frame waits a tick. It steps one tick at a time, each with the
+  window's input, and each input goes out as it is stamped, **for the tick it is applied at
+  here**: the tick the server is at when it arrives. The window's clock is the prediction's
+  tick (the server's tick numbers) from then on, and it keeps the inputs of 240 past ticks to
+  step them again when the prediction starts over. A window more than six hundred ticks behind
+  starts again from the server's state, as a predictor that is does. Three decisions in
+  there, each after something failed:
+  - *The lead is a round trip, not half of one* as the design says (*The client leads the
+    server*): the estimate is a trip old when the packet it follows came, and the record needs
+    the trip back. With half, every input arrived after its tick over a link of more than two
+    ticks each way, and the server drops those without a word.
+  - *The prediction itself leads*, instead of stamping an input a lead ahead of a prediction
+    that trails the server: now each input is applied at the same tick on both sides, and the
+    server's states match the prediction (lockstep: 47 matched, none corrected; before, a
+    correction at each change of the keys).
+  - *The clock is the prediction's tick, and every tick stepped has its input.* After a page
+    on a software renderer (a frame a second, four joined ticks each) drove nothing: with its
+    joined ticks as its clock the round trip counted a fifth of the server's ticks, the lead
+    fell short, and the ticks a long frame caught up went out without an input. A round trip
+    is measured at the tick the client is at when it next sends, not at the tick its last
+    frame ended at, or a frame's time is left out of it.
+  Each of the server's states of the own character is compared when the prediction reaches its
+  tick: compared before, it found no copy of a tick not predicted yet (a state that arrives
+  with latency, or a frame late under load, was dropped, and nothing corrected the prediction).
+- **A world without the seat's character is not started over.** The world a joined window shows
+  follows the client's: when its version changes (a document edit, or a moving entity's record
+  coming or going with its relevancy), the prediction restarts over the world the client shows,
+  or the proxies' session starts again. A joining client first gets an edit that drops every
+  moving entity of the document it opened (they come back with their records), so for a tick the
+  seat knows its character and the world it is shown lacks it: *decided* that what ran goes on
+  until the character's record came (`settled`), and the window plays its seat's character from
+  its first tick on.
+- **A joined window owns nothing.** `Host::forwards` sends every world command to the server
+  as a request, its parameters checked here; a command that is the player's own or the host's
+  own (the HUD, the menus, the music: `Right::Local`) stays here. The answer comes back as a
+  line of the window's control channel, `{"net_reply": N, "ok": true, "result": ...}` or
+  `{"ok": false, "error": "..."}`. Restart, pause, quick save and quick load are refused with a
+  sentence (`net.leave` first), the game master's mode is off, and a seat the server sends away,
+  or that lost its connection, leaves by itself and plays its own world again.
+- **The page's link.** `?net=ws://host:port/` makes the page a client: its WebSocket is a `Link`
+  behind the same `Transport` a socket is (`WebLink`). What comes in is queued between two
+  frames (at most 512 packets; a page that shows no frame loses the connection instead of
+  memory), and so is what goes out while the browser still makes the connection: a socket's
+  `connect` returns when the handshake is done, a page's does not wait, and a write to a
+  socket in between throws (found by the page's smoke test). The socket's handlers are taken
+  off it before the closures they are are dropped, or the browser throws on its next event.
+  Nothing waits on the socket, and the page tells `window.gcNet` its role, its seat's
+  character, where it stands and its tick (`window.__gcNet`), for a test or a tool. A page
+  served over `https` cannot open a `ws://` socket: the server then needs `wss://`, behind the
+  proxy that ends TLS.
+- **`gamecraft-cli mcp --net ws://HOST:PORT/ --file WORLD [--name NAME] [--role ROLE]
+  [--ticks N]`**: the MCP server as a seat. *Decided*: a window answers a forwarded command at
+  once (`{sent: true, request: N}`) and the reply comes as a line, because it must not block its
+  frame; a seat, which has no channel of its own and can wait, pumps its link until the server's
+  reply came and answers the tool call with it, refusals included (at most ten seconds). The
+  error of a forwarded command is the server's own sentence, which names the command: the host
+  adds nothing to it. Standard input ending leaves the session (a seat not seated yet hears five
+  seconds longer whether it is taken or refused), and a server that refuses the seat or
+  disappears ends the process with exit code 1. What the seat may ask for follows its role: a
+  player's own commands, everything once the host makes it a game master (`net.role`).
+- **Found on the way.** `gamecraft-automation`'s `remote` test file was never run (not
+  registered in its `main.rs`); `hearthward` and `net_hearthward` were in neither of `xtask`'s
+  lists, and `net_view` missed the nextest filter; the window's `gamecraft-net` dependency was
+  not in `Cargo.lock`, so `cargo xtask` (`--locked`) refused to start; the window did not build
+  for wasm32 (the server's pump had no page counterpart); in a page the link was written to
+  before the browser made the connection (the window left the session at once); a joined
+  window stamped its inputs half a round trip ahead where it needs a whole one, applied them
+  a lead before the server did, and its clock counted joined ticks, so a slow page drove
+  nothing; a client's round trip was measured without the time between its frames; and the
+  server's states of a tick the prediction had not reached yet were dropped.
+- **Open.** Two windows and a page in one picture (the round of Hearthward played by two pages
+  and a window); a mover's record applied to the running world in place, instead of a start over
+  at each relevancy change; `wss://`.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `lib` `echo::tests` `a_round_trip_between_frames_is_measured_at_the_next_tick_the_side_is_at` | an answer that came between two of a client's frames is measured at the tick it is at when it next sends |
+| `gamecraft` `net` | a window serves its world and a second one joins over a socket: the server gives the seat a character that is not the host's, the guest's keys walk it in the host's world and the guest shows it where the host has it; the server's states match the prediction, none dropped, none corrected; a request is answered on the control channel, a role change reaches the guest and a kicked seat leaves; a page cannot serve and a window in no session refuses what needs one; a joined window neither restarts, pauses, saves nor loads; from its seat on, the window plays its character and its simulation never stops, twenty times; over a link of ten ticks each way (a thread between the two sockets) the server takes the seat's inputs and walks the character, and with frames of ten ticks it still does, an input for most ticks |
+| `gamecraft` `net_pictures` (GPU) | the pictures of both windows: the joined one shows its character third person in the middle, where it walks; the serving one shows the seat's character ahead of its own, smaller once it walked away (`out/window-joined.png`, `out/window-serving.png`) |
+| `gamecraft` `lib` `net::tests` | a changed world without the seat's character is not started over; one with it is; a seat that plays nothing is shown any world |
+| `gamecraft-net` `session` `a_host_that_plays_a_character_itself_keeps_it_from_its_seats` | two seats are given the second and the third character; once the host keeps none, the next seat is given the first |
+| `gamecraft-engine` `it` `session` `two_sessions_exchange_what_they_run_and_one_takes_the_others_over` | a host and its prediction step one simulation in turn, each handed it for its tick; a host whose simulation is stale takes the other's new one over and leaves it none |
+| `gamecraft-net` `socket` | a packet travels a socket both ways and its end is seen; two clients join a served world over sockets, walk and see each other; a plain HTTP request is answered 400 and a client of another world is refused |
+| `gamecraft-automation` `it` `remote` | a host that only asks a server sends the world's commands, with their parameters checked here, and runs its own; an atomic batch with a step for the server is refused before any ran |
+| `gamecraft-cli` `net_mcp` | the MCP server as a seat: seated, a player's `entity.add` comes back as the server's refusal in the server's words, the crate is in the server's world once the host made the seat a game master, `net.profile` counts the packets both ways, `net.leave` gives the host its own untouched world; a seat of another world is refused and exits 1; the flags are each refused where they do not belong |
+| `apps/gamecraft/browser-smoke/net-smoke.mjs` | a page with `?world=` and `?net=` in headless Chromium joins a served world, is given a seat, walks its character and the server took its inputs; no error in the console |
 
 ## The step plan
 
