@@ -310,6 +310,87 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "net.host",
+            "Host a Session",
+            "Serves the world this host plays to clients over the network \
+             (docs/design/networking.md, *Transport*, step 5): from now on clients join it \
+             with net.join (a window, a page with `?net=`, `gamecraft-cli join`), each is \
+             given a character that is free (one this host plays itself, as a window's own \
+             player, stays its own), and the world goes on being played and edited here, as \
+             it was. \
+             The server is the one `gamecraft-cli serve --net` runs. `port` 0 (the default) \
+             takes any free port of this machine; the world is served on 127.0.0.1, so only \
+             this machine reaches it unless the host says otherwise. A host that serves \
+             already, or that joined, refuses it: net.leave first. The answer says where: \
+             `{url, port}`. The world does not change; net.state and net.profile tell what \
+             the server knows.",
+            vec![
+                param(
+                    "port",
+                    T::Integer,
+                    "The port to serve on, 0 to 65535. Default 0: any free port.",
+                )
+                .default(json!(0)),
+            ],
+            "{url, port}",
+            json!({"port": 0}),
+        ),
+        host_spec(
+            "net.join",
+            "Join a Session",
+            "Joins, as a client, the server at `url` that serves this host's world \
+             (docs/design/networking.md, step 5): the same world file or project, the same \
+             engine build. The client is seated, is given a character, shows the world as the \
+             server has it and plays its character; from then on the world's commands sent to \
+             this host go to the server as requests (their answer comes back as a line that \
+             names the request), and none runs here: the world is the server's. A seat this \
+             client held before it dropped is returned to with `seat`. A host that serves or \
+             joined already refuses it: net.leave first. The answer is the client's first \
+             net.state; net.profile shows what its link and prediction counted. The world \
+             here does not change.",
+            vec![
+                param("url", T::String, "The server's address: ws://HOST:PORT/.").required(),
+                param(
+                    "seat",
+                    T::Integer,
+                    "The seat to return to, as net.state listed it when this client held it. \
+                     Default: a new seat.",
+                ),
+            ],
+            "{role: \"client\", state, seat, url}",
+            json!({"url": "ws://127.0.0.1:7000/"}),
+        ),
+        host_spec(
+            "net.leave",
+            "Leave the Session",
+            "Leaves the network session: a server stops serving and lets its seats go (their \
+             clients are told the connection closed), a client closes its connection and its \
+             seat goes absent. The world goes on here as it was: a client's window plays its \
+             own again from its document. A host in no session refuses it. The document does \
+             not change.",
+            vec![],
+            "{left: \"server\" | \"client\"}",
+            json!({}),
+        ),
+        host_spec(
+            "net.profile",
+            "Link Profile",
+            "What the network session's link counted, as JSON, for whoever wants to know how \
+             the connection behaves: on a client the packets and bytes both ways, the round \
+             trip in milliseconds as the echo packets measure it, how far ahead its inputs \
+             are stamped and how far behind the newest state it shows the others, and the \
+             prediction (ticks predicted, server states that matched it, corrections and the \
+             ticks stepped again after one); on a server the same per seat. A host in no \
+             session refuses it. The document does not change.",
+            vec![],
+            "{role, url, bytes: {sent, received}, packets: {sent, received}, rtt_ms, ...} on a \
+             client with {seat, state, lead_ticks, interp_ticks, render_tick, server_tick, \
+             prediction: {predicted, matched, corrected, resimulated, dropped, restarts}, \
+             echoes: {sent, measured, answered}}; on a server with {seats: [{seat, state, \
+             rtt_ms, bytes, packets}]}",
+            json!({}),
+        ),
+        host_spec(
             "net.role",
             "Network Role",
             "Gives a seat of the session this host serves a role: what it may send from now \
@@ -721,7 +802,7 @@ pub(crate) fn find_host_spec(id: &str) -> Option<CommandSpec> {
 
 /// What a listing lists.
 #[derive(Default)]
-pub(crate) struct ListQuery<'a> {
+pub struct ListQuery<'a> {
     /// Case-insensitive part of an id or label.
     pub filter: Option<&'a str>,
     /// One command by its exact id.
@@ -782,6 +863,10 @@ impl Host {
                  joined none"
                     .into(),
             ),
+            "net.host" | "net.join" | "net.leave" | "net.profile" => match &self.net {
+                None => Err(NO_SOCKET.to_string()),
+                Some(net) => net.can(id),
+            },
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
                  window (gamecraft-cli mcp --bridge) it is the window's"
@@ -946,6 +1031,21 @@ impl Host {
                 .run_host(command, &fields)
                 .map_err(|why| format!("{command}: {why}"));
         }
+        // A host that only asks a server sends the world's commands there (AGENTS.md rule 6).
+        // The parameters are checked here as well: a bad one is refused at once, not a round
+        // trip later.
+        if self.forwards(command) {
+            let Some(spec) = self.session.spec(command) else {
+                return Err(unknown_command(command, &self.command_docs()));
+            };
+            spec.check(params)
+                .map_err(|why| format!("{command}: bad parameters: {why}"))?;
+            if let Some(remote) = self.remote.as_mut() {
+                // The error is the server's own sentence, which names the command, or the
+                // remote's, which does too.
+                return remote.request(command, params);
+            }
+        }
         if self.session.spec(command).is_some() {
             if command.starts_with("hud.") {
                 self.sync_hud_keys();
@@ -1005,6 +1105,35 @@ impl Host {
                     net.kick(seat, p.str("reason")?.unwrap_or("none given"))
                 }
             }
+            "net.host" => {
+                let port = port_of(p)?;
+                let document = self.session.document().clone();
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| NO_SOCKET.to_string())?
+                    .host(port, &document)
+                    .map_err(|why| format!("{command}: {why}"))
+            }
+            "net.join" => {
+                let url = p.required_str("url")?;
+                let seat = seat_of(p)?;
+                let document = self.session.document().clone();
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| NO_SOCKET.to_string())?
+                    .join(url, seat, &document)
+                    .map_err(|why| format!("{command}: {why}"))
+            }
+            "net.leave" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| NO_SOCKET.to_string())?
+                .leave(),
+            "net.profile" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| NO_SOCKET.to_string())?
+                .profile(),
             "net.state" => self
                 .net
                 .as_mut()
@@ -2828,14 +2957,72 @@ fn failed_steps(report: &Value) -> u64 {
 }
 
 /// Sets `key` of a batch report (an object).
+/// The report of an atomic batch refused before any step ran.
+fn refused(index: usize, error: &str, terse: bool) -> Value {
+    let mut report = json!({"completed": 0, "failed": 1, "rolledBack": true});
+    if terse {
+        set(
+            &mut report,
+            "errors",
+            json!([{"step": index, "error": error, "ms": Value::Null}]),
+        );
+        set(&mut report, "last", Value::Null);
+    } else {
+        set(
+            &mut report,
+            "results",
+            json!([{"ok": false, "error": error, "ms": Value::Null}]),
+        );
+    }
+    report
+}
+
 fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
     if let Some(map) = report.as_object_mut() {
         map.insert(key.into(), value.into());
     }
 }
 
-/// One step of a batch.
-pub(crate) struct Step {
+/// Why a host without a socket refuses `net.host`, `net.join`, `net.leave` and `net.profile`.
+const NO_SOCKET: &str =
+    "this host has no socket: it can neither serve a world to clients nor join a server";
+
+/// The `port` of `net.host`: 0 (any free port) to 65535.
+fn port_of(p: &Fields) -> Result<u16, String> {
+    match p.raw("port") {
+        None => Ok(0),
+        Some(port) => port
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .ok_or_else(|| {
+                format!(
+                    "`port` is {}, and a port is 0 to 65535 (0: any free one)",
+                    describe(port)
+                )
+            }),
+    }
+}
+
+/// The `seat` of `net.join`, when given: a seat number.
+fn seat_of(p: &Fields) -> Result<Option<u32>, String> {
+    match p.raw("seat") {
+        None | Some(Value::Null) => Ok(None),
+        Some(seat) => seat
+            .as_u64()
+            .and_then(|seat| u32::try_from(seat).ok())
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "`seat` is {}, and a seat is a number net.state lists",
+                    describe(seat)
+                )
+            }),
+    }
+}
+
+/// One step of a batch: a command and its parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
     /// The command id.
     pub command: String,
     /// Its parameters (an object).
@@ -2903,8 +3090,8 @@ pub(crate) fn command_of<'a>(fields: &Fields<'a>, keys: &[&str]) -> Result<&'a s
 }
 
 /// How a batch runs.
-#[derive(Clone, Copy)]
-pub(crate) struct BatchOptions {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchOptions {
     /// Stop at the first command that returns an error (default true).
     pub stop_on_error: bool,
     /// Report only the failures and the last result.
@@ -2970,6 +3157,19 @@ impl Host {
                 );
             }
             return report;
+        }
+        // A step sent to a server is not this host's to take back.
+        if let Some((index, step)) = steps
+            .iter()
+            .enumerate()
+            .find(|(_, s)| self.forwards(&s.command))
+        {
+            let error = format!(
+                "{}: cannot be part of an atomic batch on a host that asks a server; send it as \
+                 its own request",
+                step.command
+            );
+            return refused(index, &error, options.terse);
         }
         let (path, saved_revision) = (self.path.clone(), self.saved_revision);
         // The session leaves the host for the transaction and comes back inside it, so the

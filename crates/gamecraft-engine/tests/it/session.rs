@@ -301,6 +301,55 @@ fn the_height_field_is_cached_and_follows_the_terrain() {
     assert!(s.current_heights().is_none());
 }
 
+/// A host that shows another session's steps through its own (a client's window and its
+/// prediction, `gamecraft-net`'s `Predictor`): the two exchange what they run, so the one
+/// that steps is handed the simulation for its tick and gives the stepped one back; neither
+/// document, revision nor history moves. A host whose own simulation is stale takes the
+/// other's new one over and leaves it none.
+#[test]
+fn two_sessions_exchange_what_they_run_and_one_takes_the_others_over() {
+    let mut shown = example();
+    let mut stepping = example();
+    shown.run("sim.start", &json!({})).unwrap();
+    stepping.run("sim.start", &json!({})).unwrap();
+    let (revision, resume, undo) = (
+        shown.revision(),
+        shown.resume_revision(),
+        undo_depth(&shown),
+    );
+    let start = shown.live().map(|sim| sim.tick()).unwrap();
+    // The host shows the other's simulation from now on: it takes it over.
+    shown.take_running_from(&mut stepping);
+    assert!(stepping.live().is_none());
+    for stepped in 1..=3_u64 {
+        shown.swap_running(&mut stepping);
+        assert!(
+            shown.live().is_none(),
+            "between the exchanges the window runs nothing: the other steps"
+        );
+        stepping
+            .run("sim.step", &json!({"ticks": 1, "hash": false}))
+            .unwrap();
+        shown.swap_running(&mut stepping);
+        assert_eq!(shown.live().map(|sim| sim.tick()), Some(start + stepped));
+        assert!(stepping.live().is_none());
+    }
+    assert_eq!(
+        (
+            shown.revision(),
+            shown.resume_revision(),
+            undo_depth(&shown)
+        ),
+        (revision, resume, undo)
+    );
+    // A simulation made anew is taken over: the stale one is dropped, the maker has none.
+    let mut anew = example();
+    anew.run("sim.start", &json!({})).unwrap();
+    shown.take_running_from(&mut anew);
+    assert!(anew.live().is_none());
+    assert_eq!(shown.live().map(|sim| sim.tick()), Some(start));
+}
+
 #[test]
 fn new_session_of_an_empty_world() {
     let mut s = Session::new(World::new("", 0));

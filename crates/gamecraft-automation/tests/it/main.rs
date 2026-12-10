@@ -48,6 +48,7 @@ mod pause_menu;
 mod projects;
 mod protocol;
 mod reimport;
+mod remote;
 mod render;
 mod saves;
 mod sounds;

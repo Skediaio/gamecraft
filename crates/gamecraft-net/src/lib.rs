@@ -38,7 +38,15 @@
 //!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
 //!   a world an engine session reads (`entity.get`) and a renderer draws.
 //!
-//! There is no socket, no clock and no thread here: time is the tick a caller hands in, and a
+//! - [`identity`]: the engine's name a hello states, a world's fingerprint and a server's
+//!   address (`ws://HOST:PORT/`), read the same by the command line, the window and the page.
+//! - [`echo`]: the round trip of a link, measured with echo packets (`rtt_ms`).
+//! - [`socket`] and [`serve`] (native only): WebSocket over TCP behind the [`Link`], and a
+//!   server bound on a socket that its host pumps around each tick ([`Serving`]), which
+//!   `gamecraft-cli serve --net`, the window's `net.host` and the MCP server share. A
+//!   browser's WebSocket is the page's own, behind the same trait.
+//!
+//! There is no clock and no thread in the protocol: time is the tick a caller hands in, and a
 //! whole server with its clients is a pure function of its seeds, which is what its tests pin.
 //!
 //! **What the protocol promises.** Every packet may be lost, repeated or overtaken. A replica
@@ -51,8 +59,10 @@
 
 pub mod client;
 pub mod control;
+pub mod echo;
 mod error;
 pub mod grid;
+pub mod identity;
 pub mod input;
 pub mod interest;
 pub mod knowledge;
@@ -71,22 +81,35 @@ pub mod view;
 pub mod wire;
 pub mod ws;
 
+// Sockets and the server over them: a browser's WebSocket is the page's own (the window's
+// `?net=`), behind the same `Link`, so these two are native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod serve;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod socket;
+
 pub use client::{Client, ClientStats, Held};
 pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, Welcome};
+pub use echo::{ECHO_EVERY_TICKS, Echo};
 pub use error::NetError;
+pub use identity::{Address, engine, fingerprint, parse_url, target};
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use knowledge::{Knowledge, KnowledgeIndex};
-pub use link::{Link, LinkStats, Loopback, Profile};
+pub use link::{Counters, Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
-pub use predict::{Exact, PredictStats, Predictor, exact_states};
+pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
+#[cfg(not(target_arch = "wasm32"))]
+pub use serve::{EPOCH_TICKS, Epoch, Serving};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};
 pub use session::{
     AbsentRule, ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats,
-    SessionConfig, SessionStats, audible_reach_m, total_journal,
+    SessionConfig, SessionStats, audible_reach_m, counted, total_journal,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use socket::{Listener, SocketLink};
 pub use view::{INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet.

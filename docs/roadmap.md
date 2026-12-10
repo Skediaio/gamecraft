@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08); what a character down and alive looks like, a breath and now and then a small movement made from the skeleton with a dead body lying still, and getting up over 1.5 s after a revive from the tick the simulation keeps out of every hash (2026-12-09, `design/animation.md`, *Down and alive, and getting up*) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); getting up as it really goes, from a pack's clip |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
-| M9 Many players | the model decided; steps 1 to 4 and 6 to 10 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, the spatial grid, the networked example Hearthward played to its end headless, in one process and over sockets (2026-12-09, `design/networking.md`), and messages and a seat's role reaching the clients (2026-12-10), and a player's readings answering only of what its client holds (2026-12-10) | the window's and the browser's link (step 5's rest), then Hearthward in two pages and a window, with the stills of its bundle |
+| M9 Many players | the model decided; steps 1 to 4 and 6 to 10 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, the spatial grid, the networked example Hearthward played to its end headless, in one process and over sockets (2026-12-09, `design/networking.md`), and messages and a seat's role reaching the clients (2026-12-10), a player's readings answering only of what its client holds (2026-12-10), and step 5's rest: the window's `net.host`/`net.join`/`net.leave`/`net.profile`, the page's `?net=` over a WebSocket and `mcp --net` as a seat (2026-12-10) | Hearthward in two pages and a window, with the stills of its bundle |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
@@ -1882,8 +1882,14 @@ Ten steps:
   `gamecraft-net` (pure), `gamecraft-cli serve --net ADDR` (a world played at sixty ticks a
   second and served, stdin still taking the protocol) and `gamecraft-cli join URL` (a headless
   client): two clients join a served world over sockets, walk and see each other, and an agent's
-  command on the server reaches both. Open: the window's `net.host`/`net.join`, the browser's
-  link and `?net=`, `mcp --net`, and the picture of a window and a page that see each other.
+  command on the server reaches both. ~~Open: the window's `net.host`/`net.join`, the browser's
+  link and `?net=`, `mcp --net`, and the picture of a window and a page that see each other.~~
+  The rest built 2026-12-10: the four commands on a window's own session (one `Serving`, the
+  host keeping its own character from the seats), a joined window that shows the prediction
+  by lending its simulation to the predictor, the page's WebSocket behind the same `Link`
+  (`?net=`), `mcp --net URL` as a seat whose tools answer from the server, and the picture test
+  of both windows (`design/networking.md`, *As built: step 5, the rest*). Open: two windows and
+  a page in one picture, a record applied in place instead of a start over, `wss://`.
 - ~~**Step 6, rights and game masters**~~: built 2026-12-09 (`gamecraft-engine`'s `rights`,
   `gamecraft-net`'s `rights` and `NetServer::run_requests`, `net.role`, `net.kick`). Every
   command has a right derived from its scope in one place (`anyone`, `own`, `game_master`,
@@ -1896,9 +1902,9 @@ Ten steps:
   since 2026-12-10: a reading that names a moving entity outside a seat's relevancy is refused
   with a sentence, lists are cut down to it and never say how many were left out, a ray
   through it met nothing; `gamecraft-net`'s `knowledge`, one place deciding by the shape of
-  the JSON; `design/networking.md`, *As built: what a player may read*); `mcp --net` (an
-  agent as a master over a socket) comes with the rest of step 5 (`design/networking.md`,
-  *As built: step 6*).
+  the JSON; `design/networking.md`, *As built: what a player may read*); ~~`mcp --net` (an
+  agent as a master over a socket) comes with the rest of step 5~~ (built 2026-12-10,
+  `design/networking.md`, *As built: step 5, the rest*).
 - ~~**Step 7, late join, return and the long run**~~: built 2026-12-09 (`gamecraft-net`'s
   `interest` and `AbsentRule`, epochs of the engine's journal, `journal.epoch`, `net.save`,
   `serve --epoch-dir`). A join at tick 100,000 costs the ticks and bytes of one at tick 1,000;
@@ -1928,10 +1934,10 @@ Ten steps:
   built: step 10*). Messages over the network and the telling of a role change: built
   2026-12-10 (`Session::messages_since`, `NetServer::note_messages`, `Message::Notice` and
   `Message::Seat` on the reliable channel; `design/networking.md`, *As built: messages and a
-  seat's role*). Open: the same round by two pages and a window (step 5's rest) and the stills
-  of its exported bundle.
-- **Step 5 (the rest)**: the window's and the page's link (and WebTransport); then the
-  networked example in two pages and a window.
+  seat's role*). Open: the same round by two pages and a window (their links are built since
+  2026-12-10) and the stills of its exported bundle.
+- ~~**Step 5 (the rest)**: the window's and the page's link~~ (built 2026-12-10); WebTransport
+  *(planned, step 9's transport)*; then the networked example in two pages and a window.
 
 ## M10: Interface
 
@@ -2459,8 +2465,9 @@ condition.
    carrying a token between them. Tests M9. **Built headless 2026-12-09** as **Hearthward**
    (`examples/hearthward`): a warden sets an ember down on a heath at dusk and two keepers
    bring it to the hearth before it goes cold, handing it on at least once; played to the end
-   by plans over lossy links and over sockets. Open: two pages and a window (M9 step 5's rest)
-   and the three stills of its exported bundle.
+   by plans over lossy links and over sockets; a page joins a served world in headless Chromium
+   and walks its seat's character (2026-12-10, `browser-smoke/net-smoke.mjs`). Open: the round
+   by two pages and a window and the three stills of its exported bundle.
 
 Later examples, each for what the first five do not test (the order follows the engine):
 

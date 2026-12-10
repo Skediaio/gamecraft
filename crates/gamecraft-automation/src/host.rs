@@ -1117,6 +1117,66 @@ pub trait NetBackend {
                 .to_string(),
         )
     }
+
+    /// Whether the network command `id` can run on this host now: `net.host`, `net.join`,
+    /// `net.leave` or `net.profile`, with a sentence saying why not when it cannot. What a
+    /// host has no socket for it refuses; a backend that can says so itself.
+    fn can(&self, id: &str) -> Result<(), String> {
+        let _ = id;
+        Err(
+            "this host has no socket: it can neither serve a world nor join a server; its \
+             network session is what another host made"
+                .to_string(),
+        )
+    }
+
+    /// Serves the world `document`, the one this host's session opened, on `port` (0: any free
+    /// port; the answer names it) to clients that join it ([`NetBackend::join`])
+    /// (`net.host`). The answer says where: `{url, port}`.
+    fn host(&mut self, port: u16, document: &World) -> Result<Value, String> {
+        let _ = (port, document);
+        Err("this host cannot serve a world: it has no listening socket".to_string())
+    }
+
+    /// Joins, as a client, the server at `url` (`ws://HOST:PORT/`) that serves the world
+    /// `document`, this host's (`net.join`). `seat` is the seat to return to when this client
+    /// held it before, else a new seat. The answer is the client's first `net.state`.
+    fn join(&mut self, url: &str, seat: Option<u32>, document: &World) -> Result<Value, String> {
+        let _ = (url, seat, document);
+        Err("this host cannot join a server: it has no socket".to_string())
+    }
+
+    /// Leaves the session: a server stops serving and lets its seats go, a client closes its
+    /// connection (`net.leave`). The answer says which it was: `{left: "server" | "client"}`.
+    fn leave(&mut self) -> Result<Value, String> {
+        Err("this host is in no network session to leave".to_string())
+    }
+
+    /// What the link and the prediction counted (`net.profile`): on a client the packets and
+    /// bytes both ways, the round trip, and the prediction's corrections; on a server the
+    /// same per seat.
+    fn profile(&mut self) -> Result<Value, String> {
+        Err("this host is no client of a network session, and serves none".to_string())
+    }
+}
+
+/// The server a client's host only asks (`docs/design/networking.md`, step 5): the host that
+/// joined sends the world's commands to the server as requests over the reliable channel and
+/// runs none of them itself, for the world is the server's (AGENTS.md rule 6: one authority).
+/// What is the player's own (the HUD, the menus) and every command of the host's own still
+/// runs here. The trait is what a window and an MCP server share; the transport behind it is
+/// the host's.
+pub trait Remote {
+    /// Whether `command`, an engine command, goes to the server instead of running here.
+    fn forwards(&self, command: &str) -> bool;
+
+    /// Sends `command` with `params` to the server as a request. The answer at once says it
+    /// was sent (`{sent: true, request: N}`); the server's own answer comes back later
+    /// through the host's channel as a line that names `N`, for whoever asked to read. A host
+    /// that has no channel of its own, and can wait, answers with the server's own reply
+    /// instead (`gamecraft-cli mcp --net`): an `Err` is then the server's refusal. Every
+    /// error names the command, as the host adds nothing to it.
+    fn request(&mut self, command: &str, params: &Value) -> Result<Value, String>;
 }
 
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
@@ -1172,6 +1232,9 @@ pub struct Host {
     /// The network session this host takes part in; without one the `net.*` commands say
     /// that none runs.
     pub(crate) net: Option<Box<dyn NetBackend>>,
+    /// The server this host only asks: a client's host sends it the world's commands as
+    /// requests and runs none of them itself ([`Remote`]). `None`: every command runs here.
+    pub(crate) remote: Option<Box<dyn Remote>>,
     /// The open project, if the document came from one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project: Option<crate::projects::OpenProject>,
@@ -1262,6 +1325,7 @@ impl Host {
             pictures: None,
             frame: None,
             net: None,
+            remote: None,
             #[cfg(not(target_arch = "wasm32"))]
             project: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1464,6 +1528,26 @@ impl Host {
     /// The network session this host takes part in from now on ([`Host::with_net`]), or none.
     pub fn set_net(&mut self, net: Option<Box<dyn NetBackend>>) {
         self.net = net;
+    }
+
+    /// The server this host only asks from now on, or none: then every command runs here
+    /// again ([`Remote`]).
+    pub fn set_remote(&mut self, remote: Option<Box<dyn Remote>>) {
+        self.remote = remote;
+    }
+
+    /// Whether `command` is sent to the server this host asks ([`Remote::forwards`]) instead
+    /// of run here: never a command of the host's own, nor one whose right is `local` (the
+    /// HUD, the menus, the music: the player's own, which stays on the client whatever the
+    /// remote says).
+    pub fn forwards(&self, command: &str) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.forwards(command))
+            && crate::commands::find_host_spec(command).is_none()
+            && self.session.spec(command).is_none_or(|spec| {
+                gamecraft_engine::right_of(command, spec.scope) != gamecraft_engine::Right::Local
+            })
     }
 
     /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.

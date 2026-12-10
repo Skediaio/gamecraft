@@ -39,12 +39,14 @@ use crate::control::{
     Check, Clock, Hello, MAX_EVENT_REACH_M, MAX_EVENTS_PER_PACKET, MAX_UNITS_PER_PACKET, NetEvent,
     Refusal, Role, SessionPacket, Welcome,
 };
+use crate::echo::Echo;
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
 use crate::message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 use crate::packet::{
-    TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
+    TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
+    packet_type,
 };
 use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
@@ -443,6 +445,8 @@ struct Seat {
     check: Option<Check>,
     /// Checks in a row whose answer differed.
     check_misses: u32,
+    /// The seat's round trip, measured with echoes.
+    echo: Echo,
     stats: SeatStats,
 }
 
@@ -532,6 +536,21 @@ pub fn record(entity: &Entity) -> Entity {
     record
 }
 
+/// What a link counted, both ways (`net.profile`): `{packets: {sent, received}, bytes: {sent,
+/// received}}` from the flat counters `packets_sent`, `bytes_sent`, `packets_received` and
+/// `bytes_received`; a client keeps them under `replication` of its `net.state`.
+pub fn counted(counters: &Value) -> Value {
+    let flat = match counters.get("replication") {
+        Some(replication) => replication,
+        None => counters,
+    };
+    let of = |name: &str| flat.get(name).cloned().unwrap_or(Value::Null);
+    json!({
+        "packets": { "sent": of("packets_sent"), "received": of("packets_received") },
+        "bytes": { "sent": of("bytes_sent"), "received": of("bytes_received") },
+    })
+}
+
 /// How many entries the session's journal has recorded in all its epochs: where the document
 /// stream stands.
 pub fn total_journal(session: &gamecraft_engine::Session) -> u64 {
@@ -551,6 +570,9 @@ pub struct NetServer {
     config: SessionConfig,
     replication: Server,
     seats: BTreeMap<u32, Seat>,
+    /// The characters the host plays itself ([`NetServer::set_host_characters`]): a seat is
+    /// never given one.
+    kept: BTreeSet<EntityId>,
     /// Every open connection, with its seat once it has one.
     conns: BTreeMap<ClientId, Option<u32>>,
     next_seat: u32,
@@ -604,6 +626,7 @@ impl NetServer {
             config,
             replication: Server::new(replication)?,
             seats: BTreeMap::new(),
+            kept: BTreeSet::new(),
             conns: BTreeMap::new(),
             next_seat: 1,
             rng,
@@ -721,6 +744,20 @@ impl NetServer {
             },
             (TYPE_INPUT, Some(seat)) => self.input(now, seat, conn, bytes),
             (TYPE_SESSION, Some(seat)) => self.session_packet(now, seat, bytes),
+            (TYPE_ECHO, seat) => {
+                // An echo is answered with the next packet; an answer to this side's own
+                // request measures the seat's round trip.
+                let mut unseated = Echo::default();
+                let echo = match seat.and_then(|id| self.seats.get_mut(&id)) {
+                    Some(seat) => &mut seat.echo,
+                    None => &mut unseated,
+                };
+                echo.arrived(bytes, now);
+                if let Some(answer) = echo.take_answer(now) {
+                    self.direct.push((conn, answer));
+                }
+                Ok(())
+            }
             (_, None) => Err(NetError::Malformed {
                 what: "packet type",
                 detail: format!(
@@ -732,7 +769,7 @@ impl NetServer {
                 what: "packet type",
                 detail: format!(
                     "{kind} is not a packet a client sends; a client sends input (2), session \
-                     (3) and hello (4) packets"
+                     (3), hello (4) and echo (7) packets"
                 ),
             }),
         };
@@ -749,13 +786,14 @@ impl NetServer {
     }
 
     /// The first entity in id order with a `character` component, standing on its own, that
-    /// no seat plays.
+    /// no seat plays and the host does not keep.
     fn claim(&self, world: &World) -> Option<EntityId> {
-        let taken: BTreeSet<EntityId> = self
+        let mut taken: BTreeSet<EntityId> = self
             .seats
             .values()
             .flat_map(|seat| seat.owned.iter().copied())
             .collect();
+        taken.extend(self.kept.iter().copied());
         world
             .entities()
             .filter(|entity| entity.character().is_some() && entity.parent.is_none())
@@ -910,6 +948,7 @@ impl NetServer {
                     records: BTreeMap::new(),
                     check: None,
                     check_misses: 0,
+                    echo: Echo::default(),
                     stats: SeatStats::default(),
                 },
             );
@@ -1434,6 +1473,11 @@ impl NetServer {
             let Some(conn) = seat.conn else {
                 continue;
             };
+            // The seat's round trip, measured with an echo now and then.
+            out.extend(seat.echo.take_answer(now).map(|echo| (conn, echo)));
+            if let Some(echo) = seat.echo.request(now) {
+                out.push((conn, echo));
+            }
             let units = seat.outbox.due(now, resend, budget, MAX_UNITS_PER_PACKET);
             // Nothing to check before the client acknowledged a state packet.
             let check = if checking {
@@ -1705,6 +1749,13 @@ impl NetServer {
             .set_view_points(conn, &points)
             .map_err(|e| format!("{method}: {e}"))?;
         Ok(json!({ "seat": seat_id, "points": points }))
+    }
+
+    /// The characters the host plays itself, as a window that serves its world does with
+    /// its own player: a seat is never given one, so no seat's input fights the host's. The
+    /// characters a seat plays already stay with it.
+    pub fn set_host_characters(&mut self, characters: &[EntityId]) {
+        self.kept = characters.iter().copied().collect();
     }
 
     /// Gives the seat `seat` the role `role` (the host's `net.role`): what it may send from
@@ -2063,7 +2114,12 @@ impl NetServer {
                     "entities": seat.owned.iter().map(|id| id.0).collect::<Vec<u64>>(),
                     "joined_tick": seat.joined_at,
                     "silent_ticks": now.saturating_sub(seat.last_heard),
-                    "rtt_ms": Value::Null,
+                    "rtt_ms": seat.echo.rtt_ms(),
+                    "echoes": {
+                        "sent": seat.echo.counts().0,
+                        "measured": seat.echo.counts().1,
+                        "answered": seat.echo.counts().2,
+                    },
                     "inputs": {
                         "buffered": seat.inputs.len(),
                         "newest_tick": seat.newest_input,
@@ -2249,6 +2305,11 @@ pub struct NetClient {
     /// The notices received since the last call, waiting for the host
     /// ([`NetClient::take_notices`]).
     fresh: Vec<Notice>,
+    /// The round trip to the server, measured with echoes, and the tick the client is at.
+    echo: Echo,
+    now: u64,
+    /// The server's echo requests, to send back with the next packet.
+    echo_answers: Vec<Vec<u8>>,
     stats: NetClientStats,
 }
 
@@ -2284,6 +2345,9 @@ impl NetClient {
             events: Vec::new(),
             notices: Vec::new(),
             fresh: Vec::new(),
+            echo: Echo::default(),
+            now: 0,
+            echo_answers: Vec::new(),
             stats: NetClientStats::default(),
         })
     }
@@ -2350,6 +2414,12 @@ impl NetClient {
     /// server tells the client each change the host makes with `net.role`.
     pub fn welcome(&self) -> Option<&Welcome> {
         self.welcome.as_ref()
+    }
+
+    /// The ticks the last echo's round trip took, once one was measured: what a client's
+    /// input lead follows from.
+    pub fn rtt_ticks(&self) -> Option<u64> {
+        self.echo.rtt_ticks()
     }
 
     /// Why the server refused, once refused.
@@ -2480,11 +2550,20 @@ impl NetClient {
                 Ok(())
             }
             TYPE_SESSION => self.session_packet(bytes),
+            TYPE_ECHO => {
+                // The server's request is answered with the next packet; an answer to this
+                // client's own request measures the round trip.
+                // Measured at the tick this client is at when it next sends: between two of
+                // its frames it steps many ticks.
+                self.echo.arrived_between_frames(bytes, self.now);
+                self.echo_answers.extend(self.echo.take_answer(self.now));
+                Ok(())
+            }
             other => Err(NetError::Malformed {
                 what: "packet type",
                 detail: format!(
                     "{other} is not a packet a server sends; a server sends state (1), session \
-                     (3), welcome (5) and refusal (6) packets"
+                     (3), echo (7), welcome (5) and refusal (6) packets"
                 ),
             }),
         }
@@ -2690,6 +2769,9 @@ impl NetClient {
         input: Option<(u64, &Map<String, Value>)>,
     ) -> Result<Vec<Vec<u8>>, NetError> {
         let mut out = Vec::new();
+        self.now = now;
+        // The echoes the server sent, answered as they came.
+        out.extend(std::mem::take(&mut self.echo_answers));
         match self.state {
             ClientState::Connecting => {
                 if self
@@ -2703,6 +2785,9 @@ impl NetClient {
             }
             ClientState::Refused => return Ok(out),
             ClientState::Seated => {}
+        }
+        if let Some(echo) = self.echo.request(now) {
+            out.push(echo);
         }
         let has_input = input.is_some();
         if let Some((tick, input)) = input {
@@ -2756,6 +2841,16 @@ impl NetClient {
             self.ack_due = false;
         }
         Ok(out)
+    }
+
+    /// What this client's link counted, both ways, as [`counted`] writes it: what
+    /// `net.profile` shows of a client.
+    pub fn counted_json(&self) -> Value {
+        let r = self.replication.stats();
+        json!({
+            "packets": { "sent": r.packets_sent, "received": r.packets_received },
+            "bytes": { "sent": r.bytes_sent, "received": r.bytes_received },
+        })
     }
 
     /// Everything the client knows of its session, as JSON: what `net.state` answers on a
@@ -2814,6 +2909,12 @@ impl NetClient {
             "events_received": self.stats.events_received,
             "bad_packets": self.stats.bad_packets,
             "bad_messages": self.stats.bad_messages,
+            "rtt_ms": self.echo.rtt_ms(),
+            "echoes": {
+                "sent": self.echo.counts().0,
+                "measured": self.echo.counts().1,
+                "answered": self.echo.counts().2,
+            },
         })
     }
 }

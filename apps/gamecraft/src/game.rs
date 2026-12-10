@@ -71,6 +71,8 @@ mod inventory;
 mod map;
 // A menu over the window (Escape opens the pause menu): the window's state and hooks.
 mod menu;
+// The window in a network session: `net.host`, `net.join`, and what a joined window shows.
+mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
 
@@ -570,6 +572,17 @@ pub struct Game {
     /// of the world shown. Kept, so that a frame does not walk every entity of a large world
     /// to find it again; [`Game::player`] only checks that it is still a character.
     player: Option<EntityId>,
+    /// The window's network session (`game/net.rs`): none, a server it hosts, or a server it
+    /// joined.
+    net: net::Net,
+    /// The character the seat plays once the window joined a server: the window's player
+    /// meanwhile ([`Game::player`]), shown as the server's.
+    own: Option<EntityId>,
+    /// The window's own tick while it is joined: one a step, from where it joined.
+    joined_at: u64,
+    /// The server's answers to the requests the window sent, for the control channel
+    /// ([`Game::take_net_lines`]).
+    net_lines: Vec<String>,
     /// Whether a command ran since the last search that may have made another entity the
     /// player (a component set on an entity of a lower id, a prefab changed).
     player_stale: bool,
@@ -949,6 +962,11 @@ impl Game {
         let owns_project = project.is_some();
         // The game master's mode as the world's rule leaves it.
         let gm = gm::Mode::new(&host);
+        let mut host = host;
+        // The window's network session is the host's: its commands and the server it asks.
+        let net = net::Net::new();
+        host.set_net(Some(Box::new(net.clone())));
+        host.set_remote(Some(Box::new(net.clone())));
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -1001,6 +1019,10 @@ impl Game {
             ),
             assets: Vec::new(),
             player: None,
+            net,
+            own: None,
+            joined_at: 0,
+            net_lines: Vec::new(),
             player_stale: true,
             player_stamp: (EntityId(0), 0),
             searches: 0,
@@ -1182,6 +1204,10 @@ impl Game {
     /// (`refresh_player`); `None` when that entity is gone or is no longer a character, or the
     /// world has none. One lookup: it never walks the world.
     pub fn player(&self) -> Option<EntityId> {
+        // A window that joined a server plays the character its seat was given.
+        if let Some(own) = self.own {
+            return Self::is_character(self.session().current_world(), own).then_some(own);
+        }
         // A character the game master took over is driven as the window's own meanwhile.
         let id = self.gm_driven().or(self.player)?;
         Self::is_character(self.session().current_world(), id).then_some(id)
@@ -1880,6 +1906,21 @@ impl Game {
 
     /// Does what a window action asks of the game itself.
     fn act(&mut self, action: Option<Action>) {
+        // The simulation of a window in a network session is not its own to start, stop,
+        // save or load: the server's is the one every seat shares, and a client shows the
+        // server's. `net.leave` gives the window its own again.
+        if self.net.busy()
+            && matches!(
+                action,
+                Some(Action::Restart | Action::QuickSave | Action::QuickLoad | Action::Pause)
+            )
+        {
+            self.told.push(
+                "The simulation is the network session's while the window hosts or joined                  one: it neither restarts, pauses, saves nor loads here (net.leave first)"
+                    .to_string(),
+            );
+            return;
+        }
         match action {
             Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::Restart) => self.restart(),
@@ -2622,7 +2663,14 @@ impl Game {
         self.keep_controls();
         self.keep_settings();
         self.keep_records();
-        if !self.session().is_playing() || self.paused || self.menu_waits() {
+        // The tick the session stands on, for what the network session does between frames.
+        self.net
+            .at(self.session().live().map_or(0, |sim| sim.tick()));
+        if self.net.joined() {
+            return self.frame_joined(frame_s);
+        }
+        // A server keeps stepping for its seats, whatever menu is open over it.
+        if !self.session().is_playing() || self.paused || (self.menu_waits() && !self.serving()) {
             // A step another host ran meanwhile (the control socket's) is told here too.
             self.note_shots();
             self.step.reset();
@@ -2651,6 +2699,11 @@ impl Game {
         // count is of ticks, not of steps).
         let mut at = self.session().live().map_or(0, |sim| sim.tick());
         for _ in 0..ticks {
+            // A server the window hosts takes its seats' input before the step, and sends
+            // what the step moved after it (`game/net.rs`).
+            if self.serving() {
+                self.serve_before_tick(at.saturating_add(1));
+            }
             // `hash: false`: the answer's hash would walk every entity that has health, and
             // the window never reads it.
             match self
@@ -2663,6 +2716,9 @@ impl Game {
                     if now > at {
                         ran = ran.saturating_add(u32::try_from(now - at).unwrap_or(u32::MAX));
                         at = now;
+                        if self.serving() {
+                            self.serve_after_tick(now);
+                        }
                         self.ticked();
                     }
                 }
@@ -2672,6 +2728,9 @@ impl Game {
                 }
             }
             self.send_input();
+        }
+        if self.serving() {
+            self.serve_epoch(at);
         }
         self.note_shots();
         if ran == 0 {
@@ -2992,19 +3051,38 @@ impl Game {
         // no query: so only a line that changed something searches for the player again.
         let before = self.session().view_revision();
         let resume = self.session().resume_revision();
+        let was_serving = self.serving();
+        let was_joined = self.net.joined();
         let reply = rpc::handle_line(&mut self.host, line);
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
         } else if self.session().view_revision() != before {
             self.player_stale = true;
             self.refresh_player();
+            // A server's seats follow what the host changed in the document.
+            if self.serving() {
+                self.serve_host_command();
+            }
         }
+        // What the four network commands did to the window itself (`game/net.rs`).
+        self.net_command_ran(was_serving, was_joined);
         reply
     }
 
     /// Stops the simulation if it runs and starts it again from the document (F6). A menu
     /// that is open closes first: the start menu too, so F6 plays.
     pub fn restart(&mut self) {
+        // The simulation of a window in a network session is not its own to start again
+        // (`net.leave` gives it back): a server's is every seat's, a client's shows the
+        // server's.
+        if self.net.busy() {
+            self.told.push(
+                "The simulation is the network session's while the window hosts or joined \
+                 one: it does not start again here (net.leave first)"
+                    .to_string(),
+            );
+            return;
+        }
         if self.menu_open() {
             self.session_mut().ui_close();
         }
@@ -3556,6 +3634,90 @@ impl Game {
         title
     }
 
+    /// Serves this window's world to clients that join it (`net.host`), on `port` (0: any
+    /// free port). The answer is `ws://HOST:PORT/`, the address they join at. The world plays
+    /// for the seats from now on, whatever menu is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn serve(&mut self, port: u16) -> Result<String, String> {
+        let answer = self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.host", "params": {"port": port}}
+        }))?;
+        answer
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "net.host did not say where the world is served".to_string())
+    }
+
+    /// Joins, as a client, the server at `url` (`ws://HOST:PORT/`) that serves this world
+    /// (`net.join`): the page's `?net=`, the native `--net`. Once the server gives the window
+    /// a seat it plays that seat's character, in the server's world.
+    pub fn join(&mut self, url: &str) -> Result<(), String> {
+        self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.join", "params": {"url": url}}
+        }))
+        .map(|_| ())
+    }
+
+    /// Leaves the network session (`net.leave`): a server stops serving, a client closes its
+    /// connection, and the window's own world plays here again.
+    pub fn leave(&mut self) -> Result<(), String> {
+        self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.leave", "params": {}}
+        }))
+        .map(|_| ())
+    }
+
+    /// One command of the control protocol on the session, as a line of stdin or of the
+    /// control socket runs it: the answer's `result`, or its `error`.
+    fn run_line(&mut self, line: &Value) -> Result<Value, String> {
+        let reply = self
+            .control(&line.to_string())
+            .unwrap_or_else(|| Value::Null.to_string());
+        let reply: Value = serde_json::from_str(&reply)
+            .map_err(|e| format!("the reply to {} is not JSON: {e}", line["method"]))?;
+        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the command did not run")
+                .to_string())
+        }
+    }
+
+    /// What the page shows of the network session (`window.__gcNet`, for a test or a tool
+    /// that reads the page): the window's role, the character it plays and where, and the
+    /// tick. `Null` in no session.
+    pub fn net_brief(&self) -> Value {
+        let Some(role) = self.net_role() else {
+            return Value::Null;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let url = self.served_url();
+        #[cfg(target_arch = "wasm32")]
+        let url: Option<String> = None;
+        json!({
+            "role": role,
+            "url": url,
+            "joined": self.own.is_some(),
+            "character": self.player().map(|id| id.0),
+            "position": self
+                .player()
+                .and_then(|id| self.session().current_world().entity(id))
+                .map(|entity| entity.position),
+            // In a session the prediction's tick, in the server's tick numbers.
+            "tick": self.net.predicted_tick_or(self.session()),
+        })
+    }
+
     /// The lines to print since the last call: the messages of its player, objective changes,
     /// errors.
     pub fn take_notices(&mut self) -> Vec<String> {
@@ -3758,6 +3920,32 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        let Some((record, raise)) = self.player_input(player) else {
+            return;
+        };
+        self.store_input(player, record, raise);
+    }
+
+    /// Stores the player's record in the simulation, and forgets the press of `raise_held`
+    /// it took. A window that joined a server sends the same record to the server instead
+    /// (`game/net.rs`).
+    fn store_input(&mut self, player: EntityId, record: InputRecord, raise: bool) {
+        match record.send(self.host.session_mut(), player) {
+            Ok(_) => {
+                self.sent = Some((player, record));
+                if raise {
+                    self.raise_asked = None;
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// The input record for `player` this frame, from the controls, as the window would
+    /// store it in the simulation: `None` when it is the one sent before (a press the
+    /// simulation spends on its tick is sent again). With it, whether it takes the press of
+    /// `raise_held`.
+    fn player_input(&mut self, player: EntityId) -> Option<(InputRecord, bool)> {
         // A camera that takes no look: the window does not own the facing, for it cannot turn
         // it. Its record carries the facing the simulation keeps the character at, so nothing
         // it sends turns the character back (`docs/design/camera.md`, *Look*); the record
@@ -3836,17 +4024,9 @@ impl Game {
                 .as_ref()
                 .is_some_and(|(id, sent)| *id == player && *sent == record)
         {
-            return;
+            return None;
         }
-        match record.send(self.host.session_mut(), player) {
-            Ok(_) => {
-                self.sent = Some((player, record));
-                if raise {
-                    self.raise_asked = None;
-                }
-            }
-            Err(e) => self.error(e),
-        }
+        Some((record, raise))
     }
 
     /// Whether the player sits in a driver's seat, and keeping the controls and the host's map
@@ -3930,6 +4110,11 @@ impl Game {
     /// to the player ([`crate::notices::shown_to`]) are told, the others stay in the journal and
     /// in `gm.overview`.
     fn read_notices(&mut self) {
+        // A joined window is told what the server sent its seat (`game/net.rs`).
+        if self.net.joined() {
+            self.read_net_notices();
+            return;
+        }
         let state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
             Ok(state) => state,
             Err(e) => {

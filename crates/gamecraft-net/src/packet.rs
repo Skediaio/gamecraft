@@ -33,6 +33,8 @@ pub(crate) const TYPE_HELLO: u8 = 4;
 pub(crate) const TYPE_WELCOME: u8 = 5;
 /// The byte of the server's refusal.
 pub(crate) const TYPE_REFUSE: u8 = 6;
+/// The byte of an echo, which measures a link's round trip ([`crate::echo`]).
+pub(crate) const TYPE_ECHO: u8 = 7;
 
 /// The type of a packet, read from its first two bytes: the version must be this build's.
 /// What follows is not read.

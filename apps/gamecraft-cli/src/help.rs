@@ -264,6 +264,8 @@ pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
                       [--file FILE [--pack DIR]]
        gamecraft-cli mcp --bridge PATH
+       gamecraft-cli mcp --net ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
+                      [--role player|spectator|game_master] [--ticks N]
 
 The Model Context Protocol server (JSON-RPC 2.0, one message per line) on stdin and stdout, over
 the same commands as serve. The flags are those of serve.
@@ -274,8 +276,25 @@ so the model changes the world a person is walking in, and doc_render_preview is
 own frame (view.screenshot). Nothing else is given with --bridge: the window brings its world
 and writes nothing. A window that is missing or closes is said in the tool call that needed it.
 
+With --net URL this server is a seat of the session a server serves (`serve --net ADDR`, or a
+window's net.host): it opens the same world file, joins as a client, and every tool call that
+is a world's command goes to the server over its socket, the answer being the server's own,
+even its refusals. engine.commands, net.state, net.profile and net.leave run here. What the
+seat may ask for follows its role: a player's own commands (sim.input, body.pick_up, ...),
+everything once the host makes it a game master (net.role); a game master is seated at the
+door only when the server's configuration opens it, else it is refused with a sentence. Until
+the server gives the seat, a world's command says to try again in a moment. Standard input
+ending leaves the session; a server that refuses the seat or disappears ends this process with
+exit code 1.
+
 Options:
   --bridge PATH                The window's control socket (an absolute path is safest)
+  --net URL                    The server to join (ws://HOST:PORT/); with an address (HOST:PORT
+                               or a port) it is serve that runs a server
+  --name NAME                  With --net URL: the name of the seat (default agent)
+  --role ROLE                  With --net URL: player (default), spectator or game_master
+  --ticks N                    With --net URL: how long to stay a seat, in ticks of a sixtieth
+                               (default: until standard input ends)
   --automation-read-root DIR   Where file.open may read
   --automation-write-root DIR  Where file.save and pictures may write
   --file FILE                  Start with this world open. A world file's models come from the
