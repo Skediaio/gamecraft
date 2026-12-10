@@ -127,8 +127,9 @@ impl StreamingSettings {
 
 /// Most cells on a side of the square an update looks at ([`MAX_AREA_CELLS`] in all).
 fn cells_a_side_cap() -> u32 {
+    let cap = u32::try_from(MAX_AREA_CELLS).unwrap_or(u32::MAX);
     let mut side = 1_u32;
-    while side.saturating_mul(side) <= MAX_AREA_CELLS as u32 {
+    while side.saturating_mul(side) <= cap {
         side = side.saturating_add(1);
     }
     side - 1
@@ -251,7 +252,7 @@ impl Streamer {
     /// nearest first (as near as each other: by x, then z), at most `budget` of them
     /// (`None`: every one, for a picture, which is settled); the others wait in
     /// [`Streamer::pending`]. A point that is not a number changes nothing.
-    pub fn update(&mut self, point: [f64; 3], budget: Option<usize>) -> bool {
+    pub fn update(&mut self, point: [f64; 3], budget: Option<u32>) -> bool {
         if point.iter().any(|v| !v.is_finite()) {
             return false;
         }
@@ -304,7 +305,8 @@ impl Streamer {
             }
         }
         wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
-        let admitted = budget.unwrap_or(wanted.len()).min(wanted.len());
+        let count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
+        let admitted = usize::try_from(budget.unwrap_or(count).min(count)).unwrap_or(usize::MAX);
         let (now, later) = wanted.split_at(admitted);
         self.resident.extend(now.iter().map(|&(cell, _)| cell));
         self.pending = later.iter().map(|&(cell, _)| cell).collect();
@@ -341,7 +343,8 @@ pub struct StreamingReport {
     pub resident: Vec<Cell>,
     /// The cells within the radius that wait for a frame's budget, nearest first.
     pub pending: Vec<Cell>,
-    /// Entities of the resident cells the last build drew (what it kept of the world).
+    /// Entities of the resident cells the last build kept of the world: those that stand in a
+    /// resident cell, drawn or not.
     pub entities: usize,
     /// Entities the last build left out: their cells are not resident.
     pub entities_left_out: usize,

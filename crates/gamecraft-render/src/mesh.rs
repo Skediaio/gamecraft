@@ -176,20 +176,49 @@ pub struct TerrainChunkMesh {
 /// (col, row) to (col + 1, row + 1), so the mesh is exactly the surface `height_at` answers
 /// for. A field with fewer than two samples per side gives no chunks.
 pub fn terrain_chunks(heights: &HeightField) -> Vec<TerrainChunkMesh> {
+    terrain_chunks_kept(heights, &mut |_| true)
+}
+
+/// [`terrain_chunks`] of the chunks `kept` wants: each is asked, before its mesh is made,
+/// with its square on the ground as `[min x, min z, max x, max z]`, metres. A host that
+/// streams cells keeps the chunks of its resident cells and no other (`docs/design/streaming.md`).
+pub fn terrain_chunks_kept(
+    heights: &HeightField,
+    kept: &mut dyn FnMut([f64; 4]) -> bool,
+) -> Vec<TerrainChunkMesh> {
     let (cols, rows) = (heights.cols(), heights.rows());
     if cols < 2 || rows < 2 {
         return Vec::new();
     }
     let (cells_x, cells_z) = (cols - 1, rows - 1);
+    let [x0, z0] = heights.min();
+    let cell = heights.cell_m();
     let mut chunks = Vec::new();
     for first_row in (0..cells_z).step_by(TERRAIN_CHUNK_CELLS) {
         for first_col in (0..cells_x).step_by(TERRAIN_CHUNK_CELLS) {
             let nx = TERRAIN_CHUNK_CELLS.min(cells_x - first_col);
             let nz = TERRAIN_CHUNK_CELLS.min(cells_z - first_row);
-            chunks.push(terrain_chunk(heights, first_col, first_row, nx, nz));
+            let box_xz = [
+                x0 + first_col as f64 * cell,
+                z0 + first_row as f64 * cell,
+                x0 + (first_col + nx) as f64 * cell,
+                z0 + (first_row + nz) as f64 * cell,
+            ];
+            if kept(box_xz) {
+                chunks.push(terrain_chunk(heights, first_col, first_row, nx, nz));
+            }
         }
     }
     chunks
+}
+
+/// How many chunks [`terrain_chunks`] cuts `heights` into, however many are kept.
+pub fn terrain_chunk_count(heights: &HeightField) -> usize {
+    let (cols, rows) = (heights.cols(), heights.rows());
+    if cols < 2 || rows < 2 {
+        return 0;
+    }
+    (cols - 1).div_ceil(TERRAIN_CHUNK_CELLS) * (rows - 1).div_ceil(TERRAIN_CHUNK_CELLS)
 }
 
 /// The chunk of `nx` x `nz` cells starting at sample (`first_col`, `first_row`).
