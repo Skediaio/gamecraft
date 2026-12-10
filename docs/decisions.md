@@ -10297,7 +10297,18 @@ torques gathered before the tyres' grip was added.
   of tick 0 is that of before in each; every reading they assert still holds.
   `vehicles-straight-turn-stop`, `vehicle-seats`, `vehicle-slope` and `vehicle-damage` kept
   their hashes. The two plays of Ridgeback Run move as well and their recorded laps no longer
-  win: a stop now dives as it should, and the driver of those laps brakes in its corners.
+  win: a stop now dives as it should, and the driver of those laps brakes in its corners (53
+  of its 933 input records, 41 of them steering, as counted on 2026-12-09; the new lap brakes
+  in 65 of its 1158, steering in 54), so on gravel the rear lets go: the recorded dry lap spun
+  in the braking turn into the hollow, took 16 s backing out, and was still open at 97 s.
+- **Ridgeback Run is recorded again with the same driver** (`tools/drive.py`, pure pursuit
+  and slowing for the corners ahead): 117.5 s dry and 139.3 s in the rain, for 95.0 and 115.5;
+  the rest of the lap is as quick as before (a second gained over the kilometre after it),
+  all of the loss in that one turn. The plays end at 120 s and 142 s in the tests now; the
+  pins of the two plays, of the clock lost and of the rolled loss (`tools/pin.py`) move with
+  them. Chosen over a forward brake bias for the car: its 0.6 was set against a step that
+  under-dove by a quarter, and which bias a game's car should have is the example's decision,
+  not a fix's.
 - **Chosen over** leaving the order and subtracting the grip's share in the strut's equation:
   the same numbers, two places to keep equal.
 

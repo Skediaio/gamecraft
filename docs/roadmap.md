@@ -2342,7 +2342,7 @@ condition.
    a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
    the course is terrain built by commands; the rules are five pack scripts and a trigger (the
    reset key runs `body.teleport`), the best time of each weather a record; the laps of
-   `tools/drive.py` (95.0 s dry, 115.5 s in the rain) replay to one state hash natively and
+   `tools/drive.py` (117.5 s dry, 139.3 s in the rain) replay to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9.

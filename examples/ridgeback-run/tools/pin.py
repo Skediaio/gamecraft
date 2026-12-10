@@ -43,10 +43,10 @@ PINS = {
 
 
 def project_hash(cli):
-    """The state hash after the playthrough played from the pack's project, 97 s in."""
+    """The state hash after the playthrough played from the pack's project, 120 s in."""
     ran = subprocess.run(
         [cli, "play", os.path.join(GAME, "project"), "--script",
-         os.path.join(GAME, "playthrough.json"), "--seconds", "97"],
+         os.path.join(GAME, "playthrough.json"), "--seconds", "120"],
         cwd=ROOT, capture_output=True, text=True)
     if ran.returncode != 0:
         raise SystemExit(f"the project: {ran.stderr[-1500:]}")

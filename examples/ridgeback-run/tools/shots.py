@@ -22,9 +22,10 @@ sys.path.insert(0, HERE)
 from cli import Cli, build  # noqa: E402
 
 # Ticks of the playthrough at which the race is drawn: off the mark on the meadow (7 s), in
-# the mud of the hollow (17 s), the climb to the ridge (36 s), the landing of the jump (45 s)
-# and the wood (63 s). The playthrough's own clock starts 60 ticks before the race does.
-RACE_TICKS = [480, 1080, 2220, 2760, 3840]
+# the mud of the hollow (40 s), the climb to the ridge (60 s), the landing of the jump (69 s)
+# and the wood (87 s), the places of the lap recorded on 2026-12-10. The playthrough's own
+# clock starts 60 ticks before the race does.
+RACE_TICKS = [480, 2460, 3660, 4200, 5280]
 
 
 class Script:
@@ -104,7 +105,7 @@ def main():
         again("lose-clock.json")
         picture("lost-time", "lost-time")
         again("playthrough.json")
-        Script(cli, os.path.join(HERE, "..", "playthrough.json")).run_to(2220)
+        Script(cli, os.path.join(HERE, "..", "playthrough.json")).run_to(3660)
         picture("pause", "pause")
     finally:
         cli.close()

@@ -4,7 +4,7 @@ A short off-road time trial and an example game for GameCraft, and its first one
 car, the Ridgeback, drives one lap of a 1.2 km dirt course across a generated ridge, through
 eight gates in order, before the four minutes are over. The course leaves the pit straight,
 drops into a hollow of mud, fords a stream, climbs the ridge and jumps a dip in the road, and
-comes back through a wood. Dry, a lap takes about a minute and a half. In the rain the same
+comes back through a wood. Dry, a lap takes about two minutes. In the rain the same
 lap is slower: the ground is wet, the tyres find less of it. The name, the car, the course and
 the rules are this game's own: nothing is taken from an existing game.
 
@@ -39,7 +39,7 @@ the HUD, the menus and the words are data.
   is kept per weather (`records.json`, beside the saves): the HUD shows the best of the
   weather the player drives in.
 
-A first lap takes two to four minutes. The planned laps take 95.0 s dry and 115.5 s in the
+A first lap takes two to four minutes. The planned laps take 117.5 s dry and 139.3 s in the
 rain.
 
 ## Controls
@@ -138,8 +138,8 @@ committed world). Run cargo on a build server.
 world over `gamecraft-cli serve`, reads the car's state and the road's samples, and sends
 `sim.input` and `sim.step` line by line: a pure-pursuit driver on a bicycle model that
 brakes for the corners from the curvature of the road ahead, holds the throttle back when a
-wheel slips, and reverses when it faces the wrong way. It wins in 95.0 s; `--wet` starts in
-the rain and wins in 115.5 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
+wheel slips, and reverses when it faces the wrong way. It wins in 117.5 s; `--wet` starts in
+the rain and wins in 139.3 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
 that lose and the ones that test the rules: `lose-rolled.json` rolls the car and leaves it
 there (lost at 13 s), `lose-clock.json` never touches the throttle (lost at 242 s),
 `miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/trace.py`
