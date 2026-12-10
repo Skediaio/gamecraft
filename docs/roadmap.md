@@ -1432,6 +1432,10 @@ the one that puts the stock's butt in the shoulder pocket: within 5 cm standing,
 on the mannequin for three stocks; crouched and prone are stated looser. Since 2026-12-09
 the relief goes as far as a long stock needs (up to 0.35 m, or the weapon's own eye relief),
 not 0.18 m: a sight 0.30 m and more ahead of the butt keeps the butt in the pocket.
+**Done 2026-12-09:** in the third person the right shoulder no longer shrugs (it read as a
+shoulder hunched to the ear): it stays down behind a stock set high in the pocket, and the
+trigger elbow hangs 45 degrees below the shoulder's horizontal (`AIM_ELBOW_BELOW_DEG`) on
+any rig; the first person is unchanged.
 
 **Done 2026-12-06: retargeted mocap and `anim.import`, `anim.list`, `anim.get`,
 `anim.check`** (`design/mocap.md`; `decisions.md` of that date; `feat/mocap-retarget`): a BVH

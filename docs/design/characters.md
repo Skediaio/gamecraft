@@ -214,8 +214,14 @@ player sees.
     always aimed (a prone character cannot lower it).
   - *The cheek weld* (since 2026-12-04, asked for by the sandbox game, request 60; one pass,
     every step scaled by how far the weapon is raised, so the low ready is untouched):
-    1. the left clavicle swings 30 degrees forward (`PROTRACT_DEG`) and the right one shrugs
-       30 degrees (`WELD_SHRUG_DEG`), so the right shoulder rises to the stock;
+    1. the left clavicle swings 30 degrees forward (`PROTRACT_DEG`); in the first person the
+       right one shrugs 30 degrees (`WELD_SHRUG_DEG`), so the right shoulder rises to the stock.
+       In the third person (since 2026-12-09, a pack's report of a shoulder hunched to the ear)
+       the right shoulder stays down, low behind the stock, as a modern infantry stance has it,
+       and the head comes to the stock instead: the butt sits high in the pocket, its centre
+       at the collarbone's height and its toe in the pocket below (`POCKET_HIGH_M`, 0.07 m
+       inboard, 0.08 m up and 0.02 m forward of the shoulder joint; the first person's
+       `POCKET_M` goes with its shrug);
     2. the neck and the head roll 40 degrees towards the stock about the bore through the base
        of the neck (`WELD_HEAD_ROLL_DEG`; the sandbox game estimated 30);
     3. the sight goes over the **right eye**: `eyes` 0.032 m along the head's own right
@@ -234,11 +240,21 @@ player sees.
        `RELIEF_MAX_M` is still the cap of a weapon without a stock); the support shoulder then
        swings further forward as far as the handguard is out of reach (at most 30 degrees more,
        `PROTRACT_MORE_DEG`), and only then the relief shrinks as before.
+    6. the trigger elbow (third person, since 2026-12-09) hangs 45 degrees below the
+       horizontal through the shoulder (`AIM_ELBOW_BELOW_DEG`), the upper arm down along the
+       body rather than winged out and up: the two-bone solver's pole is chosen on the circle
+       the elbow can lie on about the line from the shoulder to the grip, at that height and on
+       the arm's outer side (`hanging_pole`), blended in by the raise; an elbow that cannot
+       hang that low or high takes the nearest height (measured, standing: 42 degrees level
+       and aside, 30 degrees looking 15 up, the grip then too high for lower). The
+       first person's arm is as before. The butt then ends 1.4 to 1.8 cm from the pocket for
+       the example weapon, 2.4 to 3.9 cm for the other stocks, the chin tucked 1 to 33 degrees;
+       crouched up to 7.1 cm (5.6 before).
     **Held to** (`WELD_TOLERANCE_M`, standing, measured on the mannequin for the example weapon
     and for stocks with the sandbox game's M16A4 and M249 sockets, level and 15 degrees up and
     30 degrees left): the butt within 5 cm of the pocket (measured 1.9 to 4.4 cm), both hands on
     the weapon, the sight over the right eye, the head's lean the roll. **Stated**: crouched, up
-    to 6.5 cm (the stance leans the chest so far forward that the head is 24 cm ahead of the
+    to 7.5 cm (the stance leans the chest so far forward that the head is 24 cm ahead of the
     pocket, and the relief bottoms out); prone, up to 15 cm (the support arm was short of the
     handguard there before the weld, and still is; 14.0 cm measured 15 degrees up since the
     prone stance lies on the ground as high as its chest is thick, 11.5 cm where it lay in
