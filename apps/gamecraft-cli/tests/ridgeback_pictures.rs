@@ -211,9 +211,8 @@ fn the_stills_show_the_start_screen_the_race_the_win_the_two_game_overs_and_the_
         json!(false),
         "no screen"
     );
-    // 3000 ticks (fifty seconds in): out of the hollow and its mud, gate 3 the next one (37 s
-    // until the lap was recorded again, on 2026-12-10).
-    play_to(&mut s, 3000);
+    // 2220 ticks (thirty-seven seconds in): out of the hollow and its mud, gate 3 taken.
+    play_to(&mut s, 2220);
     let late = s.ok("view.render", still("late.png", None));
     assert_eq!(late["problems"], json!([]), "{late}");
     let state = s.ok("hud.state", json!({"profile": "ridgeback"}));
@@ -233,7 +232,7 @@ fn the_stills_show_the_start_screen_the_race_the_win_the_two_game_overs_and_the_
     assert_eq!(state["menu"], json!("won"), "{state}");
     assert_eq!(state["pause"], json!(true), "{state}");
     let shown = words(&state).join(" | ");
-    assert!(shown.contains("1:57.5"), "{shown}");
+    assert!(shown.contains("1:34.0"), "{shown}");
     let won = s.ok("view.render", still("won.png", Some("won")));
     assert_eq!(won["ui"]["menu"], json!("won"), "{won}");
     assert_eq!(won["problems"], json!([]), "{won}");

@@ -295,8 +295,9 @@ our own measurements, never from another engine's code, files or numbers.
     on 2026-12-10, with the struts stepped after the grip: `vehicle-suspension-drop`,
     `vehicle-soft-ground` (a millimetre more of rut under its fourth wheel where it stopped),
     `vehicle-drivetrain` and `handbrake-turn`; the four above kept theirs. The two plays of
-    Ridgeback Run moved too, and were recorded again with the same driver: 117.5 s dry and
-    139.3 s in the rain for 95.0 and 115.5 (`decisions.md` of that date).
+    Ridgeback Run moved too: its car was retuned (brake bias 0.6 to 0.86, tyres 190 to
+    150 kPa) and the laps recorded again with the same driver, 94.0 s dry and 116.6 s in
+    the rain for 95.0 and 115.5 (`decisions.md` of that date).
 
 ## Step 3: the drivetrain
 
@@ -575,9 +576,10 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
   in the loop (pure pursuit on a bicycle model, a corner speed from the curvature of the road
   ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
   it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
-  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 117.5 s
-  dry and 139.3 s in the rain (95.0 and 115.5 until 2026-12-10, when a stop began to dive as
-  it should and the car, brake bias 0.6, slides its rear in the corners it brakes in).
+  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.0 s
+  dry and 116.6 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
+  150 kPa: 95.0 and 115.5 on bias 0.6 and 190 kPa until then, and with a stop that dives as
+  it should that car spun in the braking turn into the hollow).
 - **What the game asked of the engine**, built with it: the material and surface commands and
   a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
   `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
@@ -660,8 +662,8 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   the last bit every tick, and the car drifted).
 - **Only a wheel the handbrake holds.** A wheel the service brakes lock is step 2's tyre to
   the bit. A general rule for locked wheels moved the pinned scenes of Ridgeback Run, whose
-  driver brakes in corners (54 of its 1158 input records steer by more than 0.03 while braking;
-  41 of 933 until the lap was recorded again on 2026-12-10);
+  driver brakes in corners (50 of its 923 input records steer by more than 0.03 while braking;
+  41 of 933 until the car was retuned on 2026-12-10);
   this one moves none, since no pinned play uses the handbrake and no pinned car has a
   `steering` block.
 - **The fence.** A steering too light for its tyres at its `wheel_substeps` is refused, as a

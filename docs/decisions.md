@@ -10296,19 +10296,29 @@ torques gathered before the tyres' grip was added.
   wheel where it stopped, 30 for 29), `vehicle-drivetrain` and `handbrake-turn`. Only the pin
   of tick 0 is that of before in each; every reading they assert still holds.
   `vehicles-straight-turn-stop`, `vehicle-seats`, `vehicle-slope` and `vehicle-damage` kept
-  their hashes. The two plays of Ridgeback Run move as well and their recorded laps no longer
-  win: a stop now dives as it should, and the driver of those laps brakes in its corners (53
-  of its 933 input records, 41 of them steering, as counted on 2026-12-09; the new lap brakes
-  in 65 of its 1158, steering in 54), so on gravel the rear lets go: the recorded dry lap spun
-  in the braking turn into the hollow, took 16 s backing out, and was still open at 97 s.
-- **Ridgeback Run is recorded again with the same driver** (`tools/drive.py`, pure pursuit
-  and slowing for the corners ahead): 117.5 s dry and 139.3 s in the rain, for 95.0 and 115.5;
-  the rest of the lap is as quick as before (a second gained over the kilometre after it),
-  all of the loss in that one turn. The plays end at 120 s and 142 s in the tests now; the
-  pins of the two plays, of the clock lost and of the rolled loss (`tools/pin.py`) move with
-  them. Chosen over a forward brake bias for the car: its 0.6 was set against a step that
-  under-dove by a quarter, and which bias a game's car should have is the example's decision,
-  not a fix's.
+  their hashes. The two plays of Ridgeback Run move as well, and the recorded laps of its car
+  no longer won: a stop now dives as it should, and the driver of those laps brakes in its
+  corners (53 of its 933 input records, 41 of them steering, as counted on 2026-12-09), so on
+  gravel the rear lets go: the recorded dry lap spun in the braking turn into the hollow (its
+  heading swung 338 degrees where the road turns 27), took 16 s backing out, and was still
+  open at 97 s.
+- **The car of Ridgeback Run is retuned, and its laps recorded again with the same driver**
+  (`tools/drive.py`, pure pursuit and slowing for the corners ahead): brake bias 0.6 to 0.86
+  and the tyres 190 to 150 kPa, the pack's numbers in `tools/car.py`, not the engine's
+  defaults; 94.0 s dry and 116.6 s in the rain, for 95.0 and 115.5, all eight gates and no
+  penalty. On the review of the fix: an example a player drives should not spin under
+  ordinary trail braking, and the laps first recorded again on the untuned car (117.5 s dry,
+  139.3 s in the rain) spun in the hollow. Measured with 26 s of the same driver through the
+  hollow: the heading swings 28.2 degrees there dry and 23.7 in the rain, under the 30 asked
+  (the road's own turn is 27; the spinning lap: 338), and so does it for every neighbour of
+  the tune (bias 0.84 to 0.88, 140 to 170 kPa), which matters because the driver's on-and-off
+  control either catches this car in that bend or does not: a bias alone passes from 0.78
+  dry but slides at 0.84 and runs off the road from 0.88, and in the rain it slides up to
+  0.85. The tyre is a second spring of air, and the softer one keeps its patch on the bumps
+  of the descent; the front now locks first, so the car runs wide, which a driver catches.
+  A bias of 0.70 on the same tyres also passes the hollow but runs off the road further on,
+  in the dry lap. The plays end at 97 s and 118 s; the pins of the two plays, of the clock
+  lost and of the rolled loss (`tools/pin.py`) move with them.
 - **Chosen over** leaving the order and subtracting the grip's share in the strut's equation:
   the same numbers, two places to keep equal.
 
