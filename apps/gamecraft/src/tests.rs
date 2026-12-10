@@ -4207,9 +4207,53 @@ struct StandIn {
     frames: Cell<usize>,
     plays: Cell<usize>,
     scout: EntityId,
+    /// How many times a line asked for the window's streamer, and the streamer it keeps by the
+    /// real rule (the stand-in draws nothing: it keeps no entity and no chunk).
+    asks: Cell<usize>,
+    streamer: std::cell::RefCell<Option<gamecraft_project::Streamer>>,
 }
 
 impl crate::control::Window for StandIn {
+    fn streaming(
+        &mut self,
+        _game: &mut Game,
+        ask: gamecraft_automation::StreamingAsk,
+    ) -> Result<Option<gamecraft_render::StreamingReport>, String> {
+        self.asks.set(self.asks.get() + 1);
+        let current = self.streamer.borrow().as_ref().map(|s| *s.settings());
+        // As the renderer does: a new rule starts where the one before stood.
+        let point = self.streamer.borrow().as_ref().and_then(|s| s.point());
+        *self.streamer.borrow_mut() = match ask.resolve(current)? {
+            Some(settings) => {
+                let mut streamer = gamecraft_project::Streamer::new(settings).unwrap();
+                if let Some(point) = point {
+                    streamer.update(point, None);
+                }
+                Some(streamer)
+            }
+            None => None,
+        };
+        if let Some(eye) = ask.eye
+            && let Some(streamer) = self.streamer.borrow_mut().as_mut()
+        {
+            streamer.update(eye, None);
+        }
+        let borrow = self.streamer.borrow();
+        let Some(streamer) = borrow.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(gamecraft_render::StreamingReport {
+            settings: *streamer.settings(),
+            point: streamer.point(),
+            resident: streamer.resident().iter().copied().collect(),
+            pending: streamer.pending().to_vec(),
+            entities: 0,
+            entities_left_out: 0,
+            chunks: 0,
+            chunks_left_out: 0,
+        }))
+    }
+
     fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
         self.frames.set(self.frames.get() + 1);
         Ok(gamecraft_automation::Rendered {
@@ -4287,6 +4331,8 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
         frames: Cell::new(0),
         plays: Cell::new(0),
         scout,
+        asks: Cell::new(0),
+        streamer: std::cell::RefCell::new(None),
     };
     let mut sink = Vec::new();
     let answered = control.serve(&mut game, &mut window, &mut sink);
@@ -4345,6 +4391,96 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     // Nothing left to answer.
     assert_eq!(control.serve(&mut game, &mut window, &mut Vec::new()), 0);
     assert_eq!(window.plays.get(), 2, "no line, nothing asked");
+}
+
+/// A line that runs `view.streaming` asks the window for its streamer right before, as one
+/// that runs `view.screenshot` asks for its frame, and the command answers what the window
+/// said. A line is asked once: the steps of a batch all get its first `view.streaming`'s
+/// answer. A parameter that is wrong is the command's error, and the window is not asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_line_that_streams_asks_the_window_first_and_the_command_answers_it() {
+    use crate::control::{Control, LatestFrame};
+    use std::sync::mpsc::channel;
+    let mut game = Game::new(example_world());
+    let frame = LatestFrame::new();
+    game.set_frame(Box::new(frame.clone()));
+    let (send, lines) = channel();
+    let mut control = Control::new(frame).with_stdin(lines);
+    for line in [
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"on": true, "radius_m": 1500}}}"#,
+        r#"{"id": 2, "method": "batch", "params": {"steps": [{"command": "view.streaming", "params": {"eye": [820, 2, -410]}}, {"command": "view.streaming", "params": {}}]}}"#,
+        r#"{"id": 3, "method": "engine.execute", "params": {"command": "view.streaming", "params": {}}}"#,
+        r#"{"id": 4, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"radius_m": 5}}}"#,
+        r#"{"id": 5, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"bogus": 1}}}"#,
+        r#"{"id": 6, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"on": false}}}"#,
+    ] {
+        send.send(Ok(line.to_string())).unwrap();
+    }
+    drop(send);
+    let mut window = StandIn {
+        frames: Cell::new(0),
+        plays: Cell::new(0),
+        scout: EntityId(1),
+        asks: Cell::new(0),
+        streamer: std::cell::RefCell::new(None),
+    };
+    let mut sink = Vec::new();
+    assert_eq!(control.serve(&mut game, &mut window, &mut sink), 6);
+    assert_eq!(
+        window.asks.get(),
+        5,
+        "asked for every line whose parameters are well-formed (the one with a value out of \
+         range included: the window refuses it), never for the one with an unknown key"
+    );
+    assert_eq!(window.frames.get(), 0, "no line takes a frame");
+    let replies: Vec<Value> = String::from_utf8(sink)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 6);
+    let first = &replies[0];
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["result"]["on"], true);
+    assert_eq!(first["result"]["radius_m"].as_f64(), Some(1500.0));
+    assert_eq!(first["result"]["eye"], Value::Null);
+    assert!(first["result"]["resident"].as_array().unwrap().is_empty());
+    // The batch: its first step's eye places the streamer; both steps answer the same.
+    let steps = &replies[1]["result"]["results"];
+    assert_eq!(steps.as_array().unwrap().len(), 2, "{steps}");
+    for step in steps.as_array().unwrap() {
+        assert_eq!(step["ok"], true, "{step}");
+        assert_eq!(step["result"]["on"], true, "{step}");
+        assert_eq!(step["result"]["radius_m"].as_f64(), Some(1500.0));
+        assert_eq!(step["result"]["eye"], json!([820.0, 2.0, -410.0]), "{step}");
+        // Cells of 512 m within 1500 m of the eye: more than a score, and none waiting.
+        assert!(
+            step["result"]["resident"].as_array().unwrap().len() > 20,
+            "{step}"
+        );
+        assert_eq!(step["result"]["pending"], json!([]), "{step}");
+    }
+    let third = &replies[2];
+    assert_eq!(
+        third["result"]["eye"],
+        json!([820.0, 2.0, -410.0]),
+        "the streamer kept its place"
+    );
+    for (reply, field) in [(&replies[3], "`radius_m`"), (&replies[4], "`bogus`")] {
+        assert_eq!(reply["ok"], false, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.starts_with("view.streaming:"), "{error}");
+        assert!(error.contains(field), "{error}");
+        assert!(
+            !error.starts_with("view.streaming: view.streaming:"),
+            "the command's name is said once: {error}"
+        );
+    }
+    let sixth = &replies[5];
+    assert_eq!(sixth["ok"], true, "{sixth}");
+    assert_eq!(sixth["result"]["on"], false, "stopped");
+    assert_eq!(sixth["result"]["resident"], json!([]));
 }
 
 // ---- the size of the window's surface (app.rs) ----

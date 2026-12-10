@@ -1,6 +1,7 @@
 //! The world renderer: the only module that touches VisionCraft's renderer
 //! (`visioncraft-render`). A VisionCraft API change lands here.
 
+use crate::StreamingStats;
 use crate::attachments;
 use crate::blit::Blit;
 use crate::cables;
@@ -37,6 +38,7 @@ use crate::shadows::{self, ShadowFilter};
 use crate::sheets;
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
+use crate::streaming_view::StreamView;
 use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
@@ -49,6 +51,7 @@ use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
+use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::gear::Regions;
 use gamecraft_world::{
@@ -2815,6 +2818,17 @@ pub struct WorldRenderer {
     map_problems: Vec<String>,
     /// The live targets' size, pixels.
     size: (u32, u32),
+    /// Streaming cells near the viewer (`docs/design/streaming.md`;
+    /// [`WorldRenderer::set_streaming`]): the rule that decides which cells are resident, or
+    /// `None` when the whole world is, as it always was.
+    streaming: Option<Streamer>,
+    /// The resident cells' view of the world the scene was built from at the last sync
+    /// ([`WorldRenderer::sync`], [`WorldRenderer::restream`]): the view, and the cells and
+    /// the characters it was made for. `None` while streaming is off, and from a frame that
+    /// found the view among other cells until the sync that builds for them.
+    stream_view: Option<StreamView>,
+    /// What the last build kept of the world for the streamer's sake, and left out.
+    stream_counts: StreamingCounts,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3157,6 +3171,34 @@ pub struct WorldRenderer {
     lights_set: Vec<vc::Light>,
     /// The glowing quads of the last frame's flashes, as last handed to the renderer.
     flash_instances: Vec<Mat4>,
+}
+
+/// What a build kept of the world for the streamer's sake and left out: entities (plants are
+/// entities) and terrain chunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StreamingCounts {
+    entities: usize,
+    entities_left_out: usize,
+    chunks: usize,
+    chunks_left_out: usize,
+}
+
+impl StreamingCounts {
+    /// As a picture's statistics tell them: nothing while streaming is off.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn stats(self, on: bool) -> StreamingStats {
+        StreamingStats {
+            on,
+            entities: self.entities,
+            entities_left_out: self.entities_left_out,
+            chunks: self.chunks,
+            chunks_left_out: self.chunks_left_out,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = StreamingCounts::default();
+    }
 }
 
 /// The item that draws one node of a model apart from its row, and the instances it had at
@@ -3707,6 +3749,9 @@ impl WorldRenderer {
             top_lines: Vec::new(),
             debug_draw: crate::debug_draw::DebugDraw::default(),
             crosshair: false,
+            streaming: None,
+            stream_view: None,
+            stream_counts: StreamingCounts::default(),
             synced: None,
             last_world: None,
             light_spots: None,
@@ -3800,22 +3845,77 @@ impl WorldRenderer {
         // the world without them (borrowed as it is when no item sits in a slot), with the
         // item a character holds mounted on its hand ([`crate::held_item`]).
         self.held_separable = crate::held_item::separable(world);
-        let world = &*crate::held_item::mounted(world, world.without_stowed());
+        let mounted = &*crate::held_item::mounted(world, world.without_stowed());
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
         // be looked at (the first sync, an entity removed, another world).
         let before = self.last_world.take();
         let changed = before
             .as_ref()
-            .and_then(|before| world.changed_entities_since(before));
-        let problems = self.sync_with(world, heights, before.as_ref(), changed.as_deref());
-        self.last_world = Some(world.clone());
+            .and_then(|before| mounted.changed_entities_since(before));
+        // While cells are streamed the scene is the resident cells' view of the world
+        // (`WorldRenderer::restream`); when the view was made again, for other cells or
+        // another followed character, everything is looked at.
+        let (world, changed) = if self.streaming.is_some() {
+            let (view, remade) = self.restream(mounted, before.as_ref());
+            (Cow::Owned(view), if remade { None } else { changed })
+        } else {
+            (Cow::Borrowed(mounted), changed)
+        };
+        let problems = self.sync_with(
+            mounted,
+            &world,
+            heights,
+            before.as_ref(),
+            changed.as_deref(),
+        );
+        self.last_world = Some(mounted.clone());
         problems
     }
 
-    /// [`WorldRenderer::sync`], given what changed since `before` (`None`: look at everything).
+    /// The resident cells' view of the mounted world `source` ([`WorldRenderer::sync`],
+    /// [`crate::streaming_view`]): the entities that stand in a resident cell, a cable only
+    /// when both its ends do, and the followed and the hidden character wherever they stand.
+    /// `before` is the mounted world of the sync before, which the view of the sync before
+    /// was last brought level with: that view is brought level with the world for the
+    /// entities that changed, without walking it. The view is made again when the resident
+    /// cells or the followed or the hidden character changed, when there was no sync before,
+    /// or when the world cannot be compared with what it was. Says whether it was made again.
+    /// The renderer keeps the view ([`WorldRenderer::stream_view`]) for the next sync, and
+    /// counts what it kept.
+    fn restream(&mut self, source: &World, before: Option<&World>) -> (World, bool) {
+        let kept = [self.followed, self.hidden];
+        let Some(streamer) = self.streaming.as_ref() else {
+            return (source.clone(), true);
+        };
+        let cached = self
+            .stream_view
+            .take()
+            .filter(|cached| cached.is_for(streamer.resident(), kept));
+        let (view, remade) = match (cached, before) {
+            (Some(mut cached), Some(before)) => {
+                match cached.refresh(source, before, streamer, kept) {
+                    Some(_) => (cached, false),
+                    None => (StreamView::make(source, streamer, kept), true),
+                }
+            }
+            _ => (StreamView::make(source, streamer, kept), true),
+        };
+        self.stream_counts.entities = view.entity_count();
+        self.stream_counts.entities_left_out =
+            source.entity_count().saturating_sub(view.entity_count());
+        let world = view.view().clone();
+        self.stream_view = Some(view);
+        (world, remade)
+    }
+
+    /// [`WorldRenderer::sync`] of the scene `world` (with streaming on, the resident cells'
+    /// view of the mounted world `source`; without, `source` itself), given what changed
+    /// since `before` (`None`: look at everything). The environment, the lights and the sea
+    /// are the mounted world's, the whole world's; what is drawn is the view's.
     fn sync_with(
         &mut self,
+        source: &World,
         world: &World,
         heights: Option<&HeightField>,
         before: Option<&World>,
@@ -3833,7 +3933,7 @@ impl WorldRenderer {
                 let ids = ids.into_boxed_slice();
                 update_spots(
                     &mut spot_map,
-                    world,
+                    source,
                     Some(&ids),
                     &self.lamps,
                     self.lamp_look,
@@ -3841,7 +3941,7 @@ impl WorldRenderer {
             }
             _ => {
                 self.lamps_changed.clear();
-                update_spots(&mut spot_map, world, changed, &self.lamps, self.lamp_look)
+                update_spots(&mut spot_map, source, changed, &self.lamps, self.lamp_look)
             }
         };
         let spots: Vec<light::Spot> = if spots_changed {
@@ -3888,9 +3988,10 @@ impl WorldRenderer {
         // keeps a surface that did not change, and plans it again only when the water or the
         // environment changed. The ponds are items of the scene, built again when a `water`
         // component changes ([`Scene::ponds`]).
-        let water_changed = water_dirty(self.water_env.as_ref(), world, before, changed);
+        // The sea and the water areas are the whole world's, never a view's.
+        let water_changed = water_dirty(self.water_env.as_ref(), source, before, changed);
         if water_changed {
-            let water = crate::water::plan(world, &world.environment);
+            let water = crate::water::plan(source, &source.environment);
             self.sea_level = water.sea.as_ref().map(|sea| f64::from(sea.level));
             self.renderer.set_sea(water.sea);
             self.sea_of = water.sea_of;
@@ -3939,9 +4040,118 @@ impl WorldRenderer {
         self.lamps_changed.clear();
         self.water_env = None;
         self.synced = None;
+        // The view of its resident cells goes with the world; the streamer's rule stays.
+        self.stream_view = None;
+        self.stream_counts.reset();
         // Nothing plays in a world that is closed: another opened starts at rest.
         self.playback.clear();
         self.posed.clear();
+    }
+
+    /// Streams cells near the viewer from now on (`docs/design/streaming.md`): the scene
+    /// keeps the entities, plants and terrain chunks of the cells within
+    /// [`StreamingSettings::radius_m`] of the view uploaded, and nothing of the cells beyond
+    /// `radius_m + band_m`; between the two a cell stays as it was. The followed and the
+    /// hidden character stay drawn wherever they stand, and the environment, the lights, the
+    /// sea and the endless ground are the whole world's, as they always were. The rule starts
+    /// where the one before stood ([`Self::set_view_point`], a frame, a picture); before any
+    /// view was given, the whole world is resident. The scene is built again at the next
+    /// sync, and again whenever a frame or a picture finds the view among other cells: a
+    /// live frame brings in [`StreamingSettings::cells_per_frame`] cells at the most, a
+    /// picture every one within the radius. An invalid setting is an error naming the
+    /// parameter, and nothing changes.
+    pub fn set_streaming(&mut self, settings: StreamingSettings) -> Result<(), String> {
+        let point = self.streaming.as_ref().and_then(Streamer::point);
+        let mut streamer = Streamer::new(settings).map_err(|e| e.to_string())?;
+        if let Some(point) = point {
+            streamer.update(point, None);
+        }
+        self.streaming = Some(streamer);
+        // The scene is the resident cells' from the next sync on.
+        self.stream_view = None;
+        self.synced = None;
+        Ok(())
+    }
+
+    /// The whole world is resident again, as it always was without streaming. The scene is
+    /// built again at the next sync.
+    pub fn stop_streaming(&mut self) {
+        if self.streaming.take().is_some() {
+            self.stream_view = None;
+            self.stream_counts.reset();
+            self.synced = None;
+        }
+    }
+
+    /// Where the view stands from now on, world metres: with cells streamed, every cell
+    /// within the radius of this place is resident from the next sync on, whatever a live
+    /// frame's budget. A host that knows where its next picture is looked from calls it
+    /// before the sync (as the command line does), so the scene is built once, for those
+    /// cells; a frame or a picture finds the eye itself. A point that is not a number
+    /// changes nothing.
+    pub fn set_view_point(&mut self, eye: [f64; 3]) {
+        if let Some(streamer) = self.streaming.as_mut() {
+            streamer.update(eye, None);
+        }
+    }
+
+    /// What the streamer keeps and waits for, and what the last build kept of the world and
+    /// left out for its sake ([`gamecraft_project::streaming::StreamingReport`]); `None`
+    /// while streaming is off.
+    pub fn streaming(&self) -> Option<StreamingReport> {
+        let streamer = self.streaming.as_ref()?;
+        Some(StreamingReport {
+            settings: *streamer.settings(),
+            point: streamer.point(),
+            resident: streamer.resident().iter().copied().collect(),
+            pending: streamer.pending().to_vec(),
+            entities: self.stream_counts.entities,
+            entities_left_out: self.stream_counts.entities_left_out,
+            chunks: self.stream_counts.chunks,
+            chunks_left_out: self.stream_counts.chunks_left_out,
+        })
+    }
+
+    /// Whether the scene is not the resident cells' as the streamer has them now: streaming
+    /// is on and no view was made for its cells and the followed and the hidden character
+    /// ([`Self::stream_view`]).
+    fn stream_outdated(&self) -> bool {
+        let Some(streamer) = self.streaming.as_ref() else {
+            return false;
+        };
+        self.stream_view
+            .as_ref()
+            .is_none_or(|view| !view.is_for(streamer.resident(), [self.followed, self.hidden]))
+    }
+
+    /// A frame or a picture from `eye` finds the cells round it: the streamer's resident set
+    /// changes, a live frame (`settled` false) by a frame's budget of cells
+    /// ([`StreamingSettings::cells_per_frame`]) and a picture by every cell within the
+    /// radius. Says whether the scene was built again for them, over the height field the
+    /// host hands: a picture's host does ([`Self::render_view_over`]); a live frame has
+    /// none, and the scene stays as it was built until the sync of the next frame builds it
+    /// for the new cells ([`Self::stream_outdated`]).
+    fn stream_at(&mut self, eye: [f64; 3], settled: bool, field: Option<&HeightField>) -> bool {
+        let budget = (!settled).then(|| {
+            self.streaming
+                .as_ref()
+                .map_or(0, |s| s.settings().cells_per_frame)
+        });
+        if let Some(streamer) = self.streaming.as_mut() {
+            streamer.update(eye, budget);
+        }
+        if !self.stream_outdated() {
+            return false;
+        }
+        let (Some(field), Some(source)) = (field, self.last_world.clone()) else {
+            self.stream_view = None;
+            return false;
+        };
+        // The cells changed, not the world: the whole world's parts are looked at against the
+        // same world as before, and what is drawn is built for the new cells.
+        let (view, _) = self.restream(&source, Some(&source));
+        let _ = self.sync_with(&source, &view, Some(field), Some(&source), None);
+        true
     }
 
     /// The problems of the last sync, the lights', the held view's and the map's included.
@@ -5348,6 +5558,8 @@ impl WorldRenderer {
     ) -> Result<(Mat4, Mat4, Vec3), RenderError> {
         check_frame(camera_view, time_s)?;
         let camera = &camera_view.camera;
+        // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
+        self.stream_at(camera.position, false, None);
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades =
             live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
@@ -8267,16 +8479,43 @@ impl WorldRenderer {
     }
 
     /// Draws a native still with an authored camera. The request supplies the picture options.
+    ///
+    /// With cells streamed ([`Self::set_streaming`]) say where the picture is looked from
+    /// before the sync ([`Self::set_view_point`]), as the command line does, or draw it with
+    /// [`Self::render_view_over`]: a picture whose eye is among cells the scene was not built
+    /// for is drawn as the scene is, and says so in its problems.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_view(
         &mut self,
         request: &PictureRequest,
         camera: &CameraView,
     ) -> Result<Picture, RenderError> {
+        self.render_view_over(request, camera, None)
+    }
+
+    /// [`Self::render_view`] over the world's height field `heights` (the one handed to the
+    /// sync; `None` when the renderer built it): with cells streamed a picture is settled,
+    /// every cell within the radius of its eye is resident whatever a live frame's budget,
+    /// and the scene is built again for them here when the sync did not know the eye.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_view_over(
+        &mut self,
+        request: &PictureRequest,
+        camera: &CameraView,
+        heights: Option<&HeightField>,
+    ) -> Result<Picture, RenderError> {
         let _timer = picture_log::scope("picture", Some((request.width, request.height)));
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);
+        if !self.stream_at(camera.camera.position, true, heights) && self.stream_outdated() {
+            self.problems.push(
+                "streaming: the scene was not built for the cells round this picture's eye; say \
+                 where it looks from before the sync (WorldRenderer::set_view_point) or draw \
+                 it with WorldRenderer::render_view_over"
+                    .to_string(),
+            );
+        }
         let aspect = f64::from(width) / f64::from(height);
         // A picture is drawn at the highest quality, with four cascades. The field of the view
         // scales every distance of detail ([`Self::view_field_scale`]).
@@ -8350,6 +8589,7 @@ impl WorldRenderer {
                 hlod,
                 water,
                 water_areas: self.water_areas,
+                streaming: self.stream_counts.stats(self.streaming.is_some()),
             },
             problems: self.problems(),
         })
@@ -8877,7 +9117,13 @@ impl WorldRenderer {
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
-                scene.terrain(h, plane, self.terrain_material);
+                scene.terrain(
+                    h,
+                    plane,
+                    self.terrain_material,
+                    self.streaming.as_ref(),
+                    &mut self.stream_counts,
+                );
                 scene.r.set_ground(Some(vc::Ground {
                     height: plane as f32,
                     color: ground_color,
@@ -11637,12 +11883,29 @@ impl Scene<'_> {
     }
 
     /// The terrain chunks plus the apron that eases their edge down to the ground plane at
-    /// `plane_height_m` (scenery, not walkable).
-    fn terrain(&mut self, h: &HeightField, plane_height_m: f64, material: vc::MaterialId) {
-        let apron = mesh::terrain_apron(h, plane_height_m);
-        let chunks = mesh::terrain_chunks(h)
+    /// `plane_height_m` (scenery, not walkable). While cells are streamed (`streamer`) only
+    /// the chunks a resident cell touches are made and uploaded; the apron is the terrain
+    /// border's, so it is drawn only when the whole field is. What was kept and left out is
+    /// counted in `counts`.
+    fn terrain(
+        &mut self,
+        h: &HeightField,
+        plane_height_m: f64,
+        material: vc::MaterialId,
+        streamer: Option<&Streamer>,
+        counts: &mut StreamingCounts,
+    ) {
+        let total = mesh::terrain_chunk_count(h);
+        let mut kept =
+            |[x0, z0, x1, z1]: [f64; 4]| streamer.is_none_or(|s| s.touches([x0, z0], [x1, z1]));
+        let chunks = mesh::terrain_chunks_kept(h, &mut kept);
+        counts.chunks = chunks.len();
+        counts.chunks_left_out = total.saturating_sub(chunks.len());
+        let whole = counts.chunks_left_out == 0;
+        let apron = whole.then(|| mesh::terrain_apron(h, plane_height_m));
+        let chunks = chunks
             .into_iter()
-            .chain((!apron.mesh.positions.is_empty()).then_some(apron));
+            .chain(apron.filter(|a| !a.mesh.positions.is_empty()));
         for chunk in chunks {
             let tc = vc::TerrainChunk {
                 positions: &chunk.mesh.positions,

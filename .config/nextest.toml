@@ -74,6 +74,7 @@ binary_id(=gamecraft-render::skinned_clips) |
 binary_id(=gamecraft-render::skinned_lod) |
 binary_id(=gamecraft-render::slots) |
 binary_id(=gamecraft-render::stowed_items) |
+binary_id(=gamecraft-render::streaming) |
 binary_id(=gamecraft-render::swim_pose) |
 binary_id(=gamecraft-render::sync_cost) |
 binary_id(=gamecraft-render::terrain_detail) |

@@ -41,6 +41,7 @@ mod orientation;
 mod parts;
 mod prefab;
 mod prism;
+mod resident;
 mod river;
 mod road;
 mod road_junctions;

@@ -84,6 +84,9 @@ pub mod settings;
 pub mod skin;
 pub mod sound_catalog;
 pub mod sound_events;
+/// Streaming: the cells of a project a host keeps resident around the viewer
+/// (`docs/design/streaming.md`).
+pub mod streaming;
 mod terrain;
 mod text;
 pub mod textures;
@@ -173,6 +176,11 @@ pub use sound_events::{
     MAX_AMBIENCE_LAYERS, MAX_EVENT_LAYERS, MAX_FILE_GAIN_DB, MAX_GAIN_VAR_DB, MAX_LAYER_DB,
     MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,
     SoundLayer,
+};
+pub use streaming::{
+    DEFAULT_BAND_M, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_CELLS_PER_FRAME,
+    MAX_RADIUS_M, MIN_BAND_M, MIN_CELLS_PER_FRAME, MIN_RADIUS_M, Streamer, StreamingReport,
+    StreamingSettings,
 };
 pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

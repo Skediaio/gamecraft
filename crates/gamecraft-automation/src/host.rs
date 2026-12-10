@@ -6,7 +6,9 @@
 //! GameCraft's host is one struct, not a trait over a window; there are no models, images or
 //! catalogue; a renderer is handed the world, its height field and the view revision.
 
+use crate::fields::Fields;
 use gamecraft_engine::Session;
+use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_project::{MapNotes, MapSheet, Project};
 use gamecraft_world::{CameraMode, EntityId, FireMode, HeightField, World, WorldCamera};
 use serde_json::Value;
@@ -174,6 +176,175 @@ pub trait Frame {
         let _ = entity;
         None
     }
+
+    /// Streaming cells near the viewer for `view.streaming`, as the window's renderer keeps
+    /// them once the command's [`StreamingAsk`] is applied ([`Pictures::set_streaming`]):
+    /// `None` when the ask stopped streaming. The control asks the window right before the
+    /// line that runs the command, as it does for the frame, and keeps one answer a step:
+    /// `ask` is the step's, to answer when the window was asked for it. The default: the
+    /// window was not asked (a bug to report).
+    fn streaming(&mut self, ask: StreamingAsk) -> Result<Option<StreamingReport>, String> {
+        let _ = ask;
+        Err(
+            "the window was not asked for its streamer before this request (a bug): report \
+             it with the line that asked for it"
+                .to_string(),
+        )
+    }
+}
+
+/// What `view.streaming` asks (`docs/design/streaming.md`): each field as the command gave
+/// it. Plain numbers, as everything a host hands a renderer: nothing of it is in a document
+/// or hashed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamingAsk {
+    /// Whether to stream; left out, a setting given turns it on and nothing given changes
+    /// nothing.
+    pub on: Option<bool>,
+    /// A cell enters within this distance of the view, metres.
+    pub radius_m: Option<f64>,
+    /// A cell leaves only beyond `radius_m + band_m`, metres.
+    pub band_m: Option<f64>,
+    /// The most cells a live frame brings in.
+    pub cells_per_frame: Option<u32>,
+    /// The side of a cell on the ground, metres (a project's `cell_size_m`).
+    pub cell_m: Option<f64>,
+    /// Where the view stands from now on, world metres: every cell within the radius of it
+    /// is resident from the next picture or frame on.
+    pub eye: Option<[f64; 3]>,
+}
+
+/// The keys `view.streaming` takes.
+const STREAMING_KEYS: [&str; 6] = [
+    "on",
+    "radius_m",
+    "band_m",
+    "cells_per_frame",
+    "cell_m",
+    "eye",
+];
+
+impl StreamingAsk {
+    /// The parameters of `view.streaming` as an object (`None`: none were given): an unknown
+    /// key, a value of the wrong kind or one that is not a number is an error naming it.
+    pub fn read(params: Option<&Value>) -> Result<StreamingAsk, String> {
+        Self::read_fields(&Fields::new(
+            "view.streaming",
+            "parameter",
+            params,
+            &STREAMING_KEYS,
+        )?)
+    }
+
+    /// [`StreamingAsk::read`] of parameters whose keys were checked against a host's spec
+    /// already.
+    pub(crate) fn read_fields(p: &Fields) -> Result<StreamingAsk, String> {
+        let whole = |key: &str| -> Result<Option<u32>, String> {
+            match p.get(key) {
+                None => Ok(None),
+                Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()) {
+                    Some(v) => Ok(Some(v)),
+                    None => Err(format!(
+                        "view.streaming: `{key}` must be a whole number of cells, got {}",
+                        crate::fields::shorten(&n.to_string())
+                    )),
+                },
+                Some(other) => Err(format!(
+                    "view.streaming: `{key}` must be a whole number of cells, got {}",
+                    crate::fields::describe(other)
+                )),
+            }
+        };
+        Ok(StreamingAsk {
+            on: p.bool("on")?,
+            radius_m: p.number("radius_m")?,
+            band_m: p.number("band_m")?,
+            cells_per_frame: whole("cells_per_frame")?,
+            cell_m: p.number("cell_m")?,
+            eye: p.point3("eye")?,
+        })
+    }
+
+    /// The settings in force from now on, given those in force until now (`current`;
+    /// `None`: streaming was off): every setting not given stays as it was, or is the
+    /// default when streaming was off; `on: false` makes the whole world resident again
+    /// (`None`) and goes with no setting; nothing asked changes nothing. An invalid
+    /// combination is an error naming the parameter.
+    pub fn resolve(
+        &self,
+        current: Option<StreamingSettings>,
+    ) -> Result<Option<StreamingSettings>, String> {
+        let given = self.radius_m.is_some()
+            || self.band_m.is_some()
+            || self.cells_per_frame.is_some()
+            || self.cell_m.is_some();
+        if self.on == Some(false) {
+            if given {
+                return Err(
+                    "`on` false goes with no setting: it makes the whole world resident again; \
+                     leave the others out"
+                        .into(),
+                );
+            }
+            return Ok(None);
+        }
+        if self.on.is_none() && !given {
+            return Ok(current);
+        }
+        let mut settings = current.unwrap_or_default();
+        if let Some(v) = self.radius_m {
+            settings.radius_m = v;
+        }
+        if let Some(v) = self.band_m {
+            settings.band_m = v;
+        }
+        if let Some(v) = self.cells_per_frame {
+            settings.cells_per_frame = v;
+        }
+        if let Some(v) = self.cell_m {
+            settings.cell_m = v;
+        }
+        settings.check().map_err(|e| e.to_string())?;
+        Ok(Some(settings))
+    }
+}
+
+/// What `view.streaming` answers of a renderer's streamer
+/// ([`StreamingReport`]): its settings, where the view stands, the cells that are resident
+/// and those that wait, and what the last build kept of the world and left out.
+pub fn streaming_json(report: &StreamingReport) -> Value {
+    let cells = |cells: &[gamecraft_project::Cell]| -> Value {
+        Value::Array(
+            cells
+                .iter()
+                .map(|c| serde_json::json!([c.x, c.z]))
+                .collect(),
+        )
+    };
+    serde_json::json!({
+        "on": true,
+        "radius_m": report.settings.radius_m,
+        "band_m": report.settings.band_m,
+        "cells_per_frame": report.settings.cells_per_frame,
+        "cell_m": report.settings.cell_m,
+        "eye": report.point.map(|e| serde_json::json!(e)),
+        "resident": cells(&report.resident),
+        "pending": cells(&report.pending),
+        "entities": {"kept": report.entities, "left_out": report.entities_left_out},
+        "terrain_chunks": {"kept": report.chunks, "left_out": report.chunks_left_out},
+    })
+}
+
+/// What `view.streaming` answers while nothing is streamed: the whole world is resident.
+pub fn streaming_off_json() -> Value {
+    serde_json::json!({
+        "on": false,
+        "eye": null,
+        "resident": [],
+        "pending": [],
+        "entities": {"kept": null, "left_out": 0},
+        "terrain_chunks": {"kept": null, "left_out": 0},
+    })
 }
 
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since
@@ -839,6 +1010,36 @@ pub trait Pictures {
     /// `gamecraft_render::WorldRenderer::set_fonts`. The default draws with its own fonts.
     fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
         let _ = (body, title);
+    }
+
+    /// Streams cells near the viewer (`docs/design/streaming.md`): from its next picture on
+    /// the renderer keeps the entities, plants and terrain chunks of the cells within the
+    /// settings' radius of the view uploaded, and nothing of the cells beyond the band
+    /// (`Some`), or the whole world resident again (`None`). A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_streaming` and `stop_streaming`. The default
+    /// keeps the whole world and says it cannot stream.
+    fn set_streaming(&mut self, settings: Option<StreamingSettings>) -> Result<(), String> {
+        let _ = settings;
+        Err(
+            "this host's renderer does not stream cells; it needs the command line's pictures \
+             or a window"
+                .to_string(),
+        )
+    }
+
+    /// Where the next picture is looked from, world metres: with cells streamed, every cell
+    /// within the radius of it is resident from the next picture on. A renderer applies it
+    /// as `gamecraft_render::WorldRenderer::set_view_point` before it syncs. The default
+    /// keeps nothing.
+    fn set_view_point(&mut self, eye: [f64; 3]) {
+        let _ = eye;
+    }
+
+    /// What the renderer's streamer keeps and waits for, and what its last build kept of the
+    /// world and left out (`gamecraft_render::WorldRenderer::streaming`); `None` while
+    /// nothing is streamed. The default knows nothing.
+    fn streaming(&mut self) -> Option<StreamingReport> {
+        None
     }
 
     /// Names where the cooked far levels of the open project are kept: the folder

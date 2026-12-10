@@ -1,0 +1,186 @@
+//! `view.streaming`: its parameters, its errors and what it answers, up to the renderer's
+//! streamer (the tests' fake pictures keep the real rule of `gamecraft-project`; the render
+//! crate's GPU tests have the pictures that are drawn by it).
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+use common::*;
+use gamecraft_project::DEFAULT_CELL_SIZE_M;
+use gamecraft_project::streaming::{DEFAULT_BAND_M, DEFAULT_CELLS_PER_FRAME};
+use serde_json::{Value, json};
+
+/// Every cell of side `cell_m` whose nearest point is within `reach` of `(x, z)`, by the
+/// test's own arithmetic: the closed form of a settled streamer's resident set.
+fn within(reach: f64, cell_m: f64, x: f64, z: f64) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let span = (reach / cell_m).ceil() as i32 + 2;
+    let (x0, z0) = ((x / cell_m).floor() as i32, (z / cell_m).floor() as i32);
+    for cx in x0 - span..=x0 + span {
+        for cz in z0 - span..=z0 + span {
+            let (lo_x, hi_x) = (f64::from(cx) * cell_m, f64::from(cx + 1) * cell_m);
+            let (lo_z, hi_z) = (f64::from(cz) * cell_m, f64::from(cz + 1) * cell_m);
+            let dx = (lo_x - x).max(x - hi_x).max(0.0);
+            let dz = (lo_z - z).max(z - hi_z).max(0.0);
+            if (dx * dx + dz * dz).sqrt() <= reach {
+                out.push((cx, cz));
+            }
+        }
+    }
+    out
+}
+
+fn cells(value: &Value) -> Vec<(i32, i32)> {
+    value
+        .as_array()
+        .expect("an array of cells")
+        .iter()
+        .map(|c| {
+            (
+                c[0].as_i64().expect("x") as i32,
+                c[1].as_i64().expect("z") as i32,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn nothing_asked_says_the_whole_world_is_resident() {
+    let (mut h, _) = host_with_pictures(host());
+    let out = ok(&mut h, "view.streaming", json!({}));
+    assert_eq!(out["on"], false);
+    assert_eq!(out["eye"], Value::Null);
+    assert_eq!(out["resident"], json!([]));
+    assert_eq!(out["pending"], json!([]));
+    assert_eq!(out["entities"], json!({"kept": null, "left_out": 0}));
+    // The command is a host's, and it is listed with its example.
+    let reply = ask(
+        &mut h,
+        json!({"id": 1, "method": "engine.commands", "params": {}}),
+    );
+    let row = reply["result"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "view.streaming")
+        .expect("listed");
+    assert_eq!(row["scope"], "host");
+    assert_eq!(row["undoable"], false);
+    assert_eq!(row["example"], json!({"on": true, "radius_m": 1500}));
+}
+
+#[test]
+fn it_streams_by_the_rule_and_says_what_is_resident() {
+    let (mut h, _) = host_with_pictures(host());
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "radius_m": 1500}),
+    );
+    assert_eq!(out["on"], true);
+    assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
+    assert_eq!(out["band_m"], json!(DEFAULT_BAND_M));
+    assert_eq!(out["cells_per_frame"], DEFAULT_CELLS_PER_FRAME);
+    assert_eq!(out["cell_m"], json!(DEFAULT_CELL_SIZE_M));
+    assert_eq!(out["eye"], Value::Null, "no view was given yet");
+    // The view stands somewhere: every cell of 512 m within 1500 m of it is resident, by
+    // the test's own arithmetic, and nothing waits.
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"eye": [300.0, 2.0, -200.0]}),
+    );
+    assert_eq!(out["eye"], json!([300.0, 2.0, -200.0]));
+    let resident = cells(&out["resident"]);
+    let want = within(1500.0, DEFAULT_CELL_SIZE_M, 300.0, -200.0);
+    assert_eq!(resident.len(), want.len(), "{resident:?}");
+    for cell in &want {
+        assert!(resident.contains(cell), "{cell:?} is within the radius");
+    }
+    assert_eq!(out["pending"], json!([]));
+    // A setting given alone keeps the others as they were, and the streamer keeps its place.
+    let out = ok(&mut h, "view.streaming", json!({"band_m": 50}));
+    assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
+    assert_eq!(out["band_m"].as_f64(), Some(50.0));
+    assert_eq!(out["eye"], json!([300.0, 2.0, -200.0]));
+    // Off again: the whole world is resident.
+    let out = ok(&mut h, "view.streaming", json!({"on": false}));
+    assert_eq!(out["on"], false);
+    assert_eq!(ok(&mut h, "view.streaming", json!({}))["on"], false);
+    // On once more, with every setting: the view starts nowhere, and is placed by `eye`.
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "radius_m": 700, "band_m": 0, "cells_per_frame": 4, "cell_m": 128}),
+    );
+    assert_eq!(out["eye"], Value::Null);
+    assert_eq!(out["radius_m"].as_f64(), Some(700.0));
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"eye": [-40.0, 0.0, 900.0]}),
+    );
+    let resident = cells(&out["resident"]);
+    assert_eq!(
+        resident,
+        within(700.0, 128.0, -40.0, 900.0),
+        "resident, in order"
+    );
+}
+
+#[test]
+fn bad_parameters_name_the_field() {
+    let (mut h, _) = host_with_pictures(host());
+    ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "radius_m": 1500}),
+    );
+    for (params, field) in [
+        (json!({"radius_m": 5}), "radius_m"),
+        (json!({"radius_m": 50000}), "radius_m"),
+        (json!({"radius_m": "far"}), "radius_m"),
+        (json!({"band_m": -1}), "band_m"),
+        (json!({"band_m": 5000}), "band_m"),
+        (json!({"cells_per_frame": 0}), "cells_per_frame"),
+        (json!({"cells_per_frame": 2.5}), "cells_per_frame"),
+        (json!({"cell_m": 8}), "cell_m"),
+        (json!({"eye": [1, 2]}), "eye"),
+        (json!({"eye": [1, "up", 3]}), "eye"),
+        (json!({"on": "yes"}), "on"),
+        (json!({"on": false, "radius_m": 5}), "on"),
+        (
+            json!({"radius_m": 20000, "band_m": 2000, "cell_m": 16}),
+            "radius_m",
+        ),
+        (json!({"bogus": 1}), "bogus"),
+    ] {
+        let error = err(&mut h, "view.streaming", params.clone());
+        assert!(error.starts_with("view.streaming:"), "{params}: {error}");
+        assert!(error.contains(&format!("`{field}`")), "{params}: {error}");
+    }
+    // Nothing changed by a refused ask.
+    let out = ok(&mut h, "view.streaming", json!({}));
+    assert_eq!(out["on"], true);
+    assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
+}
+
+#[test]
+fn it_needs_a_renderer() {
+    let mut h = host();
+    let error = err(&mut h, "view.streaming", json!({"on": true}));
+    assert!(error.starts_with("view.streaming:"), "{error}");
+    assert!(error.contains("no renderer"), "{error}");
+    // A window's frame that was not asked for its streamer says so (the control asks it
+    // before the line runs, as it does for the frame of `view.screenshot`).
+    let mut h = host_with_frame(host(), json!({}));
+    let error = err(&mut h, "view.streaming", json!({}));
+    assert!(error.contains("was not asked for its streamer"), "{error}");
+}

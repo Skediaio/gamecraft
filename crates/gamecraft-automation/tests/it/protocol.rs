@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 42] = [
+const HOST_COMMANDS: [&str; 43] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -60,6 +60,7 @@ const HOST_COMMANDS: [&str; 42] = [
     "terrain.import",
     "view.render",
     "view.screenshot",
+    "view.streaming",
 ];
 
 /// A network session that knows one thing.

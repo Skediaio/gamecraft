@@ -80,7 +80,7 @@ pub use host::{
     Access, BodyState, CameraRequest, CycleState, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame,
     Host, Indexer, MapRequest, NetBackend, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest,
     ProjectIndex, RenderRequest, Rendered, SeatState, ShotKind, ShotState, SocketFrame,
-    hidden_body,
+    StreamingAsk, hidden_body, streaming_json, streaming_off_json,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]

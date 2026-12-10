@@ -965,6 +965,14 @@ impl crate::control::Window for Frames<'_> {
     fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
         self.gpu.view.played()
     }
+
+    fn streaming(
+        &mut self,
+        game: &mut Game,
+        ask: gamecraft_automation::StreamingAsk,
+    ) -> Result<Option<gamecraft_render::StreamingReport>, String> {
+        self.gpu.view.streaming(game, ask)
+    }
 }
 
 /// A window without a graphics device: no frame, and nothing played.
