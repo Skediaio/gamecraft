@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gamecraft_engine::Recipient;
 use gamecraft_engine::Session;
 use gamecraft_math::Rng;
+use gamecraft_net::packet::packet_type;
 use gamecraft_net::session::{moving, record};
 use gamecraft_net::{
     AbsentRule, ClientId, ClientState, Event, Exact, Hello, INTERP_TICKS, Link, Loopback,
@@ -2254,5 +2255,157 @@ fn a_role_change_reaches_the_seat_within_a_packet_interval_lost_packets_or_not()
             .unwrap()
             >= 1,
         "the message was sent again until it was acknowledged"
+    );
+}
+
+/// A client whose host steps it every twenty ticks, over a link of seven ticks each way: its
+/// round trip is counted at the tick it is at when it next sends, in the server's ticks, and
+/// the count before stands from the answer's arrival to that send. A client cannot be at a
+/// tick between two of its frames: counted at the tick its last frame ended at, a frame's
+/// time is left out (here all twenty ticks: the answer came at the tick of the request), and
+/// a window's lead with it.
+#[test]
+fn a_client_that_steps_between_frames_measures_its_round_trip_at_its_next_send() {
+    let document = World::new("m", 1);
+    let mut server = NetServer::new(session_config(), ServerConfig::default(), &document).unwrap();
+    let conn = ClientId(1);
+    server.connect(conn).unwrap();
+    let mut client = NetClient::new(hello("watcher", Role::Spectator), document.clone()).unwrap();
+    let slow = Profile {
+        latency_ticks: 7,
+        ..Profile::default()
+    };
+    let mut up = Loopback::new(slow, 51);
+    let mut down = Loopback::new(slow, 52);
+    let none: BTreeMap<EntityId, Replica> = BTreeMap::new();
+    // Each of the client's sends: the tick, where it is in the handshake, and the round trip
+    // it counted before and after.
+    let mut sends = Vec::new();
+    for now in 1..=130 {
+        while let Some(frame) = up.receive(now) {
+            server.receive(now, conn, &frame, &document).unwrap();
+        }
+        for (to, frame) in server.send(now, &document, &none) {
+            assert_eq!(to, conn);
+            down.send(now, frame).unwrap();
+        }
+        if now % 20 == 10 {
+            while let Some(frame) = down.receive(now) {
+                client.receive(&frame).unwrap();
+            }
+            let before = client.rtt_ticks();
+            for frame in client.send(now, None).unwrap() {
+                up.send(now, frame).unwrap();
+            }
+            sends.push((now, client.state(), before, client.rtt_ticks()));
+        }
+    }
+    let seated = ClientState::Seated;
+    assert_eq!(
+        sends,
+        vec![
+            (10, ClientState::Connecting, None, None),
+            // Seated at 30, where it asks; the answer to that is back at 44.
+            (30, seated, None, None),
+            // Counted at 50, the tick it is at when it next sends: twenty, of which seven
+            // were the wait for this frame.
+            (50, seated, None, Some(20)),
+            (70, seated, Some(20), Some(20)),
+            // The answer to the request of 70 is back at 84: the twenty counted before
+            // stand until the send of 90.
+            (90, seated, Some(20), Some(20)),
+            (110, seated, Some(20), Some(20)),
+            (130, seated, Some(20), Some(20)),
+        ]
+    );
+    assert_eq!(client.state_json()["rtt_ms"], json!(333));
+    // Asked at 30, 70 and 110; the server's four requests were all answered.
+    assert_eq!(
+        client.state_json()["echoes"],
+        json!({ "sent": 3, "measured": 3, "answered": 4 })
+    );
+    // The server counts the round trip in its own ticks, as it steps them.
+    let state = server.state_json(130);
+    assert_eq!(seat_json(&state, 1)["rtt_ms"], json!(333));
+}
+
+/// A client that asked for a round trip before it heard the server's clock asked in its host's
+/// own ticks, which are not the server's (a window counts its joined ticks until then): that
+/// request is forgotten when the clock comes, its answer measures nothing, and its next send
+/// asks again. Measured all the same, the count crossed two clocks.
+#[test]
+fn a_client_asks_again_once_it_heard_the_servers_clock() {
+    let document = World::new("m", 1);
+    let mut server = NetServer::new(session_config(), ServerConfig::default(), &document).unwrap();
+    let conn = ClientId(1);
+    server.connect(conn).unwrap();
+    let mut client = NetClient::new(hello("watcher", Role::Spectator), document.clone()).unwrap();
+    let slow = Profile {
+        latency_ticks: 7,
+        ..Profile::default()
+    };
+    let mut up = Loopback::new(slow, 51);
+    let mut down = Loopback::new(slow, 52);
+    let none: BTreeMap<EntityId, Replica> = BTreeMap::new();
+    // What came for the client with the server's clock before tick 35: a state packet is 1
+    // and a session packet 3 on the wire. The welcome (5) goes at once: the client is seated
+    // at 20 and asks at 26, before it heard the clock.
+    let mut held = Vec::new();
+    let mut sends = Vec::new();
+    for now in 1..=120 {
+        while let Some(frame) = up.receive(now) {
+            server.receive(now, conn, &frame, &document).unwrap();
+        }
+        for (to, frame) in server.send(now, &document, &none) {
+            assert_eq!(to, conn);
+            down.send(now, frame).unwrap();
+        }
+        while let Some(frame) = down.receive(now) {
+            if now < 35 && matches!(packet_type(&frame), Ok(1 | 3)) {
+                held.push(frame);
+            } else {
+                client.receive(&frame).unwrap();
+            }
+        }
+        if now == 35 {
+            for frame in held.drain(..) {
+                client.receive(&frame).unwrap();
+            }
+        }
+        if now % 10 == 6 {
+            let clock = client.clock().is_some();
+            let before = client.rtt_ticks();
+            for frame in client.send(now, None).unwrap() {
+                up.send(now, frame).unwrap();
+            }
+            sends.push((now, client.state(), clock, before, client.rtt_ticks()));
+        }
+    }
+    let seated = ClientState::Seated;
+    assert_eq!(
+        sends,
+        vec![
+            (6, ClientState::Connecting, false, None, None),
+            (16, ClientState::Connecting, false, None, None),
+            // Seated at 20, the server's clock not heard: it asks at 26.
+            (26, seated, false, None, None),
+            // The clock came at 35: the request of 26 is forgotten. The answer to it, back
+            // at 40, measures nothing; the count of 36 minus 26 is not made.
+            (36, seated, true, None, None),
+            (46, seated, true, None, None),
+            // Asked again at 36; back at 50; counted at the send of 56: twenty.
+            (56, seated, true, None, Some(20)),
+            (66, seated, true, Some(20), Some(20)),
+            (76, seated, true, Some(20), Some(20)),
+            (86, seated, true, Some(20), Some(20)),
+            (96, seated, true, Some(20), Some(20)),
+            (106, seated, true, Some(20), Some(20)),
+            (116, seated, true, Some(20), Some(20)),
+        ]
+    );
+    // Asked at 26, 36, 66 and 96; the last three came back and were measured.
+    assert_eq!(
+        client.state_json()["echoes"],
+        json!({ "sent": 4, "measured": 3, "answered": 4 })
     );
 }

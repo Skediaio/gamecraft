@@ -2306,6 +2306,8 @@ pub struct NetClient {
     /// ([`NetClient::take_notices`]).
     fresh: Vec<Notice>,
     /// The round trip to the server, measured with echoes, and the tick the client is at.
+    /// A client steps as many ticks as its host does between two of its sends, so an answer
+    /// that comes in between is measured at the next of them ([`Echo::sending`]).
     echo: Echo,
     now: u64,
     /// The server's echo requests, to send back with the next packet.
@@ -2417,7 +2419,8 @@ impl NetClient {
     }
 
     /// The ticks the last echo's round trip took, once one was measured: what a client's
-    /// input lead follows from.
+    /// input lead follows from. They are the server's: this client's clock follows the
+    /// server's tick, whatever the pace of either's frames.
     pub fn rtt_ticks(&self) -> Option<u64> {
         self.echo.rtt_ticks()
     }
@@ -2552,9 +2555,8 @@ impl NetClient {
             TYPE_SESSION => self.session_packet(bytes),
             TYPE_ECHO => {
                 // The server's request is answered with the next packet; an answer to this
-                // client's own request measures the round trip.
-                // Measured at the tick this client is at when it next sends: between two of
-                // its frames it steps many ticks.
+                // client's own request measures the round trip, at the tick this client is at
+                // when it next sends: between two of its frames it steps many ticks.
                 self.echo.arrived_between_frames(bytes, self.now);
                 self.echo_answers.extend(self.echo.take_answer(self.now));
                 Ok(())
@@ -2605,7 +2607,14 @@ impl NetClient {
                 self.notices.clear();
                 self.fresh.clear();
             }
+            let first_clock = self.clock.is_none();
             if self.clock.is_none_or(|held| held.tick <= clock.tick) {
+                if first_clock {
+                    // The server's clock, heard for the first time. A request this client
+                    // sent before it named a tick of its host's own clock, which is not the
+                    // server's: left in flight, its answer would be counted across the two.
+                    self.echo.forget_request();
+                }
                 self.clock = Some(clock);
                 self.notices.retain(|notice| notice.until_tick > clock.tick);
             }
@@ -2770,6 +2779,8 @@ impl NetClient {
     ) -> Result<Vec<Vec<u8>>, NetError> {
         let mut out = Vec::new();
         self.now = now;
+        // An answer that came between two of this client's frames is measured at `now`.
+        self.echo.sending(now);
         // The echoes the server sent, answered as they came.
         out.extend(std::mem::take(&mut self.echo_answers));
         match self.state {

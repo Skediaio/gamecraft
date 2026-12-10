@@ -434,7 +434,8 @@ struct Joined {
     client: NetClient,
     link: Box<dyn Transport>,
     url: String,
-    /// The window's own tick: one a step, from where the session was.
+    /// The window's clock for its link ([`Joined::step`]): the server's tick as its last
+    /// session packet gave it; its joined ticks until that came.
     now: u64,
     /// The prediction of the own character; `None` until the server's first state of it.
     predictor: Option<Predictor>,
@@ -567,9 +568,17 @@ impl Joined {
         input: Option<&Map<String, Value>>,
         proxies: &[(EntityId, Pose)],
     ) -> Result<Step, NetError> {
-        // The window's clock is its joined ticks until the prediction runs, and the
-        // prediction's ticks from then on: the server's tick numbers.
-        self.now = self.now.max(now);
+        // The window's clock for its link is the server's tick as its last session packet
+        // gave it: in the server's tick numbers, so that what it counts in ticks is the
+        // server's time, however long the window's frames are. Until that packet came the
+        // clock is the window's joined ticks, one a step. Not the prediction's tick: that is
+        // this estimate and the lead, the lead follows the round trip, and a round trip
+        // counted on the prediction's tick moves with its own last count (a link of thirty
+        // ticks was counted twenty-four and thirty-six by turns).
+        self.now = match self.client.clock() {
+            Some(clock) => clock.tick,
+            None => self.now.max(now),
+        };
         self.stamped = None;
         let stepped = self.tick(session, input, proxies);
         let sent = self.transmit();
@@ -742,7 +751,6 @@ impl Joined {
             session.swap_running(predictor.session_mut());
             answer = stepped?;
             let next = predictor.tick();
-            self.now = self.now.max(next);
             if let Some(input) = input.cloned() {
                 self.sent.insert(next, input.clone());
                 let oldest = next.saturating_sub(KEPT_INPUT_TICKS).saturating_add(1);

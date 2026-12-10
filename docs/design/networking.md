@@ -994,11 +994,11 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
   steps to it when it is behind, and one tick past it while it is less than eight ahead
   (`SLACK_TICKS`), else the frame waits a tick. It steps one tick at a time, each with the
   window's input, and each input goes out as it is stamped, **for the tick it is applied at
-  here**: the tick the server is at when it arrives. The window's clock is the prediction's
-  tick (the server's tick numbers) from then on, and it keeps the inputs of 240 past ticks to
-  step them again when the prediction starts over. A window more than six hundred ticks behind
-  starts again from the server's state, as a predictor that is does. Three decisions in
-  there, each after something failed:
+  here**: the tick the server is at when it arrives. The window's clock for its link is the
+  server's tick of its last session packet (*As built: the round trip in ticks*), and it keeps
+  the inputs of 240 past ticks to step them again when the prediction starts over. A window
+  more than six hundred ticks behind starts again from the server's state, as a predictor that
+  is does. Three decisions in there, each after something failed:
   - *The lead is a round trip, not half of one* as the design says (*The client leads the
     server*): the estimate is a trip old when the packet it follows came, and the record needs
     the trip back. With half, every input arrived after its tick over a link of more than two
@@ -1007,12 +1007,14 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
     that trails the server: now each input is applied at the same tick on both sides, and the
     server's states match the prediction (lockstep: 47 matched, none corrected; before, a
     correction at each change of the keys).
-  - *The clock is the prediction's tick, and every tick stepped has its input.* After a page
-    on a software renderer (a frame a second, four joined ticks each) drove nothing: with its
-    joined ticks as its clock the round trip counted a fifth of the server's ticks, the lead
-    fell short, and the ticks a long frame caught up went out without an input. A round trip
-    is measured at the tick the client is at when it next sends, not at the tick its last
-    frame ended at, or a frame's time is left out of it.
+  - *Every tick stepped has its input, and the link's clock counts the server's ticks.* After
+    a page on a software renderer (a frame a second, four joined ticks each) drove nothing:
+    with its joined ticks as its clock the round trip counted a fifth of the server's ticks,
+    the lead fell short, and the ticks a long frame caught up went out without an input. The
+    clock was the prediction's tick from then on; it is the tick of the server's last session
+    packet since (*As built: the round trip in ticks*). A round trip is measured at the tick
+    the client is at when it next sends, not at the tick its last frame ended at, or a frame's
+    time is left out of it.
   Each of the server's states of the own character is compared when the prediction reaches its
   tick: compared before, it found no copy of a tick not predicted yet (a state that arrives
   with latency, or a frame late under load, was dropped, and nothing corrected the prediction).
@@ -1078,6 +1080,59 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
 | `gamecraft-automation` `it` `remote` | a host that only asks a server sends the world's commands, with their parameters checked here, and runs its own; an atomic batch with a step for the server is refused before any ran |
 | `gamecraft-cli` `net_mcp` | the MCP server as a seat: seated, a player's `entity.add` comes back as the server's refusal in the server's words, the crate is in the server's world once the host made the seat a game master, `net.profile` counts the packets both ways, `net.leave` gives the host its own untouched world; a seat of another world is refused and exits 1; the flags are each refused where they do not belong |
 | `apps/gamecraft/browser-smoke/net-smoke.mjs` | a page with `?world=` and `?net=` in headless Chromium joins a served world, is given a seat, walks its character and the server took its inputs; no error in the console |
+
+## As built: the round trip in ticks (2026-12-10)
+
+The final gate failed by turns in two tests of the window over a slow link: `rtt_ms` was 233
+where the test asked for 250, on a link of 332 ms. A round trip under the delay of its own
+link cannot happen in time. It can in ticks, and an echo counts ticks.
+
+- **What an echo counts.** The ticks of the clock of the side that asked, from its request to
+  its first send after the answer came: a server's own tick; a client's the tick its host
+  hands `NetClient::send`, for a window the tick of the server's last session packet (below).
+  `rtt_ms` is that count at sixty a second. It is wall time only while that clock steps sixty
+  ticks a second, as a server's does and a test's does not: on the build host a tick of the
+  window's test (a frame's work and a tick's sleep) took 21 to 25 ms, so a link of 332 ms
+  crossed thirteen to sixteen ticks where the test looked for twenty. *Decided*: the link of a
+  test is timed in the server's ticks (`apps/gamecraft/tests/net.rs`: a clock the host's frames
+  advance, and a thread between the two sockets that holds each piece until the server stepped
+  ten more), and the oracle is the closed form of what the echo can count: ten ticks there and
+  ten back, give or take the three ticks the clock packets are apart.
+- **A window measured a round trip a frame short.** `Echo::arrived_between_frames` counted the
+  answer at the tick the window's last frame ended at, and `NetClient::send` never counted it
+  again at its next send: every round trip left out the frames' time, and the lead with it (a
+  link of thirty ticks counted twenty-three with frames of ten). Now an answer that came
+  between two frames measures nothing at its arrival and the round trip at the first send after
+  it ([`Echo::sending`]); the last round trip measured stands until then, so the lead never
+  dips for a frame.
+- **The clock of a window's link is the server's tick, not the prediction's.** The prediction's
+  tick is the estimate and the lead, and the lead is the round trip and two ticks: counted on
+  it, a round trip includes the change of the lead since its request, so one count that
+  differs moves the next ones, for good. On a link of thirty ticks, with frames of ten, a window
+  counted 24, 27, 30, 36, 36, 30 and 24 by turns, and the lead saw-toothed with it. The clock
+  is the tick of the server's last session packet from now on: the same for every tick of a
+  frame, in the server's tick numbers, whatever the pace of the frames. The same link counts
+  thirty, every time.
+- **A request asked before the clock was heard is forgotten.** A window counts its joined
+  ticks until the server's first session packet came, and it can be seated and ask before
+  that: counted across the two clocks, the answer is no round trip (hundreds of ticks for a
+  window that joins a host that just started, none for one that ticked long before it asked).
+  At the first clock the client forgets its request ([`Echo::forget_request`]): its answer
+  measures nothing, and its next send asks again.
+- **A server counts one more.** It stamps its request with the tick it stepped and reads the
+  answer at the tick it is about to step: twenty-one on a link of twenty, and with a window of
+  ten-tick frames the wait for that window's next frame besides. Left as it is: a tick, and
+  nothing is led by it.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `lib` `echo::tests` `a_round_trip_between_frames_is_measured_at_the_next_tick_the_side_is_at` | an answer that came between two of a client's frames measures nothing at the tick its frame ended at, and twenty at its next send over a link of ten each way |
+| `gamecraft-net` `lib` `echo::tests` `the_last_round_trip_stands_from_an_answer_to_the_next_send` | from an answer's arrival to the next send the last round trip measured stands: a window's lead never dips for a frame |
+| `gamecraft-net` `lib` `echo::tests` `a_forgotten_request_is_asked_again_and_its_answer_measures_nothing` | a forgotten request is asked again at the next send, and the answer to the old one measures nothing |
+| `gamecraft-net` `session` `a_client_that_steps_between_frames_measures_its_round_trip_at_its_next_send` | a client that sends every twenty ticks over a link of seven each way measures twenty at the send after each answer, and the server the same |
+| `gamecraft-net` `session` `a_client_asks_again_once_it_heard_the_servers_clock` | a client seated before the server's first session packet asks in its host's ticks; when the clock comes that request is forgotten, its answer measures nothing, it asks again and measures twenty |
+| `gamecraft` `net` `a_joined_window_stamps_its_inputs_to_arrive_in_time_over_a_slow_link` | over a link of ten of the server's ticks each way the window counts at least eighteen and the server at least twenty-one (twenty, give or take the clock packets' three), and the inputs arrive before their ticks |
+| `gamecraft` `net` `a_joined_window_whose_frames_are_slow_still_drives_its_character` | with frames of ten ticks the window counts at least twenty-seven (thirty: three frames of the server's time; the old engine counted twenty-three or twenty-nine by turns), and the server takes an input for most ticks |
 
 ## The step plan
 

@@ -9,9 +9,10 @@
 //!   here. Its F6, F5, F9 and P are refused with a sentence.
 //! - `net.leave` gives each window its own world again; a seat the host sends away sees its
 //!   connection end and leaves by itself.
-//! - Over a link that takes its time, the inputs of a joined window reach the server before
-//!   the tick they are stamped for, and a window whose frames are slow still drives its
-//!   character: an input for every tick it catches up.
+//! - Over a link that takes ten of the server's ticks each way, the inputs of a joined window
+//!   reach the server before the tick they are stamped for, and a window whose frames are
+//!   slow still drives its character: an input for every tick it catches up. The echo counts
+//!   that round trip in the server's ticks, on the server and on the window alike.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them.
@@ -26,7 +27,9 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use gamecraft::game::Game;
 use gamecraft::input::Key;
@@ -478,36 +481,97 @@ fn from_its_seat_on_the_window_plays_its_character_without_a_tick_without_a_worl
     }
 }
 
-/// Copies what one side of a link wrote to the other, each piece after the pause from the
-/// moment it came (a queue that paused once per piece would hold a burst back for as many
-/// pauses as it has pieces).
-fn carry(from: &mut TcpStream, mut to: TcpStream, delay: Duration) {
-    let (due, owed) = std::sync::mpsc::channel::<(Vec<u8>, Instant)>();
+/// The server's clock as the test drives it, and what the link holds back until its time
+/// came. The link below is timed in these ticks because the echo counts them: a tick of a
+/// test on a busy machine is a frame's work and a tick's sleep, more than a tick's time, so
+/// over a link of 332 ms a round trip crossed thirteen to sixteen ticks where twenty were
+/// looked for.
+#[derive(Clone, Default)]
+struct Clock(Arc<(Mutex<u64>, Condvar)>);
+
+impl Clock {
+    /// The server is at `tick` from now on: said before the frame that steps to it, so that
+    /// whatever that frame writes is timed at it.
+    fn at(&self, tick: u64) {
+        let (held, _) = &*self.0;
+        let mut now = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if tick > *now {
+            *now = tick;
+        }
+    }
+
+    /// The tick the server is at.
+    fn tick(&self) -> u64 {
+        *self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Lets go of what the link held whose time came: said where a tick of time follows,
+    /// before either side reads again.
+    fn release(&self) {
+        let (held, tell) = &*self.0;
+        let _held = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tell.notify_all();
+    }
+
+    /// Waits until the server is at `tick` and what was held is let go.
+    fn wait_for(&self, tick: u64) {
+        let (held, tell) = &*self.0;
+        let mut now = held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *now < tick {
+            now = tell
+                .wait(now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+/// How long the slow link takes, each way: ticks of the server ([`Clock`]).
+const LINK_TICKS: u64 = 10;
+
+/// Copies what one side of a link wrote to the other, each piece once the server stepped
+/// [`LINK_TICKS`] more than it had when the piece came (a queue that waited once per piece
+/// would hold a burst back for as many pauses as it has pieces). The handshake goes at once:
+/// it is no packet of the protocol, and no clock runs while the guest waits for it.
+fn carry(from: &mut TcpStream, mut to: TcpStream, clock: Clock) {
+    let mut held = to.try_clone().expect("the link's other end");
+    let waiting = clock.clone();
+    let (due, owed) = std::sync::mpsc::channel::<(Vec<u8>, u64)>();
     std::thread::spawn(move || {
         while let Ok((bytes, at)) = owed.recv() {
-            std::thread::sleep(at.saturating_duration_since(Instant::now()));
-            if to.write_all(&bytes).is_err() {
+            waiting.wait_for(at);
+            if held.write_all(&bytes).is_err() {
                 return;
             }
         }
     });
     let mut buffer = [0u8; 16 * 1024];
+    let mut shaking = true;
     while let Ok(n) = from.read(&mut buffer)
         && n > 0
     {
-        if due
-            .send((buffer[..n].to_vec(), Instant::now() + delay))
-            .is_err()
-        {
+        if shaking {
+            if to.write_all(&buffer[..n]).is_err() {
+                return;
+            }
+            shaking = !buffer[..n].windows(4).any(|window| *window == *b"\r\n\r\n");
+            continue;
+        }
+        let at = clock.tick().saturating_add(LINK_TICKS);
+        if due.send((buffer[..n].to_vec(), at)).is_err() {
             return;
         }
     }
 }
 
-/// A link that takes `delay` each way: a thread between a guest and the server at `url`
-/// that hands each side what the other wrote after the pause. Answers with its own port, the
-/// one the guest joins.
-fn lagging_link(url: &str, delay: Duration) -> u16 {
+/// A link that takes [`LINK_TICKS`] of the server each way: a thread between a guest and the
+/// server at `url` that hands each side what the other wrote once the server stepped that
+/// many ticks since (`clock`). Answers with its own port, the one the guest joins.
+fn lagging_link(url: &str, clock: &Clock) -> u16 {
+    let clock = clock.clone();
     let server = url
         .trim_start_matches("ws://")
         .trim_end_matches('/')
@@ -526,37 +590,65 @@ fn lagging_link(url: &str, delay: Duration) -> u16 {
             };
             let mut from_client = client;
             let mut from_server = upstream;
-            std::thread::spawn(move || carry(&mut from_client, to_server, delay));
-            std::thread::spawn(move || carry(&mut from_server, to_client, delay));
+            let (up, down) = (clock.clone(), clock.clone());
+            std::thread::spawn(move || carry(&mut from_client, to_server, up));
+            std::thread::spawn(move || carry(&mut from_server, to_client, down));
         }
     });
     port
 }
 
-/// Runs a frame of each window at the speed of the clock: over a link with latency a tick
-/// must take its own time, or the latency counts for many ticks.
-fn paced(host: &mut Game, guest: &mut Game) {
+/// A frame of the host, which steps a tick: the link's clock is at that tick before the
+/// frame, so that whatever the frame writes is timed at it.
+fn host_frame(host: &mut Game, clock: &Clock) {
+    let tick = host
+        .session()
+        .live()
+        .map_or(0, |sim| sim.tick())
+        .saturating_add(1);
+    clock.at(tick);
     host.frame(DT);
+    assert_eq!(
+        host.session().live().map(|sim| sim.tick()),
+        Some(tick),
+        "a frame of a serving window steps one tick"
+    );
+}
+
+/// A frame of each window, a tick each: the guest's, then the host's, then what the link
+/// held goes, and a tick of time before either reads again.
+fn paced(host: &mut Game, guest: &mut Game, clock: &Clock) {
     guest.frame(DT);
+    host_frame(host, clock);
+    clock.release();
     std::thread::sleep(Duration::from_secs_f64(DT));
 }
 
 /// A host at the speed of the clock, and a guest whose frame took ten ticks: a slow window,
 /// on a weak device or with a stall, shows a tenth of the frames.
-fn slow_guest(host: &mut Game, guest: &mut Game) {
-    for _ in 0..10 {
-        host.frame(DT);
-    }
+fn slow_guest(host: &mut Game, guest: &mut Game, clock: &Clock) {
     guest.frame(10.0 * DT);
-    std::thread::sleep(Duration::from_secs_f64(10.0 * DT));
+    for _ in 0..10 {
+        host_frame(host, clock);
+        clock.release();
+        std::thread::sleep(Duration::from_secs_f64(DT));
+    }
 }
 
-/// A host serving its world and a guest seated in it over a link of ten ticks each way (166
-/// ms).
-fn seated_through_a_slow_link() -> (Game, Game, EntityId) {
+/// The ticks an echo counted, from the `rtt_ms` of `net.profile` and `net.state`: a count of
+/// ticks, written as milliseconds at sixty a second.
+fn ticks(ms: &Value) -> u64 {
+    let ms = ms.as_u64().expect("a round trip was measured");
+    ms.saturating_mul(u64::from(gamecraft_sim::TICK_HZ))
+        .div_ceil(1000)
+}
+
+/// A host serving its world and a guest seated in it over a link of [`LINK_TICKS`] each way.
+fn seated_through_a_slow_link() -> (Game, Game, EntityId, Clock) {
     let mut host = Game::new(world());
     let url = host.serve(0).expect("the window serves its world");
-    let port = lagging_link(&url, Duration::from_millis(166));
+    let clock = Clock::default();
+    let port = lagging_link(&url, &clock);
     let mut guest = Game::new(world());
     host.frame(DT);
     guest
@@ -564,7 +656,7 @@ fn seated_through_a_slow_link() -> (Game, Game, EntityId) {
         .expect("the window joins through the slow link");
     let mut own = None;
     for _ in 0..600 {
-        paced(&mut host, &mut guest);
+        paced(&mut host, &mut guest, &clock);
         if let Some(id) = guest.joined_character() {
             own = Some(id);
             break;
@@ -572,9 +664,9 @@ fn seated_through_a_slow_link() -> (Game, Game, EntityId) {
     }
     let own = own.expect("the server gives the window a seat");
     for _ in 0..30 {
-        paced(&mut host, &mut guest);
+        paced(&mut host, &mut guest, &clock);
     }
-    (host, guest, own)
+    (host, guest, own, clock)
 }
 
 /// The window estimates the server's tick from its last state packet and its own ticks
@@ -585,22 +677,42 @@ fn seated_through_a_slow_link() -> (Game, Game, EntityId) {
 #[test]
 fn a_joined_window_stamps_its_inputs_to_arrive_in_time_over_a_slow_link() {
     // Ten ticks each way: more than the two the old half round trip covers.
-    let (mut host, mut guest, own) = seated_through_a_slow_link();
+    let (mut host, mut guest, own, clock) = seated_through_a_slow_link();
+    // The echo counts a round trip in the ticks of the clock it is asked on: the server's
+    // own, and for the window the server's tick as its last session packet gave it. Ten
+    // ticks there and ten back: the window counts twenty, give or take the three ticks the
+    // server's clock packets are apart, and the server one more, which reads what came at
+    // the tick it is about to step. A piece that misses its read waits a frame, so a few
+    // more; fewer is a clock that counts fewer ticks than the server's.
     let profile = guest
         .host_mut()
         .execute("net.profile", &json!({}))
         .expect("net.profile");
-    let round_trip = profile.pointer("/rtt_ms").and_then(Value::as_f64);
+    let state = host
+        .host_mut()
+        .execute("net.state", &json!({}))
+        .expect("net.state on the server");
+    let round_trip = 2 * LINK_TICKS;
+    let (window, server) = (
+        ticks(profile.pointer("/rtt_ms").unwrap_or(&Value::Null)),
+        ticks(state.pointer("/seats/0/rtt_ms").unwrap_or(&Value::Null)),
+    );
     assert!(
-        round_trip.is_some_and(|ms| ms >= 250.0),
-        "the round trip of the link is two trips of 166 ms: {profile}"
+        (round_trip - 2..=round_trip + 10).contains(&window),
+        "the window counted {window} ticks, not {round_trip}, over a link of {LINK_TICKS} \
+         each way: {profile} {state}"
+    );
+    assert!(
+        (round_trip + 1..=round_trip + 11).contains(&server),
+        "the server counted {server} ticks, not {round_trip}, over a link of {LINK_TICKS} \
+         each way: {state}"
     );
 
     // W held: the server has the seat's inputs before their ticks, and walks the character.
     guest.key(Key::Forward, true);
     let start = shown(&host, own);
     for _ in 0..90 {
-        paced(&mut host, &mut guest);
+        paced(&mut host, &mut guest, &clock);
     }
     let state = host
         .host_mut()
@@ -633,17 +745,17 @@ fn a_joined_window_stamps_its_inputs_to_arrive_in_time_over_a_slow_link() {
 }
 
 /// A window whose frames take ten ticks steps the ticks it missed, each with its input, and
-/// its clock is the prediction's tick: so the server is given an input for every tick and
-/// the round trip it measures is the link's. With the window's own joined ticks as its clock
-/// (four a frame) the round trip counted a fifth of its ticks, the lead fell short, and the
-/// ticks a long frame caught up went out without an input.
+/// its clock for its link is the server's tick: so the server is given an input for every
+/// tick and the round trip it measures is the link's. With the window's own joined ticks as
+/// its clock (four a frame) the round trip counted a fifth of the server's ticks, the lead
+/// fell short, and the ticks a long frame caught up went out without an input.
 #[test]
 fn a_joined_window_whose_frames_are_slow_still_drives_its_character() {
-    let (mut host, mut guest, own) = seated_through_a_slow_link();
+    let (mut host, mut guest, own, clock) = seated_through_a_slow_link();
     guest.key(Key::Forward, true);
     let start = shown(&host, own);
     for _ in 0..30 {
-        slow_guest(&mut host, &mut guest);
+        slow_guest(&mut host, &mut guest, &clock);
     }
     let state = host
         .host_mut()
@@ -672,14 +784,17 @@ fn a_joined_window_whose_frames_are_slow_still_drives_its_character() {
         apart(walked, seen) < 1.0,
         "the guest shows {seen:?}, the host has {walked:?}"
     );
-    // The clock is the prediction's tick: the round trip is at least the link's two trips of
-    // 166 ms. Counting the window's joined ticks (four a frame) it came to 133 ms.
+    // The window's clock is the server's tick as its last session packet gave it, the same
+    // for every tick of a frame: the count is the server's ticks between the frame the
+    // request went out in and the frame its answer was read in, three frames of ten, give or
+    // take the three ticks the clock packets are apart. With the window's joined ticks as its
+    // clock (four a frame) it counted twelve; at the tick of the frame before the answer
+    // came, twenty-three; on the prediction's tick, which moves with the lead and the lead
+    // with the count, twenty-four to thirty-six by turns.
+    let counted = ticks(profile.pointer("/rtt_ms").unwrap_or(&Value::Null));
     assert!(
-        profile
-            .pointer("/rtt_ms")
-            .and_then(Value::as_f64)
-            .is_some_and(|ms| ms >= 200.0),
-        "the round trip counted in the server's ticks: {profile}"
+        counted >= 3 * LINK_TICKS - 3,
+        "the window counted {counted} ticks of a round trip of three frames: {profile}"
     );
     guest.key(Key::Forward, false);
     guest.leave().expect("net.leave");
