@@ -401,7 +401,8 @@ Worlds of real size, made of reusable parts, by anyone.
   (`examples/stackfall`).
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
-a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
+a road levels the ground under it with `flatten`: done 2026-11-28; a river cuts its bed into
+the ground with `river.bed`: done 2026-12-10).
 - Terrain: sculpting as edits over the source, painted material layers, tiles streamed and
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`
@@ -410,7 +411,8 @@ a road levels the ground under it with `flatten`: done 2026-11-28; rivers are op
   and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*), and since
   2026-12-09 so does a character that wades with its head under water, with the `swim` block or
   without; a river along a line since 2026-12-08 (`design/water.md`, *Rivers*), which widens and
-  narrows by a width per point since 2026-12-09 (*A river that widens and narrows*); a line of
+  narrows by a width per point since 2026-12-09 (*A river that widens and narrows*) and cuts its
+  bed into the ground, `river.bed`, since 2026-12-10 (*A river cuts its bed*); a line of
   sight shortened by its metres under the surface, by a clear-water distance on the water, since
   2026-12-09 (`design/water.md`, *Sight under water*); the pose in the water (a swimmer, a diver)
   and a drowned body at the surface since 2026-12-09 (`design/water.md`, *The pose in the water*);
@@ -672,7 +674,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     2026-12-08 (`design/water.md`, *Rivers*). A river that widens and narrows, `river.widths_m`
     with a width per point: who is in it and its strip follow the width, and it keeps its
     discharge (half as wide, twice as fast): done 2026-12-09 (`design/water.md`, *A river that
-    widens and narrows*). Sight under water: `visibility_m` on the water (10 m
+    widens and narrows*). A river that cuts its bed into the ground, `river.bed`: the ground
+    under the water is lowered to a profile across the river's width (a flat floor, a bank up
+    to the water's edge, a blend beyond), with the width at each point, derived as a road's
+    levelling is (never stored, cut after the roads, the same bits natively and as wasm) and
+    read by every reader of the ground, the ground queries, a wading or swimming character, a
+    vehicle's wheels, the navigation mesh and the picture: done 2026-12-10 (`design/water.md`,
+    *A river cuts its bed*). Sight under water: `visibility_m` on the water (10 m
     by default), each metre of a line of sight under its surface takes `1 / visibility_m` of the
     range from the line, from either side of the surface, for what a character sees, what a
     behaviour knows and `query.line_of_sight`: done 2026-12-09 (`design/water.md`, *Sight under

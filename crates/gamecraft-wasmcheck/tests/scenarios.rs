@@ -148,6 +148,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-hedge-trunk",
             "river-carry",
             "river-narrows",
+            "river-bed",
             "fall-into-water",
             "drowned-float",
             "sight-water",
@@ -250,6 +251,67 @@ fn the_river_narrows_scenario_hashes_the_ground_each_second_and_where_they_ended
     }
     expected.push("where they ended".to_owned());
     assert_eq!(labels(&o), expected);
+}
+
+/// The native checkpoints of `river-bed`: the ground across a river that cuts its bed, the ways
+/// the navigation mesh finds from bank to bank, every second of 25 s of a walker stopped at
+/// the wading depth and a swimmer crossing, then where they ended. `cargo xtask wasm-hash` and
+/// CI's `wasm-hash` job compare them with wasm. Pinned from the native run on the build server
+/// on 2026-12-10 (a test that finds other values prints the pins to paste here).
+const RIVER_BED_HASHES: [&str; 26] = [
+    "a780e3111b84aa62",
+    "c3df8bcf90c5559a",
+    "2a1c4f70141becea",
+    "48561779166c386e",
+    "3cafb4813626127e",
+    "071b1db5b62e4e03",
+    "db436bc68782f0c7",
+    "4b029e04b2a4ce1a",
+    "85f3ea93bff9d02c",
+    "dac2a87e0e71eba0",
+    "8a1b20b9ec1f1466",
+    "5a8bc3ffbd21582a",
+    "bbfbb11c00b9670d",
+    "3985cb7970e5e851",
+    "826018b59eb269f5",
+    "335926f32cae6d77",
+    "5b07bb38fcadb3c6",
+    "2cfdd951aadea026",
+    "94c3abd4fd526ba8",
+    "12ac72a9ec5f81d5",
+    "7bd6f952d0012f54",
+    "c9a8bdca74d434bb",
+    "16159035161cab33",
+    "5da4beb41f1a3009",
+    "c9ba978ea825e843",
+    "86cbd550b980ebb4",
+];
+
+/// The `river-bed` scenario (`docs/design/water.md`, *A river cuts its bed*) hashes what the
+/// ground says at seven places across the river, the two ways over it, every second for 25 s,
+/// and where a walker and a swimmer ended.
+#[test]
+fn the_river_bed_scenario_hashes_the_ground_the_ways_each_second_and_where_they_ended() {
+    let o = outcome("river-bed");
+    let mut labels = labels(&o);
+    assert_eq!(labels.split_off(28), ["where they ended"], "{labels:?}");
+    assert_eq!(labels.remove(1), "ways", "{labels:?}");
+    assert_eq!(labels.remove(0), "the ground", "{labels:?}");
+    let expected: Vec<String> = (0..=25).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o
+        .hashes
+        .iter()
+        .filter(|(label, _)| label.starts_with("tick "))
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != RIVER_BED_HASHES || RIVER_BED_HASHES[0].is_empty() {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
 }
 
 /// The barrel scenario (`barrel-velocity`) hashes tick 0, four `query.aim` answers with the

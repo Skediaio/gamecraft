@@ -1070,7 +1070,7 @@ const WATER_FIELDS: &[Field] = &[
     ),
     field(
         "river",
-        "{points, levels_m, width_m?, speed_mps?}|null",
+        "{points, levels_m, width_m?, speed_mps?, widths_m?, bed?}|null",
         None,
         "A river instead of an area. points: the course, [[x, z], ...] offsets from the entity's \
          position (turned by its rotation_y_deg, times its scale along x and z), 2 to 256 \
@@ -1082,7 +1082,13 @@ const WATER_FIELDS: &[Field] = &[
          default 0 (still water); a quarter of it at the banks. Water lies within half the width \
          of the course, and its level and flow there follow the nearest piece of the course. \
          With a river, level_m is 0, the outline is empty and the flow is [0, 0]: a water is an \
-         area or a river, never both. water.add takes world points and makes the offsets. Left \
+         area or a river, never both. water.add takes world points and makes the offsets. bed: \
+         null, or {depth_m: 0 to 1000 metres of water over the centre line, bank_slope? = 2, \
+         blend_m? = 2}: the river cuts its bed into the ground under its water, a profile \
+         across its width that is `depth_m` deep in mid-stream and comes up to the water's edge \
+         at the bank; the ground beside it blends back to the terrain over `blend_m`. Derived, \
+         never stored: every reader of the ground sees it (query.ground_height, characters, \
+         vehicles, nav.path, the picture). Without a `bed` the river cuts nothing. Left \
          out: the water is an area.",
     ),
 ];
@@ -2749,7 +2755,8 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
     ),
-    // A water is an area or a river: the example shows an area, this one a river.
+    // A water is an area or a river: the example shows an area, this one a river that cuts its
+    // bed a metre deep into the ground.
     (
         "water",
         &[|| {
@@ -2760,6 +2767,7 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
                     "levels_m": [0.0, -0.6, -1.5],
                     "width_m": 5.0,
                     "speed_mps": 1.2,
+                    "bed": {"depth_m": 1.0, "blend_m": 3.0},
                 },
             })
         }],

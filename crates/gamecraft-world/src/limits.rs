@@ -600,6 +600,26 @@ pub const RIVER_WIDTH_MIN_M: f64 = 0.1;
 pub const RIVER_WIDTH_MAX_M: f64 = 500.0;
 /// Width of a river that does not say it, metres: as wide as the default road.
 pub const RIVER_WIDTH_DEFAULT_M: f64 = 6.0;
+/// Deepest the water over the centre line of a river's bed (`water.river.bed.depth_m`) before
+/// its entity's scale, metres.
+pub const RIVER_BED_DEPTH_MAX_M: f64 = 1000.0;
+/// The `bank_slope` of a river's bed left out: the banks run out two metres for every metre
+/// they rise, a bank of one in two.
+pub const RIVER_BANK_SLOPE_DEFAULT: f64 = 2.0;
+/// Steepest bank of a river's bed (`bank_slope`, metres out for every metre of rise): a wall.
+pub const RIVER_BANK_SLOPE_MIN: f64 = 0.1;
+/// Flattest bank of a river's bed.
+pub const RIVER_BANK_SLOPE_MAX: f64 = 100.0;
+/// The `blend_m` of a river's bed left out, metres: the ground beside the river comes back to
+/// the terrain over a strip 2 m wide.
+pub const RIVER_BED_BLEND_DEFAULT_M: f64 = 2.0;
+/// Furthest a river's bed (`blend_m`) blends the ground back to the terrain beyond its bank,
+/// metres.
+pub const RIVER_BED_BLEND_MAX_M: f64 = 1000.0;
+/// Most work one river may take to cut its bed: the terrain samples under its pieces' boxes,
+/// grown by half its width and its blend. About a second of work; like
+/// [`ROAD_FLATTEN_WORK_MAX`] it is checked before anything is built.
+pub const RIVER_BED_WORK_MAX: u64 = 1 << 24;
 
 /// Largest sag of a `cable`: how far it hangs below the middle of the line between its ends
 /// (before its entity's scale), metres.

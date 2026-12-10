@@ -1177,6 +1177,8 @@ impl World {
 pub struct FlattenStats {
     /// Flattening roads applied over at least one tile.
     pub roads: usize,
+    /// Rivers whose bed was cut over at least one tile.
+    pub rivers: usize,
     /// Junction patches levelled.
     pub junctions: usize,
     /// Samples inside a road's footprint or shoulder that were set.

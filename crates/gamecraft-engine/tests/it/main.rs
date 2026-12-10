@@ -86,6 +86,7 @@ mod raycast_plants;
 mod records;
 mod reset;
 mod revive;
+mod river_bed;
 mod road_cmds;
 mod road_flatten;
 mod road_junctions;
