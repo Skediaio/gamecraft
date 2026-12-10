@@ -18,7 +18,7 @@ Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quali
                   [--view first|third] [--follow NAME] [--fov DEG] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
                   [--volume 0..1] [--mute] [--lang TAG] [--ui-scale S] [--palette P]
-                  [--reduce-motion] [--play]
+                  [--reduce-motion] [--play] [--net URL]
 
 Opens a window in which you walk a character of the world: the first character (by id), or the
 one --follow names. The window starts in the view the world names (its `view` setting), or in
@@ -60,6 +60,10 @@ Exporting a game), else the engine's example valley.
                      tritanopia or high_contrast
   --reduce-motion    no camera kick for effect; --no-reduce-motion turns it off
   --play             start playing at once, over the start menu (which waits for Play)
+  --net URL          join, as a client, the session a server serves at URL (ws://HOST:PORT/),
+                     which serves this world (`gamecraft-cli serve --net` or a window's
+                     net.host): the window plays the character the server gives its seat, in
+                     the server's world, until net.leave
   --help             print this
   --version          print the version and stop, before a window opens
 
@@ -72,7 +76,7 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 20] = [
+const FLAGS: [&str; 21] = [
     "--stdin",
     "--control",
     "--quality",
@@ -91,6 +95,7 @@ const FLAGS: [&str; 20] = [
     "--volume",
     "--mute",
     "--play",
+    "--net",
     "--help",
     "--version",
 ];
@@ -139,6 +144,9 @@ pub struct Args {
     pub mute: bool,
     /// Play at once, over the start menu (`--play`).
     pub play: bool,
+    /// Join, as a client, the server at this address (`--net`, `ws://HOST:PORT/`); `None`
+    /// plays the window's own world.
+    pub net: Option<String>,
     /// Print the usage and stop.
     pub help: bool,
     /// Print the version and stop, before a window opens (`--version` or `-V`).
@@ -166,6 +174,7 @@ impl Default for Args {
             volume: None,
             mute: false,
             play: false,
+            net: None,
             help: false,
             version: false,
         }
@@ -184,6 +193,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--invert-look" => out.invert_look = true,
             "--mute" => out.mute = true,
             "--play" => out.play = true,
+            "--net" => {
+                let value = args.next().ok_or_else(|| {
+                    "--net needs a value: the address of the server, like --net \
+                     ws://127.0.0.1:7000/"
+                        .to_string()
+                })?;
+                out.net = Some(value);
+            }
             "--volume" => {
                 let value = args.next().ok_or_else(|| {
                     "--volume needs a value: 0 to 1, like --volume 0.5".to_string()

@@ -195,6 +195,12 @@ impl Control {
             request.answer(reply);
             answered += 1;
         }
+        // What the server answered a request this window sent while it is joined: told on
+        // stdout, each naming its request.
+        for line in game.take_net_lines() {
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
         answered
     }
 

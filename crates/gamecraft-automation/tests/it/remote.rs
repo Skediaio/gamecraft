@@ -6,7 +6,7 @@
 
 use crate::common;
 use common::*;
-use gamecraft_automation::Remote;
+use gamecraft_automation::{Host, Remote};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,7 +17,10 @@ struct Asks(Rc<RefCell<Vec<(String, Value)>>>);
 impl Remote for Asks {
     /// The world's and the play commands, as the window decides it: by the command's right.
     fn forwards(&self, command: &str) -> bool {
-        !matches!(command, "hud.set" | "ui.open" | "ui.close" | "ui.act" | "music.play")
+        !matches!(
+            command,
+            "hud.set" | "ui.open" | "ui.close" | "ui.act" | "music.play"
+        )
     }
 
     fn request(&mut self, command: &str, params: &Value) -> Result<Value, String> {
@@ -28,6 +31,13 @@ impl Remote for Asks {
         asked.push((command.to_string(), params.clone()));
         Ok(json!({"sent": true, "request": asked.len() - 1}))
     }
+}
+
+/// A `batch` request on `h`: its result (the reply's own shape is the protocol's tests').
+fn batch(h: &mut Host, params: Value) -> Value {
+    let reply = ask(h, json!({"id": 1, "method": "batch", "params": params}));
+    assert_eq!(reply.get("ok"), Some(&Value::Bool(true)), "{reply}");
+    reply.get("result").cloned().unwrap_or(Value::Null)
 }
 
 #[test]
@@ -50,22 +60,35 @@ fn a_host_that_only_asks_a_server_sends_the_world_s_commands_and_runs_its_own() 
     assert!(!h.is_dirty());
     // Bad parameters are refused here, at once: no round trip for a typo.
     let error = err(&mut h, "entity.add", json!({"position": "here"}));
-    assert!(error.contains("entity.add") && error.contains("position"), "{error}");
+    assert!(
+        error.contains("entity.add") && error.contains("position"),
+        "{error}"
+    );
     assert_eq!(asked.borrow().len(), 1);
     // The server's own refusal is the answer.
     let error = err(&mut h, "sim.start", json!({}));
-    assert!(error.contains("sim.start") && error.contains("game master"), "{error}");
+    assert!(
+        error.contains("sim.start") && error.contains("game master"),
+        "{error}"
+    );
     assert_eq!(asked.borrow().len(), 1);
 
     // The player's own and the host's own run here: the HUD, the menus, and a host command
     // that refuses as it always did.
     let error = err(&mut h, "hud.set", json!({"profile": "nope"}));
-    assert!(error.contains("hud.set") && error.contains("profile"), "{error}");
+    assert!(
+        error.contains("hud.set") && error.contains("profile"),
+        "{error}"
+    );
     let error = err(&mut h, "net.state", json!({}));
     assert!(error.contains("no network session"), "{error}");
     let error = err(&mut h, "file.save", json!({"path": "x.gamecraft"}));
     assert!(error.contains("file.save"), "{error}");
-    assert_eq!(asked.borrow().len(), 1, "nothing of the host's own was sent");
+    assert_eq!(
+        asked.borrow().len(),
+        1,
+        "nothing of the host's own was sent"
+    );
     // A query too goes to the server: what this host holds is what it was sent.
     assert_eq!(
         ok(&mut h, "world.inspect", json!({"entities": false}))["sent"],
@@ -81,12 +104,22 @@ fn a_host_that_only_asks_a_server_sends_the_world_s_commands_and_runs_its_own() 
             {"command": "entity.get", "params": {"id": "Lamp"}},
         ]}),
     );
-    assert_eq!((r["completed"].clone(), r["failed"].clone()), (json!(2), json!(0)));
+    assert_eq!(
+        (r["completed"].clone(), r["failed"].clone()),
+        (json!(2), json!(0))
+    );
     assert_eq!(
         r["results"][0]["result"],
-        json!({"sent": true, "request": 3})
+        json!({"sent": true, "request": 2})
     );
-    assert_eq!(asked.borrow().len(), 4);
+    assert_eq!(
+        asked
+            .borrow()
+            .iter()
+            .map(|(command, _)| command.as_str())
+            .collect::<Vec<_>>(),
+        ["entity.add", "world.inspect", "entity.add", "entity.get"]
+    );
     assert_eq!(h.session().document().entity_count(), entities);
 
     // An atomic batch with a step for the server is refused before any ran: what runs on
@@ -99,7 +132,12 @@ fn a_host_that_only_asks_a_server_sends_the_world_s_commands_and_runs_its_own() 
     );
     assert_eq!(r["rolledBack"], true);
     assert_eq!(r["completed"], 0);
-    assert!(r["results"][0]["error"].as_str().unwrap().contains("atomic"));
+    assert!(
+        r["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("atomic")
+    );
     assert_eq!(asked.borrow().len(), 4);
 
     // Without a server to ask, every command runs here again.

@@ -468,6 +468,9 @@ impl App {
         for line in game.take_notices() {
             tell(&line);
         }
+        // The page's network session, for a test or a tool that reads the page.
+        #[cfg(target_arch = "wasm32")]
+        crate::web::net_state(&game.net_brief().to_string());
         // Quit on the pause menu: the window closes as when its own close button is used.
         if game.take_quit() {
             self.closing = true;
@@ -663,8 +666,10 @@ impl ApplicationHandler for App {
                     // The start menu first, the simulation waiting for Play; `?play=` starts
                     // at once. A bundled game (`web::bundled_world`): the page is titled with
                     // its name.
+                    // `?net=` joins a session, which plays at once too.
                     let start = crate::game::Start {
-                        menu: crate::web::query("play").is_none(),
+                        menu: crate::web::query("play").is_none()
+                            && crate::web::query("net").is_none(),
                         ..crate::game::Start::default()
                     };
                     let mut game = match game_name {
@@ -685,6 +690,15 @@ impl ApplicationHandler for App {
                     // The user's own controls, volumes and settings the page kept, the
                     // browser's language, and `?lang=`, `?ui_scale=`, `?palette=`,
                     // `?reduce_motion=` over them for this page (`docs/design/locale.md`).
+                    // `?net=ws://host:port/`: the page joins the session a server serves there
+                    // (`gamecraft-cli serve --net`, a native window's `net.host`) and plays
+                    // the character the server gives its seat. A server that refuses is told
+                    // on the console, and the page plays its own world.
+                    if let Some(url) = crate::web::query("net")
+                        && let Err(e) = game.join(&url)
+                    {
+                        tell(&format!("?net={e}"));
+                    }
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
                     ));
@@ -902,6 +916,13 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     match args.settings_over(game.session().settings()) {
         Ok(settings) => game.session_mut().set_settings(settings),
         Err(e) => tell(&e),
+    }
+    // `--net URL`: the window joins the session a server serves there, as a client, and
+    // plays the character the server gives its seat.
+    if let Some(url) = &args.net
+        && let Err(e) = game.join(url)
+    {
+        tell(&format!("--net {e}"));
     }
     let mut app = App::new(
         args.quality,

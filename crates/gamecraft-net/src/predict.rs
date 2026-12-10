@@ -254,6 +254,9 @@ pub struct Predictor {
     inputs: BTreeMap<u64, Map<String, Value>>,
     /// Where the proxies were placed, by tick.
     proxies: BTreeMap<u64, Vec<(EntityId, Pose)>>,
+    /// The answer of the last step, for a host that shows through the predictor what its own
+    /// steps told it (what was heard and hit): replaced at every tick.
+    stepped: Option<Value>,
     /// The predicted state of each tick in the ring, for the comparison.
     predicted: BTreeMap<u64, Exact>,
     stats: PredictStats,
@@ -292,6 +295,7 @@ impl Predictor {
             ring: VecDeque::new(),
             inputs: BTreeMap::new(),
             proxies: BTreeMap::new(),
+            stepped: None,
             predicted: BTreeMap::new(),
             stats: PredictStats::default(),
         };
@@ -330,6 +334,13 @@ impl Predictor {
     /// the poses and what the play log shows are the prediction's without a copy of the world.
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.session
+    }
+
+    /// The answer of the last step the predictor ran, as a host's own `sim.step` gives it
+    /// (`hash: false`): what that tick heard, hit and changed, for a window that shows the
+    /// prediction through its own session. `None` before the first.
+    pub fn stepped(&self) -> Option<&Value> {
+        self.stepped.as_ref()
     }
 
     /// The predicted state of the own character now.
@@ -414,9 +425,11 @@ impl Predictor {
         if let Some(input) = self.inputs.get(&tick).cloned() {
             self.apply_input(&input)?;
         }
-        self.session
-            .run("sim.step", &json!({"ticks": 1}))
+        let answer = self
+            .session
+            .run("sim.step", &json!({"ticks": 1, "hash": false}))
             .map_err(|e| NetError::Predict(format!("the client's world did not step: {e}")))?;
+        self.stepped = Some(answer);
         self.tick = tick;
         self.keep();
         Ok(())
@@ -516,6 +529,38 @@ impl Predictor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host shows the prediction through its own session: it hands its simulation to the
+    /// predictor for a tick and takes the stepped one back, and the predictor gives it what
+    /// its step answered.
+    #[test]
+    fn a_predictor_hands_a_host_its_tick_and_the_answer_of_its_step() {
+        let world = gamecraft_engine::example_world();
+        let own = world
+            .entities()
+            .find(|e| e.character().is_some())
+            .map(|e| e.id)
+            .expect("the example world has a character");
+        let mut shown = Session::new(world.clone());
+        shown.run("sim.start", &json!({})).unwrap();
+        let mut predictor =
+            Predictor::start(world, own, 0, &Exact::default(), None).expect("a predictor");
+        shown.take_running_from(predictor.session_mut());
+        assert!(predictor.session().live().is_none());
+        for tick in 1..=3_u64 {
+            shown.swap_running(predictor.session_mut());
+            assert!(shown.live().is_none());
+            predictor.predict(tick, None, Vec::new()).expect("a tick");
+            shown.swap_running(predictor.session_mut());
+            assert_eq!(shown.live().map(|sim| sim.tick()), Some(tick));
+            let stepped = predictor.stepped().expect("the step's answer");
+            assert_eq!(stepped["tick"], tick);
+            assert!(
+                stepped.get("hash").is_none_or(Value::is_null),
+                "a prediction is never hashed: {stepped}"
+            );
+        }
+    }
 
     #[test]
     fn a_predicting_session_keeps_a_bounded_journal_and_no_hash_a_tick() {

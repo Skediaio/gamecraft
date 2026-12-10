@@ -148,12 +148,190 @@ pub fn hud(text: &str) {
     });
 }
 
+/// Tells the page what the game is in the network session (`?net=`): `window.__gcNet` holds
+/// the last text, for a test or a tool that reads the page. The page is told again only when
+/// the text changed.
+pub fn net_state(text: &str) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    SHOWN.with_borrow_mut(|shown| {
+        if shown != text {
+            *shown = text.to_string();
+            call("gcNet", &[text]);
+        }
+    });
+}
+
 /// Keeps the page's status card over the running game, saying that the world has no ground
 /// and why (`detail`: the tile's file and what is wrong with it). The game runs as the window
 /// does natively without the samples: nothing stands until the tiles are beside the file.
 pub fn ground_missing(detail: &str) {
     call("gcGround", &[detail]);
 }
+
+/// The page's connection to a server of the network session: a WebSocket behind the `Link`
+/// the sockets and the loopback are (`crates/gamecraft-net/src/link.rs`), so the same packets
+/// travel. What comes in is queued between two frames: nothing waits on the socket.
+pub(crate) struct WebLink {
+    socket: web_sys::WebSocket,
+    /// The packets that came, in the order they came.
+    inbox: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>>,
+    /// Set when the connection ended, from either side, with why.
+    ended: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// Kept so the browser keeps calling them; dropped, the socket calls none of them.
+    handlers: Vec<wasm_bindgen::closure::Closure<dyn FnMut(JsValue)>>,
+}
+
+impl WebLink {
+    /// Opens the connection to the server at `url` (`ws://HOST:PORT/`). The browser makes the
+    /// handshake's key and the frames' masks itself: `seed` is not used here.
+    pub(crate) fn connect(url: &str, seed: u64) -> Result<WebLink, gamecraft_net::NetError> {
+        let _ = seed;
+        let address = gamecraft_net::parse_url(url)?;
+        let socket = web_sys::WebSocket::new(&address.to_string()).map_err(|e| {
+            gamecraft_net::NetError::Session(format!(
+                "cannot open a WebSocket to {address}: {}",
+                describe(&e)
+            ))
+        })?;
+        socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let mut link = WebLink {
+            socket,
+            inbox: Default::default(),
+            ended: Default::default(),
+            handlers: Vec::new(),
+        };
+        link.listen();
+        Ok(link)
+    }
+
+    /// Hooks the socket's events: a packet is queued, the end is remembered.
+    fn listen(&mut self) {
+        let inbox = self.inbox.clone();
+        let ended = self.ended.clone();
+        let on_message =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+                let data = event.unchecked_into::<web_sys::MessageEvent>().data();
+                let bytes = if let Some(buffer) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                    Some(js_sys::Uint8Array::new(buffer).to_vec())
+                } else {
+                    data.dyn_ref::<js_sys::Uint8Array>()
+                        .map(js_sys::Uint8Array::to_vec)
+                };
+                let mut queue = inbox.borrow_mut();
+                // A page that shows no frame reads nothing: the connection ends there, as a
+                // socket's reader waits, instead of memory growing without end.
+                if queue.len() >= QUEUED_PACKETS {
+                    *ended.borrow_mut() =
+                        Some("the page did not read its packets in time".to_string());
+                    queue.clear();
+                }
+                if let Some(bytes) = bytes {
+                    queue.push_back(bytes);
+                }
+            });
+        self.socket
+            .set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        self.handlers.push(on_message);
+
+        let ended = self.ended.clone();
+        let on_close =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+                let event = event.unchecked_into::<web_sys::CloseEvent>();
+                ended.borrow_mut().get_or_insert_with(|| {
+                    format!(
+                        "the server closed the connection (code {}, {})",
+                        event.code(),
+                        event.reason()
+                    )
+                });
+            });
+        self.socket
+            .set_onclose(Some(on_close.as_ref().unchecked_ref()));
+        self.handlers.push(on_close);
+
+        let ended = self.ended.clone();
+        let on_error =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+                ended
+                    .borrow_mut()
+                    .get_or_insert_with(|| "the connection to the server failed".to_string());
+            });
+        self.socket
+            .set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        self.handlers.push(on_error);
+    }
+
+    /// Why the connection ended, once it did; a socket that closed without saying why says
+    /// so now.
+    pub(crate) fn ended(&self) -> Option<String> {
+        if let Some(why) = self.ended.borrow().as_ref() {
+            return Some(why.clone());
+        }
+        match self.socket.ready_state() {
+            web_sys::WebSocket::CLOSED | web_sys::WebSocket::CLOSING => Some(
+                self.ended
+                    .borrow_mut()
+                    .get_or_insert_with(|| "the connection to the server was closed".to_string())
+                    .clone(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Closes the connection; one that is gone already is closed all the same.
+    pub(crate) fn close(&mut self) -> Result<(), gamecraft_net::NetError> {
+        self.ended
+            .borrow_mut()
+            .get_or_insert_with(|| "closed by the window".to_string());
+        let _ = self.socket.close();
+        self.socket.set_onmessage(None);
+        self.socket.set_onclose(None);
+        self.socket.set_onerror(None);
+        self.handlers.clear();
+        Ok(())
+    }
+}
+
+impl gamecraft_net::Link for WebLink {
+    fn send(&mut self, _now: u64, frame: Vec<u8>) -> Result<(), gamecraft_net::NetError> {
+        if frame.len() > gamecraft_net::MAX_PACKET_BYTES {
+            return Err(gamecraft_net::NetError::TooLarge {
+                what: "a packet on a WebSocket, in bytes,",
+                size: frame.len(),
+                max: gamecraft_net::MAX_PACKET_BYTES,
+            });
+        }
+        if self.ended().is_some() {
+            return Err(gamecraft_net::NetError::Session(
+                "the connection is closed; net.join connects again".to_string(),
+            ));
+        }
+        let bytes = js_sys::Uint8Array::from(frame.as_slice());
+        self.socket.send_with_u8_array(&bytes).map_err(|e| {
+            self.ended.borrow_mut().get_or_insert_with(|| {
+                format!("the connection was lost on a write: {}", describe(&e))
+            });
+            gamecraft_net::NetError::Session(
+                "the connection to the server was lost on a write".to_string(),
+            )
+        })
+    }
+
+    fn receive(&mut self, _now: u64) -> Option<Vec<u8>> {
+        self.inbox.borrow_mut().pop_front()
+    }
+}
+
+impl Drop for WebLink {
+    fn drop(&mut self) {
+        let _ = self.socket.close();
+    }
+}
+
+/// The most packets the page's connection keeps for the game between two frames.
+const QUEUED_PACKETS: usize = 512;
 
 /// Waits for the page's WebGPU check (`window.__gcReady`); its error says what is missing.
 pub async fn wait_for_webgpu() -> Result<(), String> {

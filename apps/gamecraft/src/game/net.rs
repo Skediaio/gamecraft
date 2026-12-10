@@ -1,0 +1,1244 @@
+//! The window in a network session (`docs/design/networking.md`, step 5): the four network
+//! commands on the window's own session, and what a window shows once it joined.
+//!
+//! - `net.host` serves the window's world from the window: one [`Serving`], the server of
+//!   `gamecraft-cli serve --net`, pumped by the window's own thread between its steps. A
+//!   seat's input is a record the server hands the session, whoever wrote it (rule 5).
+//! - `net.join` makes the window a client: it stamps its input ahead of the server's tick and
+//!   shows its own character predicted between the server's states. Nothing is copied each
+//!   tick: the window lends its session's simulation to the predictor (the two exchange what
+//!   they run, [`Session::swap_running`]), so what the prediction hears, hits and shows is
+//!   what the window draws and sounds. Until the server's first state of the own character,
+//!   the window shows the others' replicas from a session of the world the client holds.
+//! - A joined window runs no world command of its own: it asks the server
+//!   ([`Remote`]) and the answer comes back on its control channel.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::{Game, postures};
+use gamecraft_automation::{NetBackend, Remote};
+use gamecraft_engine::Session;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_net::Epoch;
+use gamecraft_net::{
+    ClientState, Exact, Hello, Link, NetClient, NetError, Pose, Predictor, Role, engine,
+    fingerprint, target,
+};
+use gamecraft_world::{EntityId, World};
+use serde_json::{Map, Value, json};
+
+/// Besides half the round trip, how far ahead of its own tick a joined window stamps its
+/// inputs: the room a server leaves between an input's arrival and the tick it is for.
+const LEAD_TICKS: u64 = 2;
+
+/// The most ticks of lead a round trip buys: above it the window no longer leads longer.
+const MAX_LEAD_TICKS: u64 = 30;
+
+/// For how many past ticks a joined window keeps the inputs it made: a predictor that starts,
+/// or starts again, within them steps them again.
+const KEPT_INPUT_TICKS: u64 = 240;
+
+/// How far the prediction may run ahead of where the server's clock puts the server: its
+/// clock moves one state packet at a time, and a window whose frames step a little faster
+/// than the server's waits a tick only beyond this.
+const SLACK_TICKS: u64 = 8;
+
+/// What one tick of a joined window did.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// A tick ran, with the answer of the window's step when there was one.
+    Ran(Option<Value>),
+    /// The window is joined no longer.
+    Left,
+}
+
+/// What a joined window needs of its connection besides the packets: why it ended, and
+/// closing it. A socket and the page's WebSocket each are one.
+pub(crate) trait Transport: Link {
+    /// Why the connection ended, when it did: `None` while it stands.
+    fn ended(&self) -> Option<String>;
+
+    /// Closes the connection; an error says why it could not.
+    fn close(&mut self) -> Result<(), NetError>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Transport for gamecraft_net::SocketLink {
+    fn ended(&self) -> Option<String> {
+        self.closed()
+            .then(|| "the connection to the server was lost".to_string())
+    }
+
+    fn close(&mut self) -> Result<(), NetError> {
+        gamecraft_net::SocketLink::close(self);
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Transport for crate::web::WebLink {
+    fn ended(&self) -> Option<String> {
+        crate::web::WebLink::ended(self)
+    }
+
+    fn close(&mut self) -> Result<(), NetError> {
+        crate::web::WebLink::close(self)
+    }
+}
+
+/// The window's part in the network session: none, a server, or a client.
+#[derive(Default)]
+enum State {
+    #[default]
+    Idle,
+    #[cfg(not(target_arch = "wasm32"))]
+    Serving(Box<gamecraft_net::Serving>),
+    Joined(Box<Joined>),
+}
+
+/// The window's network session, shared by its [`NetBackend`] (the commands) and its
+/// [`Remote`] (what the server is asked): both are the host's, so both share this.
+#[derive(Clone)]
+pub(crate) struct Net {
+    state: Rc<RefCell<State>>,
+    /// The tick of the window's session at its last frame: a server it hosts is pumped at it.
+    now: Rc<Cell<u64>>,
+    /// The tokens that return this window to the seats it held, by seat.
+    tokens: Rc<RefCell<BTreeMap<u32, u64>>>,
+}
+
+impl Net {
+    /// A window in no network session.
+    pub(crate) fn new() -> Net {
+        Net {
+            state: Rc::default(),
+            now: Rc::default(),
+            tokens: Rc::default(),
+        }
+    }
+
+    /// The tick the window's session is at: remembered for what runs between two frames.
+    pub(crate) fn at(&self, tick: u64) {
+        self.now.set(tick);
+    }
+
+    /// Whether the window serves a session.
+    pub(crate) fn serving(&self) -> bool {
+        match &*self.state.borrow() {
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => true,
+            State::Idle | State::Joined(_) => false,
+        }
+    }
+
+    /// Whether the window joined a session as a client.
+    pub(crate) fn joined(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Joined(_))
+    }
+
+    /// `ws://HOST:PORT/`: the address the window's server is joined at, when it serves one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn url(&self) -> Option<String> {
+        match &*self.state.borrow() {
+            State::Serving(server) => Some(server.url()),
+            State::Idle | State::Joined(_) => None,
+        }
+    }
+
+    /// The client's state, once the window joined.
+    fn client(&self) -> Option<ClientState> {
+        match &*self.state.borrow() {
+            State::Joined(joined) => Some(joined.client.state()),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Idle | State::Serving(_) => None,
+            #[cfg(target_arch = "wasm32")]
+            State::Idle => None,
+        }
+    }
+}
+
+impl NetBackend for Net {
+    fn state(&mut self) -> Result<Value, String> {
+        match &mut *self.state.borrow_mut() {
+            State::Idle => Err(
+                "this window is in no network session; net.host serves its world or net.join \
+                 joins a server"
+                    .to_string(),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(server) => Ok(server.state_json()),
+            State::Joined(joined) => Ok(joined.client.state_json()),
+        }
+    }
+
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        let mut state = self.state.borrow_mut();
+        match &mut *state {
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(server) => {
+                let role = Role::parse(role).ok_or_else(|| invalid_role(role))?;
+                server
+                    .net_mut()
+                    .set_role(seat, role)
+                    .map_err(|e| e.to_string())?;
+                let entities = server
+                    .net()
+                    .seats()
+                    .into_iter()
+                    .find(|(id, _, _, _)| *id == seat)
+                    .map(|(_, _, _, owned)| owned.iter().map(|id| id.0).collect::<Vec<u64>>())
+                    .unwrap_or_default();
+                Ok(json!({ "seat": seat, "role": role.name(), "entities": entities }))
+            }
+            _ => Err(
+                "net.role: this window does not serve the session (it is in none, or joined \
+                 one as a client); the window that serves it gives roles"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        let mut state = self.state.borrow_mut();
+        match &mut *state {
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(server) => {
+                server
+                    .net_mut()
+                    .kick(seat, reason)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "seat": seat, "kicked": true }))
+            }
+            _ => Err(
+                "net.kick: this window does not serve the session (it is in none, or joined \
+                 one as a client); the window that serves it sends seats away"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn can(&self, id: &str) -> Result<(), String> {
+        let state = self.state.borrow();
+        match (&*state, id) {
+            // A page has no listening socket: it joins (`?net=`, `web.rs`).
+            (State::Idle, "net.host") if cfg!(target_arch = "wasm32") => {
+                Err(PAGE_CANNOT_SERVE.to_string())
+            }
+            (State::Idle, _) => Ok(()),
+            (_, "net.leave" | "net.profile" | "net.state") => Ok(()),
+            #[cfg(not(target_arch = "wasm32"))]
+            (State::Serving(_), _) => {
+                Err("this window serves a session already; net.leave stops it first".to_string())
+            }
+            (State::Joined(_), _) => {
+                Err("this window joined a session already; net.leave closes it first".to_string())
+            }
+        }
+    }
+
+    fn host(&mut self, port: u16, document: &World) -> Result<Value, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (port, document);
+            Err(PAGE_CANNOT_SERVE.to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use gamecraft_net::Serving;
+            let address = format!("127.0.0.1:{port}");
+            let server = Serving::bind(&address, self.now.get(), document)
+                .map_err(|e| format!("cannot serve the world on {address}: {e}"))?;
+            let answer = json!({ "url": server.url(), "port": server.port() });
+            *self.state.borrow_mut() = State::Serving(Box::new(server));
+            Ok(answer)
+        }
+    }
+
+    fn join(&mut self, url: &str, seat: Option<u32>, document: &World) -> Result<Value, String> {
+        let token = seat
+            .and_then(|seat| self.tokens.borrow().get(&seat).copied())
+            .unwrap_or(0);
+        let hello = Hello {
+            fingerprint: fingerprint(document),
+            engine: engine(),
+            target: target().into(),
+            name: "window".to_string(),
+            role: Role::Player,
+            token,
+        };
+        let client = NetClient::new(hello, document.clone()).map_err(|e| e.to_string())?;
+        let link = open_link(url).map_err(|e| e.to_string())?;
+        let answer = json!({
+            "role": "client",
+            "state": "connecting",
+            "seat": seat,
+            "url": url,
+        });
+        *self.state.borrow_mut() = State::Joined(Box::new(Joined::new(client, link, url)));
+        Ok(answer)
+    }
+
+    fn leave(&mut self) -> Result<Value, String> {
+        let mut state = self.state.borrow_mut();
+        match &mut *state {
+            State::Idle => Err("this window is in no network session to leave".to_string()),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => {
+                *state = State::Idle;
+                Ok(json!({ "left": "server" }))
+            }
+            State::Joined(joined) => {
+                let closed = joined.link.close().map_err(|e| e.to_string());
+                *state = State::Idle;
+                closed?;
+                Ok(json!({ "left": "client" }))
+            }
+        }
+    }
+
+    fn profile(&mut self) -> Result<Value, String> {
+        match &*self.state.borrow() {
+            State::Idle => Err(
+                "this window is in no network session; net.profile tells what the link of a \
+                 server or of a client counted"
+                    .to_string(),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(server) => {
+                let state = server.state_json();
+                let seats: Vec<Value> = state
+                    .get("seats")
+                    .and_then(Value::as_array)
+                    .map(|seats| {
+                        seats
+                            .iter()
+                            .map(|seat| {
+                                json!({
+                                    "seat": seat.get("seat").cloned().unwrap_or(Value::Null),
+                                    "state": seat.get("state").cloned().unwrap_or(Value::Null),
+                                    "rtt_ms": seat.get("rtt_ms").cloned().unwrap_or(Value::Null),
+                                    "counted": counted(seat.get("link").unwrap_or(&Value::Null)),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(json!({
+                    "role": "server",
+                    "url": server.url(),
+                    "counted": counted(&server.counters().to_json()),
+                    "seats": seats,
+                }))
+            }
+            State::Joined(joined) => Ok(joined.profile()),
+        }
+    }
+}
+
+impl Remote for Net {
+    fn forwards(&self, _command: &str) -> bool {
+        // Only a client with a seat asks the server; which commands go to it, the host
+        // decides (`Host::forwards`: a command of its own, or the player's, stays here).
+        self.client() == Some(ClientState::Seated)
+    }
+
+    fn request(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        let mut state = self.state.borrow_mut();
+        let State::Joined(joined) = &mut *state else {
+            return Err("this window is no client of a network session".to_string());
+        };
+        if joined.client.state() != ClientState::Seated {
+            return Err(format!(
+                "the window is not seated in the session yet ({}): try again in a moment",
+                client_state_name(joined.client.state())
+            ));
+        }
+        let request = joined
+            .client
+            .request(command, params.clone())
+            .map_err(|e| e.to_string())?;
+        Ok(json!({ "sent": true, "request": request }))
+    }
+}
+
+/// What a page answers `net.host`.
+const PAGE_CANNOT_SERVE: &str = "a page cannot serve a world: it has no listening socket; a native window or \
+     `gamecraft-cli serve --net` serves one, and the page joins it with net.join";
+
+/// Whether the world the client shows, `shown` when it changed since the one the window
+/// started over, is one to start over: it holds the character the seat plays, when the seat
+/// plays one. A joining client first gets an edit that drops every moving entity of the
+/// document it opened (they come with their replicas, when relevant), and the records a tick
+/// later: in between the seat knows its character and the world the client shows lacks it.
+/// A seat that plays nothing (a spectator, a game master, a player not seated yet) is shown
+/// any world.
+fn settled(own: Option<EntityId>, shown: Option<&World>) -> bool {
+    own.is_none_or(|own| {
+        shown.is_none_or(|world| world.entity(own).is_some_and(|e| e.character().is_some()))
+    })
+}
+
+/// The error of a role's name that is none.
+fn invalid_role(role: &str) -> String {
+    format!("net.role: `{role}` is no role; player, spectator or game_master")
+}
+
+/// Opens the connection to the server at `url` (`ws://HOST:PORT/`): a socket natively, the
+/// page's WebSocket in a browser. The seed is where the handshake's key and the frames' masks
+/// follow from: time and a counter, which are no state of the world.
+fn open_link(url: &str) -> Result<Box<dyn Transport>, NetError> {
+    // A 32-bit counter: the browser's target has no 64-bit atomics.
+    static OPENED: AtomicU32 = AtomicU32::new(0);
+    let count = OPENED.fetch_add(1, Ordering::Relaxed);
+    let seed = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64)
+        .rotate_left(17)
+        ^ u64::from(count).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Ok(Box::new(gamecraft_net::SocketLink::connect(url, seed)?))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(Box::new(crate::web::WebLink::connect(url, seed)?))
+    }
+}
+
+/// A window that joined a server: its client, its connection, and what it shows.
+struct Joined {
+    client: NetClient,
+    link: Box<dyn Transport>,
+    url: String,
+    /// The window's own tick: one a step, from where the session was.
+    now: u64,
+    /// The prediction of the own character; `None` until the server's first state of it.
+    predictor: Option<Predictor>,
+    /// The inputs the window made, by the tick the prediction applied each at (the server's
+    /// tick numbers): a predictor that starts, or starts again, steps them again.
+    sent: BTreeMap<u64, Map<String, Value>>,
+    /// The input of this tick as it goes to the server: the tick it is stamped for, and it.
+    stamped: Option<(u64, Map<String, Value>)>,
+    /// The server's clock as its last state packet gave it, and this window's ticks since.
+    clock_seen: Option<u64>,
+    since: u64,
+    /// The server's last exact state of the own character: which one, of which tick, and it.
+    exact: Option<(EntityId, u64, Exact)>,
+    /// The version of the client's world the predictor, or the session of the proxies,
+    /// started over.
+    version: u64,
+    /// The session the others' replicas are shown from, until the prediction runs.
+    proxies: Option<Session>,
+    /// The reply lines of the server, for the control channel.
+    lines: Vec<String>,
+}
+
+impl Joined {
+    fn new(client: NetClient, link: Box<dyn Transport>, url: &str) -> Joined {
+        Joined {
+            client,
+            link,
+            url: url.to_string(),
+            now: 0,
+            predictor: None,
+            sent: BTreeMap::new(),
+            stamped: None,
+            clock_seen: None,
+            since: 0,
+            exact: None,
+            version: 0,
+            proxies: None,
+            lines: Vec::new(),
+        }
+    }
+
+    /// The character this seat plays.
+    fn own(&self) -> Option<EntityId> {
+        self.client
+            .welcome()
+            .and_then(|welcome| welcome.owned.first().copied())
+    }
+
+    /// The token that returns the window to its seat, once it has one.
+    fn token(&self) -> Option<(u32, u64)> {
+        self.client
+            .welcome()
+            .map(|welcome| (welcome.seat, welcome.token))
+    }
+
+    /// How far ahead of its own tick the window stamps its inputs: the lead, and half the
+    /// round trip when one was measured.
+    fn lead(&self) -> u64 {
+        let half = self.client.rtt_ticks().unwrap_or(0) / 2;
+        LEAD_TICKS.saturating_add(half).min(MAX_LEAD_TICKS)
+    }
+
+    /// What the link and the prediction counted (`net.profile`): the client's packets and
+    /// bytes both ways, its round trip, the prediction's corrections and the lead.
+    fn profile(&self) -> Value {
+        let state = self.client.state_json();
+        let field = |path: &str| state.pointer(path).cloned().unwrap_or(Value::Null);
+        let prediction = match &self.predictor {
+            Some(predictor) => {
+                let stats = predictor.stats();
+                json!({
+                    "predicted": stats.predicted,
+                    "matched": stats.matched,
+                    "corrected": stats.corrected,
+                    "resimulated": stats.resimulated,
+                    "dropped": stats.dropped,
+                    "restarts": stats.restarts,
+                    "tick": predictor.tick(),
+                })
+            }
+            None => Value::Null,
+        };
+        json!({
+            "role": "client",
+            "url": self.url,
+            "seat": field("/seat"),
+            "state": field("/state"),
+            "lead_ticks": self.lead(),
+            "interp_ticks": field("/interp_ticks"),
+            "render_tick": field("/render_tick"),
+            "server_tick": field("/server_tick"),
+            "counted": counted(&state),
+            "rtt_ms": field("/rtt_ms"),
+            "echoes": field("/echoes"),
+            "prediction": prediction,
+        })
+    }
+
+    /// Reads what came until nothing is left; the server's answers become lines for the
+    /// control channel. The error is a packet the protocol refuses.
+    fn pump(&mut self) -> Result<(), NetError> {
+        while let Some(frame) = self.link.receive(self.now) {
+            self.client.receive(&frame)?;
+        }
+        for (request, answer) in self.client.take_replies() {
+            let reply = match answer {
+                Ok(result) => json!({ "net_reply": request, "ok": true, "result": result }),
+                Err(error) => json!({ "net_reply": request, "ok": false, "error": error }),
+            };
+            self.lines.push(reply.to_string());
+        }
+        Ok(())
+    }
+
+    /// Steps the window's tick `now` in `session` (the window's own): with `input`, the
+    /// record the window made this tick, and `proxies`, where the others are shown. Then
+    /// what goes out goes out: a hello until seated, then the input stamped for the server's
+    /// tick it leads to. The answer is the window's step's, for what it heard and hit;
+    /// `session` ends with the simulation it shows: the prediction's, or the proxies'.
+    fn step(
+        &mut self,
+        session: &mut Session,
+        now: u64,
+        input: Option<&Map<String, Value>>,
+        proxies: &[(EntityId, Pose)],
+    ) -> Result<Step, NetError> {
+        self.now = now;
+        self.stamped = None;
+        let stepped = self.tick(session, input, proxies);
+        let sent = self.transmit();
+        match (stepped, sent) {
+            (Ok(answer), Ok(())) => Ok(Step::Ran(answer)),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
+    }
+
+    /// The tick itself: where the server is, the prediction and its correction.
+    fn tick(
+        &mut self,
+        session: &mut Session,
+        input: Option<&Map<String, Value>>,
+        proxies: &[(EntityId, Pose)],
+    ) -> Result<Option<Value>, NetError> {
+        // The server's tick about now: its clock as its last state packet gave it, and this
+        // window's ticks since (both step thirty a second); a new packet starts the count.
+        let server = match self.client.clock() {
+            Some(clock) => {
+                if self.clock_seen != Some(clock.tick) {
+                    self.clock_seen = Some(clock.tick);
+                    self.since = 0;
+                }
+                let server = clock.tick.saturating_add(self.since);
+                self.since = self.since.saturating_add(1);
+                server
+            }
+            None => 0,
+        };
+        // The world the window shows follows the server's: what the host or a seat changed
+        // there, and which moving entities are near enough to be sent, starts the prediction
+        // or the proxies again over the world the client shows.
+        let version = self.client.world_version();
+        let own = self.own();
+        let world = (version != self.version).then(|| self.client.shown_world());
+        // A world without the character the seat plays is not one to start over
+        // ([`settled`]): what ran goes on until the server sent it.
+        let world = world.filter(|world| settled(own, Some(world)));
+        // The server's states of the own character: where the prediction starts, and what it
+        // is corrected to.
+        let mut states = self.client.take_owner_states();
+        if let Some(own) = own {
+            states.retain(|(id, _, _)| *id == own);
+            if let Some((id, at, exact)) = states.last() {
+                self.exact = Some((*id, *at, *exact));
+            }
+        } else {
+            states.clear();
+            self.exact = None;
+            self.predictor = None;
+        }
+        let Some((_, at, exact)) = self.exact.filter(|_| own.is_some()) else {
+            let follows = world.is_some();
+            let answer = self.show_proxies(session, world, proxies);
+            if follows {
+                self.version = version;
+            }
+            return answer;
+        };
+        if let (Some(predictor), Some(own)) = (&self.predictor, own)
+            && predictor.own() != own
+        {
+            // A seat that was given another character starts again.
+            self.predictor = None;
+        }
+        // A predictor that starts, or starts again, made itself a new simulation over the
+        // world the client shows now.
+        let mut started = false;
+        let mut catch_up: Vec<Option<Map<String, Value>>> = Vec::new();
+        if self.predictor.is_none() {
+            // The world the client shows now, when it changed; else the one the proxies run
+            // over is the same.
+            let world = world.unwrap_or_else(|| self.client.shown_world());
+            let Some(own) =
+                own.filter(|own| world.entity(*own).is_some_and(|e| e.character().is_some()))
+            else {
+                // The seat's character is not in the world the client shows yet: the others
+                // are shown until its record came.
+                return self.show_proxies(session, None, proxies);
+            };
+            self.predictor = Some(Predictor::start(
+                world,
+                own,
+                at,
+                &exact,
+                self.sent.get(&at),
+            )?);
+            catch_up = (at.saturating_add(1)..server)
+                .map(|tick| self.sent.get(&tick).cloned())
+                .collect();
+            self.proxies = None;
+            self.version = version;
+            started = true;
+        } else if let Some(world) = world {
+            let Some(predictor) = self.predictor.as_mut() else {
+                return Ok(None);
+            };
+            predictor.restart(world, at, &exact)?;
+            self.version = version;
+            started = true;
+        }
+        let Some(predictor) = self.predictor.as_mut() else {
+            return Ok(None);
+        };
+        if started {
+            // The window's own simulation is stale then, and takes the predictor's before
+            // the exchange below.
+            session.take_running_from(predictor.session_mut());
+        }
+        // The window's session shows the prediction: it hands its simulation to the
+        // predictor for this tick and takes the stepped one back.
+        session.swap_running(predictor.session_mut());
+        let stepped = predicted(predictor, server, catch_up, &states, input, proxies);
+        session.swap_running(predictor.session_mut());
+        let answer = stepped?;
+        if answer.is_some() {
+            let next = predictor.tick();
+            if let Some(input) = input.cloned() {
+                self.sent.insert(next, input.clone());
+                let oldest = next.saturating_sub(KEPT_INPUT_TICKS).saturating_add(1);
+                self.sent = self.sent.split_off(&oldest);
+                // Sent to the server for the tick it leads to, with the tick the window saw.
+                let mut stamped = input;
+                stamped.insert("view_tick".to_string(), json!(next));
+                self.stamped = Some((next.saturating_add(self.lead()), stamped));
+            }
+        }
+        Ok(answer)
+    }
+
+    /// What goes out at this tick: the hello while the window is not seated; then the input
+    /// it stamped, with those the server did not acknowledge, and its echoes.
+    fn transmit(&mut self) -> Result<(), NetError> {
+        let frames = self.client.send(
+            self.now,
+            self.stamped.as_ref().map(|(tick, input)| (*tick, input)),
+        )?;
+        for frame in frames {
+            self.link.send(self.now, frame)?;
+        }
+        Ok(())
+    }
+
+    /// Steps `session` over the world the client shows, with the others where their replicas
+    /// are: until the prediction runs, and for a seat that plays no character. The session
+    /// starts again over `world` when the client's changed (`None` keeps the one that runs,
+    /// when there is one).
+    fn show_proxies(
+        &mut self,
+        session: &mut Session,
+        world: Option<World>,
+        proxies: &[(EntityId, Pose)],
+    ) -> Result<Option<Value>, NetError> {
+        let world = match world {
+            Some(world) => Some(world),
+            None if self.proxies.is_none() => Some(self.client.shown_world()),
+            None => None,
+        };
+        if let Some(world) = world {
+            let mut fresh = Session::new(world);
+            fresh.set_journal_hashes(false);
+            fresh
+                .run("sim.start", &json!({}))
+                .map_err(|e| NetError::Predict(format!("the client's world does not play: {e}")))?;
+            // The window's session shows this world's simulation from now on, and keeps it:
+            // the proxies are placed and stepped in it.
+            session.take_running_from(&mut fresh);
+            self.proxies = Some(fresh);
+        }
+        for (id, pose) in proxies {
+            if let Some(mut state) = session.live().and_then(|sim| sim.character_state(*id)) {
+                state.position = pose.position;
+                let [yaw, ..] = pose.rotation_deg;
+                state.rotation_y_deg = yaw;
+                state.body.velocity = pose.velocity;
+                let _ = session.set_character_state(*id, &state);
+            }
+        }
+        let answer = session
+            .run("sim.step", &json!({ "ticks": 1, "hash": false }))
+            .map_err(|e| NetError::Predict(format!("the client's world did not step: {e}")))?;
+        Ok(Some(answer))
+    }
+}
+
+/// The predictor's work of one tick, while it holds the window's simulation: the ticks from
+/// the server's state it started at to now (the first without a new input), the corrections
+/// to the states the server sent, and the tick itself with its input. The answer is the
+/// window's step's; `None` when the prediction was ahead and waited.
+fn predicted(
+    predictor: &mut Predictor,
+    server: u64,
+    catch_up: Vec<Option<Map<String, Value>>>,
+    states: &[(EntityId, u64, Exact)],
+    input: Option<&Map<String, Value>>,
+    proxies: &[(EntityId, Pose)],
+) -> Result<Option<Value>, NetError> {
+    for input in catch_up {
+        let tick = predictor.tick().saturating_add(1);
+        predictor.predict(tick, input.as_ref(), Vec::new())?;
+    }
+    for (_, at, exact) in states {
+        predictor.reconcile(*at, exact)?;
+    }
+    // The tick the prediction steps to: the server's when it is behind, the next one when it
+    // is ahead by less than [`SLACK_TICKS`] (the server's clock moves one state packet at a
+    // time), and none when it ran further ahead: the window's clock is the faster, and the
+    // picture waits a tick.
+    let next = if server > predictor.tick() {
+        server
+    } else if predictor.tick() < server.saturating_add(SLACK_TICKS) {
+        predictor.tick().saturating_add(1)
+    } else {
+        return Ok(None);
+    };
+    predictor.predict(next, input, proxies.to_vec())?;
+    Ok(predictor.stepped().cloned())
+}
+
+/// What a link counted, both ways: `{packets: {sent, received}, bytes: {sent, received}}`
+/// from the flat counters (`packets_sent`, `bytes_sent`, `packets_received`,
+/// `bytes_received`; a client keeps them under `replication`).
+fn counted(counters: &Value) -> Value {
+    let flat = match counters.get("replication") {
+        Some(replication) => replication,
+        None => counters,
+    };
+    let of = |name: &str| flat.get(name).cloned().unwrap_or(Value::Null);
+    json!({
+        "packets": { "sent": of("packets_sent"), "received": of("packets_received") },
+        "bytes": { "sent": of("bytes_sent"), "received": of("bytes_received") },
+    })
+}
+
+/// The client's state, as `net.state` writes it.
+fn client_state_name(state: ClientState) -> &'static str {
+    match state {
+        ClientState::Connecting => "connecting",
+        ClientState::Seated => "seated",
+        ClientState::Refused => "refused",
+    }
+}
+
+impl Net {
+    /// Whether the window takes part in a network session, as a server or as a client.
+    pub(crate) fn busy(&self) -> bool {
+        self.serving() || self.joined()
+    }
+
+    /// Where the client shows every entity it holds, at its render tick: the proxies a
+    /// prediction steps with.
+    fn proxies(&self) -> Vec<(EntityId, Pose)> {
+        match &*self.state.borrow() {
+            State::Joined(joined) => {
+                let timeline = joined.client.timeline();
+                let render = joined.client.render_tick();
+                timeline
+                    .entities()
+                    .filter_map(|id| Some((id, timeline.pose(id, render)?)))
+                    .collect()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Idle | State::Serving(_) => Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            State::Idle => Vec::new(),
+        }
+    }
+
+    /// Ends the session from the window's side, whatever it was: the connection closes and
+    /// the server stops serving.
+    fn end(&self) {
+        *self.state.borrow_mut() = State::Idle;
+    }
+
+    /// Drops the prediction of a joined client whose step failed: it starts again from the
+    /// server's next state, or the window shows the replicas meanwhile.
+    fn stalled(&self) {
+        if let State::Joined(joined) = &mut *self.state.borrow_mut() {
+            joined.predictor = None;
+        }
+    }
+}
+
+impl Game {
+    /// Whether the window hosts a network session (native only: a page serves none).
+    pub(super) fn serving(&self) -> bool {
+        self.net.serving()
+    }
+
+    /// The window's part in the network session: `"server"` when it hosts one, `"client"`
+    /// when it joined one, `None` when it is in none.
+    pub fn net_role(&self) -> Option<&'static str> {
+        match &*self.net.state.borrow() {
+            State::Idle => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => Some("server"),
+            State::Joined(_) => Some("client"),
+        }
+    }
+
+    /// The character this window's seat plays in the server's world: once the window joined
+    /// and the server gave its seat one.
+    pub fn joined_character(&self) -> Option<EntityId> {
+        self.own
+    }
+
+    /// `ws://HOST:PORT/`, the address the window's server is joined at, when it serves one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn served_url(&self) -> Option<String> {
+        self.net.url()
+    }
+
+    /// The server's answers, since the last call, to the requests this window sent when it
+    /// joined one: JSON lines `{"net_reply": N, "ok": true, "result": ...}` or
+    /// `{"net_reply": N, "ok": false, "error": "..."}`, `N` the number the request's own
+    /// answer named ([`Game::take_notices`] tells what the server sent its seat).
+    pub fn take_net_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.net_lines)
+    }
+
+    /// A frame of a window that joined a server: reads what the server sent, steps the
+    /// window's own tick through the prediction of its character (its input stamped ahead
+    /// for the server), and reads what the server told its seat. Returns the ticks run.
+    pub(super) fn frame_joined(&mut self, frame_s: f64) -> u32 {
+        self.net_read();
+        if !self.net.joined() {
+            // The connection ended or the server refused: the window left the session.
+            return 0;
+        }
+        let ticks = self.step.advance(frame_s);
+        let mut ran: u32 = 0;
+        for _ in 0..ticks {
+            match self.joined_tick() {
+                Ok(true) => ran = ran.saturating_add(1),
+                Ok(false) => break,
+                Err(e) => {
+                    // Told once an error: it starts again from the server's next state, or
+                    // the window shows the replicas meanwhile.
+                    self.net.stalled();
+                    let why = e.to_string();
+                    let head = why.split(';').next().unwrap_or(&why);
+                    self.error(format!(
+                        "the prediction of this window's character stopped ({head}); it \
+                         starts again from the server's next state"
+                    ));
+                    break;
+                }
+            }
+        }
+        self.note_shots();
+        if ran == 0 {
+            let ids = self.character_ids();
+            let world = self.host.session().current_world();
+            self.poses
+                .observe(world, ids, &postures(self.host.session().live()));
+        }
+        self.refresh_player();
+        if ran > 0 {
+            self.play_heard();
+        }
+        self.read_net_notices();
+        ran
+    }
+
+    /// Reads what the server sent a joined window and takes its replies for the control
+    /// channel. A connection that ended, or a server that refused, ends the session: told
+    /// why, and the window plays its own world again.
+    fn net_read(&mut self) {
+        let mut lines = Vec::new();
+        let (pumped, lost) = {
+            let mut state = self.net.state.borrow_mut();
+            let State::Joined(joined) = &mut *state else {
+                return;
+            };
+            lines.append(&mut joined.lines);
+            if let Some((seat, token)) = joined.token() {
+                self.net.tokens.borrow_mut().insert(seat, token);
+            }
+            // The seat's character is the window's player; without one (not seated yet, or
+            // the server took it away) it is whoever the window would follow here.
+            let own = joined.own();
+            if own != self.own {
+                self.own = own;
+                self.sent = None;
+                self.player_stale = true;
+            }
+            let lost = joined.link.ended().or_else(|| {
+                joined
+                    .client
+                    .refusal()
+                    .map(|why| format!("the server refused this window: {why}"))
+            });
+            (joined.pump(), lost)
+        };
+        self.net_lines.extend(lines);
+        if let Err(e) = pumped {
+            // A packet the protocol refuses is told; the session goes on.
+            self.error(format!("net: {e}"));
+        }
+        if let Some(why) = lost {
+            self.told.push(format!(
+                "{why}; the window left the network session and its own world plays here again"
+            ));
+            self.left_session();
+        }
+    }
+
+    /// One tick of a joined window: its input record, stamped for the server's tick it leads
+    /// to, and its own tick stepped through the prediction. `Ok(false)` when the window is
+    /// joined no longer.
+    fn joined_tick(&mut self) -> Result<bool, NetError> {
+        self.joined_at = self.joined_at.saturating_add(1);
+        let now = self.joined_at;
+        self.driving_sync();
+        let own = self.own;
+        let input = own.and_then(|own| {
+            self.player_input(own).map(|(record, raise)| {
+                let spec = self.host.session().spec("sim.input");
+                let params = record.params_for(own, |name| {
+                    spec.is_some_and(|spec| spec.param(name).is_some())
+                });
+                let params = match params {
+                    Value::Object(mut map) => {
+                        map.remove("entity");
+                        map
+                    }
+                    _ => Map::new(),
+                };
+                (record, raise, params)
+            })
+        });
+        let proxies = self.net.proxies();
+        let view = self.session().view_revision();
+        let (answer, sent) = {
+            let mut state = self.net.state.borrow_mut();
+            match &mut *state {
+                State::Joined(joined) => {
+                    let answer = joined.step(
+                        self.host.session_mut(),
+                        now,
+                        input.as_ref().map(|(_, _, params)| params),
+                        &proxies,
+                    );
+                    (answer, joined.stamped.is_some())
+                }
+                _ => (Ok(Step::Left), false),
+            }
+        };
+        match answer {
+            Ok(Step::Ran(answer)) => {
+                if let Some(answer) = &answer {
+                    self.note_step(answer);
+                    self.ticked();
+                }
+                if self.session().view_revision() != view {
+                    // The document followed the server's: who the player is may have changed.
+                    self.player_stale = true;
+                    self.refresh_player();
+                }
+                // The record counts as sent once it went out: one made in a tick the
+                // prediction waited through is sent with the next.
+                if sent && let Some((own, (record, raise, _))) = own.zip(input) {
+                    self.sent = Some((own, record));
+                    if raise {
+                        self.raise_asked = None;
+                    }
+                }
+                Ok(true)
+            }
+            Ok(Step::Left) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What the scenario tells a joined window: the messages the server sent its seat over
+    /// the state of the window's own (predicted) world, and its objectives.
+    pub(super) fn read_net_notices(&mut self) {
+        let mut state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
+            Ok(state) => state,
+            Err(e) => {
+                self.error(e.to_string());
+                Value::Null
+            }
+        };
+        let own = self.own;
+        let messages = match &*self.net.state.borrow() {
+            State::Joined(joined) => joined.client.messages_json(own),
+            _ => Value::Array(Vec::new()),
+        };
+        if let Some(map) = state.as_object_mut() {
+            map.insert("messages".to_string(), messages);
+        }
+        let objectives = self.session().current_world().objectives.clone();
+        let texts = self.host.session().texts();
+        let lines = self
+            .notices
+            .update(&state, &objectives, self.player(), &texts);
+        self.told.extend(lines);
+        self.noticed = true;
+    }
+
+    /// The window left the network session: its character is its own again, and its world
+    /// plays here from its start.
+    fn left_session(&mut self) {
+        self.net.end();
+        self.own = None;
+        self.sent = None;
+        self.step.reset();
+        self.restart();
+    }
+
+    /// What a control line did to the window's network session: a server starts playing for
+    /// its seats, a client that joined plays at once, and one that left plays its own world
+    /// again.
+    pub(super) fn net_command_ran(&mut self, was_serving: bool, was_joined: bool) {
+        if was_joined && !self.net.joined() {
+            self.left_session();
+            self.told.push(
+                "Left the network session; the window's own world plays here again".to_string(),
+            );
+        }
+        if was_serving && !self.serving() {
+            self.told
+                .push("The window serves no network session anymore".to_string());
+        }
+        if !was_serving && self.serving() {
+            // A server plays for its seats, whatever menu was open: Play starts it.
+            if self.menu_open() {
+                self.session_mut().ui_close();
+            }
+            self.paused = false;
+            if !self.session().is_playing() {
+                self.start();
+            }
+            if let Some(url) = self.served_url() {
+                self.told.push(format!(
+                    "Serving this world at {url}: a window or a page joins it with net.join, \
+                     and what the host changes here the seats follow"
+                ));
+            }
+            // The character this window plays itself is kept from the seats.
+            self.serve_host_command();
+        }
+        if !was_joined && self.net.joined() {
+            if self.menu_open() {
+                self.session_mut().ui_close();
+            }
+            self.paused = false;
+            self.joined_at = 0;
+            // The game master's camera, or the character it took over, is let go: the
+            // window plays its seat's character now.
+            self.gm_restart();
+            self.told.push(
+                "Joining the session: once the server gives this window a seat, it plays the \
+                 character of that seat, in the server's world"
+                    .to_string(),
+            );
+        }
+    }
+
+    /// Before the server's step into tick `now`: the connections, the packets and what the
+    /// host must know of them.
+    pub(super) fn serve_before_tick(&mut self, now: u64) {
+        let events = {
+            let mut state = self.net.state.borrow_mut();
+            match &mut *state {
+                #[cfg(not(target_arch = "wasm32"))]
+                State::Serving(server) => server.before_tick(now, self.host.session_mut()),
+                _ => return,
+            }
+        };
+        for event in events {
+            let line = match event {
+                gamecraft_net::Event::Joined { seat, role, owned } => format!(
+                    "Seat {seat} joined as {} and plays {} character{}",
+                    role.name(),
+                    owned.len(),
+                    if owned.len() == 1 { "" } else { "s" }
+                ),
+                gamecraft_net::Event::Request { seat, method, .. } => {
+                    format!("Seat {seat} asked `{method}`")
+                }
+                gamecraft_net::Event::Absent { seat, .. } => {
+                    format!("Seat {seat} is not heard from: its characters get no input")
+                }
+                gamecraft_net::Event::Gone { seat, .. } => {
+                    format!("Seat {seat} is given up: its token returns to it no longer")
+                }
+            };
+            self.told.push(line);
+        }
+    }
+
+    /// After the server's step into tick `now`: what it moved goes to the seats. The
+    /// simulation stepping back ends the session: its seats' states are of a run that is
+    /// gone.
+    pub(super) fn serve_after_tick(&mut self, now: u64) {
+        let goes_on = {
+            let mut state = self.net.state.borrow_mut();
+            match &mut *state {
+                #[cfg(not(target_arch = "wasm32"))]
+                State::Serving(server) => server.after_tick(now, self.host.session_mut()),
+                _ => return,
+            }
+        };
+        if !goes_on {
+            let _ = self.host.execute("net.leave", &json!({}));
+            self.told.push(
+                "The simulation stepped back (an undo, or a load of an earlier state): the \
+                 network session is ended for its seats; net.host starts another"
+                    .to_string(),
+            );
+        }
+    }
+
+    /// A command of the host changed the document a server serves: the seats follow it, and
+    /// the character the window plays itself is kept from them.
+    pub(super) fn serve_host_command(&mut self) {
+        let player = self.player();
+        let mut state = self.net.state.borrow_mut();
+        if let State::Serving(server) = &mut *state {
+            server
+                .net_mut()
+                .set_host_characters(&player.into_iter().collect::<Vec<_>>());
+            server.host_command(self.host.session());
+        }
+    }
+
+    /// Ends the journal's epoch of a server the window hosts when it must ([`Epoch`]): the
+    /// window keeps no epochs, so a full journal starts a new one and drops the old.
+    pub(super) fn serve_epoch(&mut self, now: u64) {
+        let due = match &*self.net.state.borrow() {
+            State::Serving(server) => server.epoch_due(self.host.session(), now),
+            _ => return,
+        };
+        let dropped = matches!(due, Epoch::Drop);
+        if dropped && self.host.session_mut().begin_epoch().is_ok() {
+            self.told.push(
+                "The replay journal was full: a new epoch starts and the old one is dropped \
+                 (net.state counts them), so this run can no longer be replayed or recovered; \
+                 `gamecraft-cli serve --net --epoch-dir` keeps its epochs"
+                    .to_string(),
+            );
+        }
+        let mut state = self.net.state.borrow_mut();
+        if let State::Serving(server) = &mut *state {
+            server.epoch_ended(now, dropped);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::{Character, Component, EntityDraft};
+
+    /// Flat land with one character.
+    fn world(characters: &[&str]) -> World {
+        let mut world = World::new("net", 9);
+        for name in characters {
+            world
+                .add_entity(EntityDraft {
+                    name: (*name).to_string(),
+                    position: [4.0, 0.0, 4.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .expect("an entity");
+        }
+        world
+    }
+
+    #[test]
+    fn a_changed_world_without_the_seats_character_is_not_started_over() {
+        let with_both = world(&["ana", "ben"]);
+        let only_ana = world(&["ana"]);
+        let ben = with_both.entities().find(|e| e.name == "ben").map(|e| e.id);
+        assert!(ben.is_some());
+        // Unchanged, the world the runs goes on needs no look.
+        assert!(settled(ben, None));
+        // The world the client shows with the seat's character in it: one to start over.
+        assert!(settled(ben, Some(&with_both)));
+        // Without it: the server is still sending it.
+        assert!(!settled(ben, Some(&only_ana)));
+        // A seat that plays no character is shown any world.
+        assert!(settled(None, Some(&only_ana)));
+        assert!(settled(None, Some(&World::new("empty", 1))));
+        // An entity that is there but no character is not the seat's.
+        let mut crate_world = World::new("net", 9);
+        crate_world
+            .add_entity(EntityDraft {
+                name: "Crate".to_string(),
+                position: [4.0, 0.0, 4.0],
+                ..EntityDraft::default()
+            })
+            .expect("an entity");
+        let crate_id = crate_world.entities().next().map(|e| e.id);
+        assert!(!settled(crate_id, Some(&crate_world)));
+    }
+}

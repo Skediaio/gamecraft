@@ -555,6 +555,9 @@ pub struct NetServer {
     config: SessionConfig,
     replication: Server,
     seats: BTreeMap<u32, Seat>,
+    /// The characters the host plays itself ([`NetServer::set_host_characters`]): a seat is
+    /// never given one.
+    kept: BTreeSet<EntityId>,
     /// Every open connection, with its seat once it has one.
     conns: BTreeMap<ClientId, Option<u32>>,
     next_seat: u32,
@@ -608,6 +611,7 @@ impl NetServer {
             config,
             replication: Server::new(replication)?,
             seats: BTreeMap::new(),
+            kept: BTreeSet::new(),
             conns: BTreeMap::new(),
             next_seat: 1,
             rng,
@@ -767,13 +771,14 @@ impl NetServer {
     }
 
     /// The first entity in id order with a `character` component, standing on its own, that
-    /// no seat plays.
+    /// no seat plays and the host does not keep.
     fn claim(&self, world: &World) -> Option<EntityId> {
-        let taken: BTreeSet<EntityId> = self
+        let mut taken: BTreeSet<EntityId> = self
             .seats
             .values()
             .flat_map(|seat| seat.owned.iter().copied())
             .collect();
+        taken.extend(self.kept.iter().copied());
         world
             .entities()
             .filter(|entity| entity.character().is_some() && entity.parent.is_none())
@@ -1731,6 +1736,13 @@ impl NetServer {
         Ok(json!({ "seat": seat_id, "points": points }))
     }
 
+    /// The characters the host plays itself, as a window that serves its world does with
+    /// its own player: a seat is never given one, so no seat's input fights the host's. The
+    /// characters a seat plays already stay with it.
+    pub fn set_host_characters(&mut self, characters: &[EntityId]) {
+        self.kept = characters.iter().copied().collect();
+    }
+
     /// Gives the seat `seat` the role `role` (the host's `net.role`): what it may send from
     /// now on. A seat made a player that plays nothing is given the first free character of
     /// the document, or the change is refused; the characters a seat plays stay with it
@@ -2387,6 +2399,12 @@ impl NetClient {
     /// server tells the client each change the host makes with `net.role`.
     pub fn welcome(&self) -> Option<&Welcome> {
         self.welcome.as_ref()
+    }
+
+    /// The ticks the last echo's round trip took, once one was measured: what a client's
+    /// input lead follows from.
+    pub fn rtt_ticks(&self) -> Option<u64> {
+        self.echo.rtt_ticks()
     }
 
     /// Why the server refused, once refused.

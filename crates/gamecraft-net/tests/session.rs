@@ -1507,6 +1507,54 @@ fn an_absent_seat_is_given_up_after_its_keep_and_the_remove_rule_frees_a_charact
 }
 
 #[test]
+fn a_host_that_plays_a_character_itself_keeps_it_from_its_seats() {
+    let (world, ids, _) = world();
+    let mut host = Host::new(world.clone());
+    host.net = NetServer::new(
+        session_config(),
+        replication_config(),
+        host.session.document(),
+    )
+    .unwrap();
+    // The window that serves plays the first character with its own input.
+    host.net.set_host_characters(&[ids[0]]);
+    host.net.connect(ClientId(1)).unwrap();
+    host.net.connect(ClientId(2)).unwrap();
+    let mut peers = vec![
+        peer(
+            1,
+            NetClient::new(hello("ana", Role::Player), world.clone()).unwrap(),
+            clean(3),
+            1,
+        ),
+        peer(
+            2,
+            NetClient::new(hello("bo", Role::Player), world.clone()).unwrap(),
+            clean(3),
+            2,
+        ),
+    ];
+    run(&mut host, &mut peers, 1..=60, |_, _, _| None);
+    assert_eq!(
+        peers[0].client.welcome().unwrap().owned,
+        vec![ids[1]],
+        "the host's character is not given away"
+    );
+    assert_eq!(peers[1].client.welcome().unwrap().owned, vec![ids[2]]);
+    // The host keeps nothing any more: the next seat is given the first character.
+    host.net.set_host_characters(&[]);
+    host.net.connect(ClientId(3)).unwrap();
+    peers.push(peer(
+        3,
+        NetClient::new(hello("cy", Role::Player), world).unwrap(),
+        clean(3),
+        3,
+    ));
+    run(&mut host, &mut peers, 61..=120, |_, _, _| None);
+    assert_eq!(peers[2].client.welcome().unwrap().owned, vec![ids[0]]);
+}
+
+#[test]
 fn the_interest_hash_finds_a_difference_nothing_else_would_and_repairs_it() {
     let (world, ids, _) = world();
     let mut host = Host::new(world.clone());

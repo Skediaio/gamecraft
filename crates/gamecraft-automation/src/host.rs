@@ -1286,12 +1286,17 @@ impl Host {
     }
 
     /// Whether `command` is sent to the server this host asks ([`Remote::forwards`]) instead
-    /// of run here: never a command of the host's own.
+    /// of run here: never a command of the host's own, nor one whose right is `local` (the
+    /// HUD, the menus, the music: the player's own, which stays on the client whatever the
+    /// remote says).
     pub fn forwards(&self, command: &str) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.forwards(command))
             && crate::commands::find_host_spec(command).is_none()
+            && self.session.spec(command).is_none_or(|spec| {
+                gamecraft_engine::right_of(command, spec.scope) != gamecraft_engine::Right::Local
+            })
     }
 
     /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.

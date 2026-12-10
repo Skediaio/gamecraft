@@ -39,8 +39,9 @@ fn main() -> std::process::ExitCode {
         follow: args.follow.clone(),
         fov: args.fov,
         volume: args.volume,
+        // `--play` and `--net` start at once; the start menu waits otherwise.
         muted: args.mute,
-        menu: !args.play,
+        menu: !args.play && args.net.is_none(),
     };
     // A bundled game (`src/bundled.rs`): without a world, the game an export put beside the
     // program, named by its marker.

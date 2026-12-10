@@ -107,6 +107,11 @@ impl Serving {
         self.listener.url()
     }
 
+    /// The port served on (with 0 asked for, the one the system gave).
+    pub fn port(&self) -> u16 {
+        self.listener.local_addr().port()
+    }
+
     /// The network session, for what only the host asks of it (`net.kick`, `net.role`).
     pub fn net(&self) -> &NetServer {
         &self.net

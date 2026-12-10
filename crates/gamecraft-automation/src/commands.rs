@@ -312,7 +312,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Serves the world this host plays to clients over the network \
              (docs/design/networking.md, *Transport*, step 5): from now on clients join it \
              with net.join (a window, a page with `?net=`, `gamecraft-cli join`), each is \
-             given a character, and the world goes on being played and edited here, as it was. \
+             given a character that is free (one this host plays itself, as a window's own \
+             player, stays its own), and the world goes on being played and edited here, as \
+             it was. \
              The server is the one `gamecraft-cli serve --net` runs. `port` 0 (the default) \
              takes any free port of this machine; the world is served on 127.0.0.1, so only \
              this machine reaches it unless the host says otherwise. A host that serves \

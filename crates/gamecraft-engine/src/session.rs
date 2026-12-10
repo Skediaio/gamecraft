@@ -721,6 +721,28 @@ impl Session {
         self.live.as_ref()
     }
 
+    /// Exchanges what the two sessions show of a running world: the simulation and the play
+    /// log (the shots, the effects, the marks, the messages and what the HUD remembers of the
+    /// last seconds), and moves this session's view revision. For a host that shows another
+    /// session's steps through its own without copying a world, as a client's window shows
+    /// its prediction (`gamecraft-net`'s `Predictor`): the other steps, and this session is
+    /// handed what it stepped each time. Neither document, journal nor history moves. Not a
+    /// command: nothing of the world changes, and whether anybody asks changes nothing.
+    pub fn swap_running(&mut self, other: &mut Session) {
+        std::mem::swap(&mut self.live, &mut other.live);
+        std::mem::swap(&mut self.play, &mut other.play);
+        self.view_revision = self.view_revision.saturating_add(1);
+    }
+
+    /// Hands what `other` runs over to this session, which leaves the other running nothing:
+    /// for a host whose own simulation is stale (the other made itself a new one) and shows
+    /// the other's from now on, exchanging it each tick ([`Session::swap_running`]).
+    pub fn take_running_from(&mut self, other: &mut Session) {
+        self.live = other.live.take();
+        self.play = std::mem::take(&mut other.play);
+        self.view_revision = self.view_revision.saturating_add(1);
+    }
+
     /// Puts the character `id` of the running world in `state` ([`Sim::set_character_state`]):
     /// what a client that predicts its own character does when the server's state differs
     /// from its own (`docs/design/networking.md`, *Prediction and reconciliation*). Not a
