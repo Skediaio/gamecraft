@@ -39,12 +39,14 @@ use crate::control::{
     Check, Clock, Hello, MAX_EVENT_REACH_M, MAX_EVENTS_PER_PACKET, MAX_UNITS_PER_PACKET, NetEvent,
     Refusal, Role, SessionPacket, Welcome,
 };
+use crate::echo::Echo;
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
 use crate::message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
 use crate::packet::{
-    TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME, packet_type,
+    TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
+    packet_type,
 };
 use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
@@ -443,6 +445,8 @@ struct Seat {
     check: Option<Check>,
     /// Checks in a row whose answer differed.
     check_misses: u32,
+    /// The seat's round trip, measured with echoes.
+    echo: Echo,
     stats: SeatStats,
 }
 
@@ -721,6 +725,20 @@ impl NetServer {
             },
             (TYPE_INPUT, Some(seat)) => self.input(now, seat, conn, bytes),
             (TYPE_SESSION, Some(seat)) => self.session_packet(now, seat, bytes),
+            (TYPE_ECHO, seat) => {
+                // An echo is answered with the next packet; an answer to this side's own
+                // request measures the seat's round trip.
+                let mut unseated = Echo::default();
+                let echo = match seat.and_then(|id| self.seats.get_mut(&id)) {
+                    Some(seat) => &mut seat.echo,
+                    None => &mut unseated,
+                };
+                echo.arrived(bytes, now);
+                if let Some(answer) = echo.take_answer(now) {
+                    self.direct.push((conn, answer));
+                }
+                Ok(())
+            }
             (_, None) => Err(NetError::Malformed {
                 what: "packet type",
                 detail: format!(
@@ -732,7 +750,7 @@ impl NetServer {
                 what: "packet type",
                 detail: format!(
                     "{kind} is not a packet a client sends; a client sends input (2), session \
-                     (3) and hello (4) packets"
+                     (3), hello (4) and echo (7) packets"
                 ),
             }),
         };
@@ -910,6 +928,7 @@ impl NetServer {
                     records: BTreeMap::new(),
                     check: None,
                     check_misses: 0,
+                    echo: Echo::default(),
                     stats: SeatStats::default(),
                 },
             );
@@ -1434,6 +1453,11 @@ impl NetServer {
             let Some(conn) = seat.conn else {
                 continue;
             };
+            // The seat's round trip, measured with an echo now and then.
+            out.extend(seat.echo.take_answer(now).map(|echo| (conn, echo)));
+            if let Some(echo) = seat.echo.request(now) {
+                out.push((conn, echo));
+            }
             let units = seat.outbox.due(now, resend, budget, MAX_UNITS_PER_PACKET);
             // Nothing to check before the client acknowledged a state packet.
             let check = if checking {
@@ -2063,7 +2087,12 @@ impl NetServer {
                     "entities": seat.owned.iter().map(|id| id.0).collect::<Vec<u64>>(),
                     "joined_tick": seat.joined_at,
                     "silent_ticks": now.saturating_sub(seat.last_heard),
-                    "rtt_ms": Value::Null,
+                    "rtt_ms": seat.echo.rtt_ms(),
+                    "echoes": {
+                        "sent": seat.echo.counts().0,
+                        "measured": seat.echo.counts().1,
+                        "answered": seat.echo.counts().2,
+                    },
                     "inputs": {
                         "buffered": seat.inputs.len(),
                         "newest_tick": seat.newest_input,
@@ -2249,6 +2278,11 @@ pub struct NetClient {
     /// The notices received since the last call, waiting for the host
     /// ([`NetClient::take_notices`]).
     fresh: Vec<Notice>,
+    /// The round trip to the server, measured with echoes, and the tick the client is at.
+    echo: Echo,
+    now: u64,
+    /// The server's echo requests, to send back with the next packet.
+    echo_answers: Vec<Vec<u8>>,
     stats: NetClientStats,
 }
 
@@ -2284,6 +2318,9 @@ impl NetClient {
             events: Vec::new(),
             notices: Vec::new(),
             fresh: Vec::new(),
+            echo: Echo::default(),
+            now: 0,
+            echo_answers: Vec::new(),
             stats: NetClientStats::default(),
         })
     }
@@ -2480,11 +2517,18 @@ impl NetClient {
                 Ok(())
             }
             TYPE_SESSION => self.session_packet(bytes),
+            TYPE_ECHO => {
+                // The server's request is answered with the next packet; an answer to this
+                // client's own request measures the round trip.
+                self.echo.arrived(bytes, self.now);
+                self.echo_answers.extend(self.echo.take_answer(self.now));
+                Ok(())
+            }
             other => Err(NetError::Malformed {
                 what: "packet type",
                 detail: format!(
                     "{other} is not a packet a server sends; a server sends state (1), session \
-                     (3), welcome (5) and refusal (6) packets"
+                     (3), echo (7), welcome (5) and refusal (6) packets"
                 ),
             }),
         }
@@ -2690,6 +2734,9 @@ impl NetClient {
         input: Option<(u64, &Map<String, Value>)>,
     ) -> Result<Vec<Vec<u8>>, NetError> {
         let mut out = Vec::new();
+        self.now = now;
+        // The echoes the server sent, answered as they came.
+        out.extend(std::mem::take(&mut self.echo_answers));
         match self.state {
             ClientState::Connecting => {
                 if self
@@ -2703,6 +2750,9 @@ impl NetClient {
             }
             ClientState::Refused => return Ok(out),
             ClientState::Seated => {}
+        }
+        if let Some(echo) = self.echo.request(now) {
+            out.push(echo);
         }
         let has_input = input.is_some();
         if let Some((tick, input)) = input {
@@ -2814,6 +2864,12 @@ impl NetClient {
             "events_received": self.stats.events_received,
             "bad_packets": self.stats.bad_packets,
             "bad_messages": self.stats.bad_messages,
+            "rtt_ms": self.echo.rtt_ms(),
+            "echoes": {
+                "sent": self.echo.counts().0,
+                "measured": self.echo.counts().1,
+                "answered": self.echo.counts().2,
+            },
         })
     }
 }

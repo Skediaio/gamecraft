@@ -259,9 +259,16 @@ pub struct Predictor {
     stats: PredictStats,
 }
 
+/// The most entries a predicting session's journal records: it is never replayed, and every
+/// tick keeps a copy of the session ([`Predictor`]), so an unbounded journal grew with every
+/// hour played.
+const PREDICT_JOURNAL_CAP: usize = 3600;
+
 /// A session of `world` that plays.
 fn playing(world: World) -> Result<Session, NetError> {
     let mut session = Session::new(world);
+    session.set_journal_hashes(false);
+    session.set_journal_cap(PREDICT_JOURNAL_CAP);
     session
         .run("sim.start", &json!({}))
         .map_err(|e| NetError::Predict(format!("the client's world does not play: {e}")))?;
@@ -316,6 +323,13 @@ impl Predictor {
     /// The predicting session: its running world is the client's world as predicted.
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The predicting session, to run: a window shows the prediction through it by lending
+    /// it its own simulation ([`gamecraft_engine::Session::swap_running`]), so the picture,
+    /// the poses and what the play log shows are the prediction's without a copy of the world.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
     }
 
     /// The predicted state of the own character now.
@@ -502,6 +516,36 @@ impl Predictor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_predicting_session_keeps_a_bounded_journal_and_no_hash_a_tick() {
+        let world = gamecraft_engine::example_world();
+        let own = world
+            .entities()
+            .find(|e| e.character().is_some())
+            .map(|e| e.id)
+            .expect("the example world has a character");
+        let mut predictor =
+            Predictor::start(world, own, 0, &Exact::default(), None).expect("a predictor");
+        // Nothing replays a prediction, so no tick is hashed and the journal is cut short
+        // at a small cap: every tick keeps a copy of the session, and an unbounded journal
+        // grew with every hour played.
+        assert!(!predictor.session().journal_hashes());
+        assert_eq!(predictor.session().journal_cap(), PREDICT_JOURNAL_CAP);
+        for tick in 1..=200 {
+            predictor.predict(tick, None, Vec::new()).expect("a tick");
+        }
+        assert_eq!(
+            predictor.session().journal().map_or(0, |j| j.entries.len()),
+            200
+        );
+        for tick in 201..=(PREDICT_JOURNAL_CAP as u64 + 50) {
+            predictor.predict(tick, None, Vec::new()).expect("a tick");
+        }
+        let journal = predictor.session().journal().expect("a journal");
+        assert_eq!(journal.entries.len(), PREDICT_JOURNAL_CAP);
+        assert!(journal.truncated, "the journal was cut short at its cap");
+    }
 
     fn sample() -> Exact {
         Exact {

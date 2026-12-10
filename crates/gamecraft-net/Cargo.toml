@@ -1,6 +1,6 @@
 [package]
 name = "gamecraft-net"
-description = "Many players in one GameCraft world: the replication core (quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget) and the session over it (seats, the handshake, a reliable channel, the document stream, inputs by tick), with a loopback link whose latency and loss are data. No socket, no clock, no thread."
+description = "Many players in one GameCraft world: the replication core (quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget) and the session over it (seats, the handshake, a reliable channel, the document stream, inputs by tick), with a loopback link whose latency and loss are data; natively a WebSocket behind the same link trait and a server over it that the command line, the window and the MCP server share. No clock: time is the tick a caller hands in."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -56,6 +56,52 @@ pub struct LinkStats {
     pub delivered: u64,
 }
 
+/// What a socket counted: the packets and the bytes both ways. The loopback counts in
+/// [`LinkStats`]; a socket's link counts here, and `net.profile` and `net.state` show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Packets handed to the socket.
+    pub packets_sent: u64,
+    /// Their bytes, a packet's and not its frame's.
+    pub bytes_sent: u64,
+    /// Packets the socket handed out.
+    pub packets_received: u64,
+    /// Their bytes.
+    pub bytes_received: u64,
+}
+
+impl Counters {
+    /// A packet of `len` bytes was sent.
+    pub fn sent(&mut self, len: usize) {
+        self.packets_sent = self.packets_sent.saturating_add(1);
+        self.bytes_sent = self.bytes_sent.saturating_add(len as u64);
+    }
+
+    /// A packet of `len` bytes arrived.
+    pub fn received(&mut self, len: usize) {
+        self.packets_received = self.packets_received.saturating_add(1);
+        self.bytes_received = self.bytes_received.saturating_add(len as u64);
+    }
+
+    /// Adds what `other` counted, for a server's sockets together.
+    pub fn add(&mut self, other: &Counters) {
+        self.packets_sent = self.packets_sent.saturating_add(other.packets_sent);
+        self.bytes_sent = self.bytes_sent.saturating_add(other.bytes_sent);
+        self.packets_received = self.packets_received.saturating_add(other.packets_received);
+        self.bytes_received = self.bytes_received.saturating_add(other.bytes_received);
+    }
+
+    /// As `net.profile` lists them.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "packets_sent": self.packets_sent,
+            "bytes_sent": self.bytes_sent,
+            "packets_received": self.packets_received,
+            "bytes_received": self.bytes_received,
+        })
+    }
+}
+
 /// A frame on its way.
 #[derive(Clone, Debug)]
 struct Queued {
