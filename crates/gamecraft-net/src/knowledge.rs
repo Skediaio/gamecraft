@@ -78,6 +78,15 @@ pub const REFERENCE_KEYS: &[&str] = &[
     "leader",
     "leading",
     "other",
+    "occupant",
+    "on",
+    "waits_for",
+    "seated_in",
+    "aim_target",
+    "around",
+    "gave_up",
+    "closes_by",
+    "blockers",
 ];
 
 /// The keys of a reply that are a point in one reading and an entity in another: only a whole
@@ -913,6 +922,8 @@ mod tests {
                 "id": 1, "name": "Crate", "position": [0.0, 0.0, 0.0], "tick": 3,
                 "parent": 3, "children": [3, 2], "downed_by": 3, "face_entity": 3,
                 "sees": [3], "held_by": 3, "vehicle": 3,
+                "occupant": 3, "waits_for": 3, "blockers": [3, 1],
+                "light": {"on": false, "lumens": 76},
                 "behaviour": {"state": "engage", "target": 3, "waypoint": [0.0, 0.0, 0.0]},
                 "seated": {"vehicle": 3, "seat": "driver", "role": "driver", "weapons": true},
                 "nav.held": {"since_s": 1.0, "by": {"id": 3, "name": "Scout"}, "tries": 2},
@@ -927,6 +938,9 @@ mod tests {
                 "id": 1, "name": "Crate", "position": [0.0, 0.0, 0.0], "tick": 3,
                 "parent": null, "children": [2], "downed_by": null, "face_entity": null,
                 "sees": [], "held_by": null, "vehicle": null,
+                "occupant": null, "waits_for": null, "blockers": [1],
+                // A light that is off is no entity.
+                "light": {"on": false, "lumens": 76},
                 "behaviour": {"state": "engage", "target": null, "waypoint": [0.0, 0.0, 0.0]},
                 "seated": {"vehicle": null, "seat": "driver", "role": "driver", "weapons": true},
                 "treating": {"treater": null, "zone": "left_arm", "left_s": 2.0},
@@ -935,7 +949,7 @@ mod tests {
                 "nav.held": {"since_s": 1.0, "tries": 2}
             })
         );
-        assert_eq!(hidden, 11);
+        assert_eq!(hidden, 14);
     }
 
     #[test]
