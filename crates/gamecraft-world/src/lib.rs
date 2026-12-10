@@ -110,6 +110,7 @@ pub mod attachments;
 pub mod audio;
 mod bake;
 mod barrel;
+pub mod bed;
 pub mod body;
 pub mod cable;
 pub mod camera;
@@ -216,6 +217,7 @@ pub use audio::{
 };
 pub use bake::Baked;
 pub use barrel::velocity_at_barrel;
+pub use bed::Cutter;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
     EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateBand,
@@ -317,7 +319,7 @@ pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use network::{ABSENT_KEEP_MAX_S, ABSENT_RULES, Network};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use ring_mount::RingMount;
-pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverCourse, RiverPlace, flow_profile};
+pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverBed, RiverCourse, RiverPlace, flow_profile};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
     RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,

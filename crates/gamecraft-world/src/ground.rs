@@ -1,22 +1,26 @@
 //! The ground of a world: its terrain's height field with the roads that flatten it applied
-//! ([`crate::flatten`]).
+//! ([`crate::flatten`]), then the beds of the rivers that cut into it ([`crate::bed`]).
 //!
 //! [`Terrain::build`] gives the terrain's own field. A world's ground is that field, then every
-//! road with `flatten` applied in a fixed order ([`World::build_ground`]). Everything that
-//! walks, draws or casts rays over the ground is handed this one field, so the simulation, the
-//! queries, the draped road surfaces and the renderer all agree with each other.
+//! road with `flatten` applied in a fixed order, then every river with a `bed`
+//! ([`World::build_ground`]). Everything that walks, draws or casts rays over the ground is
+//! handed this one field, so the simulation, the queries, the draped road surfaces, the
+//! navigation mesh and the renderer all agree with each other.
 //!
 //! **Rebuilding in place.** A [`Ground`] keeps the terrain's own field beside the ground
-//! whenever a road flattens it (one field more, and only then). [`World::rebuild_ground`]
-//! computes again only what a change touches: the tiles the terrain's own change touches, and
-//! the zones of the roads that went and of the roads that came. A road's profile reads the
-//! natural ground at its centre line's stations wherever they are, so no road makes another
-//! one's zone dirty, and the result is the bits of a whole build ([`crate::flatten`]). A
+//! whenever a road flattens it or a river cuts its bed (one field more, and only then).
+//! [`World::rebuild_ground`] computes again only what a change touches: the tiles the
+//! terrain's own change touches, and the zones of the roads that went and of the roads that
+//! came, and of the rivers that went and came. A road's profile reads the natural ground at
+//! its centre line's stations wherever they are, so no road makes another one's zone dirty,
+//! and a river's cut reads each sample's own height only; the result is the bits of a whole
+//! build ([`crate::flatten`], [`crate::bed`]). A
 //! project's tile cache keeps the terrain's own tiles ([`crate::tiles`]); a host makes the
 //! ground of a field loaded from it with [`Ground::over`]. What else is derived from the ground
 //! and kept up to date in place, as the navigation mesh is, asks the same zones of the world
 //! ([`World::flattening_zones_changed`], [`World::flattening_zones_over`]).
 
+use crate::bed::{Cutter, cut};
 use crate::flatten::{FlattenStats, Flattener, Plan, smoothstep};
 use crate::junction::RoadJunction;
 use crate::limits::ROAD_FLATTEN_WORK_MAX;
@@ -27,18 +31,20 @@ use crate::{Entity, EntityId, Terrain, World, WorldError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The ground of a world: the height field everything stands on, and when roads flatten it
-/// the terrain's own field they level ([`World::build_ground`]). The fields are shared between
-/// the copies a session and a simulation keep of them.
+/// The ground of a world: the height field everything stands on, and when roads flatten it or
+/// rivers cut their beds into it, the terrain's own field they change
+/// ([`World::build_ground`]). The fields are shared between the copies a session and a
+/// simulation keep of them.
 #[derive(Clone, Debug)]
 pub struct Ground {
-    /// The ground: the terrain's field with every flattening road applied.
+    /// The ground: the terrain's field with every flattening road and every river's bed
+    /// applied.
     pub field: Arc<HeightField>,
-    /// The terrain's own field, kept only while roads flatten the ground (`None` otherwise:
-    /// `field` is the terrain's own then).
+    /// The terrain's own field, kept only while roads flatten the ground or rivers cut their
+    /// beds into it (`None` otherwise: `field` is the terrain's own then).
     pub natural: Option<Arc<HeightField>>,
     /// What levelling the ground took and did in this build (AGENTS.md rule 18); all zero when
-    /// no road flattens.
+    /// no road flattens and no river cuts.
     pub levelled: FlattenStats,
     /// The tiles `[x, z]` whose heights or weights were computed again to make this ground;
     /// every tile of a whole build.
@@ -63,9 +69,10 @@ impl Ground {
         let grid = terrain.grid()?;
         check_grid(&natural, &grid)?;
         let flatteners = world.flatteners();
+        let cutters = world.cutters();
         let tiles = all_tiles(&grid);
         let tiles_total = tile_total(&grid);
-        if flatteners.is_empty() {
+        if flatteners.is_empty() && cutters.is_empty() {
             return Ok(Ground {
                 field: Arc::new(natural),
                 natural: None,
@@ -75,7 +82,15 @@ impl Ground {
             });
         }
         let mut field = natural.clone();
-        let (_, levelled) = level(terrain, &grid, &flatteners, &natural, &mut field, None)?;
+        let (_, levelled) = level(
+            terrain,
+            &grid,
+            &flatteners,
+            &cutters,
+            &natural,
+            &mut field,
+            None,
+        )?;
         Ok(Ground {
             field: Arc::new(field),
             natural: Some(Arc::new(natural)),
@@ -133,11 +148,70 @@ fn changed_roads<'a>(now: &'a [Flattener], before: &'a [Flattener]) -> BTreeSet<
     }
 }
 
+/// The rivers among `now` that cut the ground differently from `before`: by entity.
+fn changed_cutters(now: &[Cutter], before: &[Cutter]) -> BTreeSet<EntityId> {
+    now.iter()
+        .chain(before.iter())
+        .filter(|c| {
+            let other = if now.iter().any(|n| n.id() == c.id()) {
+                before
+            } else {
+                now
+            };
+            !other.iter().any(|o| o.id() == c.id() && o == *c)
+        })
+        .map(Cutter::id)
+        .collect()
+}
+
+/// The entities of two lists of shapers (roads, or rivers), once each, in id order.
+fn their_ids<T: Shaper>(now: &[T], before: &[T]) -> Vec<EntityId> {
+    let mut ids: Vec<EntityId> = now.iter().chain(before.iter()).map(|s| s.id()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// A road that flattens or a river that cuts: the entity it is on.
+trait Shaper {
+    fn id(&self) -> EntityId;
+}
+
+impl Shaper for Flattener {
+    fn id(&self) -> EntityId {
+        Flattener::id(self)
+    }
+}
+
+impl Shaper for Cutter {
+    fn id(&self) -> EntityId {
+        Cutter::id(self)
+    }
+}
+
+/// Whether `id` is the same flattening road ([`Entity::flattener`]) and the same cutting
+/// river ([`Entity::cutter`]) in `a` and in `b`, or neither in both.
+fn same_shaper(a: &World, b: &World, id: EntityId, wall_reach: f64) -> bool {
+    // An entity that is missing, or is neither a road nor a river, is no shaper on that side.
+    let shaper = |w: &World| {
+        w.entity(id).and_then(|e| {
+            let shaper = (e.flattener(wall_reach), e.cutter());
+            (shaper.0.is_some() || shaper.1.is_some()).then_some(shaper)
+        })
+    };
+    shaper(a) == shaper(b)
+}
+
 impl World {
     /// Whether any road of the world flattens the ground; stops at the first.
     pub fn has_flatteners(&self) -> bool {
         self.entities()
             .any(|e| e.road().is_some_and(|r| r.flatten.is_some()))
+    }
+
+    /// Whether any river of the world cuts its bed into the ground; stops at the first.
+    pub fn has_cutters(&self) -> bool {
+        self.entities().any(Entity::cuts_a_bed)
     }
 
     /// Whether the ground of this world and of `other` follows from the same recipe: the same
@@ -155,31 +229,32 @@ impl World {
             .or_else(|| other.changes_since(self))
         {
             Some(changes) => self.same_roads(other, &changes.touched()),
-            None => self.flatteners() == other.flatteners(),
+            None => self.flatteners() == other.flatteners() && self.cutters() == other.cutters(),
         }
     }
 
     /// Whether every entity of `touched` is the same flattening road ([`Entity::flattener`])
-    /// in this world and in `other`, or no flattening road in both: what [`World::same_ground`]
-    /// asks of the entities a change lists, whose terrain is known to be the same.
+    /// and the same cutting river ([`Entity::cutter`]) in this world and in `other`, or
+    /// neither in both: what [`World::same_ground`] asks of the entities a change lists,
+    /// whose terrain is known to be the same. Work in proportion to `touched`.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
         // The terrain is the same on both sides, so the wall's reach is too.
         let wall_reach = self.wall_reach();
-        touched.iter().all(|&id| {
-            self.entity(id).and_then(|e| e.flattener(wall_reach))
-                == other.entity(id).and_then(|e| e.flattener(wall_reach))
-        })
+        touched
+            .iter()
+            .all(|&id| same_shaper(self, other, id, wall_reach))
     }
 
     /// The zones of the ground that the entities `touched` of a change from `before` to this
-    /// world level differently: for each of them, in id order, that is a flattening road on
-    /// one side and not the very same one on the other (what [`World::same_roads`] asks),
-    /// the zone as it was and the zone as it is, as boxes `(min [x, z], max [x, z])` of the
-    /// ground plane in metres ([`Flattener::zone`]). What [`World::rebuild_ground`]
-    /// computes again for the roads that went, came or changed, for what else is derived
-    /// from the ground and kept up to date in place, as the navigation mesh is: what it
-    /// keeps under those zones is stale. Nothing for a world without flattening roads,
-    /// however many entities changed; work in proportion to `touched`.
+    /// world level differently: for each of them, in id order, that is a flattening road or a
+    /// river with a bed on one side and not the very same one on the other (what
+    /// [`World::same_roads`] asks), the zone as it was and the zone as it is, as boxes
+    /// `(min [x, z], max [x, z])` of the ground plane in metres ([`Flattener::zone`],
+    /// [`Cutter::zone`]): first the roads, then the rivers. What [`World::rebuild_ground`]
+    /// computes again for the roads and rivers that went, came or changed, for what else is
+    /// derived from the ground and kept up to date in place, as the navigation mesh is: what
+    /// it keeps under those zones is stale. Nothing for a world without flattening roads or
+    /// cutting rivers, however many entities changed; work in proportion to `touched`.
     pub fn flattening_zones_changed<'a>(
         &'a self,
         before: &'a World,
@@ -187,26 +262,26 @@ impl World {
     ) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + 'a {
         // Only a flattening road can move the ground; then the roads are listed with their
         // junctions, since a road that meets a changed one at a junction changes with it.
-        let relevant = touched.iter().any(|&id| {
-            [self.entity(id), before.entity(id)]
-                .iter()
+        // Only a flattening road or a river with a bed can move the ground.
+        let sides = |id: &EntityId| [self.entity(*id), before.entity(*id)];
+        let road_touched = touched.iter().any(|id| {
+            sides(id)
+                .into_iter()
                 .flatten()
                 .any(|e| e.road().is_some_and(|r| r.flatten.is_some()))
         });
+        let river_touched = touched
+            .iter()
+            .any(|id| sides(id).into_iter().flatten().any(|e| e.cuts_a_bed()));
         let mut out: Vec<([f64; 2], [f64; 2])> = Vec::new();
-        if relevant {
+        if road_touched {
+            // Roads are listed with their junctions, since a road that meets a changed one at
+            // a junction changes with it.
             let roads = self.flatteners();
             let old_roads = before.flatteners();
             let changed = changed_roads(&roads, &old_roads);
             // In id order, each changed road's zone as it was, then its zone as it is.
-            let mut ids: Vec<EntityId> = roads
-                .iter()
-                .chain(old_roads.iter())
-                .map(|f| f.id())
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            for id in ids {
+            for id in their_ids(&roads, &old_roads) {
                 if !changed.contains(&id) {
                     continue;
                 }
@@ -215,6 +290,23 @@ impl World {
                 }
                 if let Some(f) = roads.iter().find(|f| f.id() == id) {
                     out.push(f.zone());
+                }
+            }
+        }
+        if river_touched {
+            // Then the rivers with a bed, the same way.
+            let cutters = self.cutters();
+            let old_cutters = before.cutters();
+            let changed = changed_cutters(&cutters, &old_cutters);
+            for id in their_ids(&cutters, &old_cutters) {
+                if !changed.contains(&id) {
+                    continue;
+                }
+                if let Some(c) = old_cutters.iter().find(|c| c.id() == id) {
+                    out.push(c.zone());
+                }
+                if let Some(c) = cutters.iter().find(|c| c.id() == id) {
+                    out.push(c.zone());
                 }
             }
         }
@@ -270,23 +362,31 @@ impl World {
         };
         let roads = self.flatteners();
         let old_roads = previous.flatteners();
+        let cutters = self.cutters();
+        let old_cutters = previous.cutters();
         // The terrain's own field, from the one it had (the ground itself when no road
-        // flattened it before).
+        // flattened it and no river cut it before).
         let natural_before = before.natural.as_deref().unwrap_or(&before.field);
         let natural = terrain.rebuild(old_terrain, natural_before)?;
         let grid = terrain.grid()?;
         let old: BTreeMap<EntityId, &Flattener> = old_roads.iter().map(|f| (f.id(), f)).collect();
         // The roads that went, came or changed, and those that meet them at a junction (a
-        // junction patch's ground follows from every road that meets there).
+        // junction patch's ground follows from every road that meets there); and the rivers
+        // with a bed that went, came or changed.
         let changed = changed_roads(&roads, &old_roads);
+        let cut_changed = changed_cutters(&cutters, &old_cutters);
         // Dirty: the tiles the terrain's change touches, and the zones as they were of the
-        // roads that went or changed.
+        // roads and rivers that went or changed.
         let mut dirty: BTreeSet<[usize; 2]> = natural.tiles.iter().copied().collect();
         for f in old_roads.iter().filter(|f| changed.contains(&f.id())) {
             dirty.extend(f.zone_tiles(&grid));
         }
-        if roads.is_empty() {
-            // The terrain's own field is the ground (the zones of the roads that went with it).
+        for c in old_cutters.iter().filter(|c| cut_changed.contains(&c.id())) {
+            dirty.extend(c.zone_tiles(&grid));
+        }
+        if roads.is_empty() && cutters.is_empty() {
+            // The terrain's own field is the ground (the zones of the roads that went, and of
+            // the rivers whose beds went, with it).
             let tiles_total = natural.tiles_total;
             return Ok(Some(Ground {
                 field: Arc::new(natural.field),
@@ -305,6 +405,12 @@ impl World {
         // the ground along its whole length.
         for f in roads.iter().filter(|f| changed.contains(&f.id())) {
             dirty.extend(f.zone_tiles(&grid));
+        }
+        // The zones as they are now of the rivers that came or changed. A river that stayed
+        // is cut again over the dirty tiles only: its cut at a sample reads that sample
+        // alone.
+        for c in cutters.iter().filter(|c| cut_changed.contains(&c.id())) {
+            dirty.extend(c.zone_tiles(&grid));
         }
         for f in roads
             .iter()
@@ -325,6 +431,7 @@ impl World {
             terrain,
             &grid,
             &roads,
+            &cutters,
             &natural.field,
             &mut field,
             Some(&dirty),
@@ -341,16 +448,18 @@ impl World {
     }
 }
 
-/// Levels the ground under `flatteners` (in their order, then their junction patches): over
-/// every tile of their zones, or only over those of `dirty`, reading the profiles from
-/// `natural` (the terrain's own field). The layer weights are computed again over every tile
-/// whose heights a road set in this pass, with the one ring of samples round it whose slopes
-/// read them, and the shoulders of the roads that name a layer are painted there. The tiles
-/// whose heights or weights were set are given back, with what the levelling did.
+/// Levels the ground under `flatteners` (in their order, then their junction patches), then
+/// cuts the beds of `cutters` into it: over every tile of their zones, or only over those of
+/// `dirty`, reading the profiles from `natural` (the terrain's own field). The layer weights
+/// are computed again over every tile whose heights a road or a river set in this pass, with
+/// the one ring of samples round it whose slopes read them, and the shoulders of the roads
+/// that name a layer are painted there. The tiles whose heights or weights were set are given
+/// back, with what the levelling did.
 fn level(
     terrain: &Terrain,
     grid: &Grid,
     flatteners: &[Flattener],
+    cutters: &[Cutter],
     natural: &HeightField,
     field: &mut HeightField,
     dirty: Option<&BTreeSet<[usize; 2]>>,
@@ -409,6 +518,36 @@ fn level(
         if !active.is_empty() {
             stats.junctions += 1;
         }
+    }
+    // The beds of the rivers, last, out of the ground the roads made: every river over the
+    // tiles of its zone, the deeper cut where two reach one sample. The tiles are covered
+    // once between all of them, so a sample on a border belongs to one tile only.
+    if !cutters.is_empty() {
+        let zones: Vec<Vec<[usize; 2]>> = cutters.iter().map(|c| c.zone_tiles(grid)).collect();
+        let active: Vec<[usize; 2]> = zones
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<[usize; 2]>>()
+            .into_iter()
+            .filter(|t| dirty.as_ref().is_none_or(|d| d.contains(t)))
+            .collect();
+        for &tile in &active {
+            let rect = owned_rect(tile, &active);
+            let here: Vec<&Cutter> = cutters
+                .iter()
+                .zip(zones.iter())
+                .filter(|(_, zone)| zone.contains(&tile))
+                .map(|(c, _)| c)
+                .collect();
+            cut(&here, field, rect, grid, &mut stats);
+            touched.insert(tile);
+        }
+        // Counted once each: the rivers that cut over at least one tile in this pass.
+        stats.rivers = zones
+            .iter()
+            .filter(|zone| zone.iter().any(|t| active.contains(t)))
+            .count();
     }
     // A whole build gave the natural field its weights from its own heights, a partial one
     // copied them: a weight is computed again wherever a road set a height, and in the ring of
@@ -569,6 +708,19 @@ pub(crate) fn check_flatten_work(entity: &Entity, grid: &Grid) -> Result<(), Wor
     let work = f.work(grid);
     if work > ROAD_FLATTEN_WORK_MAX {
         return Err(f.too_big(work));
+    }
+    Ok(())
+}
+
+/// A river with a bed may take at most [`crate::limits::RIVER_BED_WORK_MAX`] on the terrain's
+/// grid.
+pub(crate) fn check_bed_work(entity: &Entity, grid: &Grid) -> Result<(), WorldError> {
+    let Some(cutter) = entity.cutter() else {
+        return Ok(());
+    };
+    let work = cutter.work(grid);
+    if work > crate::limits::RIVER_BED_WORK_MAX {
+        return Err(cutter.too_big(work));
     }
     Ok(())
 }

@@ -14,7 +14,9 @@
 //! position, `outline` in its frame and `flow` on the world's axes, or `river` in its frame
 //! (a strip along a course whose surface falls and whose water runs along it:
 //! `gamecraft_world::river`, `docs/design/water.md`, *Rivers*). An area's entity stands at the
-//! centre of its outline and a river's at its source, on the surface.
+//! centre of its outline and a river's at its source, on the surface. A river may cut its bed
+//! into the ground (`river.bed`: `gamecraft_world::bed`): the ground under its water is lowered
+//! to a profile across its width, and every reader of the ground sees it.
 
 use crate::entity_cmds::{layer_of, layer_param};
 use crate::error::{CommandError, bad, failed};
@@ -26,7 +28,9 @@ use gamecraft_world::limits::{
     MAX_COORDINATE_M, RIVER_POINTS_MAX, WATER_FLOW_MAX_MPS, WATER_POINTS_MAX,
     WATER_VISIBILITY_DEFAULT_M, WATER_VISIBILITY_MAX_M, WATER_VISIBILITY_MIN_M,
 };
-use gamecraft_world::{Component, Entity, EntityDraft, EntityId, River, Water, water_areas};
+use gamecraft_world::{
+    Component, Entity, EntityDraft, EntityId, River, RiverBed, Water, water_areas,
+};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -66,6 +70,16 @@ const RIVER: &str = "A river is a strip of water along a course, from its source
      so it runs faster where it is narrower, by the ratio of the widths. A water is an area or \
      a river, never both.";
 
+/// What a bed does, for the summaries.
+const BED: &str = "With a `bed` the river cuts its bed into the ground: the ground under its \
+     water is lowered to a profile across its width, `depth_m` deep over the centre line and \
+     coming up to the water's edge at the bank, and the ground beside it blends back to the \
+     terrain over `blend_m`. Never raised: ground already below the bed stays. Nothing is \
+     stored: the bed follows from the river and the terrain, after any road that flattens the \
+     ground. Every reader of the ground sees it: `query.ground_height`, a character (it wades \
+     where the water is shallow and swims where it is deeper than 1.5 m, with `agent {swim: \
+     true}`), a vehicle's wheels, `nav.path` and the picture.";
+
 /// The `river` parameter of both commands, as the specs document it.
 const RIVER_DOC: &str = "{points: [[x, z], ...] the course in world metres, 2 to 256 points \
  from the source to the mouth (consecutive points at least 0.01 m apart), levels_m: [y, ...] \
@@ -77,7 +91,10 @@ const RIVER_DOC: &str = "{points: [[x, z], ...] the course in world metres, 2 to
  widens and narrows, one per point (0.1 to 500 each, null: `width_m` there; []: one width all \
  along), in a straight line between two points; the discharge is kept, so where the river is \
  w wide its water runs at speed_mps * width_m / w in mid-stream (half as wide, twice as fast), \
- which may not pass 20 m/s}. \
+ which may not pass 20 m/s, bed? = null: null or {depth_m: 0 to 1000 metres, the depth of the \
+ water over the centre line, bank_slope? = 2 (0.1 to 100: metres out for every metre the bank \
+ rises), blend_m? = 2 (0 to 1000: how far beyond the bank the ground comes back to the \
+ terrain)}: with a bed the river cuts it into the ground, after any road that flattens it}. \
  Water within half the width of the course; its level and flow there follow the nearest piece \
  of the course. Give this and not `outline`: a water is an area or a river, never both.";
 
@@ -158,7 +175,7 @@ fn add_spec() -> CommandSpec {
         &format!(
             "Adds water: an entity with a `water` component. An area: its surface is `level_m` \
              high over `outline` (everywhere when the outline is empty: the sea), and the entity \
-             stands at the outline's centre, on the surface. Or a river (`river`): {RIVER} The \
+             stands at the outline's centre, on the surface. Or a river (`river`): {RIVER} {BED} The \
              entity stands at the source, the first point, and `level_m` is the height of the \
              surface there. {WADING} The renderer draws every water: the sea, each area as a \
              pond and each river as a strip along its course. {FLOW} `query.ground` says where \
@@ -200,8 +217,8 @@ fn set_spec() -> CommandSpec {
              source); `outline` and `river.points` are kept in the entity's frame, so the entity \
              stays where it is; `flow` is on the world's axes. Of a river, `river` changes the \
              fields it names: its course, its levels, its width, its speed, its widths per \
-             point. `visibility_m` \
-             changes how far the eye reaches through the water. {RIVER} Giving `outline` to a \
+             point, its bed (`river.bed: null` takes the bed away). `visibility_m` \
+             changes how far the eye reaches through the water. {RIVER} {BED} Giving `outline` to a \
              river, or `river` to an area, replaces it: what it had as the other is forgotten. \
              {WADING} {FLOW} {SIGHT}"
         ),
@@ -294,7 +311,7 @@ fn world_outline(p: Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
     .map(Some)
 }
 
-/// What the `river` parameter gives of a river: any of its five fields.
+/// What the `river` parameter gives of a river: any of its six fields.
 #[derive(Default)]
 struct RiverArgs {
     points: Option<Vec<[f64; 2]>>,
@@ -302,6 +319,79 @@ struct RiverArgs {
     width: Option<f64>,
     speed: Option<f64>,
     widths: Option<Vec<Option<f64>>>,
+    /// The `bed` as given: `Some(None)` for `null` (no bed), `Some(Some(..))` for a bed with
+    /// its `depth_m` and whatever else was named, `None` when left out.
+    bed: Option<Option<RiverBedArgs>>,
+}
+
+/// What the `river.bed` parameter gives: the depth, and the slope and the blend when named.
+/// (That each is within its range the component checks, and its error names the field.)
+#[derive(Default)]
+struct RiverBedArgs {
+    depth_m: Option<f64>,
+    bank_slope: Option<f64>,
+    blend_m: Option<f64>,
+}
+
+/// `river.bed` as given: `null` (the river cuts no bed), or an object whose fields are
+/// `depth_m`, `bank_slope` and `blend_m`, each a finite number; anything else is an error that
+/// names it.
+fn river_bed(v: &Value) -> Result<Option<RiverBedArgs>, CommandError> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Value::Object(fields) = v else {
+        return Err(bad(format!(
+            "`river.bed` must be null (no bed) or an object {{depth_m, bank_slope?, blend_m?}}, \
+             got {}",
+            kind_of(v)
+        )));
+    };
+    let mut args = RiverBedArgs::default();
+    for (field, value) in fields {
+        match field.as_str() {
+            "depth_m" => args.depth_m = Some(river_number("bed.depth_m", value)?),
+            "bank_slope" => args.bank_slope = Some(river_number("bed.bank_slope", value)?),
+            "blend_m" => args.blend_m = Some(river_number("bed.blend_m", value)?),
+            other => {
+                return Err(bad(format!(
+                    "`river.bed` has no field `{other}`; the fields are depth_m, bank_slope and \
+                     blend_m"
+                )));
+            }
+        }
+    }
+    if args.depth_m.is_none() {
+        return Err(bad(
+            "`river.bed` has no `depth_m`: give how deep the water is over the centre line of \
+             the river, in metres (0 to 1000)",
+        ));
+    }
+    Ok(Some(args))
+}
+
+/// The bed the `river.bed` parameter makes: none (`null`), the one the river had (`old`) when
+/// `bed` is left out, or the bed given, whose fields named change the river's and whose fields
+/// left out stay as they were (the defaults for a river that cut no bed yet).
+fn bed_of(given: Option<Option<RiverBedArgs>>, old: Option<&RiverBed>) -> Option<RiverBed> {
+    let args = match given {
+        // `null`: the river cuts no bed from now on.
+        Some(None) => return None,
+        Some(Some(args)) => args,
+        None => return old.cloned(),
+    };
+    // A bed is never made without its depth (`river_bed` refuses one): 0 is never read.
+    let mut bed = old.cloned().unwrap_or_else(|| RiverBed::new(0.0));
+    if let Some(depth) = args.depth_m {
+        bed.depth_m = depth;
+    }
+    if let Some(slope) = args.bank_slope {
+        bed = bed.with_bank_slope(slope);
+    }
+    if let Some(blend) = args.blend_m {
+        bed = bed.with_blend_m(blend);
+    }
+    Some(bed)
 }
 
 /// `river.widths_m` as a width or `null` per point: numbers and nulls. (That there is one per
@@ -375,15 +465,17 @@ fn river_levels(v: &Value) -> Result<Vec<f64>, CommandError> {
 }
 
 /// The `river` parameter: an object whose fields are `points`, `levels_m`, `width_m`,
-/// `speed_mps` and `widths_m`, each read and checked; anything else is an error that names it. (The ranges,
-/// the gaps and the falling levels the component checks, and its errors say so too.)
+/// `speed_mps`, `widths_m` and `bed`, each read and checked; anything else is an error that
+/// names it. (The ranges, the gaps and the falling levels the component checks, and its errors
+/// say so too.)
 fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
     let Some(v) = p.value("river") else {
         return Ok(None);
     };
     let Value::Object(fields) = v else {
         return Err(bad(format!(
-            "`river` must be an object {{points, levels_m, width_m, speed_mps, widths_m}}, got {}",
+            "`river` must be an object {{points, levels_m, width_m, speed_mps, widths_m, bed}}, \
+             got {}",
             kind_of(v)
         )));
     };
@@ -403,10 +495,11 @@ fn river_args(p: Params<'_>) -> Result<Option<RiverArgs>, CommandError> {
             "width_m" => args.width = Some(river_number("width_m", value)?),
             "speed_mps" => args.speed = Some(river_number("speed_mps", value)?),
             "widths_m" => args.widths = Some(river_widths(value)?),
+            "bed" => args.bed = Some(river_bed(value)?),
             other => {
                 return Err(bad(format!(
                     "`river` has no field `{other}`; the fields are points, levels_m, width_m, \
-                     speed_mps and widths_m"
+                     speed_mps, widths_m and bed"
                 )));
             }
         }
@@ -591,6 +684,9 @@ fn add_river(
     if let Some(widths) = args.widths {
         river = river.with_widths(widths);
     }
+    if let Some(bed) = bed_of(args.bed, None) {
+        river = river.with_bed(bed);
+    }
     let water = Water::with_river(river)
         .with_visibility_m(visibility.unwrap_or(WATER_VISIBILITY_DEFAULT_M));
     edit.world
@@ -629,12 +725,13 @@ fn river_of(e: &Entity, args: RiverArgs, old: Option<&River>) -> Result<River, C
         }
     };
     let mut river = River::new(points, levels);
-    // What it keeps of the river it was: its width, its speed and its widths per point, where
-    // they are not given.
+    // What it keeps of the river it was: its width, its speed, its widths per point and its
+    // bed, where they are not given.
     if let Some(before) = old {
         river.width_m = before.width_m;
         river.speed_mps = before.speed_mps;
         river.widths_m = before.widths_m.clone();
+        river.bed = before.bed.clone();
     }
     if let Some(width) = args.width {
         river = river.with_width(width);
@@ -645,6 +742,7 @@ fn river_of(e: &Entity, args: RiverArgs, old: Option<&River>) -> Result<River, C
     if let Some(widths) = args.widths {
         river = river.with_widths(widths);
     }
+    river.bed = bed_of(args.bed, old.and_then(|r| r.bed.as_ref()));
     Ok(river)
 }
 

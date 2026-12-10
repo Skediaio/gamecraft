@@ -8,6 +8,68 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-10: A river can cut its bed into the ground, as a layer derived over the ground the roads made
+
+Roadmap M3 (`design/water.md`, *A river cuts its bed*): the ground under a river was whatever
+the terrain said, so a river lay over a meadow like a film of water and was as deep
+everywhere. Built as the levelling of a road is (`gamecraft-world/src/bed.rs`, `ground.rs`;
+`water.add` and `water.set` take `river.bed`). Decisions:
+
+- **An option of the river, off by default.** `river.bed = {depth_m, bank_slope?, blend_m?}`
+  on the component (`water.add`, `water.set`; `null` takes it away). Left out it is not
+  written, so no document, file text or state hash changes. `depth_m` is required: a bed says
+  how deep the water is over the centre line. Chosen over terrain edits generated from the
+  river, as for a road's levelling: those would be results kept in the document and would
+  follow a moved river only through a script.
+- **What one river does.** A sample of the ground is lowered to the surface at the nearest
+  station of the course less `depth_m` over a share that falls from the whole at the centre
+  line to nothing at the bank: the whole depth out to `half_width - depth_m * bank_slope`
+  (the flat floor), a straight bank up to the surface, reached exactly at the water's edge,
+  and beyond the bank, over `blend_m`, the ground that stands above the surface comes down
+  to it with a smoothstep. A river too narrow for its banks at that slope has a V for a bed.
+  The width is the one at that station, so a river that widens and narrows cuts a bed of the
+  width there. `bank_slope` is metres out per metre up (2 by default: one in two).
+- **Never a fill.** The cut takes away and never adds: where the terrain already lies below
+  the profile it stays (a river in a hollow of the terrain's own), and on a slope the cut is
+  in the upper bank only. So `depth_m` is the least depth of the middle. Chosen over setting
+  the height: a river that built ground up would raise a road that fords it.
+- **Where rivers meet, the deeper cut counts**, of two whose beds reach one sample.
+- **After the roads.** Every road that levels the ground is applied before any river cuts: a
+  river cuts its bed out of the ground the roads made. A road that fords the river is cut
+  down to the bed where the water is and level elsewhere. Chosen over the other order: a
+  road's levelling sets the height, so a road applied last would fill the bed in.
+- **One ground, nothing stored, exact by tile.** The bed is made again with the ground
+  (`World::build_ground`, `rebuild_ground`), in the one field every reader is handed: the
+  queries, the simulation (wading, swimming, wheels, rays), the navigation mesh and the
+  picture. A sample's cut height reads that sample alone, so a rebuild computes again only
+  the tiles the change touches (the zones of the rivers that went, came or changed) and is
+  bit for bit the whole build; the terrain's own field is kept beside the ground while a
+  road levels or a river cuts. The maths is `+ - * /` and `sqrt` on `f64`. A river's speed
+  is no part of its cut: changing it moves no ground.
+- **With the entity.** The depth scales with its height, the blend across, and the bank's
+  slope as the width against the height; the course is turned and scaled as the water's is.
+- **Capped, and refused by name.** `depth_m` 0 to 1000 m, `bank_slope` 0.1 to 100,
+  `blend_m` 0 to 1000 m, each refused naming `water.river.bed.<field>` with the value and
+  the range; a `bed` that is no object, one without `depth_m` or with a field that does not
+  exist is refused naming `river.bed`. A river may cut at most `RIVER_BED_WORK_MAX`
+  (16 777 216) terrain samples under its course, grown by its reach; `World::validate`
+  refuses more, naming `water.river.bed`, so a command that would make one changes nothing.
+- **The same while playing.** `water.set` with a bed acts on the running world: the running
+  ground takes it and the document waits until the result is kept.
+- **The water's edge is dry ground.** Where the bank comes up to the surface the ground equals
+  the level, and water is where the ground lies below the surface, as it was for an area: so
+  the last sample of the bank is ground.
+
+Why: rule 1 (a block of the component, set by two commands, also while playing), rule 2 (data
+in the document, nothing derived kept), rule 3 (the same bits natively and in wasm: the
+`river-bed` scenario of `gamecraft-wasmcheck`, a walker stopped at the wading depth and a
+swimmer crossing), rule 4 (`query.ground_height` says the bed), rule 8 (three fields with
+ranges and units), rule 11 (the profile in closed form at the samples, never a fill on a
+slope, the deeper cut where two rivers cross, a road levelled first, a rebuild the bits of the
+whole build, two runs one hash), rule 12 (a hostile bed is refused by name; `panic_hunt`),
+rule 17 (`render-water-river-bed.png`, the valley with the river in it against the same river
+buried under the meadow).
+
 ### 2026-12-09: The wetness of the ground is state that follows the rain over time, a world loads as wet as it rains, and it is in the hash only while the ground is not as wet as the rain
 
 Vehicle dynamics step 2's second open item (`design/vehicle-dynamics.md`, *Step 2*: a wet surface

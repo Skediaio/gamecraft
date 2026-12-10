@@ -3,13 +3,14 @@
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
 carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
-(roadmap M3, water) and one that widens and narrows 2026-12-09; diving and breath built 2026-12-08 (roadmap M3, water); sight under water
+(roadmap M3, water) and one that widens and narrows 2026-12-09; a river that cuts its bed into
+the ground built 2026-12-10 (roadmap M3); diving and breath built 2026-12-08 (roadmap M3, water); sight under water
 built 2026-12-09 (roadmap M3, water); the pose in the water and a drowned body at the surface
 built 2026-12-09. Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
 and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
 along a course, with a level per point*, *A river's width per point, and a discharge that is
-kept*, *A diver is a swimmer below the level it floats at; the
+kept*, *A river can cut its bed into the ground*, *A diver is a swimmer below the level it floats at; the
 breath is state, hashed only while it is kept*, *The pose in the water is the picture's, and a
 drowned body floats with its chest at the surface*, *A line of sight is shorter under water*).
 
@@ -289,6 +290,9 @@ its points and a current that runs along it.
 - `widths_m`: a width at each point of the course, for a river that widens and narrows: none
   (the default, not written) or one per point, each 0.1 to 500 m or `null` for a point that
   takes `width_m` (*A river that widens and narrows*).
+- `bed`: the bed the river cuts into the ground, `{"depth_m": d, "bank_slope": s?,
+  "blend_m": b?}`: none (the default, not written: the ground under the river is whatever the
+  terrain and the roads say) or one (*A river cuts its bed*).
 
 **A level per point, not a fall per metre** (`decisions.md`, 2026-12-08): a river follows a
 valley, whose fall is not the same everywhere. A steep piece between two close points is rapids,
@@ -379,6 +383,78 @@ wasm, and a world whose rivers have no `widths_m` keeps its file and every state
 All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only, in id order, so the state hash is the
 oracle: `gamecraft-wasmcheck`'s `river-carry` scenario plays a river natively and as wasm. A
 world without a river takes none of the new path: its file and every state hash are as they were.
+
+### A river cuts its bed
+
+As built 2026-12-10 (`decisions.md`, *A river can cut its bed into the ground*). A river may cut
+a bed into the ground: the ground under its water is lowered to a profile across its width.
+
+```json
+{"type": "water", "river": {"points": [[0, 0], [40, 0], [90, 4]], "levels_m": [2, 1.4, 0.5], "width_m": 5, "speed_mps": 1.2, "bed": {"depth_m": 1, "blend_m": 3}}}
+```
+
+- `depth_m`: how deep the water is over the centre line, metres, 0 to 1000
+  (`RIVER_BED_DEPTH_MAX_M`), times the entity's scale in height. Required.
+- `bank_slope`: how far the bank runs out for every metre it rises, 0.1 to 100
+  (`RIVER_BANK_SLOPE_MIN` to `RIVER_BANK_SLOPE_MAX`): 2 is a bank of one in two, 1 one at 45
+  degrees. Scaled as the width is against the height. Default 2 (`RIVER_BANK_SLOPE_DEFAULT`),
+  written only when it is not that.
+- `blend_m`: how far beyond the bank the ground comes back to the terrain, metres, 0 to 1000
+  (`RIVER_BED_BLEND_MAX_M`), times the entity's scale across. 0 is a step at the bank. Default
+  2 (`RIVER_BED_BLEND_DEFAULT_M`), written only when it is not that.
+
+**The profile.** A sample of the ground `across` metres from the centre line (as the water reads
+the point: `RiverCourse::place`, the width at the station of the nearest piece) is lowered to:
+
+- the surface at that station, less the whole `depth_m`, from the centre line out to
+  `half_width - depth_m * bank_slope`: the flat floor of the bed;
+- from there a straight bank up to the surface, reached exactly at the water's edge (`half_width`
+  out). A river too narrow for its banks at that slope (`depth_m * bank_slope` past half the
+  width) has no floor: its bed is a V;
+- beyond the bank, where the ground stands above the surface, down to the surface over
+  `blend_m` with a smoothstep.
+
+`depth_m` is the *least* depth of the middle, never the exact depth of every point: **the cut
+takes away and never fills**. Where the terrain already lies below the profile the ground stays
+as it is (a river already running in a hollow), and on a slope the cut is in the upper bank only.
+
+**Where rivers meet** the deeper cut counts, of two whose beds reach one sample.
+
+**The order with roads is fixed**: every road that levels the ground is applied first, then the
+rivers cut their beds out of the ground the roads made (`gamecraft-world/src/ground.rs`,
+`level`). A road that fords the river is cut down to the bed where the water is, and level
+elsewhere; a river never lifts what a road lowered, since a cut only lowers.
+
+**Derived, never stored** (`gamecraft-world/src/bed.rs`, `RiverBed`, `Cutter`): as a road's
+levelling, the bed is made again with the ground (`World::build_ground`) and follows the river's
+entity (turned and scaled with it). A sample's cut height reads that sample alone, so a partial
+rebuild is bit for bit the whole build, and the terrain's own field is kept beside the ground
+(`gamecraft_world::Ground::natural`) while a road levels or a river cuts. The maths is `+`, `-`,
+`*`, `/` and `sqrt` on `f64`: the `river-bed` scenario of `gamecraft-wasmcheck` plays a walker
+stopped at the wading depth and a swimmer crossing, natively and as wasm. A river without `bed`
+writes nothing, cuts nothing and hashes as before.
+
+**Every reader of the ground sees it**, for they all read the one field: `query.ground_height`
+and `query.ground` (the ground is the bed, the water as deep as the bed is below the surface),
+a character (wading in over the bank, swimming where the water is deeper than it wades), a
+vehicle's wheels, a ray, the navigation mesh (its water is where the bed is below the level: a
+walker finds no way across a deep river, a swimmer crosses) and the picture (the terrain mesh is
+the ground with the valley in it, the strip of water lies in the valley: *The picture*).
+
+**Commands**: `water.add` and `water.set` take `river.bed` as above; `water.set {river: {bed:
+{depth_m: 2}}}` changes the fields it names and keeps the rest (the bank and the blend), as
+`water.set` does for a river, and `water.set {river: {bed: null}}` takes the bed away: the
+ground is what the terrain and the roads say again. A river made by `water.set` keeps the bed
+it had. While a simulation runs the command acts on the running world, and the document waits
+until the result is kept.
+
+**Refused**, naming the field: a `depth_m` that is not a finite number from 0 to 1000
+(`water.river.bed.depth_m`), a `bank_slope` outside 0.1 to 100 (`water.river.bed.bank_slope`),
+a `blend_m` outside 0 to 1000 (`water.river.bed.blend_m`); a `bed` that is not `null` or an
+object (`river.bed`), one without `depth_m` or with a field that does not exist (`river.bed`).
+**The work is capped**: a river may cut at most `RIVER_BED_WORK_MAX` (16 777 216) terrain
+samples over the boxes of its pieces grown by its reach, and `World::validate` refuses more,
+naming `water.river.bed`, so a command that would make one changes nothing.
 
 ## Asking
 
@@ -522,6 +598,10 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   twice reads darker. The kite stays at the level of the piece before, where the course counts
   the piece after for the half of it next to the corner: centimetres on a gently falling
   river. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
+  A river with a bed (2026-12-10) lies in the valley it cut: the terrain mesh is drawn from
+  the ground with the bed in it, and the strip lies at its level over the floor. The strip
+  covers the whole width of the river, where the water is and where a bank of the profile
+  stands above the surface; the opaque terrain hides it there.
   A river that widens and narrows (2026-12-09) is drawn with its widths: each piece is the
   trapezoid between its cross-sections, the half-discs and the slices outside the bends have
   the width at their point. A bend is cut only where the river has one width from the point
@@ -624,8 +704,9 @@ standing in the water) and `render-swim-pose-poses.png` (the same five without t
   at the top of its visible bounds, so a long river reflects planar only near that height; one
   plane per height band of an item, or per visible cluster, is a feature for VisionCraft. A
   flowing river or outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's and
-  a river's do not), a river that shapes the terrain (a bed cut into the ground: today the ground
-  under a river is whatever the terrain says), a coastline for the endless ground, ice as ground
+  a river's do not), ~~a river that shapes the terrain (a bed cut into the ground)~~ (built
+  2026-12-10, *A river cuts its bed*; open still: a bed the flow deepens over time, a river that
+  lays down gravel or silt), a coastline for the endless ground, ice as ground
   to walk on; the sound of water beyond a splash (swimming strokes, rain on water, a current: a
   splash itself sounds since 2026-12-08, `sound.md`, *The splash*).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths

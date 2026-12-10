@@ -30,11 +30,17 @@
 //! and `sqrt` only (`sqrt` is exact to the last bit on every platform): deterministic on every
 //! platform. A course that cannot be read (fewer than two
 //! points, a width of 0, a number that is not finite) covers nothing and raises nothing.
+//!
+//! **A river may cut its bed into the ground** ([`RiverBed`], `crate::bed`): with a `bed` the
+//! ground under its water is lowered to a profile across the river's width, deepest at the
+//! centre and at the water's edge at the bank. That too is derived, in [`crate::ground`].
 
 use crate::error::Ctx;
 use crate::limits::{
-    MAX_COORDINATE_M, RIVER_POINTS_MAX, RIVER_WIDTH_DEFAULT_M, RIVER_WIDTH_MAX_M,
-    RIVER_WIDTH_MIN_M, WATER_FLOW_MAX_MPS, WATER_POINT_GAP_MIN_M,
+    MAX_COORDINATE_M, RIVER_BANK_SLOPE_DEFAULT, RIVER_BANK_SLOPE_MAX, RIVER_BANK_SLOPE_MIN,
+    RIVER_BED_BLEND_DEFAULT_M, RIVER_BED_BLEND_MAX_M, RIVER_BED_DEPTH_MAX_M, RIVER_POINTS_MAX,
+    RIVER_WIDTH_DEFAULT_M, RIVER_WIDTH_MAX_M, RIVER_WIDTH_MIN_M, WATER_FLOW_MAX_MPS,
+    WATER_POINT_GAP_MIN_M,
 };
 use crate::{Entity, HeightField, WorldError};
 use gamecraft_math::{Portable, deg_to_rad};
@@ -87,6 +93,43 @@ pub struct River {
     /// `speed_mps * width_m / w` in mid-stream, which must not pass [`WATER_FLOW_MAX_MPS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub widths_m: Vec<Option<f64>>,
+    /// The bed the river cuts into the ground (`crate::bed`): with it the ground under the
+    /// water is lowered to a profile across the river's width, `depth_m` deep at the centre.
+    /// Left out (the default, not written): no cut, and the ground under the river is whatever
+    /// the terrain and the roads say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bed: Option<RiverBed>,
+}
+
+/// The bed a river cuts into the ground ([`River::bed`]; `crate::bed`): the ground under the
+/// water is lowered to a profile across the river's width, deepest at the centre line and
+/// coming up to the water's edge at the bank. Nothing is stored of the cut: it follows from
+/// these numbers, the course and the ground, and is made again with the ground
+/// ([`crate::World::build_ground`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiverBed {
+    /// How deep the water is over the centre line of the river, metres, 0 to
+    /// [`RIVER_BED_DEPTH_MAX_M`] (times the entity's scale along y): the bed lies that far
+    /// under the surface in mid-stream. Required.
+    pub depth_m: f64,
+    /// The slope of the banks: how many metres the bank runs out for every metre it rises,
+    /// from the flat of the bed to the water's edge (2 is a bank of one in two, 1 a bank at 45
+    /// degrees), [`RIVER_BANK_SLOPE_MIN`] to [`RIVER_BANK_SLOPE_MAX`]. The bed is flat
+    /// `depth_m` down where the river is wide enough for its banks at that slope, and a V where
+    /// it is not. Default [`RIVER_BANK_SLOPE_DEFAULT`]; written only when it is not that.
+    #[serde(
+        default = "default_bank_slope",
+        skip_serializing_if = "is_default_bank_slope"
+    )]
+    pub bank_slope: f64,
+    /// How far beyond the bank the ground blends back to the terrain, metres, 0 to
+    /// [`RIVER_BED_BLEND_MAX_M`] (times the middle of the entity's scale): where the ground
+    /// beside the river stands above its surface, it comes down to the water's edge over this
+    /// distance, with a smoothstep. 0: a step at the bank. Default
+    /// [`RIVER_BED_BLEND_DEFAULT_M`]; written only when it is not that.
+    #[serde(default = "default_blend", skip_serializing_if = "is_default_blend")]
+    pub blend_m: f64,
 }
 
 fn default_width() -> f64 {
@@ -95,6 +138,23 @@ fn default_width() -> f64 {
 
 fn is_default_width(v: &f64) -> bool {
     *v == RIVER_WIDTH_DEFAULT_M
+}
+
+fn default_bank_slope() -> f64 {
+    RIVER_BANK_SLOPE_DEFAULT
+}
+
+fn default_blend() -> f64 {
+    RIVER_BED_BLEND_DEFAULT_M
+}
+
+// Bit equality: only the exact default is left out, so every other value reads back the same.
+fn is_default_bank_slope(v: &f64) -> bool {
+    v.to_bits() == RIVER_BANK_SLOPE_DEFAULT.to_bits()
+}
+
+fn is_default_blend(v: &f64) -> bool {
+    v.to_bits() == RIVER_BED_BLEND_DEFAULT_M.to_bits()
 }
 
 // Bit equality: only the exact 0 is left out, so every other value reads back the same.
@@ -112,7 +172,20 @@ impl River {
             width_m: RIVER_WIDTH_DEFAULT_M,
             speed_mps: 0.0,
             widths_m: Vec::new(),
+            bed: None,
         }
+    }
+
+    /// The same river, cutting a bed `depth_m` deep at its centre into the ground
+    /// ([`RiverBed`], `crate::bed`).
+    pub fn with_bed(mut self, bed: RiverBed) -> River {
+        self.bed = Some(bed);
+        self
+    }
+
+    /// The bed the river cuts into the ground, when it cuts one.
+    pub fn bed(&self) -> Option<&RiverBed> {
+        self.bed.as_ref()
     }
 
     /// The same river with a width at each point of its course (`None`: the river's own), or
@@ -142,6 +215,22 @@ impl River {
     pub fn with_speed(mut self, speed_mps: f64) -> River {
         self.speed_mps = speed_mps;
         self
+    }
+
+    /// The bed the river cuts, in world axes (the entity's scale applied); `None` for a river
+    /// without a bed, and when its numbers do not scale to finite ones: such a river cuts
+    /// nothing.
+    pub(crate) fn bed_in_world(&self, e: &Entity) -> Option<RiverBed> {
+        let bed = self.bed.as_ref()?;
+        let scale = e.scale;
+        if ![scale.x, scale.y, scale.z].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let bed = bed.scaled(scale.y, scale.middle());
+        [bed.depth_m, bed.bank_slope, bed.blend_m]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(bed)
     }
 
     /// The river on `e` in world axes: every point turned by its yaw, scaled and moved to its
@@ -324,7 +413,92 @@ impl River {
                 ));
             }
         }
+        if let Some(bed) = &self.bed {
+            bed.validate(ctx)?;
+        }
         Ok(())
+    }
+}
+
+impl RiverBed {
+    /// A bed `depth_m` deep at the centre of the river, with banks of one in
+    /// [`RIVER_BANK_SLOPE_DEFAULT`] and a blend of [`RIVER_BED_BLEND_DEFAULT_M`] beyond the
+    /// bank.
+    pub fn new(depth_m: f64) -> RiverBed {
+        RiverBed {
+            depth_m,
+            bank_slope: RIVER_BANK_SLOPE_DEFAULT,
+            blend_m: RIVER_BED_BLEND_DEFAULT_M,
+        }
+    }
+
+    /// The same bed whose banks run out `bank_slope` metres for every metre they rise.
+    pub fn with_bank_slope(mut self, bank_slope: f64) -> RiverBed {
+        self.bank_slope = bank_slope;
+        self
+    }
+
+    /// The same bed whose ground blends back to the terrain over `blend_m` metres beyond the
+    /// bank.
+    pub fn with_blend_m(mut self, blend_m: f64) -> RiverBed {
+        self.blend_m = blend_m;
+        self
+    }
+
+    /// The bed on an entity scaled `up` along y and `out` along the ground plane: the depth
+    /// and the blend are lengths and the slope a run over a rise.
+    pub(crate) fn scaled(&self, up: f64, out: f64) -> RiverBed {
+        RiverBed {
+            depth_m: self.depth_m * up,
+            bank_slope: self.bank_slope * out / up,
+            blend_m: self.blend_m * out,
+        }
+    }
+
+    /// How much of the bed's depth the ground is lowered at `across` metres from the centre
+    /// line of a river that reaches `half` metres to its bank there: 1 at the centre line and
+    /// over the flat of the bed, falling along the bank at its slope to 0 exactly at the
+    /// bank, where the bed meets the water's edge; 0 beyond it. With a bank slope of `s`, the
+    /// flat is `half - depth * s` wide on each side of the centre where that is positive, and
+    /// the bank rises from the flat to the bank at `1 / s`; a river too narrow for that has a
+    /// V for a bed, as steep as its width and depth make it. `+`, `-`, `*` and `/` only.
+    pub fn share(across_m: f64, half_width_m: f64, depth_m: f64, bank_slope: f64) -> f64 {
+        if !(across_m.is_finite() && half_width_m.is_finite()) || across_m < 0.0 {
+            return 0.0;
+        }
+        if across_m >= half_width_m {
+            return 0.0;
+        }
+        let flat = (half_width_m - depth_m * bank_slope).max(0.0);
+        if across_m <= flat {
+            1.0
+        } else {
+            ((half_width_m - across_m) / (half_width_m - flat)).clamp(0.0, 1.0)
+        }
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        ctx.range(
+            "water.river.bed.depth_m",
+            self.depth_m,
+            0.0,
+            RIVER_BED_DEPTH_MAX_M,
+            " metres",
+        )?;
+        ctx.range(
+            "water.river.bed.bank_slope",
+            self.bank_slope,
+            RIVER_BANK_SLOPE_MIN,
+            RIVER_BANK_SLOPE_MAX,
+            " metres out for every metre of rise",
+        )?;
+        ctx.range(
+            "water.river.bed.blend_m",
+            self.blend_m,
+            0.0,
+            RIVER_BED_BLEND_MAX_M,
+            " metres",
+        )
     }
 }
 
@@ -375,6 +549,50 @@ pub fn flow_profile(across_m: f64, half_width: f64) -> f64 {
     }
     let u = (across_m / half_width).clamp(0.0, 1.0);
     RIVER_BANK_FLOW_SHARE + (1.0 - RIVER_BANK_FLOW_SHARE) * (1.0 - u * u)
+}
+
+/// Where a point of the ground plane lies beside one piece of a course, from `a` to `b`
+/// ([`beside`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Beside {
+    /// The square of the distance from the point to the piece, metres squared.
+    pub(crate) d2: f64,
+    /// The distance from the point to the piece, metres.
+    pub(crate) across_m: f64,
+    /// The share of the way along the piece, 0 to 1, of the foot of the perpendicular.
+    pub(crate) t: f64,
+    /// The piece's length in the ground plane, metres.
+    pub(crate) length_m: f64,
+    /// The piece's direction in the ground plane, downstream: a unit vector.
+    pub(crate) along: [f64; 2],
+}
+
+/// Where (`x`, `z`) lies beside the piece of a course from `a` to `b` (`[x, y, z]`): `None` for
+/// a piece of no length in the ground plane (the course's points are a hair apart at the least,
+/// but a course is read from whatever it was given). Everything is `+`, `-`, `*`, `/` and
+/// `sqrt`, on the same bits on every platform.
+pub(crate) fn beside(a: [f64; 3], b: [f64; 3], x: f64, z: f64) -> Option<Beside> {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let len2 = dx * dx + dz * dz;
+    if len2 <= 0.0 || !len2.is_finite() {
+        return None;
+    }
+    let t = (((x - a[0]) * dx + (z - a[2]) * dz) / len2).clamp(0.0, 1.0);
+    // The foot of the perpendicular, written so that t = 0 and t = 1 give the very
+    // ends: two pieces meeting at a vertex are then as near as each other, to the bit.
+    let (ex, ez) = (
+        x - ((1.0 - t) * a[0] + t * b[0]),
+        z - ((1.0 - t) * a[2] + t * b[2]),
+    );
+    let d2 = ex * ex + ez * ez;
+    let length_m = len2.sqrt();
+    Some(Beside {
+        d2,
+        across_m: d2.sqrt(),
+        t,
+        length_m,
+        along: [dx / length_m, dz / length_m],
+    })
 }
 
 impl RiverCourse {
@@ -489,6 +707,16 @@ impl RiverCourse {
         self.place(x, z).is_some()
     }
 
+    /// The pieces of the course, from the source to the mouth: the point each starts at and
+    /// the point it ends at, `[x, y, z]` in world axes (a course of fewer than two points has
+    /// none).
+    pub fn pieces(&self) -> impl Iterator<Item = ([f64; 3], [f64; 3])> + '_ {
+        self.points
+            .iter()
+            .zip(self.points.iter().skip(1))
+            .map(|(a, b)| (*a, *b))
+    }
+
     /// [`RiverCourse::nearest`] among the pieces that lie within `reach` of (`x`, `z`): a piece
     /// whose box, grown by `reach`, does not hold the point is skipped without a division. With
     /// `wet`, among the pieces whose water holds the point only: those it lies within half the
@@ -499,14 +727,9 @@ impl RiverCourse {
         }
         let mut best = f64::INFINITY;
         let mut found: Option<RiverPlace> = None;
-        for (piece, (a, b)) in self
-            .points
-            .iter()
-            .zip(self.points.iter().skip(1))
-            .enumerate()
-        {
-            let [ax, ay, az] = *a;
-            let [bx, by, bz] = *b;
+        for (piece, (a, b)) in self.pieces().enumerate() {
+            let [ax, ay, az] = a;
+            let [bx, by, bz] = b;
             if x < ax.min(bx) - reach
                 || x > ax.max(bx) + reach
                 || z < az.min(bz) - reach
@@ -514,36 +737,25 @@ impl RiverCourse {
             {
                 continue;
             }
-            let (dx, dz) = (bx - ax, bz - az);
-            let len2 = dx * dx + dz * dz;
-            // A piece of no length is no piece: the course's points are a hair apart at the
-            // least, but a course is read from whatever it was given.
-            if len2 <= 0.0 || !len2.is_finite() {
+            let Some(beside) = beside(a, b, x, z) else {
                 continue;
-            }
-            let t = (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0);
-            // The foot of the perpendicular, written so that t = 0 and t = 1 give the very
-            // ends: two pieces meeting at a vertex are then as near as each other, to the bit.
-            let (ex, ez) = (x - ((1.0 - t) * ax + t * bx), z - ((1.0 - t) * az + t * bz));
-            let d2 = ex * ex + ez * ez;
+            };
             // `<=`: of two pieces as near, the later one, downstream, counts.
-            if d2 <= best {
-                let len = len2.sqrt();
-                let across = d2.sqrt();
+            if beside.d2 <= best {
                 // The width there, and the mid-stream speed that keeps the discharge at it.
-                let half = self.half_width_at(piece, t);
+                let half = self.half_width_at(piece, beside.t);
                 // Written so that a width that is not a number holds no point.
-                if wet && (half.is_nan() || across > half) {
+                if wet && (half.is_nan() || beside.across_m > half) {
                     continue;
                 }
-                best = d2;
-                let speed = self.speed_at(half) * flow_profile(across, half);
+                best = beside.d2;
+                let speed = self.speed_at(half) * flow_profile(beside.across_m, half);
                 found = Some(RiverPlace {
-                    across_m: across,
+                    across_m: beside.across_m,
                     half_width_m: half,
-                    level: (1.0 - t) * ay + t * by,
-                    along: [dx / len, dz / len],
-                    flow: [dx / len * speed, dz / len * speed],
+                    level: (1.0 - beside.t) * ay + beside.t * by,
+                    along: [beside.along[0], beside.along[1]],
+                    flow: [beside.along[0] * speed, beside.along[1] * speed],
                 });
             }
         }

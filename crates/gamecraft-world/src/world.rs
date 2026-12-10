@@ -2618,8 +2618,9 @@ impl World {
         }
         Lookup::new(&self.prefabs)?;
         // A road that flattens the ground may take at most ROAD_FLATTEN_WORK_MAX on the
-        // terrain's grid: checked here, where the terrain is known, as the terrain's own edits
-        // are above. Only a flattening road costs anything.
+        // terrain's grid, and a river that cuts its bed RIVER_BED_WORK_MAX: checked here,
+        // where the terrain is known, as the terrain's own edits are above. Only a flattening
+        // road or a cutting river costs anything.
         let grid = self.terrain.as_ref().map(Terrain::grid).transpose()?;
         let regrid = crate::ground::grid_changed(self.terrain.as_ref(), before);
         let checked = match before.and_then(|b| self.changed_entities(b)) {
@@ -2654,13 +2655,15 @@ impl World {
                         self.check_entity(key, entity, &prefabs)?;
                         if let Some(grid) = &grid {
                             crate::ground::check_flatten_work(entity, grid)?;
+                            crate::ground::check_bed_work(entity, grid)?;
                         }
                     }
                 }
-                // Another grid: every flattening road's work is another.
+                // Another grid: every flattening road's work, and every river bed's, is another.
                 if let Some(grid) = grid.filter(|_| regrid) {
                     for entity in self.entities.values() {
                         crate::ground::check_flatten_work(entity, &grid)?;
+                        crate::ground::check_bed_work(entity, &grid)?;
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
@@ -2682,6 +2685,7 @@ impl World {
                     self.check_entity(key, entity, &prefabs)?;
                     if let Some(grid) = &grid {
                         crate::ground::check_flatten_work(entity, grid)?;
+                        crate::ground::check_bed_work(entity, grid)?;
                     }
                 }
                 self.check_bodies(self.entities.values())?;

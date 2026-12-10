@@ -5,6 +5,7 @@ mod ammo_meta;
 mod attachments;
 mod audio;
 mod bake;
+mod bed;
 mod body;
 mod cable;
 mod camera;
