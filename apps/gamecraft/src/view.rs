@@ -2,9 +2,10 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
+use gamecraft_automation::StreamingAsk;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{
-    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer,
+    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, StreamingReport, WorldRenderer,
 };
 use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
@@ -81,6 +82,9 @@ pub struct GameView {
     font_told: std::collections::BTreeSet<String>,
     /// What the renderer could not draw of the map screen at the last frame, told once.
     map_told: Option<String>,
+    /// Where the camera of the last frame stood, world metres: `view.streaming` starts the
+    /// cells round it when the command gives no place of its own.
+    eye: Option<[f64; 3]>,
 }
 
 impl GameView {
@@ -106,7 +110,40 @@ impl GameView {
             held_view_told: None,
             font_told: std::collections::BTreeSet::new(),
             map_told: None,
+            eye: None,
         }
+    }
+
+    /// Applies what `view.streaming` asks to the renderer and says how the window streams
+    /// now: what the control hands the host for the command (`crate::control`). The settings
+    /// not given stay as they were; with `eye` left out the cells are those round the camera
+    /// of the last frame. The scene is built for the cells there are now, as the next frame's
+    /// sync would build it, so what the answer counts is what the window draws.
+    pub fn streaming(
+        &mut self,
+        game: &Game,
+        ask: StreamingAsk,
+    ) -> Result<Option<StreamingReport>, String> {
+        let current = self.renderer.streaming().map(|report| report.settings);
+        let settings = ask.resolve(current)?;
+        // A rule that stands as it was does not build the scene again.
+        if settings != current {
+            match settings {
+                Some(settings) => self.renderer.set_streaming(settings)?,
+                None => self.renderer.stop_streaming(),
+            }
+        }
+        if let Some(eye) = ask.eye.or(self.eye) {
+            self.renderer.set_view_point(eye);
+        }
+        let world = game.display_world();
+        let problems = self.renderer.sync(&world, game.heights());
+        for problem in problems.iter().filter(|p| !self.problems.contains(p)) {
+            crate::app::tell(problem);
+        }
+        self.problems = problems;
+        // `None`: streaming was stopped, and the whole world is resident again.
+        Ok(self.renderer.streaming())
     }
 
     /// What became of the cooked far levels of the project since the view was given their
@@ -144,6 +181,7 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.eye = Some(camera.camera.position);
         self.renderer
             .draw_view(&camera, game.time_s(), target, encoder)?;
         Ok(self.told(fresh, scene_ms, clock))
@@ -158,6 +196,7 @@ impl GameView {
     /// a frame costs seconds on a software adapter, this costs the scene's work.
     pub fn advance(&mut self, game: &mut Game) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.eye = Some(camera.camera.position);
         self.renderer.advance_view(&camera, game.time_s())?;
         Ok(self.told(fresh, scene_ms, clock))
     }

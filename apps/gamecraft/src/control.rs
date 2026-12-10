@@ -15,7 +15,8 @@
 //! `view.screenshot` of a batch shows the world as it was when the batch began.
 
 use crate::game::Game;
-use gamecraft_automation::{MAX_REQUEST_BYTES, Rendered};
+use gamecraft_automation::{MAX_REQUEST_BYTES, Rendered, StreamingAsk};
+use gamecraft_render::StreamingReport;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_world::EntityId;
 use serde_json::Value;
@@ -39,13 +40,26 @@ pub trait Window {
     /// by a graph ([`gamecraft_render::WorldRenderer::locomotion_of_all`]); nothing before the
     /// first frame.
     fn played(&self) -> BTreeMap<EntityId, LocomotionReport>;
+
+    /// Applies what `view.streaming` asks to the window's renderer and says how it streams
+    /// now ([`gamecraft_render::WorldRenderer::set_streaming`]), as the app does from its
+    /// view; the default is a window without a renderer to stream with.
+    fn streaming(
+        &mut self,
+        _game: &mut Game,
+        _ask: StreamingAsk,
+    ) -> Result<Option<StreamingReport>, String> {
+        Err("the window has no renderer to stream cells with".to_string())
+    }
 }
 
-/// What [`LatestFrame`] keeps for the host: the window's latest frame and what it played.
+/// What [`LatestFrame`] keeps for the host: the window's latest frame, what it played and how
+/// it was last asked to stream.
 #[derive(Default)]
 struct Kept {
     frame: Option<Result<Rendered, String>>,
     played: Option<BTreeMap<EntityId, LocomotionReport>>,
+    streaming: Option<Result<Option<StreamingReport>, String>>,
 }
 
 /// The window's latest frame for `view.screenshot` and what it played for `graph.state`: a
@@ -72,6 +86,12 @@ impl LatestFrame {
     pub fn keep_played(&self, played: BTreeMap<EntityId, LocomotionReport>) {
         self.0.borrow_mut().played = Some(played);
     }
+
+    /// Keeps how the window streams now that the `view.streaming` about to run was applied:
+    /// the answer of that command.
+    pub fn keep_streaming(&self, streaming: Result<Option<StreamingReport>, String>) {
+        self.0.borrow_mut().streaming = Some(streaming);
+    }
 }
 
 impl gamecraft_automation::Frame for LatestFrame {
@@ -93,6 +113,18 @@ impl gamecraft_automation::Frame for LatestFrame {
             .as_ref()?
             .get(&entity)
             .map(|report| report.to_json(entity))
+    }
+
+    fn streaming(&mut self, _ask: StreamingAsk) -> Result<Option<StreamingReport>, String> {
+        let kept = self.0.borrow();
+        match kept.streaming.as_ref() {
+            Some(result) => result.clone(),
+            None => Err(
+                "the window was not asked for its streamer before this request (a bug): \
+                 report it with the line that asked for it"
+                    .to_string(),
+            ),
+        }
     }
 }
 
@@ -206,7 +238,9 @@ impl Control {
 
     /// One line on the session: the frame first when the line runs `view.screenshot`, what
     /// the latest frame played when it runs `graph.state` (after the frame, so a batch that
-    /// takes both tells of the picture it took).
+    /// takes both tells of the picture it took), and the streamer when it runs
+    /// `view.streaming` (after both, so the picture is the one before the command). A line is
+    /// asked once: the steps of a batch all get the answer of its first `view.streaming`.
     fn run(
         &self,
         game: &mut Game,
@@ -220,6 +254,10 @@ impl Control {
                 }
                 if asks_for(&line, "graph.state") {
                     self.frame.keep_played(window.played());
+                }
+                if asks_for(&line, "view.streaming") {
+                    let asked = streaming_ask(&line).and_then(|ask| window.streaming(game, ask));
+                    self.frame.keep_streaming(asked);
                 }
                 game.control(&line)
             }
@@ -254,6 +292,38 @@ pub fn asks_for(line: &str, command: &str) -> bool {
             .is_some_and(|steps| steps.iter().any(runs_it)),
         _ => false,
     }
+}
+
+/// The parameters of the first step of a control line that runs `command`: of the
+/// `engine.execute` itself, or of the first step of a `batch` that does.
+fn first_step<'a>(request: &'a Value, command: &str) -> Option<&'a Value> {
+    let params = request.get("params")?;
+    let runs = |step: &Value| step.get("command").and_then(Value::as_str) == Some(command);
+    match request.get("method").and_then(Value::as_str) {
+        Some("engine.execute") => runs(params).then(|| params.get("params")).flatten(),
+        Some("batch") => params
+            .get("steps")?
+            .as_array()?
+            .iter()
+            .find(|step| runs(step))?
+            .get("params"),
+        _ => None,
+    }
+}
+
+/// What the `view.streaming` of a control line asks ([`StreamingAsk::read`]): an error for a
+/// line that is not JSON, that runs no such command, or whose parameters are wrong.
+fn streaming_ask(line: &str) -> Result<StreamingAsk, String> {
+    let request: Value =
+        serde_json::from_str(line).map_err(|e| format!("the line is not JSON: {e}"))?;
+    let params = first_step(&request, "view.streaming")
+        .ok_or_else(|| "no step of the line runs view.streaming".to_string())?;
+    // The command's name is put in front once, by the host that answers the line.
+    StreamingAsk::read(Some(params)).map_err(|why| {
+        why.strip_prefix("view.streaming: ")
+            .unwrap_or(&why)
+            .to_string()
+    })
 }
 
 /// The reply to a line that could not be read.
