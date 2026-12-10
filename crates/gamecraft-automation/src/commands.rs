@@ -10,13 +10,16 @@ use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::{
     BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
-    SocketFrame,
+    SocketFrame, StreamingAsk, streaming_json, streaming_off_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
+use gamecraft_project::DEFAULT_CELL_SIZE_M;
+use gamecraft_project::cells::MAX_AREA_CELLS;
+use gamecraft_project::streaming::{DEFAULT_BAND_M, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M};
 use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
@@ -364,6 +367,83 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "view.streaming",
+            "Stream cells",
+            "Streams the cells of the ground near the viewer, or says how they are streamed \
+             (docs/design/streaming.md): with `on` true (or any setting given) the renderer \
+             keeps only the entities, plants and terrain chunks of the cells within `radius_m` \
+             of the view uploaded, and nothing of the cells beyond `radius_m + band_m`; between \
+             the two a cell stays as it was, so one at the edge does not load and unload again \
+             and again. Cells come in nearest first; a live frame brings in at most \
+             `cells_per_frame` of them and a picture every one within the radius. The followed \
+             character stays drawn wherever it stands, the environment, the lights, the sea and \
+             the endless ground stay the whole world's, and the simulation is unchanged: it \
+             stays authoritative over the whole document. With `on` false the whole world is \
+             resident again. Without parameters, or with `eye` alone, it only reports. Needs a \
+             renderer (the command line's pictures, or a window); the document does not change.",
+            vec![
+                param(
+                    "on",
+                    T::Boolean,
+                    "Whether to stream cells. Left out with a setting given: on; with nothing \
+                     given, nothing changes and the command only reports. False goes with no \
+                     setting.",
+                ),
+                param(
+                    "radius_m",
+                    T::Number,
+                    &format!(
+                        "A cell enters when its nearest point is this close to the view, metres, \
+                         16 to 20000. Default {DEFAULT_RADIUS_M}."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_RADIUS_M)),
+                param(
+                    "band_m",
+                    T::Number,
+                    &format!(
+                        "A resident cell leaves only beyond radius_m + band_m, metres, 0 to 2000. \
+                         Default {DEFAULT_BAND_M}."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_BAND_M)),
+                param(
+                    "cells_per_frame",
+                    T::Integer,
+                    &format!(
+                        "The most cells a live frame (a window's) brings in; the others wait, \
+                         nearest first. A picture brings in every cell within the radius. 1 to \
+                         4096, default {DEFAULT_CELLS_PER_FRAME}."
+                    ),
+                )
+                .default(json!(DEFAULT_CELLS_PER_FRAME)),
+                param(
+                    "cell_m",
+                    T::Number,
+                    &format!(
+                        "The side of a cell on the ground, metres, 16 to 16384: a project's \
+                         cell_size_m. Default {DEFAULT_CELL_SIZE_M}. With the radii it decides how \
+                         many cells the streamer looks at: at most {MAX_AREA_CELLS} at once."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_CELL_SIZE_M)),
+                param(
+                    "eye",
+                    T::Point3,
+                    "[x, y, z] in metres: where the view stands from now on. Every cell within the \
+                     radius of it is resident from the next picture on (the command line tells \
+                     its renderer where a picture is looked from by itself); left out, the \
+                     streamer keeps its place. Does nothing while streaming is off.",
+                ),
+            ],
+            "{on, radius_m?, band_m?, cells_per_frame?, cell_m?, eye, resident: [[x, z]], pending: \
+[[x, z]], entities: {kept, left_out}, terrain_chunks: {kept, left_out}}",
+            json!({"on": true, "radius_m": 1500}),
+        ),
+        host_spec(
             "attachment.posed",
             "Posed sockets",
             "Where the sockets of a character's model are now, as a picture drawn now would \
@@ -698,6 +778,11 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
+            "view.streaming" if self.pictures.is_none() && self.frame.is_none() => Err(
+                "this host has no renderer, and streaming cells needs one: the command line's \
+                 pictures, or a window"
+                    .into(),
+            ),
             "file.open" if self.access.read_root.is_none() => {
                 Err("no read root is set (--automation-read-root DIR)".into())
             }
@@ -893,6 +978,7 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "view.streaming" => self.view_streaming(p),
             "net.role" | "net.kick" => {
                 let seat = p
                     .raw("seat")
@@ -2025,6 +2111,38 @@ impl Host {
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
         Ok(Value::Object(out))
+    }
+
+    /// `view.streaming`: streams cells near the viewer, or says how they are, from the
+    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures sets its
+    /// renderer's streamer and answers from it; a window answers what its control asked the
+    /// window right before the line ran, as `view.screenshot` answers its kept frame.
+    fn view_streaming(&mut self, p: &Fields) -> Result<Value, String> {
+        let ask = StreamingAsk::read_fields(p).map_err(strip_owner)?;
+        if let Some(pictures) = self.pictures.as_mut() {
+            let current = pictures.streaming().map(|report| report.settings);
+            let settings = ask.resolve(current)?;
+            if settings != current {
+                pictures.set_streaming(settings)?;
+            }
+            if let Some(eye) = ask.eye {
+                pictures.set_view_point(eye);
+            }
+            return Ok(match pictures.streaming() {
+                Some(report) => streaming_json(&report),
+                None => streaming_off_json(),
+            });
+        }
+        match self.frame.as_mut() {
+            Some(frame) => frame
+                .streaming(ask)
+                .map(|report| report.map_or_else(streaming_off_json, |r| streaming_json(&r))),
+            None => Err(
+                "this host has no renderer, and streaming cells needs one: the command line's \
+                 pictures, or a window"
+                    .into(),
+            ),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

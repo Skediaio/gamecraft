@@ -52,6 +52,7 @@ mod render;
 mod saves;
 mod sounds;
 mod sprites;
+mod streaming;
 mod terrain;
 mod terrain_bake;
 mod world_file_pack;

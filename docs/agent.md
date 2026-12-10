@@ -674,6 +674,14 @@ drops the earlier layer of its name).
   opens: `file.open` answers with `heightmap: {tiles: 0, error}` naming the missing tile,
   and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
+- A large world streams the cells round the viewer (`docs/design/streaming.md`): the
+  simulation always holds the whole world and its state hash never depends on where a viewer
+  stands; what streams is what a host keeps drawn and resident. `view.streaming {on: true,
+  radius_m: 1500}` makes the renderer draw only the cells of the ground within 1500 m of the
+  view (a band beyond the radius keeps a cell at the edge from loading and unloading again and
+  again), the nearest first, and answers the cells that are resident and those that wait; a
+  picture is always complete for its own eye. Nothing changes in the document, there is
+  nothing to undo, and a small world gains nothing from it.
 
 ### Exporting a game
 
