@@ -134,6 +134,7 @@ mod shadows;
 pub mod sheets;
 pub mod skinned_lod;
 mod sprites;
+mod streaming_view;
 pub mod swim;
 pub mod terrain_surface;
 pub mod theme;
@@ -357,7 +358,7 @@ pub struct StreamingStats {
     pub on: bool,
     /// Entities the build kept: those that stand in a resident cell, drawn or not.
     pub entities: usize,
-    /// Entities left out: their cells are not resident.
+    /// Entities left out: their cells are not resident (a cable's, or one of its ends').
     pub entities_left_out: usize,
     /// Terrain chunks uploaded.
     pub chunks: usize,

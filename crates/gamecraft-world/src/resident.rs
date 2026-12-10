@@ -65,3 +65,33 @@ impl World {
         Some(touched)
     }
 }
+
+impl World {
+    /// Puts the entities `ids`, as they are in this world, into `view`, a copy made by
+    /// [`World::view_keeping`] that does not hold them: for a host whose rule leaves an
+    /// entity out because of another one is (a cable whose end is left out) and lets it in
+    /// again when that one is back. An id this world does not hold is skipped, and so is one
+    /// the view holds already. Says how many went in. No walk: the ids are looked up.
+    pub fn add_to_view(&self, view: &mut World, ids: &[EntityId]) -> usize {
+        let mut added = 0;
+        for id in ids {
+            if let Some(entity) = self.entity(*id)
+                && !view.entities.contains_key(*id)
+            {
+                view.entities.insert(*id, entity.clone());
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Takes the entities `ids` out of `view`, a copy made by [`World::view_keeping`]: the
+    /// entities alone, as [`World::refresh_view`] takes out what is no longer kept. Nothing
+    /// else follows (the children, the contents and the lists of a real world do when an
+    /// entity is removed): a view holds them only as it was made. Says how many went out.
+    pub fn take_from_view(&self, view: &mut World, ids: &[EntityId]) -> usize {
+        ids.iter()
+            .filter(|id| view.entities.remove(**id).is_some())
+            .count()
+    }
+}

@@ -346,7 +346,8 @@ pub struct StreamingReport {
     /// Entities of the resident cells the last build kept of the world: those that stand in a
     /// resident cell, drawn or not.
     pub entities: usize,
-    /// Entities the last build left out: their cells are not resident.
+    /// Entities the last build left out: their cells are not resident (a cable's, or one of
+    /// its ends').
     pub entities_left_out: usize,
     /// Terrain chunks the last build uploaded.
     pub chunks: usize,

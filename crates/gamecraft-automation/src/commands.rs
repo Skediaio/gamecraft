@@ -376,8 +376,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              the two a cell stays as it was, so one at the edge does not load and unload again \
              and again. Cells come in nearest first; a live frame brings in at most \
              `cells_per_frame` of them and a picture every one within the radius. The followed \
-             character stays drawn wherever it stands, the environment, the lights, the sea and \
-             the endless ground stay the whole world's, and the simulation is unchanged: it \
+             character stays drawn wherever it stands, a cable only when both its ends are \
+             resident, the environment, the lights, the sea and the endless ground stay the \
+             whole world's, and the simulation is unchanged: it \
              stays authoritative over the whole document. With `on` false the whole world is \
              resident again. Without parameters, or with `eye` alone, it only reports. Needs a \
              renderer (the command line's pictures, or a window); the document does not change.",

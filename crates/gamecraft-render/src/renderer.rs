@@ -38,6 +38,7 @@ use crate::shadows::{self, ShadowFilter};
 use crate::sheets;
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
+use crate::streaming_view::StreamView;
 use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
 use crate::{
@@ -47,7 +48,6 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
-use gamecraft_project::Cell as ProjectCell;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
@@ -3173,18 +3173,6 @@ pub struct WorldRenderer {
     flash_instances: Vec<Mat4>,
 }
 
-/// The resident cells' view of the world a streaming renderer builds its scene from
-/// ([`WorldRenderer::restream`]).
-struct StreamView {
-    /// The world as its resident cells keep it: their entities, and the followed and the hidden
-    /// character's wherever they stand.
-    view: World,
-    /// The resident cells `view` was made for: another set, and it is made again.
-    cells: BTreeSet<ProjectCell>,
-    /// The followed and the hidden character it was made for.
-    kept: [Option<EntityId>; 2],
-}
-
 /// What a build kept of the world for the streamer's sake and left out: entities (plants are
 /// entities) and terrain chunks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3885,53 +3873,40 @@ impl WorldRenderer {
         problems
     }
 
-    /// The resident cells' view of the mounted world `source` ([`WorldRenderer::sync`]): the
-    /// entities that stand in a resident cell, and the followed and the hidden character
-    /// wherever they stand. The view of the sync before is brought level with the world for
-    /// the entities that changed, without walking it; it is made again when the resident
-    /// cells or the followed or the hidden character changed, or when the world cannot be
-    /// compared with what it was. `before` is the mounted world of the sync before, which the
-    /// view was last brought level with (`None`: the first sync, and the view is made). Says
-    /// whether it was made again. The renderer keeps the view
-    /// ([`WorldRenderer::stream_view`]) for the next sync, and counts what it kept.
+    /// The resident cells' view of the mounted world `source` ([`WorldRenderer::sync`],
+    /// [`crate::streaming_view`]): the entities that stand in a resident cell, a cable only
+    /// when both its ends do, and the followed and the hidden character wherever they stand.
+    /// `before` is the mounted world of the sync before, which the view of the sync before
+    /// was last brought level with: that view is brought level with the world for the
+    /// entities that changed, without walking it. The view is made again when the resident
+    /// cells or the followed or the hidden character changed, when there was no sync before,
+    /// or when the world cannot be compared with what it was. Says whether it was made again.
+    /// The renderer keeps the view ([`WorldRenderer::stream_view`]) for the next sync, and
+    /// counts what it kept.
     fn restream(&mut self, source: &World, before: Option<&World>) -> (World, bool) {
+        let kept = [self.followed, self.hidden];
         let Some(streamer) = self.streaming.as_ref() else {
             return (source.clone(), true);
-        };
-        let cells = streamer.resident().clone();
-        let kept = [self.followed, self.hidden];
-        // An entity stands in the cell of its own place on the ground, as a far level's cell
-        // takes it; the followed and the hidden character stay wherever they stand.
-        let mut keeps = |e: &gamecraft_world::Entity| {
-            kept.contains(&Some(e.id)) || streamer.contains(e.position[0], e.position[2])
         };
         let cached = self
             .stream_view
             .take()
-            .filter(|cached| cached.cells == cells && cached.kept == kept);
-        let mut remade = true;
-        let view = match (cached, before) {
-            (Some(cached), Some(before)) => {
-                let mut view = cached.view;
-                match source.refresh_view(&mut view, before, &mut keeps) {
-                    Some(_) => {
-                        remade = false;
-                        view
-                    }
-                    None => source.view_keeping(&mut keeps),
+            .filter(|cached| cached.is_for(streamer.resident(), kept));
+        let (view, remade) = match (cached, before) {
+            (Some(mut cached), Some(before)) => {
+                match cached.refresh(source, before, streamer, kept) {
+                    Some(_) => (cached, false),
+                    None => (StreamView::make(source, streamer, kept), true),
                 }
             }
-            _ => source.view_keeping(&mut keeps),
+            _ => (StreamView::make(source, streamer, kept), true),
         };
         self.stream_counts.entities = view.entity_count();
         self.stream_counts.entities_left_out =
             source.entity_count().saturating_sub(view.entity_count());
-        self.stream_view = Some(StreamView {
-            view: view.clone(),
-            cells,
-            kept,
-        });
-        (view, remade)
+        let world = view.view().clone();
+        self.stream_view = Some(view);
+        (world, remade)
     }
 
     /// [`WorldRenderer::sync`] of the scene `world` (with streaming on, the resident cells'
@@ -4144,10 +4119,9 @@ impl WorldRenderer {
         let Some(streamer) = self.streaming.as_ref() else {
             return false;
         };
-        let kept = [self.followed, self.hidden];
         self.stream_view
             .as_ref()
-            .is_none_or(|view| view.cells != *streamer.resident() || view.kept != kept)
+            .is_none_or(|view| !view.is_for(streamer.resident(), [self.followed, self.hidden]))
     }
 
     /// A frame or a picture from `eye` finds the cells round it: the streamer's resident set

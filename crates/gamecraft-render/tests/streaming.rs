@@ -20,8 +20,8 @@ use gamecraft_render::{
     headless_gpu,
 };
 use gamecraft_world::{
-    Character, Component, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
-    TerrainSource, World, entity_walks,
+    Cable, Character, Component, EntityDraft, EntityId, HeightField, Light, Shape, ShapeKind,
+    Terrain, TerrainSource, World, entity_walks,
 };
 use std::collections::BTreeSet;
 
@@ -493,4 +493,147 @@ fn a_walking_character_costs_a_streamed_sync_no_walk_of_the_world() {
     assert!(problems.is_empty(), "{problems:?}");
     assert!(entity_walks() > walks, "the view was not made again");
     assert_eq!(renderer.rebuild_count(), builds + 1);
+}
+
+/// A cable hangs between two posts, one beyond the radius: the cable is left out whole, with
+/// the far post, and the renderer does not say it is a line an end is missing from (it would
+/// without the rule: the scene would hold the cable and not the post it ends at). Within the
+/// radius the cable is drawn.
+#[test]
+fn a_cable_whose_end_is_beyond_the_radius_is_left_out_and_nothing_says_it_is_broken() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (world, heights) = line_of_posts();
+    let camera = camera([-14.0, 9.0, 34.0], [40.0, 5.0, 0.0]);
+    renderer
+        .set_streaming(settings(128.0, 0.0, 32.0, 16))
+        .unwrap();
+    renderer.set_view_point(camera.position);
+    let problems = renderer.sync(&world, Some(&heights));
+    assert!(
+        problems
+            .iter()
+            .all(|problem| !problem.contains("not drawn")),
+        "the cable is not a broken line: {problems:?}"
+    );
+    let far = renderer
+        .render_view_over(&request(camera), &CameraView::from(camera), Some(&heights))
+        .unwrap();
+    assert!(far.problems.is_empty(), "{:?}", far.problems);
+    still("cable-far.png", &far);
+    let streaming = far.stats.streaming;
+    assert_eq!(
+        (streaming.entities, streaming.entities_left_out),
+        (2, 3),
+        "the pole and the crossbar within the radius, kept; the far pole, its crossbar and \
+         the cable left out"
+    );
+    // The oracle: the same world without the far post, its pole and the cable.
+    let (near, near_heights) = line_of_posts_without_the_far_end();
+    let oracle = take(
+        &mut renderer,
+        &near,
+        &near_heights,
+        camera,
+        "cable-oracle.png",
+    );
+    assert_eq!(far.rgba, oracle.rgba, "the cable is not drawn at all");
+
+    // Every post within the radius: the cable is drawn.
+    renderer
+        .set_streaming(settings(400.0, 0.0, 32.0, 16))
+        .unwrap();
+    let near_all = take(&mut renderer, &world, &heights, camera, "cable-near.png");
+    assert_eq!(near_all.stats.streaming.entities_left_out, 0);
+    assert!(
+        near_all.rgba != oracle.rgba,
+        "the cable is in the picture now"
+    );
+}
+
+/// A flat field with two posts 300 m apart (a pole of 6 m and a crossbar each) and a red
+/// cable hanging from the one's crossbar to the other's.
+fn line_of_posts() -> (World, HeightField) {
+    let mut world = World::new("line of posts", 11);
+    let terrain = Terrain {
+        size_m: 1024.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    };
+    let heights = terrain.build().unwrap();
+    world.terrain = Some(terrain);
+    world.environment.time_of_day_h = 12.0;
+    let (a, b) = (
+        post(&mut world, "Post A", 0.0),
+        post(&mut world, "Post B", 300.0),
+    );
+    world
+        .add_entity(EntityDraft {
+            name: "Line".into(),
+            position: [0.0, 6.0, 0.0],
+            components: vec![Component::Cable(Cable {
+                from_entity: Some(a),
+                from: [0.0, 5.8, 0.0],
+                to_entity: Some(b),
+                to: [0.0, 5.8, 0.0],
+                sag_m: 1.2,
+                radius_m: 0.06,
+                color: [0.8, 0.05, 0.05],
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, heights)
+}
+
+/// [`line_of_posts`] with the first post only: what the streamed scene holds.
+fn line_of_posts_without_the_far_end() -> (World, HeightField) {
+    let (mut world, heights) = line_of_posts();
+    for entity in world
+        .entities()
+        .filter(|e| e.name != "Post A" && e.name != "Pole of Post A")
+        .map(|e| e.id)
+        .collect::<Vec<_>>()
+    {
+        let _ = world.remove_entity(entity);
+    }
+    (world, heights)
+}
+
+/// A post at `x`: its pole and a crossbar, both entities; says the pole's id, which the
+/// cable starts from or ends at.
+fn post(world: &mut World, name: &str, x: f64) -> EntityId {
+    let pole = world
+        .add_entity(EntityDraft {
+            name: format!("Pole of {name}"),
+            position: [x, 0.0, 0.0],
+            components: vec![Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [0.3, 6.0, 0.3],
+                color: [0.35, 0.3, 0.25],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: [x, 5.8, 0.0],
+            components: vec![Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [2.0, 0.25, 0.25],
+                color: [0.35, 0.3, 0.25],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    pole
 }

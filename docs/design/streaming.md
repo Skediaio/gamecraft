@@ -59,6 +59,13 @@ settings carry the side of a cell (`cell_m`, 512 by default, the project's defau
 - **An entity stands in the cell of its own place on the ground**, by its x and z: where it is
   drawn. (A cell *file* holds an entity by its root, so that a prefab instance stays together
   in storage; that is where it is stored, not where it is seen.)
+- **A cable stands where both its ends stand.** A cable is kept only when both the entities
+  its ends belong to are kept: the scene never holds a line an end is missing from, which the
+  renderer would report as broken. A cable to a post beyond the radius is left out whole, with
+  the post; the cables of the resident cells are listed, and one goes out or comes in as an
+  end leaves or returns, without a walk. An end that is not in the world at all is not
+  streaming's doing: that cable is kept and says so, as without streaming. No other drawn
+  entity depends on another for where it is drawn (a child is drawn at its own place).
 - **A terrain chunk is kept when a resident cell touches its square.** The terrain is drawn in
   chunks of 64 x 64 terrain cells; a chunk on the edge of the radius is drawn whole, so no
   crack opens at the radius. The apron that eases the terrain's border down to the endless
@@ -124,8 +131,8 @@ named in that interface (rule 13): the streamer lives in `gamecraft-project`, be
 it names, and the renderer only asks it.
 
 - **The scene is built at a sync**, as it always was, and a sync builds it from a **view** of
-  the world: a copy that holds only the entities of the resident cells
-  (`World::view_keeping`). The view is made once for a set of cells and brought level with
+  the world (`gamecraft-render/src/streaming_view.rs`): a copy that holds only the entities
+  of the resident cells (`World::view_keeping`). The view is made once for a set of cells and brought level with
   the world for what changed since, by the change list and without walking the world again
   (`World::refresh_view`): a character that walks costs what it always cost. When the resident
   cells, the followed or the hidden character change, the view is made again and everything is
