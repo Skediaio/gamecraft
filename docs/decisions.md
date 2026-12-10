@@ -67,8 +67,9 @@ swimmer crossing), rule 4 (`query.ground_height` says the bed), rule 8 (three fi
 ranges and units), rule 11 (the profile in closed form at the samples, never a fill on a
 slope, the deeper cut where two rivers cross, a road levelled first, a rebuild the bits of the
 whole build, two runs one hash), rule 12 (a hostile bed is refused by name; `panic_hunt`),
-rule 17 (`render-water-river-bed.png`, the valley with the river in it against the same river
-buried under the meadow).
+rule 17 (the GPU test that draws `render-water-river-bed.png`, the valley with the river in it
+against the same river buried under the meadow; the picture is looked at in the gate, which
+has no GPU on the machine the bed was built from).
 
 ### 2026-12-09: The wetness of the ground is state that follows the rain over time, a world loads as wet as it rains, and it is in the hash only while the ground is not as wet as the rain
 
