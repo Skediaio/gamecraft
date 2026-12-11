@@ -203,7 +203,7 @@ pub fn the_place(world: &World, at: [f64; 3]) -> Option<EntityId> {
 }
 
 /// Notes in `reported` that `enemy` was reported in the contact: at most [`REPORTED_MAX`] are
-/// kept, the lowest id (the oldest enemy) going first beyond it.
+/// kept; beyond it the lowest id is forgotten first, and may be reported again.
 pub fn note_reported(reported: &mut std::collections::BTreeSet<EntityId>, enemy: EntityId) {
     if reported.len() >= REPORTED_MAX && !reported.contains(&enemy) {
         let lowest = reported.iter().next().copied();
@@ -219,9 +219,10 @@ pub fn note_reported(reported: &mut std::collections::BTreeSet<EntityId>, enemy:
 /// (knowledge at [`REACT_KNOWLEDGE`]) that are not in `reported` yet; when there are, it
 /// says one `report` about the nearest of them (the lowest id on a tie), with how many
 /// enemies it sees in all, and they are all noted as reported: each enemy is reported once
-/// a contact, and a member says at most one report a tick. A member whose place is not a
-/// number says nothing. A member that is only told of an enemy does not see it (`seen` is
-/// perception's), so it never reports.
+/// a contact, and a member says at most one report a tick. A member without the AI numbers
+/// says nothing (`Brain::ai`), and so does one whose own place or the enemy's is not a
+/// finite number (there is no distance or bearing to say). A member that is only told of an
+/// enemy does not see it (`seen` is perception's), so it never reports.
 pub(crate) fn raise(
     team: Option<EntityId>,
     deciding: &[EntityId],
