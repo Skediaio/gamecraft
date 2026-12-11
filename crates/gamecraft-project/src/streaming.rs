@@ -315,48 +315,18 @@ impl Streamer {
             cell_m,
             ..
         } = self.settings;
-        let (enter_sq, leave_sq) = (
-            radius_m * radius_m,
-            (radius_m + band_m) * (radius_m + band_m),
-        );
+        let leave_sq = (radius_m + band_m) * (radius_m + band_m);
         // Leaving: beyond the band, whatever the budget.
         let before = self.resident.len();
         self.resident
             .retain(|cell| nearest_sq(*cell, cell_m, point) <= leave_sq);
         let left = before - self.resident.len();
-        // Entering: every cell of the square round the view that is not resident and within
-        // the radius, nearest first.
-        let reach = radius_m + band_m;
-        // One cell beyond the square of the reach on every side, so that a cell whose
-        // nearest point is exactly the radius away is seen too.
-        let (a, b) = (
-            Cell::of(point[0] - reach, point[2] - reach, cell_m),
-            Cell::of(point[0] + reach, point[2] + reach, cell_m),
-        );
-        let (a, b) = (
-            Cell {
-                x: a.x.saturating_sub(1),
-                z: a.z.saturating_sub(1),
-            },
-            Cell {
-                x: b.x.saturating_add(1),
-                z: b.z.saturating_add(1),
-            },
-        );
-        let mut wanted: Vec<(Cell, f64)> = Vec::new();
-        for x in a.x..=b.x {
-            for z in a.z..=b.z {
-                let cell = Cell { x, z };
-                if self.resident.contains(&cell) {
-                    continue;
-                }
-                let near = nearest_sq(cell, cell_m, point);
-                if near <= enter_sq {
-                    wanted.push((cell, near));
-                }
-            }
-        }
-        wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+        // Entering: every cell within the radius that is not resident, nearest first
+        // (`within`, the list a host reads a project's cells by).
+        let wanted: Vec<(Cell, f64)> = within(point, radius_m, cell_m, band_m)
+            .into_iter()
+            .filter(|(cell, _)| !self.resident.contains(cell))
+            .collect();
         let count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
         let cap = usize::try_from(budget.unwrap_or(count).min(count)).unwrap_or(usize::MAX);
         let admitted = match frame {
@@ -393,6 +363,87 @@ impl Streamer {
         );
         changed
     }
+}
+
+/// The cells within `radius_m` of the view at `point` on the ground, nearest first, and as
+/// near as each other by x then z: the order a picture brings them in, and so the order a
+/// host reads the files of a project's cells round a view (`Project::load_cells`;
+/// `docs/design/streaming.md`, *Opening from the cells' files*). The same rule as
+/// [`Streamer::update`] with no band: one rule for what is drawn and for what is read. A cell
+/// of the round may have no file (the grid is infinite); that is the host's to see. The
+/// radius, the view and the side of a cell are checked; the error names what is wrong and
+/// what to use instead.
+pub fn cells_round(point: [f64; 3], radius_m: f64, cell_m: f64) -> Result<Vec<Cell>, ProjectError> {
+    if point.iter().any(|v| !v.is_finite()) {
+        return Err(ProjectError::new(format!(
+            "`near` {point:?} is not a place on the ground; give [x, y, z] in metres, finite \
+             numbers (the height is not looked at)"
+        )));
+    }
+    if !radius_m.is_finite() || !(MIN_RADIUS_M..=MAX_RADIUS_M).contains(&radius_m) {
+        return Err(ProjectError::new(format!(
+            "`radius_m` {radius_m} is outside {MIN_RADIUS_M} to {MAX_RADIUS_M} metres; use for \
+             example {DEFAULT_RADIUS_M}"
+        )));
+    }
+    if !cell_m.is_finite() || !(CELL_SIZE_MIN_M..=CELL_SIZE_MAX_M).contains(&cell_m) {
+        return Err(ProjectError::new(format!(
+            "the side of a cell is {cell_m} m; a cell is {CELL_SIZE_MIN_M} to \
+             {CELL_SIZE_MAX_M} metres on a side ({DEFAULT_CELL_SIZE_M} is usual)"
+        )));
+    }
+    // The square round the view of the radius, one cell beyond on every side (as `admit`).
+    let side = cells_a_side(radius_m, cell_m).saturating_add(2);
+    let looked = side.saturating_mul(side);
+    if looked > MAX_AREA_CELLS {
+        let most = (f64::from(cells_a_side_cap()) - 3.0) * cell_m / 2.0;
+        return Err(ProjectError::new(format!(
+            "`radius_m` {radius_m} with cells of {cell_m} m makes the round hold up to {looked} \
+             cells, over the {MAX_AREA_CELLS} it may; use at most {most} for `radius_m`, or a \
+             larger cell"
+        )));
+    }
+    Ok(within(point, radius_m, cell_m, 0.0)
+        .into_iter()
+        .map(|(cell, _)| cell)
+        .collect())
+}
+
+/// The cells of the grid that are within `radius_m` of the view at `point` (the nearest of
+/// each cell's points on the ground), nearest first and as near as each other by x then z,
+/// with the square of each one's distance. `band_m` widens the square that is looked at, as
+/// the streamer's band does; it does not widen the radius itself.
+fn within(point: [f64; 3], radius_m: f64, cell_m: f64, band_m: f64) -> Vec<(Cell, f64)> {
+    let enter_sq = radius_m * radius_m;
+    let reach = radius_m + band_m;
+    // One cell beyond the square of the reach on every side, so that a cell whose
+    // nearest point is exactly the radius away is seen too.
+    let (a, b) = (
+        Cell::of(point[0] - reach, point[2] - reach, cell_m),
+        Cell::of(point[0] + reach, point[2] + reach, cell_m),
+    );
+    let (a, b) = (
+        Cell {
+            x: a.x.saturating_sub(1),
+            z: a.z.saturating_sub(1),
+        },
+        Cell {
+            x: b.x.saturating_add(1),
+            z: b.z.saturating_add(1),
+        },
+    );
+    let mut wanted: Vec<(Cell, f64)> = Vec::new();
+    for x in a.x..=b.x {
+        for z in a.z..=b.z {
+            let cell = Cell { x, z };
+            let near = nearest_sq(cell, cell_m, point);
+            if near <= enter_sq {
+                wanted.push((cell, near));
+            }
+        }
+    }
+    wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+    wanted
 }
 
 /// The square of the distance from `(x, z)` to the nearest point of `cell` on the ground.

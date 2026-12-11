@@ -60,6 +60,14 @@ pub struct PackSource {
     pub binary: BTreeMap<String, Vec<u8>>,
 }
 
+// How many cell files `parse_pack` parsed on this thread (AGENTS.md rule 18: the work is
+// counted): a project opened round a view parses the cells of the round only, although the
+// packs hold every cell. Per thread, since tests run side by side.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CELL_FILES_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A prefab file: a prefab, or a marker that removes the prefab of an earlier pack.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PrefabEntry {
@@ -145,6 +153,14 @@ pub(crate) fn manifest_of(source: &PackSource) -> Result<Manifest, ProjectError>
             .map_err(|why| ProjectError::in_file(&vector_file, format!("maps[{i}].{why}")))?;
     }
     Ok(manifest)
+}
+
+/// Whether `text` is a layer file that [`Project::load`] takes, `file` naming it in the error.
+/// A host that reads cell files in steps of its own (`docs/design/streaming.md`, *Opening
+/// from the cells' files*) checks each as it reads it: a file that is no layer file then fails
+/// the read, and what was read before stays read.
+pub fn check_layer_file(text: &str, file: &str) -> Result<(), ProjectError> {
+    Layer::parse(text, file).map(|_| ())
 }
 
 /// Parses every file of `source`; with `only`, the cell files of other cells are left out (a
@@ -301,6 +317,8 @@ pub(crate) fn parse_pack(
                 if only.is_some_and(|o| !o.contains(&cell)) {
                     continue;
                 }
+                #[cfg(test)]
+                CELL_FILES_PARSED.with(|n| n.set(n.get() + 1));
                 let parsed = Layer::parse(text, &file)?;
                 let dir = pack.worlds.entry(world).or_default();
                 if !dir.cells.contains_key(&layer)

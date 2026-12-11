@@ -11,7 +11,10 @@
 use crate::common;
 
 use common::{apply, canonical, load_one, pack_of};
-use gamecraft_project::{Cell, DEFAULT_CELL_SIZE_M, PackSource, Project, cells_in_area};
+use gamecraft_project::{
+    Cell, DEFAULT_CELL_SIZE_M, DEFAULT_RADIUS_M, PackSource, Project, Streamer, StreamingSettings,
+    cells_in_area, cells_round, check_layer_file,
+};
 use gamecraft_world::{Component, EntityDraft, Prefab, PrefabChild, Shape, Spawn, World};
 use std::collections::BTreeSet;
 
@@ -223,9 +226,203 @@ fn a_world_loads_in_part_by_cells_and_then_refuses_to_save() {
     assert!(part.entity_count() < world.entity_count());
     let err = project.plan_save(&part).unwrap_err().to_string();
     assert!(err.contains("open it whole"), "{err}");
+    assert!(err.contains("`near`"), "{err}");
     let info = project.info(&part).unwrap();
     assert_eq!(info["cells"], serde_json::json!([[-2, 0]]));
     assert_eq!(info["changes"]["files"], serde_json::json!([]));
+}
+
+/// The cells round a view come nearest first, as near as each other by x then z: the order a
+/// picture brings them in ([`Streamer`], one cell an update), and so the order their files
+/// are read. A radius or a view that is not within the rule is refused, naming it.
+#[test]
+fn the_cells_round_a_view_are_the_streamer_s_nearest_first() {
+    for (point, radius_m, size) in [
+        ([10.0, 2.0, 10.0], 100.0, 64.0),
+        ([-100.0, 0.0, 0.0], 100.0, 64.0),
+        ([600.5, 30.0, -3.25], DEFAULT_RADIUS_M, DEFAULT_CELL_SIZE_M),
+        ([0.0; 3], 16.0, 512.0),
+    ] {
+        let round = cells_round(point, radius_m, size).unwrap();
+        let mut streamer = Streamer::new(StreamingSettings {
+            radius_m,
+            band_m: 0.0,
+            cell_m: size,
+            ..StreamingSettings::default()
+        })
+        .unwrap();
+        let mut admitted = Vec::new();
+        let mut before = BTreeSet::new();
+        while streamer.update(point, Some(1)) {
+            let now = streamer.resident().clone();
+            let new: Vec<Cell> = now.difference(&before).copied().collect();
+            assert_eq!(new.len(), 1, "one cell an update");
+            admitted.push(new[0]);
+            before = now;
+        }
+        assert_eq!(round, admitted, "the view at {point:?}");
+        // Every cell of the round is within the radius.
+        for cell in &round {
+            let (lo_x, hi_x) = (f64::from(cell.x) * size, f64::from(cell.x + 1) * size);
+            let (lo_z, hi_z) = (f64::from(cell.z) * size, f64::from(cell.z + 1) * size);
+            let dx = (lo_x - point[0]).max(point[0] - hi_x).max(0.0);
+            let dz = (lo_z - point[2]).max(point[2] - hi_z).max(0.0);
+            assert!((dx * dx + dz * dz).sqrt() <= radius_m, "{cell:?}");
+        }
+        assert!(!round.is_empty());
+    }
+    assert_eq!(
+        cells_round([32.0, 0.0, 32.0], 30.0, 64.0).unwrap(),
+        vec![Cell { x: 0, z: 0 }],
+        "a radius under half a cell, from the cell's centre: that cell only"
+    );
+    assert_eq!(
+        cells_round([10.0, 0.0, 10.0], 40.0, 64.0).unwrap(),
+        vec![
+            Cell { x: 0, z: 0 },
+            Cell { x: -1, z: 0 },
+            Cell { x: 0, z: -1 },
+            Cell { x: -1, z: -1 }
+        ],
+        "the same radius near a cell's corner: its neighbours by x, then z"
+    );
+    let err = cells_round([0.0; 3], 0.0, 64.0).unwrap_err().to_string();
+    assert!(err.contains("`radius_m` 0"), "{err}");
+    let err = cells_round([0.0; 3], 20_000.0, 16.0)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`radius_m` 20000"), "{err}");
+    let err = cells_round([f64::NAN, 0.0, 0.0], 100.0, 64.0)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`near`"), "{err}");
+}
+
+/// Which world opens and the side of its cells are known from the `pack.json` and
+/// `world.json` files alone: a host knows the grid before it reads any cell. The cell size is
+/// the one the load gives (inherited from a dependency, dropped by a `null`, refused when bad).
+#[test]
+fn the_opening_knows_the_world_and_the_side_of_its_cells_before_any_cell_is_read() {
+    let (source, project, _) = celled(64.0);
+    let packs = common::packs(vec![("town", source.clone())]);
+    let opening = Project::opening("town", &packs, None).unwrap();
+    assert_eq!(opening.world, "main");
+    assert_eq!(opening.cell_size_m, Some(64.0));
+    assert_eq!(opening.packs, vec!["town".to_string()]);
+    assert_eq!(opening.world, project.world());
+    assert_eq!(opening.cell_size_m, project.cell_size());
+    assert_eq!(
+        Project::opening("town", &packs, Some("main")).unwrap(),
+        opening
+    );
+
+    // One file per layer: no cells.
+    let world = town();
+    let (project, saving) = Project::create("town", "Town", "main", &world).unwrap();
+    let plain = common::packs(vec![("town", common::pack_of("town", &saving.plan))]);
+    let opening = Project::opening("town", &plain, None).unwrap();
+    assert_eq!(opening.cell_size_m, None);
+    assert_eq!(opening.cell_size_m, project.cell_size());
+
+    // A dependency's cell size, the root's over it, and a `null` that drops it.
+    let dependency = |fields: &str| {
+        common::pack(
+            "packs/d",
+            &[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "d", "name": "D", "worlds": ["w"]}"#,
+                ),
+                (
+                    "worlds/w/world.json",
+                    &format!(r#"{{"gamecraft_world": 1, "name": "W", "seed": 5{fields}}}"#),
+                ),
+                (
+                    "worlds/w/layers/main.json",
+                    r#"{"gamecraft_layer": 1, "entities": []}"#,
+                ),
+            ],
+        )
+    };
+    let root = |fields: &str| {
+        common::pack(
+            "packs/p",
+            &[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"], "depends": [{"id": "d"}]}"#,
+                ),
+                (
+                    "worlds/w/world.json",
+                    &format!(r#"{{"gamecraft_world": 1{fields}}}"#),
+                ),
+            ],
+        )
+    };
+    let both = |d: &str, p: &str| common::packs(vec![("d", dependency(d)), ("p", root(p))]);
+    let inherited = both(r#", "cell_size_m": 128.0"#, "");
+    let opening = Project::opening("p", &inherited, None).unwrap();
+    assert_eq!(opening.world, "w");
+    assert_eq!(opening.cell_size_m, Some(128.0));
+    assert_eq!(opening.packs, vec!["d".to_string(), "p".to_string()]);
+    assert_eq!(
+        Project::load("p", &inherited, None).unwrap().0.cell_size(),
+        Some(128.0)
+    );
+    assert_eq!(
+        Project::opening(
+            "p",
+            &both(r#", "cell_size_m": 128.0"#, r#", "cell_size_m": 256.0"#),
+            None
+        )
+        .unwrap()
+        .cell_size_m,
+        Some(256.0)
+    );
+    assert_eq!(
+        Project::opening(
+            "p",
+            &both(r#", "cell_size_m": 128.0"#, r#", "cell_size_m": null"#),
+            None
+        )
+        .unwrap()
+        .cell_size_m,
+        None
+    );
+    let err = Project::opening("p", &both(r#", "cell_size_m": 0.5"#, ""), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("cell_size_m"), "{err}");
+    assert!(err.contains("d/worlds/w/world.json"), "{err}");
+    // A world no pack has is refused, as a load refuses it.
+    let err = Project::opening("p", &inherited, Some("nope"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`nope`"), "{err}");
+}
+
+#[test]
+fn a_cell_file_is_checked_as_a_layer_file_by_its_text_alone() {
+    // A host that reads cells in steps checks each as it reads it: what a load would take
+    // passes, and a file that is no layer file fails naming it.
+    let (source, _, _) = celled(64.0);
+    let (path, text) = source
+        .files
+        .iter()
+        .find(|(path, _)| path.contains("layers/town/"))
+        .unwrap();
+    check_layer_file(text, &format!("packs/town/{path}")).unwrap();
+    let e = check_layer_file("{\"gamecraft_layer\": 1\n", "packs/town/2_2.json")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("packs/town/2_2.json"), "{e}");
+    let e = check_layer_file(
+        "{\"gamecraft_layer\": 1, \"entities\": 5}",
+        "packs/town/2_2.json",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("packs/town/2_2.json"), "{e}");
 }
 
 #[test]
@@ -282,4 +479,86 @@ fn many_entities_of_one_name_get_their_keys_in_one_try_each() {
     assert!(text.contains("\"id\":\"wall-gate\""));
     assert!(text.contains("\"id\":\"wall-gate-20000\""));
     assert!(!text.contains("\"id\":\"wall-gate-20001\""));
+}
+
+/// A project opened round a view, then whole, saves what one opened whole saves: the same
+/// files, byte for byte, and an unchanged save writes nothing. Its world is the whole's, ids
+/// included, so what plays from it hashes the same wherever it was opened.
+#[test]
+fn a_project_opened_round_a_view_and_then_whole_saves_as_one_opened_whole() {
+    let (source, _, whole_world) = celled(64.0);
+    let packs = common::packs(vec![("town", source.clone())]);
+    let opening = Project::opening("town", &packs, None).unwrap();
+    let size = opening.cell_size_m.unwrap();
+    let near = [-100.0, 0.0, 0.0];
+    let round = cells_round(near, 100.0, size).unwrap();
+    let only: BTreeSet<Cell> = round.iter().copied().collect();
+    // The grid is infinite: some cells of the round have no file, others do.
+    let file_of = |c: &Cell| {
+        ["town", "rocks"].iter().any(|layer| {
+            source
+                .files
+                .contains_key(&format!("worlds/main/layers/{layer}/{c}.json"))
+        })
+    };
+    assert!(round.iter().any(file_of), "{round:?}");
+    assert!(round.iter().any(|c| !file_of(c)), "{round:?}");
+
+    // Step 1: the cells round the view.
+    let (part, part_world) =
+        Project::load_cells("town", &packs, Some(&opening.world), Some(&only)).unwrap();
+    assert_eq!(part.partial(), Some(&only));
+    assert!(part_world.entity_count() < whole_world.entity_count());
+    for e in part_world.entities() {
+        assert!(
+            only.contains(&Cell::of(e.position[0], e.position[2], size)),
+            "{} stands outside the round",
+            e.name
+        );
+    }
+    let err = part.plan_save(&part_world).unwrap_err().to_string();
+    assert!(err.contains("`near`"), "{err}");
+
+    // Step 2: the whole, as `Project::load` gives it.
+    let (completed, loaded) = Project::load("town", &packs, Some(&opening.world)).unwrap();
+    assert!(completed.partial().is_none());
+    let (direct, as_whole) = load_one("town", &source);
+    assert_eq!(loaded, as_whole, "the same world, the same ids");
+    assert!(completed.plan_save(&loaded).unwrap().plan.is_empty());
+
+    // The same edit on both saves the same files, byte for byte.
+    let edit = |w: &mut World| {
+        let rock = w.entities().find(|e| e.name == "Rock 0").unwrap().id;
+        w.place_entity(rock, [300.0, 0.0, 300.0], 0.0).unwrap();
+        let lot = w.entities().find(|e| e.name == "Lot 5").unwrap().id;
+        w.remove_entity(lot);
+        w.add_entity(EntityDraft {
+            name: "New".into(),
+            position: [-90.0, 0.0, 5.0],
+            components: vec![Component::Shape(Shape::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    };
+    let (mut a, mut w) = (direct, as_whole);
+    edit(&mut w);
+    let plan_a = a.plan_save(&w).unwrap();
+    let (mut b, mut w) = (completed, loaded);
+    edit(&mut w);
+    let plan_b = b.plan_save(&w).unwrap();
+    assert_eq!(plan_b.plan.writes, plan_a.plan.writes);
+    assert_eq!(plan_b.plan.removes, plan_a.plan.removes);
+    assert!(!plan_b.plan.is_empty());
+    let (mut files_a, mut files_b) = (source.clone(), source.clone());
+    common::apply(&mut files_a, &plan_a.plan);
+    common::apply(&mut files_b, &plan_b.plan);
+    assert_eq!(files_b.files, files_a.files);
+    a.finish_save(plan_a);
+    b.finish_save(plan_b);
+    assert!(a.plan_save(&w).unwrap().plan.is_empty());
+    assert!(b.plan_save(&w).unwrap().plan.is_empty());
+    let (_, back_a) = load_one("town", &files_a);
+    let (_, back_b) = load_one("town", &files_b);
+    assert_eq!(back_a, back_b);
+    assert_eq!(canonical(&back_a), canonical(&w));
 }
