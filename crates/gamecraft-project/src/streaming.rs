@@ -365,6 +365,122 @@ impl Streamer {
     }
 }
 
+/// The cells round several view points, by the rule of [`Streamer`]: a client's resident set
+/// (`docs/design/streaming.md`, *A client's resident set*). A cell is resident from when the
+/// nearest of its points on the ground is within [`StreamingSettings::radius_m`] of *any*
+/// view, and leaves only beyond `radius_m + band_m` of *every* view. That is the hysteresis
+/// of the network's relevancy on cells: an entity enters a client's relevant set within
+/// `enter_m` of a view point and leaves beyond `leave_m` of all of them
+/// (`docs/design/networking.md`, *Relevancy*), so the records of the cells and the entities
+/// that move agree on what is round the view. With one view the set is [`Streamer`]'s, step
+/// for step.
+///
+/// Nothing is drawn here, so the settings' frame budgets ([`StreamingSettings::cells_per_frame`],
+/// [`StreamingSettings::budget_bytes`]) are not used: every cell of the round comes at once.
+/// Before the first view nothing is placed: a seat that looked at nothing holds everything, as
+/// a host that never says where it looks never streams.
+#[derive(Clone, Debug)]
+pub struct Residency {
+    settings: StreamingSettings,
+    resident: BTreeSet<Cell>,
+    placed: bool,
+    entered: Vec<Cell>,
+    left: Vec<Cell>,
+}
+
+impl Residency {
+    /// The residency of `settings`, placed nowhere; the settings are checked first and the
+    /// error names the parameter.
+    pub fn new(settings: StreamingSettings) -> Result<Residency, ProjectError> {
+        settings.check()?;
+        Ok(Residency {
+            settings,
+            resident: BTreeSet::new(),
+            placed: false,
+            entered: Vec::new(),
+            left: Vec::new(),
+        })
+    }
+
+    /// Its settings.
+    pub fn settings(&self) -> &StreamingSettings {
+        &self.settings
+    }
+
+    /// Whether a view was given yet ([`Residency::update`]). Before the first: nothing is
+    /// resident and everything is held, as [`Streamer::is_placed`] means for a host.
+    pub fn is_placed(&self) -> bool {
+        self.placed
+    }
+
+    /// The resident cells, in order (x, then z). Empty before the first view.
+    pub fn resident(&self) -> &BTreeSet<Cell> {
+        &self.resident
+    }
+
+    /// The cells that came in at the last update, in order.
+    pub fn entered(&self) -> &[Cell] {
+        &self.entered
+    }
+
+    /// The cells that went at the last update, in order.
+    pub fn left(&self) -> &[Cell] {
+        &self.left
+    }
+
+    /// Whether `cell` is resident.
+    pub fn contains(&self, cell: Cell) -> bool {
+        self.resident.contains(&cell)
+    }
+
+    /// The views at the points `views` (on the ground; the height is not looked at) update
+    /// the resident set and say whether it changed: the cells beyond the band of every view
+    /// go, those within the radius of any view come. A point that is not a place is not a
+    /// view; without one nothing changes and the cells of the last views hold. The first
+    /// view places the residency.
+    pub fn update(&mut self, views: &[[f64; 3]]) -> bool {
+        self.entered.clear();
+        self.left.clear();
+        let placed: Vec<[f64; 3]> = views
+            .iter()
+            .copied()
+            .filter(|view| view.iter().all(|v| v.is_finite()))
+            .collect();
+        if placed.is_empty() {
+            return false;
+        }
+        let StreamingSettings {
+            radius_m,
+            band_m,
+            cell_m,
+            ..
+        } = self.settings;
+        let leave_sq = (radius_m + band_m) * (radius_m + band_m);
+        // Leaving: beyond the band of every view, at once.
+        self.resident.retain(|cell| {
+            let stays = placed
+                .iter()
+                .any(|view| nearest_sq(*cell, cell_m, *view) <= leave_sq);
+            if !stays {
+                self.left.push(*cell);
+            }
+            stays
+        });
+        // Entering: every cell within the radius of a view (`within`, the list a host reads
+        // a project's cells by), in the order of the set.
+        for view in &placed {
+            for (cell, _) in within(*view, radius_m, cell_m, band_m) {
+                if self.resident.insert(cell) {
+                    self.entered.push(cell);
+                }
+            }
+        }
+        self.entered.sort_unstable();
+        self.placed = true;
+        !self.entered.is_empty() || !self.left.is_empty()
+    }
+}
+
 /// The cells within `radius_m` of the view at `point` on the ground, nearest first, and as
 /// near as each other by x then z: the order a picture brings them in, and so the order a
 /// host reads the files of a project's cells round a view (`Project::load_cells`;
@@ -936,6 +1052,177 @@ mod tests {
         let before = s.resident().clone();
         assert!(!s.update_budgeted([f64::NAN, 0.0, 0.0], 16, 1, &mut far));
         assert_eq!(s.resident(), &before);
+    }
+
+    fn residency(radius_m: f64, band_m: f64, cell_m: f64) -> Residency {
+        Residency::new(settings(radius_m, band_m, cell_m)).unwrap()
+    }
+
+    #[test]
+    fn before_the_first_view_nothing_is_placed_and_a_view_that_is_not_a_place_changes_nothing() {
+        let mut r = residency(300.0, 50.0, 100.0);
+        assert!(
+            !r.is_placed(),
+            "a seat that looked at nothing holds everything"
+        );
+        assert!(r.resident().is_empty());
+        assert!(!r.update(&[]), "no view: nothing changes");
+        assert!(!r.is_placed());
+        assert!(
+            !r.update(&[[f64::NAN, 0.0, 0.0], [f64::INFINITY, 0.0, 0.0]]),
+            "views that are not places change nothing"
+        );
+        assert!(!r.is_placed());
+        assert_eq!(r.settings().cell_m, 100.0);
+    }
+
+    #[test]
+    fn a_residency_of_one_view_is_the_streamer_s_resident_set_at_every_step_of_a_path() {
+        // A walk along x with a step of 7 m across 30 cells, with a band: at each place the
+        // cells round the one view are `Streamer`'s, step for step, and what came and went
+        // is the difference from the step before.
+        let (radius, band, size) = (350.0, 75.0, 100.0);
+        let place = |step: i32| -> (f64, f64) {
+            let x = -150.0 + 7.0 * f64::from(step);
+            (x, 40.0 + 3.0 * (x / 500.0))
+        };
+        let mut s = Streamer::new(settings(radius, band, size)).unwrap();
+        let mut r = residency(radius, band, size);
+        let mut previous = BTreeSet::new();
+        for step in 0..=430 {
+            let (x, z) = place(step);
+            s.update([x, 1.7, z], None);
+            let changed = r.update(&[[x, 1.7, z]]);
+            assert!(r.is_placed());
+            assert_eq!(r.resident(), s.resident(), "at step {step} ({x}, {z})");
+            let now = r.resident().clone();
+            let entered: BTreeSet<Cell> = now.difference(&previous).copied().collect();
+            let left: BTreeSet<Cell> = previous.difference(&now).copied().collect();
+            assert_eq!(
+                r.entered(),
+                entered.iter().copied().collect::<Vec<_>>(),
+                "step {step}"
+            );
+            assert_eq!(
+                r.left(),
+                left.iter().copied().collect::<Vec<_>>(),
+                "step {step}"
+            );
+            assert_eq!(
+                changed,
+                !entered.is_empty() || !left.is_empty(),
+                "step {step}"
+            );
+            assert!(
+                now.iter().all(|c| r.contains(*c)) && !r.contains(cell(9_999, 9_999)),
+                "step {step}"
+            );
+            previous = now;
+        }
+    }
+
+    #[test]
+    fn a_residency_of_two_views_holds_what_either_sees_and_leaves_only_beyond_both() {
+        // Two views 700 m apart: a cell is resident within the radius of either, and stays
+        // until it is beyond the band of both.
+        let (radius, band, size) = (300.0, 50.0, 100.0);
+        let (a, b) = ([250.0, 0.0, 250.0], [950.0, 0.0, 250.0]);
+        let mut r = residency(radius, band, size);
+        assert!(r.update(&[a, b]));
+        let near_a = within(radius, size, a[0], a[2]);
+        let near_b = within(radius, size, b[0], b[2]);
+        let band_a = within(radius + band, size, a[0], a[2]);
+        let band_b = within(radius + band, size, b[0], b[2]);
+        assert!(
+            near_a.union(&near_b).all(|c| r.contains(*c)),
+            "within the radius of either"
+        );
+        assert!(
+            r.resident()
+                .iter()
+                .all(|c| band_a.contains(c) || band_b.contains(c)),
+            "beyond neither band"
+        );
+        assert_eq!(r.resident().len(), near_a.union(&near_b).count());
+        assert_eq!(
+            r.entered().len(),
+            r.resident().len(),
+            "all came at the first view"
+        );
+        assert!(r.left().is_empty());
+        // The first view walks 700 m further east, away from the cells it saw: those beyond
+        // the band of both leave, those of the second view stay.
+        let far = [1_650.0, 0.0, 250.0];
+        assert!(r.update(&[far, b]));
+        let band_far = within(radius + band, size, far[0], far[2]);
+        assert!(
+            near_b.iter().all(|c| r.contains(*c)),
+            "the second view's cells stay"
+        );
+        assert!(
+            r.resident()
+                .iter()
+                .all(|c| band_far.contains(c) || band_b.contains(c)),
+            "nothing beyond both bands: {:?}",
+            r.resident()
+                .iter()
+                .filter(|c| !band_far.contains(c) && !band_b.contains(c))
+                .count()
+        );
+        assert!(
+            within(radius, size, far[0], far[2])
+                .iter()
+                .all(|c| r.contains(*c))
+        );
+        assert_eq!(
+            r.left().len(),
+            near_a
+                .iter()
+                .filter(|c| !band_far.contains(c) && !band_b.contains(c))
+                .count()
+        );
+        // An update at the same views changes nothing, and says so.
+        assert!(!r.update(&[far, b]));
+        assert!(r.entered().is_empty() && r.left().is_empty());
+        // A view that is not a place is no view: alone, it changes nothing, and the cells
+        // of the last views hold.
+        let before = r.resident().clone();
+        assert!(!r.update(&[[f64::NAN; 3], [f64::INFINITY, 0.0, 0.0]]));
+        assert_eq!(r.resident(), &before);
+    }
+
+    #[test]
+    fn a_cell_at_an_edge_of_a_residency_does_not_flap() {
+        // The view sways 30 m to and fro across the radius of the cell (1, 5): at z = 220
+        // the cell is 284 m away, at z = 190 it is 314 m. With a band of 50 m it comes once
+        // and stays; without one it goes and comes back at every step.
+        let watched = cell(1, 5);
+        let sway = |r: &mut Residency| -> (usize, usize) {
+            let (mut entered, mut left, mut was) = (0, 0, false);
+            for step in 0..200 {
+                let z = if step % 2 == 0 { 220.0 } else { 190.0 };
+                r.update(&[[250.0, 0.0, z]]);
+                let is = r.contains(watched);
+                entered += usize::from(is && !was);
+                left += usize::from(was && !is);
+                was = is;
+            }
+            (entered, left)
+        };
+        assert_eq!(
+            sway(&mut residency(300.0, 50.0, 100.0)),
+            (1, 0),
+            "with the band"
+        );
+        let (entered, left) = sway(&mut residency(300.0, 0.0, 100.0));
+        assert!(
+            entered > 90 && left > 90,
+            "without the band it flaps: {entered} in, {left} out"
+        );
+        assert!(
+            Residency::new(settings(8.0, 50.0, 100.0)).is_err(),
+            "the settings are checked"
+        );
     }
 
     #[test]
