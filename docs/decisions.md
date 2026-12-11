@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: The `name` of a recipe renames the clip of a clip file, as an engine's import settings do
+
+A recipe of a clip list beside a model (`<model>.clips.json`, `design/mocap.md`) gives `name`:
+the clip's name, as the locomotion graph and a host name it. For a motion file that was
+always so, since the clip is built under the recipe's name; for a clip file the clip kept the
+name its own file has. So a pack that wanted one edited clip under two names had to copy the
+file and rename the clip in the copy (`gettingup-report.md`, in the handover briefs, *Open
+questions*), and two
+readers of the same list disagreed on what the model holds: `anim.play` takes the names of the
+list, the renderer took the file's. Decisions:
+
+- **The recipe's `name` is the clip's name, whatever its source.** The clip a clip file holds
+  is played under the name of its recipe, in front of the file's own clips as before: a
+  recipe named like one of them takes its place, and one clip file listed twice gives two
+  clips under two names. Chosen over keeping the file's name because it is what an engine's
+  import settings do (the clip's name is given at import), because it is one rule for both
+  kinds of recipe, and because the list's names were already what `anim.play` and `asset.list`
+  said of the model.
+- **The file's own name is not lost:** the report says it in a note (`notes`), which the
+  renderer prints when the model is loaded and `anim.get` and `model.check` answer. The clip
+  as `anim.get` gives it under `full: true` carries the recipe's name too, so what is saved
+  reads back as what plays. A clip file read by itself keeps the name its file has: the list
+  is what renames.
+- Nothing of it is in a hash: a clip is the picture's, as every clip is.
+
+Oracles: `gamecraft-project` (`retarget/tests.rs`: one file under two names, keys and all,
+both names in the note), `gamecraft-automation` (`tests/it/anim.rs`: `anim.get`, `anim.check`,
+`anim.list`, `model.check` and the file by itself) and `gamecraft-render`
+(`tests/skinned_parse.rs`: the file's clip in the place of the file's own `walk`, the file's
+name no clip of the model).
+
 ### 2026-12-11: A contact is reported again when it changed: an enemy that moved, a count that differs or an enemy down, at most once every `report_every_s` of the team, by numbers of the `team` component
 
 Roadmap M7, the open item of *What was seen is an event* (above): report again when the enemy
