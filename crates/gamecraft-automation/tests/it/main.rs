@@ -43,6 +43,7 @@ mod map;
 mod mcp;
 mod menus;
 mod model_check;
+mod open_cells;
 mod open_oracle;
 mod pause_menu;
 mod projects;

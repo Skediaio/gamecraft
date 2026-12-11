@@ -1018,6 +1018,17 @@ impl Host {
     }
 
     fn dispatch(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        // A project opened round a view reads the rest of its cells before any command but a
+        // picture, and is whole from then on (`docs/design/streaming.md`, *Opening from the
+        // cells' files*). A command that replaces what is open has no use for the rest.
+        #[cfg(not(target_arch = "wasm32"))]
+        match command {
+            "view.render" | "view.screenshot" | "view.streaming" => {}
+            // One that replaces what is open drops the rest when it succeeds; when it fails,
+            // what was open stays as it was, rest included.
+            "project.open" | "project.new" | "file.open" | "file.new" => {}
+            _ => self.finish_open()?,
+        }
         // The saved games a menu lists are this host's, like the rows of its controls: they
         // are listed again whenever a save or a load may have changed them.
         if self.saves_listed.is_none() {
@@ -1680,6 +1691,33 @@ impl Host {
     }
 
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
+        // A picture from the cells round the view that were read first, the rest unread: the
+        // ids of the part are not the whole's (an id is an entity's place in the resolved
+        // order, and the cells unread hold places), so no entity is named by id until the
+        // rest is read. By name is right, as it always is.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(opening) = &self.opening {
+            let said = |what: &str, value: Option<&Value>| match value {
+                Some(Value::Number(n)) => Err(format!(
+                    "`{what}`: the project was opened with the cells round the view read first \
+                     and {} of its cells are not read yet, so the id {n} is not the whole's; \
+                     name the entity by name, or run any other command first, which reads the \
+                     rest",
+                    opening.rest.len()
+                )),
+                _ => Ok(()),
+            };
+            said("follow", p.get("follow").and_then(|f| f.get("entity")))?;
+            said(
+                "follow.map",
+                p.get("follow")
+                    .and_then(|f| f.get("map"))
+                    .and_then(|m| m.get("entity")),
+            )?;
+            said("camera", p.get("camera").and_then(|c| c.get("entity")))?;
+            said("for", p.get("for"))?;
+            said("other", p.get("other"))?;
+        }
         let width = picture_side(p, "width", RENDER_DEFAULT_WIDTH)?;
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
         // Whether the picture looks through the character's eyes raised into what it carries.
@@ -2123,6 +2161,19 @@ impl Host {
         }
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
+        // Drawn from the cells round the view that were read first, the rest unread: the
+        // picture says so, and what it left out is read before any other command.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(opening) = &self.opening {
+            out.insert(
+                "near".into(),
+                json!({
+                    "read_first": opening.parts.near.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>(),
+                    "entities": self.session.current_world().entity_count(),
+                    "unread": opening.rest.len(),
+                }),
+            );
+        }
         if let Some(info) = hud_info {
             out.insert("hud".into(), info);
         }
@@ -2581,6 +2632,7 @@ impl Host {
         self.session.replace_document(world);
         self.path = None;
         self.project = None;
+        self.opening = None;
         self.assets.clear();
         self.sounds = None;
         self.provided.clear();
@@ -2722,6 +2774,7 @@ impl Host {
         self.session.replace_document(world);
         self.path = Some(path);
         self.project = None;
+        self.opening = None;
         self.assets = assets;
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
