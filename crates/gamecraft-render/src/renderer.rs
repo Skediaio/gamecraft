@@ -6537,7 +6537,13 @@ impl WorldRenderer {
                 // shown, they are made on what is drawn only from `weight_bearing_s` (before
                 // it the clip is shown as it was made), and a clip played by name is hidden
                 // while the get-up holds the body.
-                let standing = stepped.is_some_and(|s| s.band == crate::locomotion::Band::Stand);
+                // The band the body is in: the one its locomotion stepped to, or (a file without
+                // locomotion clips) the one of how upright the simulation has it.
+                let band = stepped.map_or_else(
+                    || crate::locomotion::Band::of_upright(motion.upright),
+                    |s| s.band,
+                );
+                let standing = band == crate::locomotion::Band::Stand;
                 let get_up =
                     if showing == downpose::Showing::Rises && !seated && !in_water && standing {
                         lying.get(id).and_then(|from| {
