@@ -839,8 +839,17 @@ fn step_spec() -> CommandSpec {
 }
 
 /// Keeps the holes, the scuffs and the dust the events of one tick leave ([`crate::MarkRing`]),
-/// with the diameters of the rounds that were in flight before the tick.
-fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: &[(u64, f64)]) {
+/// with the diameters of the rounds that were in flight before the tick, and what each mark
+/// stays on: a character's body or an entity's frame as it was at the hit
+/// ([`crate::marks::anchored`]). `before` is how each character's body stood before the tick
+/// ([`note_postures`]): the capsule a round met when a leg it broke put the body on the ground
+/// later in the same tick.
+fn note_marks(
+    session: &mut Session,
+    events: &[gamecraft_sim::Event],
+    calibres: &[(u64, f64)],
+    before: &[(EntityId, Posture)],
+) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
         for event in events {
@@ -860,14 +869,42 @@ fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: 
                         .find(|p| p.id == id)
                         .and_then(|p| p.diameter_mm)
                 });
-            marks.note(event.tick, &event.kind, calibre, |target| {
-                sim.world()
-                    .entity(target)
-                    .is_some_and(|e| e.character().is_none() && e.body().is_none())
-            });
+            marks.note(
+                event.tick,
+                &event.kind,
+                calibre,
+                |target, point, normal, along| {
+                    crate::marks::anchored(
+                        sim,
+                        |id| {
+                            before
+                                .iter()
+                                .find(|(who, _)| *who == id)
+                                .map(|(_, posture)| *posture)
+                        },
+                        target,
+                        point,
+                        normal,
+                        along,
+                    )
+                },
+            );
         }
     }
     session.play_mut().marks = marks;
+}
+
+/// How every character's body stands before a tick is stepped, for the marks a round leaves in
+/// it ([`note_marks`]): only those not standing tall (the default is understood), from the
+/// simulation's own list of bodies, so the world is never walked for it (AGENTS.md rule 18).
+/// Kept in the play log from one tick to the next so that nothing is allocated per tick.
+fn note_postures(sim: &Sim, out: &mut Vec<(EntityId, Posture)>) {
+    out.clear();
+    out.extend(
+        sim.bodies()
+            .filter(|(_, body)| !body.posture.is_default())
+            .map(|(id, body)| (id, body.posture)),
+    );
 }
 
 pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
@@ -943,6 +980,12 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         if turn_based {
             session.keep_turn_start();
         }
+        // How each body stands now, for a mark on a body that drops within the tick (the
+        // scratch list of the play log, so that nothing is allocated per tick).
+        let mut postures = std::mem::take(&mut session.play_mut().postures);
+        if let Some(sim) = session.live() {
+            note_postures(sim, &mut postures);
+        }
         let sim = running(session)?;
         // The diameters of the rounds in flight, for the marks they leave: a round that hits is
         // gone from the list by the time its event is out.
@@ -958,7 +1001,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         session.debug.get_mut().step();
         session.mixer_mut().tick();
         session.engines_tick();
-        note_marks(session, &events, &calibres);
+        note_marks(session, &events, &calibres, &postures);
+        session.play_mut().postures = postures;
         crate::effects::note(session, &events);
         crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);

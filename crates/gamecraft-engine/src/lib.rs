@@ -135,7 +135,10 @@ pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
 pub use inspect_cmds::MAX_INSPECT_LIMIT;
 pub use locale_cmds::Texts;
-pub use marks::{CALIBRE_RANGE_MM, DEFAULT_CALIBRE_MM, ImpactMark, MARKS_MAX, MarkRing};
+pub use marks::{
+    Anchor, CALIBRE_RANGE_MM, DEFAULT_CALIBRE_MM, FRAME_TOLERANCE_M, ImpactMark, MARKS_MAX,
+    MAX_AHEAD_M, MarkRing, Placed, PlacedMark, Shown, anchored,
+};
 pub use parts_cmds::{LooseState, PartState, PartsState, parts_state};
 pub use rights::{Acts, Right, own_param, own_target, right_of};
 pub use session::{Session, TURN_HISTORY_LIMIT, UNDO_LIMIT};

@@ -341,6 +341,10 @@ pub(crate) struct PlayLog {
     /// The holes and dust where rounds hit or went through ([`crate::MarkRing`]): a picture's,
     /// never hashed.
     pub(crate) marks: crate::marks::MarkRing,
+    /// How each character's body stood before the tick being stepped, for the marks a round
+    /// leaves on a body that drops within that tick (`play_cmds::note_postures`). Scratch:
+    /// refilled before every tick, never hashed.
+    pub(crate) postures: Vec<(EntityId, gamecraft_sim::Posture)>,
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,
