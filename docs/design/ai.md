@@ -304,7 +304,11 @@ that steps sideways). What the behaviours' queries did in the ticks is the tick'
 nowhere. The counts are in no hash, and the same on every machine for the same ticks. A bare
 field with one low wall and one threat, searched 10 m around, is 41 weighs: 33 candidates, and
 the wall's eight places weighed again crouched; and 82 rays of sight besides those of the ways
-and the peeks (`cover_work.rs`).
+and the peeks (`cover_work.rs`). Over a run: a guard behind a low wall for 20 s (`ai-low-wall`)
+5 170 rays and 989 weighs; four soldiers bounding over three crests for 150 s (`ai-relief-bound`)
+82 174 and 5 650; four guards bounding through three rows of walls for 50 s (`ai-bound-depth`)
+43 137 and 4 835, where it was 30 657 and 3 253 before the low wall and the relief bound, for
+the same run.
 
 ### A hedge is a wall
 
