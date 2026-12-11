@@ -1787,7 +1787,7 @@ and while playing, and refuses a value that is not a boolean by name).
 *The query* and *Teams*; `decisions.md` of that date): a place the relief of the terrain
 hides, dead ground behind a rise as the threat sees it (`query.cover`: `protection` above 0
 and `protected_by` null), is a cover to bound to as a place behind a solid is. Before, only
-a solid's places had their way looked for when a team's bound asked the query, and with more	han eight candidates hidden the dead ground ahead was never among the eight best by score
+a solid's places had their way looked for when a team's bound asked the query, and with more than eight candidates hidden the dead ground ahead was never among the eight best by score
 (the nearest ones), so a member without a solid ahead held behind the cover it had for the
 rest of the fight. Now the query looks for the way to the covers to bound to that gain the
 most ground towards the threat, hidden by the relief included, and a member ranks them by
