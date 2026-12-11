@@ -216,7 +216,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
-    gpu("gamecraft", "offscreen", 420),
+    gpu("gamecraft", "offscreen", 470),
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),
     gpu("gamecraft-cli", "debug_draw", 50),

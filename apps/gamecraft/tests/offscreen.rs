@@ -1285,3 +1285,107 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
         0
     );
 }
+
+/// The page's streamer, started with a memory budget and placed nowhere, stands where the
+/// first frame's camera does before the scene is built: the first sync builds the cells round
+/// it and not the whole world, the report says where it stands and what those cells hold, and
+/// the frames after keep it where the camera goes. With a budget of one byte only the view's
+/// own cell is resident, whatever it holds (`docs/design/streaming.md`, *The browser*).
+#[test]
+fn a_streamer_nobody_placed_stands_at_the_first_frame_s_camera() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.stream_within_memory(1).unwrap();
+    let before = view.streaming_report().unwrap();
+    assert_eq!(before.point, None, "placed nowhere yet");
+    assert_eq!(
+        before.resident.len(),
+        0,
+        "before the first view nothing is placed"
+    );
+    // The example valley is one cell wide: a valley of 2 km has cells beyond the first
+    // frame's, 256 chunks of ground where the own cell touches a few.
+    let mut world = example_world();
+    world
+        .terrain
+        .as_mut()
+        .expect("the example valley has a terrain")
+        .size_m = 2_048.0;
+    let mut game = Game::new(world);
+    let eye = game.camera(f64::from(WIDTH) / f64::from(HEIGHT)).position;
+    let own = gamecraft_project::Cell::of(eye[0], eye[2], before.settings.cell_m);
+
+    let draw = |game: &mut Game, view: &mut GameView| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+    };
+    draw(&mut game, &mut view);
+    let report = view.streaming_report().unwrap();
+    assert_eq!(
+        report.point,
+        Some(eye),
+        "the first frame's camera placed it"
+    );
+    assert_eq!(
+        report.resident,
+        vec![own],
+        "the view's own cell, whatever it holds"
+    );
+    assert!(report.resident_bytes > 1, "over the budget of one byte");
+    assert_eq!(
+        report.radius_m, before.settings.cell_m,
+        "one cell is in force"
+    );
+    assert!(!report.memory.as_ref().unwrap().fits);
+    assert!(
+        report.pending.len() > 1,
+        "the cells within one cell wait: {:?}",
+        report.pending
+    );
+    assert!(
+        report.memory.as_ref().unwrap().known_cells >= 1,
+        "the cell built was told what it holds"
+    );
+    // The first sync built the own cell only: not a chunk of the ground beyond it. A 2 km
+    // field is 16 by 16 chunks of 128 m; the own cell of 512 m touches at most 5 by 5.
+    let chunks = view.terrain_chunk_uploads();
+    println!(
+        "the first frame built {} terrain chunks for the own cell, {} bytes on the GPU",
+        chunks, report.resident_bytes
+    );
+    assert!((1..=30).contains(&chunks), "{chunks} chunks");
+
+    // Frames of a walk keep the streamer where the camera goes.
+    game.key(Key::Forward, true);
+    for _ in 0..12 {
+        game.frame(DT);
+        let problems = view.advance(&mut game).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let after = view.streaming_report().unwrap();
+    assert_ne!(after.point, Some(eye), "the streamer followed the camera");
+    assert_eq!(
+        after.resident,
+        vec![gamecraft_project::Cell::of(
+            after.point.unwrap()[0],
+            after.point.unwrap()[2],
+            after.settings.cell_m
+        )]
+    );
+    assert!(
+        after.resident_bytes
+            <= 1_u64.saturating_add(after.memory.as_ref().unwrap().largest_cell_bytes)
+    );
+}

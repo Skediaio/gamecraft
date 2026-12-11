@@ -662,7 +662,23 @@ impl ApplicationHandler for App {
                     let sounds = crate::web::load_sounds().await;
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
-                    let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
+                    let mut gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
+                    // The page streams its cells within a memory budget: a page has far less
+                    // memory than a native host (`docs/design/streaming.md`, *The browser*).
+                    // An eighth of what the browser says the device has, `?memory=<MiB>` over
+                    // it and `?memory=0` for none; what was decided is told on the console.
+                    let (budget, decided) = crate::stream_budget::page_budget(
+                        crate::web::query("memory").as_deref(),
+                        crate::web::device_memory_gib(),
+                    );
+                    for line in &decided {
+                        tell(line);
+                    }
+                    if let Some(bytes) = budget.bytes
+                        && let Err(e) = gpu.view.stream_within_memory(bytes)
+                    {
+                        tell(&e);
+                    }
                     // The start menu first, the simulation waiting for Play; `?play=` starts
                     // at once. A bundled game (`web::bundled_world`): the page is titled with
                     // its name.

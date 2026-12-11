@@ -63,6 +63,8 @@
     window.gcHud = text => { const hud = document.getElementById('gc-hud'); hud.hidden = !text; hud.textContent = text; };
     // Called by the wasm (src/web.rs): what the game is in the network session (`?net=`), as JSON text.
     window.gcNet = text => { window.__gcNet = text; };
+    // Called by the wasm (src/web.rs): how the page streams its cells within its memory budget, as JSON text.
+    window.gcStream = text => { window.__gcStream = text; };
     // Called by the wasm (src/web.rs): the world runs without its ground, and the card stays over it, saying why.
     window.gcGround = detail => {
       status.hidden = false;
