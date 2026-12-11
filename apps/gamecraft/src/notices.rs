@@ -9,7 +9,7 @@
 //! that player ([`shown_to`]): to it, to a tag it has, or to everyone. The messages for others
 //! stay in the journal and in `gm.overview`.
 
-use gamecraft_project::locale::Translate;
+use gamecraft_project::locale::{Catalog, Fallback, Translate};
 use gamecraft_world::{EntityId, Objective, ObjectiveStatus};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,6 +19,30 @@ use std::collections::BTreeMap;
 pub struct Notices {
     messages: Vec<String>,
     objectives: BTreeMap<String, ObjectiveStatus>,
+}
+
+/// Puts the `messages` of a `sim.state` answer in the language of this window: a message the
+/// server sent by key (its `key` with its `args`, as a notice carries them) is translated here,
+/// whatever language the server's words are in: a server opened without the game's pack shows
+/// the key itself, and one opened in another language its own words. A key no language of this
+/// window has keeps the server's words, as a message without a key does. Changed in place.
+pub fn in_own_language(messages: &mut Value, catalog: &Catalog, lang: &str) {
+    let Some(list) = messages.as_array_mut() else {
+        return;
+    };
+    for message in list.iter_mut() {
+        let Some(key) = message.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let args = message.get("args").cloned().unwrap_or(Value::Null);
+        let (own, found) = catalog.text(lang, key, &|name| args.get(name).cloned());
+        if found == Fallback::Key {
+            continue;
+        }
+        if let Some(map) = message.as_object_mut() {
+            map.insert("text".to_string(), Value::String(own));
+        }
+    }
 }
 
 /// Whether the player `viewer` sees the message `m` of a `sim.state` answer: one for everyone
