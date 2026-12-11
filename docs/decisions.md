@@ -8,6 +8,53 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: A contact is reported again when it changed: an enemy that moved, a count that differs or an enemy down, at most once every `report_every_s` of the team, by numbers of the `team` component
+
+Roadmap M7, the open item of *What was seen is an event* (above): report again when the enemy
+moved far enough or the count changed, without flooding the reader. Decisions:
+
+- **The thresholds are data of the `team` component**, as its other numbers are:
+  `report_moved_m` (1 to 1000 m, default 50), `report_every_s` (0.1 to 3600 s, default 5) and
+  `report_down` (default on). Written to the file only when they differ from their defaults,
+  so no document of before changes and no pinned hash moves; refused out of range naming the
+  field. `team.add` and `team.set` take them, `component.list` documents them and
+  `team.inspect` shows them. Why 50 m and 5 s: about the width of a slice of ground in a fire
+  fight and long enough that a count that flickers is not said; a behaviour on its own reports
+  by the same defaults. Chosen over a per-world setting: a team is who reports, and a pack
+  sets it per team (`design/ai.md`, *Teams*, *Reported again when it changed*).
+- **Three reasons, one event.** The same `report` event, with the same words by key, says why
+  it was said again in `again`: `moved` (an enemy `report_moved_m` or farther from where it
+  was reported **last**: the next move is measured from there, so a soldier working a wall is
+  a report every 50 m, not every second), `count` (a member sees a number of enemies that
+  differs from the `count` it said last, judged per member so that two members with a
+  different view do not answer each other for ever) and `down` (a reported enemy went
+  down, said once, by the member that saw it; with `report_down` off the count is said but the
+  enemy is not named). `again` is left out of a first sighting, so that JSON is as it was.
+  Chosen over events of their own: a trigger, a script and `ai.reports` read one event.
+- **The clock is the team's, and news does not wait.** A repeat is said only when the team's
+  last report is `report_every_s` old, at most one a tick, and only what still holds then (an
+  enemy that moved and moved back says nothing: a report of the state, not of a history). A
+  **new** enemy is news: it is said at once and starts the clock over. So a member says at
+  most one report a tick, a repeat never comes in the tick of news, and besides its news a
+  team says at most one repeat every `report_every_s`, however many members and enemies there
+  are. Chosen over a clock per enemy: ten enemies moving are
+  one sentence every five seconds, not ten.
+- **Nothing of it is in a hash.** The book of what was said (`Said`: where each enemy was
+  reported last, whether it was reported down, the tick and the count of the last report) is
+  kept beside the contact's own report, out of the state: the same world steps to the same
+  hash with the repeats said or hushed. The team's numbers are in the static hash as any
+  document text is (as `spacing_m` is), which is why the proof is the unchanged
+  `ai-report` scenario (the native wasmcheck report byte-identical to the base) and not a
+  world with other numbers.
+
+Oracles: `gamecraft-world` (`tests/team.rs`: the defaults, the file and the refusals),
+`gamecraft-sim` (`tests/it/reports.rs`: a move measured from the last report, the clock and
+the news, a count that still holds and is judged per member, a down once and not named, a
+behaviour on its own;
+`src/reports.rs`: the cap, the clock and the hash with the repeats hushed) and
+`gamecraft-engine` (`tests/it/teams.rs`: the commands; `tests/it/reports.rs`: the event and
+`ai.reports`).
+
 ### 2026-12-11: A page chooses its streaming radius from a memory budget: an eighth of what the browser says the device has, 256 MiB by default, counted and never timed
 
 The last bullet of step 2 of `design/streaming.md`, *The browser*. A page has far less memory

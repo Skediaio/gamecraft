@@ -23,19 +23,49 @@
 //!   there is none.
 //! - **When**: the tick of the event.
 //!
-//! A contact that is lost arms the reports again, as it does `contact`: the enemies reported
-//! are kept beside the contact's report in [`crate::teams`], at most [`REPORTED_MAX`] of
-//! them. A told knowledge alone never reports: `seen` is set by perception only, so the
-//! reporter is an eye-witness.
+//! A contact that is lost arms the reports again, as it does `contact`: what was said is
+//! kept beside the contact's own report in [`crate::teams`] ([`Said`]), at most
+//! [`REPORTED_MAX`] enemies of it. A told knowledge alone never reports: `seen` is set by
+//! perception only, so the reporter is an eye-witness.
+//!
+//! # Reported again
+//!
+//! Once a contact was said, it is **reported again when it changed** (2026-12-11), and never
+//! more often than the team's numbers allow, so a reader is not flooded ([`raise`]). The
+//! numbers are data of the `team` component ([`gamecraft_world::ReportRule`]), with the
+//! engine's defaults for a behaviour on its own:
+//!
+//! - **Moved**: an enemy that was reported in this contact is seen again `report_moved_m` or
+//!   farther from where it was reported last ([`Again::Moved`]): where it is now, by the
+//!   first member by id that sees it there. A move is measured from the report before it,
+//!   never from the first place.
+//! - **Count**: a member sees a number of enemies that differs from the `count` it said last
+//!   (a member that said nothing yet: from the team's last report; [`Again::Count`]): said
+//!   about the nearest enemy it sees. Judged per member, so two members with a different view
+//!   do not answer each other for ever.
+//! - **Down**: an enemy that was reported in this contact went down, and the team's
+//!   `report_down` is on ([`Again::Down`]): said by the member that saw it go down, else the
+//!   first by id with the numbers, where it lies. Nothing more is said about that enemy.
+//!
+//! What keeps the noise bounded: a member says at most one report a tick; a repeat is said
+//! only when the team's last report is `report_every_s` old, at most one a tick, and only
+//! what still holds then (an enemy that moved and moved back, or a count that rose and fell
+//! back, says nothing); a move is said once per place and a down once; and a **new** enemy
+//! (one nobody reported in this contact) is news: it is said at once, whatever the clock,
+//! and starts the clock over. So a member says at most one report a tick, a repeat comes
+//! never in the tick of news, and besides its news a team says at most one repeat every
+//! `report_every_s`, however many members and enemies there are. The event says which it is
+//! in `again` ([`EventKind::Report::again`]; `None` for a first sighting, left out of its
+//! JSON, so that JSON is as it was).
 
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg};
-use gamecraft_world::{Entity, EntityId, World, ZoneShape};
+use gamecraft_world::{Entity, EntityId, ReportRule, World, ZoneShape};
 
 use crate::ai::REACT_KNOWLEDGE;
 use crate::behaviour::Brain;
-use crate::events::EventKind;
+use crate::events::{Again, EventKind};
 
 /// The step the words of a report round a distance to, metres: a soldier says three hundred
 /// metres, not 284.7 ([`rounded_distance_m`]). The event itself carries the distance as it
@@ -202,48 +232,158 @@ pub fn the_place(world: &World, at: [f64; 3]) -> Option<EntityId> {
     best.map(|(_, id)| id)
 }
 
-/// Notes in `reported` that `enemy` was reported in the contact: at most [`REPORTED_MAX`] are
-/// kept; beyond it the lowest id is forgotten first, and may be reported again.
-pub fn note_reported(reported: &mut std::collections::BTreeSet<EntityId>, enemy: EntityId) {
-    if reported.len() >= REPORTED_MAX && !reported.contains(&enemy) {
-        let lowest = reported.iter().next().copied();
-        if let Some(lowest) = lowest {
-            reported.remove(&lowest);
-        }
-    }
-    reported.insert(enemy);
+/// What is said of one enemy of a contact: where it was reported last, and whether it was
+/// reported down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Of {
+    /// Where it was reported last (its chest): a move is measured from here.
+    pub at: [f64; 3],
+    /// It was reported down: nothing more is said of it.
+    pub down: bool,
 }
 
-/// Says the reports of one contact ([`crate::teams`], the module docs): for every member
-/// that decides, in id order, the enemies it **sees by its own eyes** and **has noticed**
-/// (knowledge at [`REACT_KNOWLEDGE`]) that are not in `reported` yet; when there are, it
-/// says one `report` about the nearest of them (the lowest id on a tie), with how many
-/// enemies it sees in all, and they are all noted as reported: each enemy is reported once
-/// a contact, and a member says at most one report a tick. A member without the AI numbers
-/// says nothing (`Brain::ai`), and so does one whose own place or the enemy's is not a
-/// finite number (there is no distance or bearing to say). A member that is only told of an
-/// enemy does not see it (`seen` is perception's), so it never reports.
+/// What a team, or a behaviour on its own, said of its contact: a report of the state, never
+/// a decision, so it is in no hash.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Said {
+    /// Every enemy reported in this contact, by id, and where each was reported last: at
+    /// most [`REPORTED_MAX`]; beyond it the lowest id is forgotten first, and may be
+    /// reported again.
+    pub reported: BTreeMap<EntityId, Of>,
+    /// The tick of the team's last report: a repeat waits for the rule's time from it.
+    /// `None` until the first.
+    pub last_tick: Option<u64>,
+    /// The `count` of the team's last report: how many enemies its reporter saw then.
+    pub last_count: Option<u32>,
+    /// The count each member said last, by id: a count is judged against what the member
+    /// itself reported, so two members with a different view do not answer each other for
+    /// ever (a member that said nothing yet is judged against the team's last report).
+    pub counts: BTreeMap<EntityId, u32>,
+}
+
+impl Said {
+    /// Notes that `member` said it sees `count` enemies.
+    pub(crate) fn said_count(&mut self, member: EntityId, count: u32) {
+        self.counts.insert(member, count);
+    }
+
+    /// The count `member` is judged against: what it said last, else the team's last report.
+    fn baseline(&self, member: EntityId) -> Option<u32> {
+        self.counts.get(&member).copied().or(self.last_count)
+    }
+
+    /// Notes that `enemy` was reported at `at` (its chest), and whether it was down
+    /// already (a body first reported is not reported down after it): a move is measured
+    /// from there from now on.
+    pub(crate) fn note(&mut self, enemy: EntityId, at: [f64; 3], down: bool) {
+        if self.reported.len() >= REPORTED_MAX && !self.reported.contains_key(&enemy) {
+            let lowest = self.reported.keys().next().copied();
+            if let Some(lowest) = lowest {
+                self.reported.remove(&lowest);
+            }
+        }
+        self.reported.insert(enemy, Of { at, down });
+    }
+
+    /// Whether a repeat may be said at `tick`: the last report is `every_ticks` old, and
+    /// there was one (the first sighting is news and never waits).
+    fn due(&self, tick: u64, every_ticks: u64) -> bool {
+        self.last_tick
+            .is_some_and(|last| tick.saturating_sub(last) >= every_ticks)
+    }
+}
+
+/// The least time between two reports, in whole ticks (at least one).
+fn every_ticks_of(seconds: f64) -> u64 {
+    let ticks = (seconds * f64::from(crate::TICK_HZ)).round();
+    if ticks.is_finite() && ticks >= 1.0 {
+        (ticks as u64).min((u64::MAX as f64) as u64)
+    } else {
+        1
+    }
+}
+
+/// How many enemies `ai` sees now: the entries it sees, less those of an enemy that is down
+/// or gone (its entry is dropped the tick after, and a casualty is nobody's sighting).
+pub(crate) fn seen_count(ai: &crate::ai::Ai, world: &World) -> u32 {
+    ai.knowledge
+        .iter()
+        .filter(|(enemy, k)| k.seen && world.entity(**enemy).is_some_and(|e| !e.is_down()))
+        .count()
+        .min(u32::MAX as usize) as u32
+}
+
+/// The members of `deciding` with the numbers, in id order, with where each stands: the
+/// reporters of a repeat.
+fn with_numbers<'a>(
+    deciding: &'a [EntityId],
+    world: &'a World,
+    brains: &'a BTreeMap<EntityId, Brain>,
+) -> impl Iterator<Item = (EntityId, &'a Entity, &'a crate::ai::Ai)> + 'a {
+    deciding.iter().filter_map(|&m| {
+        let ai = brains.get(&m).and_then(|b| b.ai.as_ref())?;
+        let me = world.entity(m)?;
+        Some((m, me, ai))
+    })
+}
+
+/// The nearest enemy `ai` sees and has noticed, that stands (not down, not gone: a casualty
+/// is not a sighting, as in [`seen_count`]) and that `of` accepts, with where it sees it;
+/// `None` without one, or where the reporter's own place or the enemy's is not a finite
+/// number.
+fn nearest(
+    me: &Entity,
+    ai: &crate::ai::Ai,
+    world: &World,
+    of: impl Fn(EntityId) -> bool,
+) -> Option<(f64, EntityId, [f64; 3])> {
+    let mut first_of: Vec<(f64, EntityId, [f64; 3])> = ai
+        .knowledge
+        .iter()
+        .filter(|(enemy, k)| {
+            k.seen
+                && k.knowledge >= REACT_KNOWLEDGE
+                && world.entity(**enemy).is_some_and(|e| !e.is_down())
+                && of(**enemy)
+        })
+        .filter_map(|(enemy, k)| {
+            distance_m(me.position, k.last_known).map(|d| (d, *enemy, k.last_known))
+        })
+        .collect();
+    first_of.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    first_of.first().copied()
+}
+
+/// Of whom a report is said and when: the team (`None` for a behaviour on its own), the tick
+/// of the simulation's step as the teams count it, and the rule the contact is reported again
+/// by (the team's numbers, else the engine's defaults).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Speaking {
+    pub team: Option<EntityId>,
+    pub tick: u64,
+    pub rule: ReportRule,
+}
+
+/// Says what the members of a contact see and, once it was said, what changed of it (the
+/// module docs): [`Speaking::rule`] bounds the repeats.
 pub(crate) fn raise(
-    team: Option<EntityId>,
+    speaking: &Speaking,
     deciding: &[EntityId],
     world: &World,
     brains: &BTreeMap<EntityId, Brain>,
-    reported: &mut std::collections::BTreeSet<EntityId>,
+    said: &mut Said,
     raised: &mut Vec<EventKind>,
 ) {
-    for &m in deciding {
-        let Some(ai) = brains.get(&m).and_then(|b| b.ai.as_ref()) else {
-            continue;
-        };
-        let Some(me) = world.entity(m) else {
-            continue;
-        };
-        // (distance, enemy, where it sees it): the nearest first, the lowest id on a tie.
+    let Speaking { team, tick, rule } = *speaking;
+    // News: as many reports as members with an enemy nobody reported in this contact, one a
+    // member, about the nearest of them; the tick of the team's last report and the count of
+    // the last of them are what a repeat is measured from.
+    for (m, me, ai) in with_numbers(deciding, world, brains) {
         let mut first_of: Vec<(f64, EntityId, [f64; 3])> = ai
             .knowledge
             .iter()
             .filter(|(enemy, k)| {
-                k.seen && k.knowledge >= REACT_KNOWLEDGE && !reported.contains(enemy)
+                k.seen && k.knowledge >= REACT_KNOWLEDGE && !said.reported.contains_key(enemy)
             })
             .filter_map(|(enemy, k)| {
                 distance_m(me.position, k.last_known).map(|d| (d, *enemy, k.last_known))
@@ -259,12 +399,7 @@ pub(crate) fn raise(
         let Some(bearing) = bearing_deg(me.position, position) else {
             continue;
         };
-        let count = ai
-            .knowledge
-            .values()
-            .filter(|k| k.seen)
-            .count()
-            .min(u32::MAX as usize) as u32;
+        let count = seen_count(ai, world);
         raised.push(EventKind::Report {
             team,
             entity: m,
@@ -274,10 +409,126 @@ pub(crate) fn raise(
             bearing_deg: bearing,
             distance_m: distance,
             place: the_place(world, position),
+            again: None,
         });
-        for (_, enemy, _) in first_of {
-            note_reported(reported, enemy);
+        for (_, enemy, position) in first_of {
+            let down = world.entity(enemy).is_some_and(Entity::is_down);
+            said.note(enemy, position, down);
         }
+        said.last_tick = Some(tick);
+        said.last_count = Some(count);
+        said.said_count(m, count);
+    }
+    // News was said this tick: its report is the last one, and the clock starts there.
+    if said.last_tick.is_none() || !said.due(tick, every_ticks_of(rule.every_s)) {
+        return;
+    }
+    // A repeat, at most one a tick, by what matters most: an enemy down, a move, a count.
+    if rule.down {
+        let down = said
+            .reported
+            .iter()
+            .find(|(enemy, of)| !of.down && world.entity(**enemy).is_some_and(Entity::is_down))
+            .map(|(enemy, _)| *enemy);
+        if let Some(enemy) = down {
+            // The member that saw it go down (it sees it now, as the tick before ended),
+            // else the first by id with the numbers.
+            let reporter = with_numbers(deciding, world, brains)
+                .find(|(_, _, ai)| ai.knowledge.get(&enemy).is_some_and(|k| k.seen))
+                .or_else(|| with_numbers(deciding, world, brains).next());
+            if let Some((m, me, ai)) = reporter {
+                let lying = world.entity(enemy).map_or([0.0; 3], |e| e.position);
+                if let Some((bearing, distance)) =
+                    bearing_deg(me.position, lying).zip(distance_m(me.position, lying))
+                {
+                    let count = seen_count(ai, world);
+                    raised.push(EventKind::Report {
+                        team,
+                        entity: m,
+                        enemy,
+                        position: lying,
+                        count,
+                        bearing_deg: bearing,
+                        distance_m: distance,
+                        place: the_place(world, lying),
+                        again: Some(Again::Down),
+                    });
+                    if let Some(of) = said.reported.get_mut(&enemy) {
+                        of.down = true;
+                    }
+                    said.last_tick = Some(tick);
+                    said.last_count = Some(count);
+                    said.said_count(m, count);
+                    return;
+                }
+            }
+        }
+    }
+    for (m, me, ai) in with_numbers(deciding, world, brains) {
+        // The nearest reported enemy this member sees farther than `moved_m` from where it
+        // was reported last, and not one reported down.
+        let moved = nearest(me, ai, world, |enemy| {
+            said.reported.get(&enemy).is_some_and(|of| {
+                !of.down
+                    && ai
+                        .knowledge
+                        .get(&enemy)
+                        .and_then(|k| distance_m(of.at, k.last_known))
+                        .is_some_and(|d| d >= rule.moved_m)
+            })
+        });
+        let Some((distance, enemy, position)) = moved else {
+            continue;
+        };
+        let Some(bearing) = bearing_deg(me.position, position) else {
+            continue;
+        };
+        let count = seen_count(ai, world);
+        raised.push(EventKind::Report {
+            team,
+            entity: m,
+            enemy,
+            position,
+            count,
+            bearing_deg: bearing,
+            distance_m: distance,
+            place: the_place(world, position),
+            again: Some(Again::Moved),
+        });
+        said.note(enemy, position, false);
+        said.last_tick = Some(tick);
+        said.last_count = Some(count);
+        said.said_count(m, count);
+        return;
+    }
+    // A count that differs from what the member said last (else from the team's last report):
+    // said about the nearest enemy seen.
+    for (m, me, ai) in with_numbers(deciding, world, brains) {
+        let count = seen_count(ai, world);
+        if said.baseline(m) == Some(count) {
+            continue;
+        }
+        let Some((distance, enemy, position)) = nearest(me, ai, world, |_| true) else {
+            continue;
+        };
+        let Some(bearing) = bearing_deg(me.position, position) else {
+            continue;
+        };
+        raised.push(EventKind::Report {
+            team,
+            entity: m,
+            enemy,
+            position,
+            count,
+            bearing_deg: bearing,
+            distance_m: distance,
+            place: the_place(world, position),
+            again: Some(Again::Count),
+        });
+        said.last_tick = Some(tick);
+        said.last_count = Some(count);
+        said.said_count(m, count);
+        return;
     }
 }
 
@@ -488,22 +739,194 @@ mod tests {
     }
 
     #[test]
-    fn the_reported_of_a_contact_are_capped() {
-        let mut reported = std::collections::BTreeSet::new();
-        for i in 1..=REPORTED_MAX as u64 {
-            note_reported(&mut reported, EntityId(i));
+    fn a_report_said_again_is_in_no_state_hash() {
+        use crate::Sim;
+        use gamecraft_world::{
+            Behaviour, BehaviourMode, Character, Component, EntityDraft, Health, Tags, Terrain,
+            TerrainSource,
+        };
+
+        /// A lone red guard with the numbers at the origin, facing north, that sees 300 m,
+        /// and a blue character 30 m north.
+        fn meeting() -> (World, EntityId, EntityId) {
+            let mut w = World::new("reports", 23);
+            w.terrain = Some(Terrain {
+                size_m: 1024.0,
+                cell_m: 4.0,
+                source: TerrainSource::Flat { height_m: 0.0 },
+                ..Terrain::default()
+            });
+            w.environment.time_of_day_h = 12.0;
+            w.environment.wind_speed_mps = 0.0;
+            let red = w
+                .add_entity(EntityDraft {
+                    name: "red".into(),
+                    position: [0.0; 3],
+                    components: vec![
+                        Component::Character(Character::default()),
+                        Component::Health(Health::default()),
+                        Component::Tags(Tags {
+                            tags: vec!["team:red".into()],
+                        }),
+                        Component::Behaviour(Behaviour {
+                            mode: BehaviourMode::Guard,
+                            team: "red".into(),
+                            reaction_s: 0.0,
+                            search_s: 0.0,
+                            view_range_m: 300.0,
+                            engage_range_m: 200.0,
+                            spot_time_s: 0.0,
+                            precision: 0.5,
+                            ..Behaviour::default()
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            let blue = w
+                .add_entity(EntityDraft {
+                    name: "blue".into(),
+                    position: [0.0, 0.0, -30.0],
+                    rotation_y_deg: 180.0,
+                    components: vec![
+                        Component::Character(Character::default()),
+                        Component::Health(Health::default()),
+                        Component::Tags(Tags {
+                            tags: vec!["team:blue".into()],
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            (w, red, blue)
         }
-        assert_eq!(reported.len(), REPORTED_MAX);
-        assert!(reported.contains(&EntityId(1)));
-        note_reported(&mut reported, EntityId(1));
+
+        /// Puts `entity` at `at` in the running world, between two ticks.
+        fn move_to(sim: &mut Sim, entity: EntityId, at: [f64; 3]) {
+            let mut world = sim.world().clone();
+            world.entity_mut(entity).unwrap().position = at;
+            sim.replace_world(world).unwrap();
+        }
+
+        /// The health of `entity` of the running world to `current`, between two ticks.
+        fn hurt(sim: &mut Sim, entity: EntityId, current: f64) {
+            let mut world = sim.world().clone();
+            let e = world.entity_mut(entity).unwrap();
+            let Component::Health(h) = e
+                .components
+                .iter_mut()
+                .find(|c| matches!(c, Component::Health(_)))
+                .unwrap()
+            else {
+                panic!("no health on {entity}");
+            };
+            h.current = current;
+            sim.replace_world(world).unwrap();
+        }
+
+        // The same document, stepped twice the same: once as it is, with the repeats said,
+        // and once hushed (the clock of every contact set to now after each tick, so no
+        // repeat is ever due). What is said of a contact is a report of the state, so the two
+        // must hash the same at every tick, move, count and down alike.
+        let (w, _red, blue) = meeting();
+        let mut said = Sim::new(w).unwrap();
+        let (w, _red, blue_hushed) = meeting();
+        let mut hushed = Sim::new(w).unwrap();
+        assert_eq!(blue, blue_hushed);
+        let mut repeats = Vec::new();
+        for tick in 1..=1500u64 {
+            match tick {
+                600 => {
+                    // 57 m from where it was reported: a move, by the defaults.
+                    move_to(&mut said, blue, [34.0, 0.0, -76.0]);
+                    move_to(&mut hushed, blue, [34.0, 0.0, -76.0]);
+                }
+                1000 => {
+                    hurt(&mut said, blue, 0.0);
+                    hurt(&mut hushed, blue, 0.0);
+                }
+                _ => {}
+            }
+            said.step(1);
+            hushed.step(1);
+            hushed.contacts.hush(tick);
+            repeats.extend(
+                said.take_events()
+                    .into_iter()
+                    .filter_map(|e| match e.kind {
+                        EventKind::Report { again, .. } => Some((e.tick, again)),
+                        _ => None,
+                    })
+                    .filter(|(_, again)| again.is_some()),
+            );
+            let hushed_repeats = hushed
+                .take_events()
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::Report { again, .. } => Some(again),
+                    _ => None,
+                })
+                .filter(Option::is_some)
+                .count();
+            assert_eq!(
+                hushed_repeats, 0,
+                "hushed, nothing is said again at tick {tick}"
+            );
+            assert_eq!(said.state_hash(), hushed.state_hash(), "tick {tick}");
+        }
+        let kinds: Vec<Option<Again>> = repeats.iter().map(|(_, again)| *again).collect();
+        assert!(
+            kinds.contains(&Some(Again::Moved)) && kinds.contains(&Some(Again::Down)),
+            "the run said a move and a down: {repeats:?}"
+        );
+    }
+    #[test]
+    fn the_reported_of_a_contact_are_capped_and_a_repeat_waits_for_the_clock() {
+        let mut said = Said::default();
+        for i in 1..=REPORTED_MAX as u64 {
+            said.note(EntityId(i), [i as f64, 0.0, 0.0], false);
+        }
+        assert_eq!(said.reported.len(), REPORTED_MAX);
+        assert!(said.reported.contains_key(&EntityId(1)));
+        said.note(EntityId(1), [1.0, 0.0, 0.0], false);
         assert_eq!(
-            reported.len(),
+            said.reported.len(),
             REPORTED_MAX,
             "one already there is nothing new"
         );
-        note_reported(&mut reported, EntityId(REPORTED_MAX as u64 + 1));
-        assert_eq!(reported.len(), REPORTED_MAX, "the lowest id went");
-        assert!(!reported.contains(&EntityId(1)));
-        assert!(reported.contains(&EntityId(REPORTED_MAX as u64 + 1)));
+        assert_eq!(
+            said.reported.get(&EntityId(1)).map(|of| of.at),
+            Some([1.0, 0.0, 0.0]),
+            "and where it was reported last is kept"
+        );
+        said.note(EntityId(REPORTED_MAX as u64 + 1), [0.0; 3], false);
+        assert_eq!(said.reported.len(), REPORTED_MAX, "the lowest id went");
+        assert!(!said.reported.contains_key(&EntityId(1)));
+        assert!(
+            said.reported
+                .contains_key(&EntityId(REPORTED_MAX as u64 + 1))
+        );
+        // A note makes an enemy one not reported down; a down is kept until it is reported
+        // again somewhere else.
+        // A body first reported is down from the start: nothing more is said of it.
+        said.note(EntityId(3), [3.0, 0.0, 0.0], true);
+        assert!(said.reported.get(&EntityId(3)).unwrap().down);
+        said.note(EntityId(3), [3.0, 0.0, 0.0], false);
+        assert!(!said.reported.get(&EntityId(3)).unwrap().down);
+        // The clock: nothing is due before the first report; then `every_ticks` after the
+        // last one, counted from the tick of the team's last report.
+        assert!(!said.due(10_000, 300), "no report yet: the first is news");
+        said.last_tick = Some(100);
+        assert!(!said.due(399, 300));
+        assert!(said.due(400, 300));
+        assert!(said.due(1_000_000, 300));
+        assert!(!said.due(400, 301));
+        assert_eq!(every_ticks_of(5.0), 300);
+        assert_eq!(every_ticks_of(2.0), 120);
+        assert_eq!(every_ticks_of(0.1), 6);
+        assert_eq!(every_ticks_of(0.0), 1, "a tenth of nothing is one tick");
+        assert_eq!(every_ticks_of(f64::NAN), 1);
+        assert_eq!(every_ticks_of(f64::INFINITY), 1);
+        assert_eq!(every_ticks_of(1e300), (u64::MAX as f64) as u64);
     }
 }

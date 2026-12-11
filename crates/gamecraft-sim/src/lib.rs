@@ -349,7 +349,7 @@ pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
-pub use events::{Cause, Event, EventKind, ItemPlace, VehicleOutcome};
+pub use events::{Again, Cause, Event, EventKind, ItemPlace, VehicleOutcome};
 pub use falls::{
     FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS, WATER_FATAL_ENTRY_MPS,
     WATER_SAFE_ENTRY_MPS,

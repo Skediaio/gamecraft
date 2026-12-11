@@ -2,7 +2,9 @@
 //! `report` event carries its words by key (`key`, `args`, `text` in the language in use,
 //! `direction`), a trigger on it relays them as a message by key with `$report`, a script
 //! with `event.key` and `event.args`, `trigger.add` refuses `$report` where it has no value,
-//! and `ai.reports` lists the reports of the run.
+//! and `ai.reports` lists the reports of the run. And a contact is **reported again when it
+//! changed** (2026-12-11): the same event with `again` (`moved`, `count` or `down`), by the
+//! numbers of the team.
 
 #![allow(
     clippy::unwrap_used,
@@ -366,4 +368,110 @@ fn ai_reports_lists_the_reports_of_a_character_or_of_a_team_and_refuses_an_unkno
         .unwrap_err()
         .to_string();
     assert!(e.contains("`who`"), "{e}");
+}
+
+#[test]
+fn a_contact_is_reported_again_when_it_changed_with_its_words_and_its_reason() {
+    // (2026-12-11) The team's numbers say when: here a move of 20 m and a clock of a second.
+    let mut s = field();
+    let team = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Squad", "members": ["Guard"], "report_moved_m": 20,
+               "report_every_s": 1}),
+    )["team"]["id"]
+        .as_u64()
+        .unwrap();
+    ok(&mut s, "sim.start", Value::Null);
+    let step = ok(&mut s, "sim.step", json!({"ticks": 3}));
+    let first = reports(&step);
+    assert_eq!(first.len(), 1, "{}", step["events"]);
+    assert!(
+        first[0].get("again").is_none(),
+        "a first sighting says no reason: {}",
+        first[0]
+    );
+    // The player moves 25 m: farther than the team's 20 m. Said again, as a move, by the same
+    // member, with the same words by key (the distance is the new one) and the reason.
+    ok(&mut s, "entity.set", json!({"id": PLAYER, "at": [0, 45]}));
+    let step = ok(&mut s, "sim.step", json!({"ticks": 120}));
+    let said = reports(&step);
+    let again: Vec<&Value> = said.iter().filter(|r| r.get("again").is_some()).collect();
+    assert_eq!(again.len(), 1, "{}", step["events"]);
+    let r = again[0];
+    assert_eq!(
+        (
+            r["again"].as_str(),
+            r["entity"].as_u64(),
+            r["enemy"].as_u64(),
+            r["team"].as_u64(),
+            r["count"].as_u64()
+        ),
+        (
+            Some("moved"),
+            Some(GUARD),
+            Some(PLAYER),
+            Some(team),
+            Some(1)
+        ),
+        "{r}"
+    );
+    assert_eq!(r["direction"], json!("south"), "{r}");
+    assert_eq!(r["key"], json!("report.sighting.south"), "{r}");
+    let distance = ((r["distance_m"].as_f64().unwrap() / 10.0).round() * 10.0) as u64;
+    assert!(
+        (65..=75).contains(&distance),
+        "65 m from the guard, rounded to ten: {r}"
+    );
+    assert_eq!(r["args"]["distance"], json!(distance), "{r}");
+    assert_eq!(
+        r["text"],
+        json!(format!("Guard: 1 enemy, {distance} m, south"))
+    );
+    // Listed with the reason, in Flemish too; the first sighting without one.
+    ok(&mut s, "ui.setting", json!({"lang": "nl-BE"}));
+    let listed = ok(&mut s, "ai.reports", json!({"entity": team}));
+    let both = listed["reports"].as_array().unwrap();
+    assert_eq!(both.len(), 2, "{listed}");
+    assert!(both[0].get("again").is_none(), "{listed}");
+    assert_eq!(both[1]["again"], json!("moved"));
+    assert_eq!(
+        both[1]["text"],
+        json!(format!("Guard: 1 vijand, {distance} m, zuid"))
+    );
+    ok(&mut s, "ui.setting", json!({"lang": "en"}));
+    // The player goes down where it stands: said once, as a down, naming the enemy and where
+    // it lies, with how many the guard sees standing; nothing more about it.
+    ok(
+        &mut s,
+        "entity.set_component",
+        json!({"id": PLAYER, "component": {"type": "health", "current": 0}}),
+    );
+    let step = ok(&mut s, "sim.step", json!({"ticks": 120}));
+    let said = reports(&step);
+    let downs: Vec<&Value> = said.iter().filter(|r| r["again"] == "down").collect();
+    assert_eq!(downs.len(), 1, "{}", step["events"]);
+    assert_eq!(
+        (downs[0]["enemy"].as_u64(), downs[0]["count"].as_u64()),
+        (Some(PLAYER), Some(0)),
+        "{}",
+        downs[0]
+    );
+    assert_eq!(
+        downs[0]["text"],
+        json!(format!("Guard: 0 enemies, {distance} m, south")),
+        "{}",
+        downs[0]
+    );
+    let step = ok(&mut s, "sim.step", json!({"ticks": 120}));
+    assert!(
+        reports(&step).is_empty(),
+        "nothing more: {}",
+        step["events"]
+    );
+    let all = ok(&mut s, "ai.reports", json!({}))["reports"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(all, 3);
 }

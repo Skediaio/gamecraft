@@ -56,6 +56,23 @@ pub enum Cause {
     Reperfusion,
 }
 
+/// Why a contact was reported again ([`crate::reports`], *Reported again*): what changed of
+/// it since the team's last report. A first sighting says nothing of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Again {
+    /// An enemy the team reported stands `report_moved_m` or farther from where it was
+    /// reported last: the report says where it is now.
+    Moved,
+    /// A member sees a number of enemies that differs from the `count` it said last (the
+    /// team's last report, for a member that said nothing yet): the report says how many it
+    /// sees now, about the nearest of them.
+    Count,
+    /// An enemy the team reported went down: the report says where it lies. Nothing more is
+    /// said of that enemy.
+    Down,
+}
+
 /// Where an item is in a container: the container, the slot by its name and the item's index
 /// in it (what `inventory.move` answers as `to`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -718,9 +735,10 @@ pub enum EventKind {
     /// how many enemies it sees now; `bearing_deg` and `distance_m` from the reporter to that
     /// enemy: a compass bearing, clockwise from north (0 north, 90 east), and the horizontal
     /// distance; `place` the smallest named `zone` entity that holds the point, `None` in the
-    /// open. Everything of it is what the simulation already knew, so it is in no hash. A
-    /// trigger waits for it with `{"event": "report", "who"?, "target"?}`; the session
-    /// adds the words, by key (`docs/design/locale.md`).
+    /// open; `again` says why it was said again (`moved`, `count` or `down`), and is left
+    /// out of a first sighting. Everything of it is what the simulation already knew, so it
+    /// is in no hash. A trigger waits for it with `{"event": "report", "who"?, "target"?}`;
+    /// the session adds the words, by key (`docs/design/locale.md`).
     Report {
         /// The team, for a member of one; `None` for a behaviour on its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -740,6 +758,11 @@ pub enum EventKind {
         /// The smallest named `zone` entity that holds the enemy's place; `None` in the open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         place: Option<EntityId>,
+        /// Why a contact was reported **again** ([`crate::reports`], 2026-12-11): the enemy
+        /// moved, the count of enemies seen changed, or it went down. `None` for the first
+        /// sighting of an enemy in a contact, and then left out, so that JSON is as it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<Again>,
     },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets

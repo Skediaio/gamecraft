@@ -412,6 +412,23 @@ pub const TEAM_BOUND_MIN_S: f64 = 1.0;
 /// The step of a `team`'s bounding overwatch when none is given, seconds: long enough to
 /// reach the next cover and to fire from it.
 pub const TEAM_BOUND_DEFAULT_S: f64 = 20.0;
+/// Closest an enemy must stand from where it was reported for a `team` to report it again,
+/// metres.
+pub const TEAM_REPORT_MOVED_MIN_M: f64 = 1.0;
+/// Farthest, metres.
+pub const TEAM_REPORT_MOVED_MAX_M: f64 = 1000.0;
+/// How far an enemy must have moved from where it was reported for a `team` to report it
+/// again, metres, when none is given: about the width of a fire fight's slice of ground, far
+/// enough that a soldier working a wall is not a report every second.
+pub const TEAM_REPORT_MOVED_DEFAULT_M: f64 = 50.0;
+/// Least time between two reports of one `team`, seconds (a tenth: a report waits for nothing
+/// that comes sooner).
+pub const TEAM_REPORT_EVERY_MIN_S: f64 = 0.1;
+/// The least time between two reports of one `team` when none is given, seconds: long enough
+/// that a count that flickers is not said, short enough that a move is news when it comes.
+pub const TEAM_REPORT_EVERY_DEFAULT_S: f64 = 5.0;
+/// Whether a `team` reports an enemy that went down, when none is given.
+pub const TEAM_REPORT_DEFAULT_DOWN: bool = true;
 /// Most characters that may work on one `task` at once.
 pub const TASK_SLOTS_MAX: u32 = 32;
 /// Longest one work on a `task` takes, seconds.
