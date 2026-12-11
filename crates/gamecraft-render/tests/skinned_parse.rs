@@ -591,3 +591,105 @@ fn a_clip_that_does_not_build_is_a_sentence_and_the_file_s_clip_plays() {
         "the file's own walk"
     );
 }
+
+/// A recipe of a clip file renames the clip it takes (`decisions.md`, 2026-12-11): it plays
+/// under the recipe's `name`, in front of the file's own as a retargeted clip is, so a recipe
+/// named like one of them takes its place, and the name the file's own clip has is no clip of
+/// the model.
+#[test]
+fn a_recipe_of_a_clip_file_renames_the_clip_and_takes_the_place_of_a_clip_of_that_name() {
+    // A clip of a head turning, at a speed of its own (the file's walk says 1.6).
+    let nod = json!({"gamecraft_clip": 1, "name": "nod", "speed_mps": 1.1, "times": [0, 0.5, 1.0],
+        "tracks": [{"joint": "head", "rotation": [[0, 0, 0, 1], [0.087, 0, 0, 0.996], [0, 0, 0, 1]]},
+                   {"joint": "pelvis", "translation": [[0, 0.9, 0], [0, 0.9, 0], [0, 0.9, 0]]}]});
+    let nod = serde_json::to_vec(&nod).unwrap();
+    let list = list_of(json!([
+        {"name": "walk", "clip": "nod.clip.json"},
+        {"name": "bow", "clip": "nod.clip.json"}
+    ]));
+    let data = model::parse_with_clips(
+        &body(),
+        &|path: &str| (path == "nod.clip.json").then(|| nod.clone()),
+        &[],
+        &[],
+        None,
+        Some(&list),
+        &|_: &str| None,
+    )
+    .expect("the model reads");
+    let said: Vec<&String> = data
+        .warnings
+        .iter()
+        .filter(|w| {
+            w.contains("left out")
+                || w.contains("not built")
+                || w.contains("not applied")
+                || w.contains("ignored")
+        })
+        .collect();
+    assert!(said.is_empty(), "{:?}", data.warnings);
+    let clips = &data
+        .animation
+        .as_ref()
+        .expect("the file has its animation")
+        .clips;
+    let names: Vec<&str> = clips.iter().map(|c| c.name.as_str()).collect();
+    assert!(
+        !names.contains(&"nod"),
+        "the file's own name is no clip of the model: {names:?}"
+    );
+    assert!(
+        names.contains(&"bow"),
+        "the recipe's other name is: {names:?}"
+    );
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let set = rig
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    // The recipe named `walk` took the place of the file's own walk: the clip is the file's,
+    // its head turning 10 degrees, its pelvis still and its speed 1.1 where the file's walk
+    // says 1.6. The name it says of itself is said when the model is loaded.
+    let walks: Vec<&gamecraft_render::keyframes::Clip> =
+        set.clips().iter().filter(|c| c.name == "walk").collect();
+    assert_eq!(walks.len(), 1, "the walk, once");
+    assert_eq!(walks[0].duration, 1.0);
+    assert_eq!(walks[0].channels.len(), 2, "a head and a pelvis");
+    for channel in &walks[0].channels {
+        assert_eq!(channel.times.len(), 3, "a key a key of the file");
+    }
+    let info = set.info("walk").expect("declared");
+    assert_eq!(info.speed_mps, Some(1.1), "the file's clip, not the walk");
+    let skin = &data.skins[0];
+    let head = skin
+        .names
+        .iter()
+        .position(|n| n == "head")
+        .and_then(|at| skin.joints.get(at).copied())
+        .expect("the skin has a head");
+    assert!(
+        walks[0]
+            .channels
+            .iter()
+            .any(|c| c.node == head && c.path == gamecraft_render::keyframes::Path::Rotation),
+        "the head turns: {:?}",
+        walks[0].channels
+    );
+    // The recipe under its own name is a clip of the model, for a play by name, keys and all.
+    let bow = clip_of(&data, "bow");
+    assert_eq!(bow.channels.len(), 2);
+    assert!(bow.channels.iter().all(|c| c.times.len() == 3));
+    assert!(
+        data.warnings.iter().any(|w| w
+            == "clip `walk`: nod.clip.json is a clip file: it is \
+played as it is, as `walk` (its own name is `nod`)"),
+        "{:?}",
+        data.warnings
+    );
+    // The other clips are the file's own.
+    assert!(
+        (set.info("run").and_then(|i| i.speed_mps).unwrap_or(0.0) - 5.0).abs() < 1e-3,
+        "the file's own run"
+    );
+    assert_eq!(rig.stance.keys().len(), 4, "four stance clips");
+}
