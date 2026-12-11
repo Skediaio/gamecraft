@@ -3029,6 +3029,9 @@ pub struct WorldRenderer {
     hole_instances: Vec<Mat4>,
     /// The scuffs' instances now, as the holes'.
     scuff_instances: Vec<Mat4>,
+    /// How many of the marks the last frame or picture drew stay on what they hit
+    /// ([`Self::followed_drawn`]).
+    marks_followed: usize,
     /// The dust's instances now, by item ([`MarkItems::dust_slot`]).
     dust_instances: Vec<Vec<Mat4>>,
     /// The effects' overlay lines now.
@@ -3823,6 +3826,7 @@ impl WorldRenderer {
             mark_items,
             hole_instances: Vec::new(),
             scuff_instances: Vec::new(),
+            marks_followed: 0,
             dust_instances: vec![Vec::new(); marks::SURFACES * marks::FADE_STEPS],
             tracer_lines: Vec::new(),
             effects: Effects::default(),
@@ -5168,10 +5172,18 @@ impl WorldRenderer {
         self.scuff_instances.len()
     }
 
+    /// How many of the marks the last frame or picture drew stay on what they hit and move or
+    /// turn with it ([`marks::Mark::follows`]: a character's body, a rigid body, an entity a
+    /// command moves); one too far to draw is not counted.
+    pub fn followed_drawn(&self) -> usize {
+        self.marks_followed
+    }
+
     /// Lifts the holes and the scuffs of the marks of the last effects off their surfaces by
     /// what the depth buffer resolves at the camera's distance ([`decals::lift_m`], as the
     /// decals are). Before every frame and picture.
     fn place_holes(&mut self, eye: DVec3) {
+        self.marks_followed = 0;
         let Some(items) = &self.mark_items else {
             return;
         };
@@ -5182,11 +5194,12 @@ impl WorldRenderer {
             else {
                 continue;
             };
-            if mark.is_scuff() {
-                scuffs.extend(marks::scuff_matrix(mark, lift));
+            let drew = if mark.is_scuff() {
+                marks::scuff_matrix(mark, lift).inspect(|m| scuffs.push(*m))
             } else {
-                holes.extend(marks::hole_matrix(mark, lift));
-            }
+                marks::hole_matrix(mark, lift).inspect(|m| holes.push(*m))
+            };
+            self.marks_followed += usize::from(drew.is_some() && mark.follows);
         }
         if holes != self.hole_instances {
             self.renderer.set_instances(items.hole, &holes);
