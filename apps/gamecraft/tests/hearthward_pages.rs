@@ -409,7 +409,7 @@ fn play_round(guest_frame_s: f64) -> (Vec<Game>, ServerReplicas, Value) {
         }
         println!(
             "hearthward pages: seat {} ({}) checks {}, matched, inputs applied {}, missing {}",
-            seat["seat"], seat["name"], sent, seat["inputs"]["applied"], seat["inputs"]["missing"]
+            seat["seat"], seat["name"], sent, applied, seat["inputs"]["missing"]
         );
     }
     // The server kept no character for itself: the seats play both keepers.
