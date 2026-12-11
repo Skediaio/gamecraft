@@ -21,7 +21,7 @@ use gamecraft_project::DEFAULT_CELL_SIZE_M;
 use gamecraft_project::cells::MAX_AREA_CELLS;
 use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M,
-    MAX_BUDGET_BYTES,
+    MAX_BUDGET_BYTES, MAX_MEMORY_BYTES,
 };
 use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
@@ -466,7 +466,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              the two a cell stays as it was, so one at the edge does not load and unload again \
              and again. Cells come in nearest first; a live frame brings in at most \
              `cells_per_frame` of them and until they upload `budget_bytes` (at least one cell \
-             a frame), and a picture every one within the radius. A cell that enters adds its \
+             a frame), and a picture every one within the radius. With `memory_bytes` the radius \
+             is chosen from that budget at every view (`radius_in_force_m`, `memory`): the \
+             largest whose round of cells fits what they are taken to hold, counted by what the \
+             host was told of each cell, never timed; a page has far less memory than a native \
+             host. A cell that enters adds its \
              items to the scene and a cell that leaves drops them; what the last change cost \
              is in `last_change`. The followed \
              character stays drawn wherever it stands, a cable only when both its ends are \
@@ -529,6 +533,23 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .unit("bytes")
                 .default(json!(DEFAULT_BUDGET_BYTES)),
                 param(
+                    "memory_bytes",
+                    T::Integer,
+                    &format!(
+                        "A memory budget in bytes, 1 to {MAX_MEMORY_BYTES}, 0 for none (the \
+                         default). With one, radius_m is the cap: the radius in force is chosen \
+                         at every view as the largest whose round of cells, the cells within the \
+                         radius and the band, is taken to hold at most the budget. What a cell \
+                         holds is counted, never timed: what the host uploaded for it, and for a \
+                         cell it was not told of yet the largest it was told of (8 MiB before \
+                         any). No update brings a cell in over the budget, the view's own cell \
+                         excepted: it comes in whatever it holds. The answer's `memory` says the \
+                         choice. A page has far less memory than a native host: the window in the \
+                         browser starts with a budget of its own."
+                    ),
+                )
+                .unit("bytes"),
+                param(
                     "cell_m",
                     T::Number,
                     &format!(
@@ -548,9 +569,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      streamer keeps its place. Does nothing while streaming is off.",
                 ),
             ],
-            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, cell_m?, eye, resident: [[x, z]], \
-pending: [[x, z]], entities: {kept, left_out}, terrain_chunks: {kept, left_out}, last_change: null | \
-{cells_added, cells_dropped, cells_bytes, scene_bytes, bytes_uploaded, budgeted}}",
+            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, eye, \
+radius_in_force_m, memory: null | {bytes, radius_m, round_cells, round_bytes, fits, largest_cell_bytes, \
+known_cells}, resident: [[x, z]], pending: [[x, z]], resident_bytes, entities: {kept, left_out}, \
+terrain_chunks: {kept, left_out}, last_change: null | {cells_added, cells_dropped, cells_bytes, \
+scene_bytes, bytes_uploaded, budgeted}}",
             json!({"on": true, "radius_m": 1500}),
         ),
         host_spec(

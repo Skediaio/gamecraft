@@ -210,6 +210,9 @@ pub struct StreamingAsk {
     /// The most bytes a live frame uploads for the cells it brings in: vertex, index and
     /// texture bytes, counted.
     pub budget_bytes: Option<u64>,
+    /// A memory budget in bytes, 0 for none: with one, `radius_m` is the cap and the radius in
+    /// force is chosen at every view from what the cells are taken to hold.
+    pub memory_bytes: Option<u64>,
     /// The side of a cell on the ground, metres (a project's `cell_size_m`).
     pub cell_m: Option<f64>,
     /// Where the view stands from now on, world metres: every cell within the radius of it
@@ -218,12 +221,13 @@ pub struct StreamingAsk {
 }
 
 /// The keys `view.streaming` takes.
-const STREAMING_KEYS: [&str; 7] = [
+const STREAMING_KEYS: [&str; 8] = [
     "on",
     "radius_m",
     "band_m",
     "cells_per_frame",
     "budget_bytes",
+    "memory_bytes",
     "cell_m",
     "eye",
 ];
@@ -284,6 +288,7 @@ impl StreamingAsk {
             band_m: p.number("band_m")?,
             cells_per_frame: whole("cells_per_frame", "cells", |v| u32::try_from(v).ok())?,
             budget_bytes: bytes("budget_bytes")?,
+            memory_bytes: bytes("memory_bytes")?,
             cell_m: p.number("cell_m")?,
             eye: p.point3("eye")?,
         })
@@ -302,6 +307,7 @@ impl StreamingAsk {
             || self.band_m.is_some()
             || self.cells_per_frame.is_some()
             || self.budget_bytes.is_some()
+            || self.memory_bytes.is_some()
             || self.cell_m.is_some();
         if self.on == Some(false) {
             if given {
@@ -329,6 +335,10 @@ impl StreamingAsk {
         if let Some(v) = self.budget_bytes {
             settings.budget_bytes = v;
         }
+        // Zero bytes is no budget: one of zero could hold nothing.
+        if let Some(v) = self.memory_bytes {
+            settings.memory_bytes = (v > 0).then_some(v);
+        }
         if let Some(v) = self.cell_m {
             settings.cell_m = v;
         }
@@ -338,9 +348,10 @@ impl StreamingAsk {
 }
 
 /// What `view.streaming` answers of a renderer's streamer
-/// ([`StreamingReport`]): its settings, where the view stands, the cells that are resident
-/// and those that wait, what the last build kept of the world and left out, and what the
-/// last change of the resident cells cost ([`cost_json`]).
+/// ([`StreamingReport`]): its settings, the radius in force and the memory budget's choice
+/// ([`memory_json`]) when there is one, where the view stands, the cells that are resident
+/// and those that wait, what they hold on the host, what the last build kept of the world and
+/// left out, and what the last change of the resident cells cost ([`cost_json`]).
 pub fn streaming_json(report: &StreamingReport) -> Value {
     let cells = |cells: &[gamecraft_project::Cell]| -> Value {
         Value::Array(
@@ -356,13 +367,32 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "band_m": report.settings.band_m,
         "cells_per_frame": report.settings.cells_per_frame,
         "budget_bytes": report.settings.budget_bytes,
+        "memory_bytes": report.settings.memory_bytes,
         "cell_m": report.settings.cell_m,
+        "radius_in_force_m": report.radius_m,
+        "memory": report.memory.map(|memory| memory_json(&memory)),
         "eye": report.point.map(|e| serde_json::json!(e)),
         "resident": cells(&report.resident),
         "pending": cells(&report.pending),
+        "resident_bytes": report.resident_bytes,
         "entities": {"kept": report.entities, "left_out": report.entities_left_out},
         "terrain_chunks": {"kept": report.chunks, "left_out": report.chunks_left_out},
         "last_change": report.last_change.map(|cost| cost_json(&cost)),
+    })
+}
+
+/// What `view.streaming` answers of a memory budget's choice
+/// ([`gamecraft_project::streaming::MemoryReport`]): the budget, the radius in force and
+/// its round as the budget takes the cells to hold, all counted.
+pub fn memory_json(memory: &gamecraft_project::streaming::MemoryReport) -> Value {
+    serde_json::json!({
+        "bytes": memory.bytes,
+        "radius_m": memory.radius_m,
+        "round_cells": memory.round_cells,
+        "round_bytes": memory.round_bytes,
+        "fits": memory.fits,
+        "largest_cell_bytes": memory.largest_cell_bytes,
+        "known_cells": memory.known_cells,
     })
 }
 
@@ -384,6 +414,9 @@ pub fn streaming_off_json() -> Value {
     serde_json::json!({
         "on": false,
         "eye": null,
+        "radius_in_force_m": null,
+        "memory": null,
+        "resident_bytes": null,
         "resident": [],
         "pending": [],
         "entities": {"kept": null, "left_out": 0},

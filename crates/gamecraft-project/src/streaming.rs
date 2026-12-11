@@ -1021,7 +1021,8 @@ impl MemoryBudget {
 pub struct MemoryReport {
     /// The budget: the most the resident cells may hold, bytes.
     pub bytes: u64,
-    /// The radius in force at the last view, metres.
+    /// The radius in force at the last view, metres; 0 before any view, as nothing was chosen
+    /// yet and the settings' [`StreamingSettings::radius_m`] is.
     pub radius_m: f64,
     /// The cells of its round: those within the radius and the band of the view.
     pub round_cells: usize,

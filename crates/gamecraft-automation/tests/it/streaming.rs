@@ -15,7 +15,8 @@ use crate::common;
 use common::*;
 use gamecraft_project::DEFAULT_CELL_SIZE_M;
 use gamecraft_project::streaming::{
-    DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELLS_PER_FRAME, MAX_BUDGET_BYTES,
+    DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELL_BYTES, DEFAULT_CELLS_PER_FRAME,
+    MAX_BUDGET_BYTES, MAX_MEMORY_BYTES,
 };
 use serde_json::{Value, json};
 
@@ -189,6 +190,156 @@ fn bad_parameters_name_the_field() {
         &mut h,
         "view.streaming",
         json!({"budget_bytes": MAX_BUDGET_BYTES}),
+    );
+}
+
+/// A memory budget chooses the radius in force at every view: the largest whose round of
+/// cells is taken to hold at most the budget, each cell by what the host was told of it and,
+/// before any, 8 MiB. The answer says the budget, the radius in force and its round. Zero is
+/// no budget: the setting's radius is in force again.
+#[test]
+fn a_memory_budget_chooses_the_radius_in_force_and_the_answer_says_so() {
+    let (mut h, _) = host_with_pictures(host());
+    let out = ok(&mut h, "view.streaming", json!({}));
+    assert_eq!(out["memory_bytes"], Value::Null, "no budget by default");
+    assert_eq!(out["memory"], Value::Null);
+    assert_eq!(out["radius_in_force_m"], Value::Null);
+    // 16 MiB holds two cells no host told of anything about yet, and the round of one cell of
+    // 512 m, the band of 200 m included, holds more than two: one cell is in force, and of
+    // the nine within it the view's own and the nearest more are resident, by the test's own
+    // arithmetic; the other seven wait.
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "radius_m": 1500, "memory_bytes": 16 * 1024 * 1024}),
+    );
+    assert_eq!(out["memory_bytes"], json!(16 * 1024 * 1024));
+    assert_eq!(
+        out["radius_m"].as_f64(),
+        Some(1500.0),
+        "the setting is the cap"
+    );
+    // Before any view nothing is chosen: the setting's radius is in force, and the budget's
+    // report is empty.
+    assert_eq!(
+        out["radius_in_force_m"], 1500.0,
+        "no view yet: the setting's"
+    );
+    let memory = &out["memory"];
+    assert_eq!(memory["bytes"], 16 * 1024 * 1024);
+    assert_eq!(memory["radius_m"], 0.0);
+    assert_eq!(memory["round_cells"], 0);
+    assert_eq!(memory["round_bytes"], 0);
+    assert_eq!(memory["fits"], true);
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"eye": [300.0, 2.0, -200.0]}),
+    );
+    let (radius, memory) = (out["radius_in_force_m"].as_f64().unwrap(), &out["memory"]);
+    assert_eq!(
+        radius, 512.0,
+        "one cell: no round fits 16 MiB of 8 MiB cells"
+    );
+    assert_eq!(memory["radius_m"], radius);
+    let round = within(512.0 + DEFAULT_BAND_M, DEFAULT_CELL_SIZE_M, 300.0, -200.0);
+    assert_eq!(memory["round_cells"], round.len());
+    assert_eq!(
+        memory["round_bytes"],
+        json!(round.len() as u64 * DEFAULT_CELL_BYTES)
+    );
+    assert_eq!(memory["fits"], false);
+    assert_eq!(memory["largest_cell_bytes"], DEFAULT_CELL_BYTES);
+    assert_eq!(
+        memory["known_cells"], 0,
+        "this host's pictures tell nothing"
+    );
+    assert_eq!(
+        out["resident_bytes"], 0,
+        "this host's pictures keep no scene"
+    );
+    let round = within(512.0, DEFAULT_CELL_SIZE_M, 300.0, -200.0);
+    assert_eq!(round.len(), 9);
+    let (resident, pending) = (cells(&out["resident"]), cells(&out["pending"]));
+    assert_eq!(
+        resident.len(),
+        2,
+        "the view's cell and the nearest more: {resident:?}"
+    );
+    assert_eq!(pending.len(), 7);
+    assert!(round.contains(&resident[0]) && round.contains(&resident[1]));
+    // 256 MiB holds thirty-two cells: the round of two cells fits it and that of three does
+    // not, so two are in force and every cell within them is resident.
+    // A new budget is chosen at the view at once.
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"memory_bytes": 256 * 1024 * 1024}),
+    );
+    assert_eq!(out["radius_in_force_m"], 1024.0);
+    let fits = 256 * 1024 * 1024 / DEFAULT_CELL_BYTES;
+    let round = |radius: f64| {
+        within(radius + DEFAULT_BAND_M, DEFAULT_CELL_SIZE_M, 300.0, -200.0).len() as u64
+    };
+    assert!(
+        round(1024.0) <= fits && round(1536.0) > fits,
+        "the largest that fits"
+    );
+    assert_eq!(out["memory"]["round_cells"], round(1024.0));
+    assert_eq!(out["memory"]["fits"], true);
+    assert_eq!(
+        out["memory"]["round_bytes"],
+        json!(round(1024.0) * DEFAULT_CELL_BYTES)
+    );
+    let resident = cells(&out["resident"]);
+    for cell in within(1024.0, DEFAULT_CELL_SIZE_M, 300.0, -200.0) {
+        assert!(
+            resident.contains(&cell),
+            "{cell:?} within the radius in force"
+        );
+    }
+    // The largest budget there is, and zero: no budget, the cap in force.
+    ok(
+        &mut h,
+        "view.streaming",
+        json!({"memory_bytes": MAX_MEMORY_BYTES}),
+    );
+    let out = ok(&mut h, "view.streaming", json!({"memory_bytes": 0}));
+    assert_eq!(out["memory_bytes"], Value::Null);
+    assert_eq!(out["memory"], Value::Null);
+    assert_eq!(out["radius_in_force_m"], 1500.0);
+    // A setting given alone keeps the budget.
+    let out = ok(&mut h, "view.streaming", json!({"band_m": 100}));
+    assert_eq!(out["band_m"], json!(100.0));
+    assert_eq!(out["memory_bytes"], Value::Null);
+    // Bad values name the parameter.
+    for params in [
+        json!({"memory_bytes": -1}),
+        json!({"memory_bytes": "8 MiB"}),
+        json!({"memory_bytes": 1.5e20}),
+        json!({"memory_bytes": MAX_MEMORY_BYTES + 1}),
+        json!({"on": false, "memory_bytes": 1}),
+    ] {
+        let error = err(&mut h, "view.streaming", params.clone());
+        assert!(error.starts_with("view.streaming:"), "{params}: {error}");
+        assert!(
+            error.contains("`memory_bytes`") || error.contains("`on`"),
+            "{params}: {error}"
+        );
+    }
+    let error = err(
+        &mut h,
+        "view.streaming",
+        json!({"memory_bytes": MAX_MEMORY_BYTES + 1}),
+    );
+    for part in ["bytes", "1 to", "1099511627776", "268435456"] {
+        assert!(error.contains(part), "{error}");
+    }
+    let out = ok(&mut h, "view.streaming", json!({}));
+    assert_eq!(
+        out["memory_bytes"],
+        Value::Null,
+        "nothing changed by a refused ask"
     );
 }
 
