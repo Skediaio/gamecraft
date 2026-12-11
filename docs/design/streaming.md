@@ -2,9 +2,10 @@
 
 Decided 2026-12-10 (`decisions.md`, *Streaming keeps the picture resident, never the
 simulation*). Step 1 is built: the rule (`crates/gamecraft-project/src/streaming.rs`), the
-renderer that draws by it (`crates/gamecraft-render`) and the command `view.streaming`. Step 2,
-a client's resident set, is *(planned)*; everything named here that does not exist yet is
-marked.
+renderer that draws by it (`crates/gamecraft-render`) and the command `view.streaming`. The
+scene is built in parts since 2026-12-11: a cell that enters adds its items, a cell that
+leaves drops them, and a live frame's budget is in bytes. Step 2, a client's resident set, is
+*(planned)*; everything named here that does not exist yet is marked.
 
 ## What it is, and what it is not
 
@@ -122,6 +123,15 @@ largest radius that fits. A view never walks a grid of millions.
   *shows* what is already resident: the cells that wait are not drawn until they enter.
 - A **picture is settled**: every cell within the radius comes in at once. A picture is one
   image of one instant; it has no frames to wait over.
+- A live frame's budget is **in cells and in bytes** (`budget_bytes`, 8 MiB by default): a
+  frame brings in at most `cells_per_frame` cells, and stops before the first that would
+  bring what the frame uploaded past the bytes. What a cell costs is counted before anything
+  is uploaded: its entities' geometry (44 bytes a vertex, 4 an index, 64 an instance of an
+  item) and the terrain chunks it brings (8 bytes a vertex more for their layer weights), the
+  textures of the models and images it shows that are not read yet; what stands already
+  costs nothing. A cell whose cost is not known (a file is not read yet) comes in
+  only as a frame's first cell. A frame brings one cell in at the least, whatever it weighs,
+  so that nothing starves: the budget bounds a frame, it never blocks.
 
 ## In the renderer, as built
 
@@ -150,17 +160,39 @@ it names, and the renderer only asks it.
 - **The window** answers `view.streaming` as it answers `view.screenshot`: the control asks it
   right before the line runs, the window applies the ask to its renderer and builds the scene
   there and then, and the host's answer is what the window said.
+- **The scene is in parts** (`renderer/stream_parts.rs`), from the first build at a placed
+  view. Every resident cell has a part: the items of the entities that stand in it (shapes,
+  prisms, models, plants, decals and glows), built over that cell alone. A terrain chunk is
+  one item of its own, kept while any resident cell touches its square and dropped when none
+  does. A cell that enters adds its part; a cell that leaves drops its part; the entities
+  are indexed by cell, so neither walks the world.
+- **What is whole over the view** is built again at each change, as one build: the entities
+  that walk and what hangs on them, the cables (planned over the view, as their ends stand
+  in cells), the pictures, and the far levels, each cell of which is kept from the change
+  before while its content and its take-over distance are the same. The roads are planned
+  over the view and differ per chunk and look: a chunk's item stays while its mesh is the
+  same. The water plan and the lamp lights are the whole world's and change only with the
+  world.
+- **A whole build** (one build of everything, as before streaming had parts) is still what
+  a sync makes when streaming is off, when the streamer's cell side changes, when a model is
+  read again with a node that is a part now, when an entity that stands changed (a command
+  edited the world), when the terrain, the ground's grid, the sheets or the assets changed
+  (the chunks, the roads and the tile maps were made from other ground), and for another
+  world.
+- **Plants** of a cell's part are generated for that cell, through the near-mesh cache of
+  the change (`stream_scene.rs`): what the entering cells stage is counted, taken by their
+  builds and settled at the end of the change.
 
-What it costs today, and what step 2 changes:
+What a change of the resident cells costs:
 
-- A change of the resident cells is a whole build of the scene: the terrain chunks of the
-  resident cells, the entities' geometry, the water plan and the lamp lights. At a walk that
-  is one build per cell crossed (and one per cell that leaves beyond the band), which is rare
-  next to a frame; while a view settles after it was placed it is one build a frame, for as
-  many frames as the budget needs. Making a build incremental (a cell that enters adds its
-  items, a cell that leaves drops them) is step 2.
-- The budget counts cells. Step 2 counts what a cell costs (its bytes uploaded) and bounds
-  that, which is what a frame really spends.
+- The parts of the cells that came in, the chunks they bring, and what is whole over the
+  view; the cells that left only let go. At a walk that is a few cells' items and the far
+  levels that changed, once per cell crossed; the world is not walked. The report of
+  `streaming()` says what the last change did (`last_change`): the cells added and dropped,
+  the bytes they and their chunks uploaded, the bytes of what was built over the view, and
+  whether a budget cut the change short.
+- What is not counted is not spent twice: a cell that re-enters finds its chunks, its
+  models' files and the far level of its cell where they were.
 
 ## The command
 
@@ -172,9 +204,10 @@ What it costs today, and what step 2 changes:
 {"id": 3, "method": "engine.execute", "params": {"command": "view.streaming", "params": {}}}
 ```
 
-It sets the rule and reports: the settings in force, where the view stands, the cells that are
-resident (`[[x, z], ...]`) and those that wait, and what the last build kept of the world and
-left out for the streamer's sake. A parameter that is wrong is refused naming it, and nothing
+It sets the rule and reports: the settings in force (`budget_bytes` among them), where the
+view stands, the cells that are resident (`[[x, z], ...]`) and those that wait, what the last
+build kept of the world and left out for the streamer's sake, and what the last change of
+the cells cost (`last_change`). A parameter that is wrong is refused naming it, and nothing
 changes. The document does not change and there is nothing to undo.
 
 ## Step 2 *(planned)*
@@ -191,8 +224,8 @@ changes. The document does not change and there is nothing to undo.
   document is the small part of it (the scene is what costs memory). Until step 2 such a
   project refuses to save. Whether a world too large to hold as a document at all can be
   played is not a question of streaming and is not decided here.
-- **Incremental builds**: a cell that enters adds its items to the scene and a cell that
-  leaves drops them, with plants generated per cell on demand and terrain uploaded by a budget
-  in bytes.
+- **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
+  cells round the view point (the radius rule above): a picture from far above would then
+  need no radius that reaches what it shows.
 - **The browser**: a radius chosen from a memory budget, since a page has far less than a
   native host.

@@ -134,6 +134,7 @@ mod shadows;
 pub mod sheets;
 pub mod skinned_lod;
 mod sprites;
+mod stream_scene;
 mod streaming_view;
 pub mod swim;
 pub mod terrain_surface;

@@ -8,7 +8,7 @@
 
 use crate::fields::Fields;
 use gamecraft_engine::Session;
-use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
+use gamecraft_project::streaming::{StreamCost, StreamingReport, StreamingSettings};
 use gamecraft_project::{MapNotes, MapSheet, Project};
 use gamecraft_world::{CameraMode, EntityId, FireMode, HeightField, World, WorldCamera};
 use serde_json::Value;
@@ -207,6 +207,9 @@ pub struct StreamingAsk {
     pub band_m: Option<f64>,
     /// The most cells a live frame brings in.
     pub cells_per_frame: Option<u32>,
+    /// The most bytes a live frame uploads for the cells it brings in: vertex, index and
+    /// texture bytes, counted.
+    pub budget_bytes: Option<u64>,
     /// The side of a cell on the ground, metres (a project's `cell_size_m`).
     pub cell_m: Option<f64>,
     /// Where the view stands from now on, world metres: every cell within the radius of it
@@ -215,11 +218,12 @@ pub struct StreamingAsk {
 }
 
 /// The keys `view.streaming` takes.
-const STREAMING_KEYS: [&str; 6] = [
+const STREAMING_KEYS: [&str; 7] = [
     "on",
     "radius_m",
     "band_m",
     "cells_per_frame",
+    "budget_bytes",
     "cell_m",
     "eye",
 ];
@@ -239,18 +243,37 @@ impl StreamingAsk {
     /// [`StreamingAsk::read`] of parameters whose keys were checked against a host's spec
     /// already.
     pub(crate) fn read_fields(p: &Fields) -> Result<StreamingAsk, String> {
-        let whole = |key: &str| -> Result<Option<u32>, String> {
+        let whole = |key: &str,
+                     what: &str,
+                     try_into: fn(u64) -> Option<u32>|
+         -> Result<Option<u32>, String> {
             match p.get(key) {
                 None => Ok(None),
-                Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()) {
+                Some(Value::Number(n)) => match n.as_u64().and_then(try_into) {
                     Some(v) => Ok(Some(v)),
                     None => Err(format!(
-                        "view.streaming: `{key}` must be a whole number of cells, got {}",
+                        "view.streaming: `{key}` must be a whole number of {what}, got {}",
                         crate::fields::shorten(&n.to_string())
                     )),
                 },
                 Some(other) => Err(format!(
-                    "view.streaming: `{key}` must be a whole number of cells, got {}",
+                    "view.streaming: `{key}` must be a whole number of {what}, got {}",
+                    crate::fields::describe(other)
+                )),
+            }
+        };
+        let bytes = |key: &str| -> Result<Option<u64>, String> {
+            match p.get(key) {
+                None => Ok(None),
+                Some(Value::Number(n)) => match n.as_u64() {
+                    Some(v) => Ok(Some(v)),
+                    None => Err(format!(
+                        "view.streaming: `{key}` must be a whole number of bytes, got {}",
+                        crate::fields::shorten(&n.to_string())
+                    )),
+                },
+                Some(other) => Err(format!(
+                    "view.streaming: `{key}` must be a whole number of bytes, got {}",
                     crate::fields::describe(other)
                 )),
             }
@@ -259,7 +282,8 @@ impl StreamingAsk {
             on: p.bool("on")?,
             radius_m: p.number("radius_m")?,
             band_m: p.number("band_m")?,
-            cells_per_frame: whole("cells_per_frame")?,
+            cells_per_frame: whole("cells_per_frame", "cells", |v| u32::try_from(v).ok())?,
+            budget_bytes: bytes("budget_bytes")?,
             cell_m: p.number("cell_m")?,
             eye: p.point3("eye")?,
         })
@@ -277,6 +301,7 @@ impl StreamingAsk {
         let given = self.radius_m.is_some()
             || self.band_m.is_some()
             || self.cells_per_frame.is_some()
+            || self.budget_bytes.is_some()
             || self.cell_m.is_some();
         if self.on == Some(false) {
             if given {
@@ -301,6 +326,9 @@ impl StreamingAsk {
         if let Some(v) = self.cells_per_frame {
             settings.cells_per_frame = v;
         }
+        if let Some(v) = self.budget_bytes {
+            settings.budget_bytes = v;
+        }
         if let Some(v) = self.cell_m {
             settings.cell_m = v;
         }
@@ -311,7 +339,8 @@ impl StreamingAsk {
 
 /// What `view.streaming` answers of a renderer's streamer
 /// ([`StreamingReport`]): its settings, where the view stands, the cells that are resident
-/// and those that wait, and what the last build kept of the world and left out.
+/// and those that wait, what the last build kept of the world and left out, and what the
+/// last change of the resident cells cost ([`cost_json`]).
 pub fn streaming_json(report: &StreamingReport) -> Value {
     let cells = |cells: &[gamecraft_project::Cell]| -> Value {
         Value::Array(
@@ -326,12 +355,27 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "radius_m": report.settings.radius_m,
         "band_m": report.settings.band_m,
         "cells_per_frame": report.settings.cells_per_frame,
+        "budget_bytes": report.settings.budget_bytes,
         "cell_m": report.settings.cell_m,
         "eye": report.point.map(|e| serde_json::json!(e)),
         "resident": cells(&report.resident),
         "pending": cells(&report.pending),
         "entities": {"kept": report.entities, "left_out": report.entities_left_out},
         "terrain_chunks": {"kept": report.chunks, "left_out": report.chunks_left_out},
+        "last_change": report.last_change.map(|cost| cost_json(&cost)),
+    })
+}
+
+/// What `view.streaming` answers of the last change of the resident cells
+/// ([`StreamCost`]): the cells that came in and went, and the bytes it uploaded.
+pub fn cost_json(cost: &StreamCost) -> Value {
+    serde_json::json!({
+        "cells_added": cost.cells_added,
+        "cells_dropped": cost.cells_dropped,
+        "cells_bytes": cost.cells_bytes,
+        "scene_bytes": cost.scene_bytes,
+        "bytes_uploaded": cost.bytes_uploaded(),
+        "budgeted": cost.budgeted,
     })
 }
 
@@ -343,6 +387,7 @@ pub fn streaming_off_json() -> Value {
         "resident": [],
         "pending": [],
         "entities": {"kept": null, "left_out": 0},
+        "last_change": Value::Null,
         "terrain_chunks": {"kept": null, "left_out": 0},
     })
 }

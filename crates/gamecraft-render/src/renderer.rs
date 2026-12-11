@@ -38,6 +38,7 @@ use crate::shadows::{self, ShadowFilter};
 use crate::sheets;
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
+use crate::stream_scene::{ChunkPart, PlantMeshes, PlantRecipe};
 use crate::streaming_view::StreamView;
 use crate::terrain_surface::{self, LayerDetails, LayerImages};
 use crate::wheels::WheelPose;
@@ -51,7 +52,7 @@ use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
-use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
+use gamecraft_project::streaming::{StreamCost, Streamer, StreamingReport, StreamingSettings};
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::gear::Regions;
 use gamecraft_world::{
@@ -67,6 +68,8 @@ use std::sync::Arc;
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
+mod stream_parts;
+use stream_parts::{StreamParts, cell_cost_of};
 
 use crate::downpose;
 use crate::picture_log;
@@ -98,6 +101,17 @@ const LAYER_COLORS: [[f32; 4]; mesh::TERRAIN_LAYERS] = [
 const GROUND_COLOR: [f32; 3] = [0.065, 0.11, 0.03];
 /// With painted layers the ground plane is the first layer's colour times this (far land).
 const GROUND_SHADE: f32 = 0.87;
+/// What one instance of an item uploads as (VisionCraft's instance: a model matrix). Counted
+/// with what a build in parts uploads, as a cell's cost is ([`WorldRenderer::streaming_cell_cost`]).
+const INSTANCE_BYTES: u64 = 64;
+/// The endless ground's colour: the first painted layer's, shaded ([`GROUND_SHADE`]), or the
+/// one ground where nothing is painted.
+fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
+    match layers.first() {
+        Some(l) => l.color.map(|c| c as f32 * GROUND_SHADE),
+        None => GROUND_COLOR,
+    }
+}
 /// How much the shading of a painted layer varies (VisionCraft's `variation`).
 const LAYER_VARIATION: f32 = 0.5;
 /// How far sun shadows reach: twice the distance to the point looked at, within these
@@ -252,6 +266,18 @@ struct Built {
     /// next while a cell's content, assets and take-over distance are the same, and freed
     /// by hand (not by [`free`]) when they change.
     hlod: BTreeMap<Cell, HlodBuilt>,
+    /// The bytes this build's meshes uploaded as: what a change of the streamed cells counts
+    /// ([`WorldRenderer::stream_cost`]). Not the textures' ([`Built::textures`] are a build's
+    /// own; models' and decals' are kept from one build to the next).
+    uploaded: u64,
+    /// The plant recipes whose near meshes this build shows ([`PlantMeshes`]): let go of when
+    /// the build is freed.
+    plant_meshes: Vec<PlantRecipe>,
+    /// The plain colours the build's items draw with ([`Scene::color`]), and the species whose
+    /// materials its plants' parts draw with: asked for again by a build that stands through a
+    /// change of the streamed cells ([`Built::ask_again`]), so that what it shows stays.
+    colours: Vec<[u32; 3]>,
+    plant_parts: BTreeSet<PlantPart>,
     /// The decal items, whose instances are placed again for every view: they carry the
     /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]).
     decals: Vec<DecalItem>,
@@ -353,10 +379,48 @@ struct PlacedDecal {
     walks: bool,
 }
 
+/// Places every decal's quad of `built` off its surface by what the depth buffer resolves at
+/// the camera's distance from its farthest corner ([`decals::lift_m`]); a group whose lift is
+/// as it was hands the renderer nothing.
+fn place_decals_of(r: &mut vc::Renderer, built: &mut Built, eye: DVec3) {
+    for group in &mut built.decals {
+        let mut instances = Vec::with_capacity(group.placed.len());
+        for p in &group.placed {
+            let (farthest, largest) = decals::sight(&p.placed, eye);
+            if let Some(lift) = decals::lift_m(farthest, largest) {
+                instances.push(decals::matrix(&p.placed, lift));
+            }
+        }
+        if instances != group.instances {
+            r.set_instances(group.item, &instances);
+            group.instances = instances;
+        }
+    }
+}
+
 /// Whether `e` moves without a rebuild: a character without a shape or a plant, whose items
 /// follow it between syncs ([`WorldRenderer::move_characters`]).
 fn walks(e: &Entity) -> bool {
     e.character().is_some() && e.visible_shape().is_none() && e.plant().is_none()
+}
+
+/// Whether `e` is a cable and nothing that is drawn in its own place: its tube follows the
+/// entities it hangs between without a rebuild ([`WorldRenderer::move_cables`]).
+fn cable_only(e: &Entity) -> bool {
+    e.cable().is_some()
+        && e.visible_shape().is_none()
+        && e.plant().is_none()
+        && e.character().is_none()
+        && e.model().is_none()
+        && e.road().is_none()
+        && e.water().is_none()
+}
+
+/// Whether a change of `e` moves what it draws without a build: it walks, it is only a picture
+/// ([`pictures_only`]) or only a cable ([`cable_only`]). While cells are streamed a change of
+/// the world that is all of these leaves the parts of the scene as they are.
+fn moves_without_rebuild(e: &Entity) -> bool {
+    walks(e) || pictures_only(e) || cable_only(e)
 }
 
 /// An image uploaded for decals, kept from one rebuild to the next.
@@ -899,6 +963,8 @@ struct Uploaded {
     plant_triangles: u64,
     /// The box of every merged mesh, in world coordinates.
     bounds: (Vec3, Vec3),
+    /// The bytes the merged meshes uploaded as.
+    bytes: u64,
 }
 
 /// The materials the far levels draw with that outlive a build, and the build that asks for
@@ -998,6 +1064,7 @@ fn upload_level(
         plant_count,
         plant_triangles,
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        bytes: 0,
     };
     // One level, the merged meshes: every part ends at the same distance.
     let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
@@ -1074,8 +1141,10 @@ fn upload_level(
                 material
             }
         };
-        match upload_mesh(r, &mesh.mesh()) {
+        let data = mesh.mesh();
+        match upload_mesh(r, &data) {
             Ok(id) => {
+                made.bytes = made.bytes.saturating_add(mesh::mesh_bytes(&data));
                 if let Some(b) = mesh.bounds() {
                     made.bounds = (made.bounds.0.min(b.0), made.bounds.1.max(b.1));
                 }
@@ -2526,13 +2595,7 @@ impl DrawnEntity {
         // entities it hangs between), and one that is only a picture, a sprite or a tile map
         // (`move_sprites`, `refresh_tiles`): a layer a script slides does not rebuild.
         let it_walks = walks(e) || pictures_only(e);
-        let cable_only = cable.is_some()
-            && shape.is_none()
-            && plant.is_none()
-            && character.is_none()
-            && e.model().is_none()
-            && e.road().is_none()
-            && e.water().is_none();
+        let cable_only = cable_only(e);
         Some(DrawnEntity {
             id: e.id,
             pose: (!it_walks && !cable_only).then_some((e.position, e.orientation())),
@@ -2829,6 +2892,22 @@ pub struct WorldRenderer {
     stream_view: Option<StreamView>,
     /// What the last build kept of the world for the streamer's sake, and left out.
     stream_counts: StreamingCounts,
+    /// What the last change of the resident cells cost
+    /// ([`gamecraft_project::streaming::StreamCost`]), for the report
+    /// ([`WorldRenderer::streaming`]); `None` before any.
+    stream_cost: Option<StreamCost>,
+    /// Whether the streamer's cells changed by a live frame's budgets and the change was not
+    /// built yet: the next build says so in its cost ([`StreamCost::budgeted`]).
+    stream_budgeted: bool,
+    /// The scene in parts, while cells are streamed ([`WorldRenderer::rebuild_parts`]):
+    /// `None` while the whole world is drawn from one build, before the streamer's first
+    /// update and when streaming is off.
+    stream_parts: Option<StreamParts>,
+    /// The near meshes of plant recipes, kept from one part of the scene to the next
+    /// ([`crate::stream_scene::PlantMeshes`]).
+    plant_meshes: PlantMeshes,
+    /// How many terrain chunks were uploaded since the renderer was made: a count for tests.
+    chunk_uploads: u64,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3264,6 +3343,10 @@ struct FailedModel {
 struct ResidentModel {
     /// The asset, by its path inside a pack's `assets/` folder.
     asset: String,
+    /// The bytes the model uploaded as: its meshes and its textures, each texture as the
+    /// renderer holds it. What a host that streams cells counts for the cell that brought
+    /// the model in ([`WorldRenderer::streaming_cell_cost`]).
+    bytes: u64,
     /// The separable nodes the file was read with ([`model::Animation::separable`]), by base
     /// name: a variant of the model is read with the same.
     separable: Vec<String>,
@@ -3341,6 +3424,8 @@ struct ResidentModel {
 struct Variant {
     levels: Vec<ResidentLevel>,
     coarsest: Vec<CpuPart>,
+    /// The bytes the variant's meshes uploaded as ([`ResidentModel::bytes`]).
+    bytes: u64,
     /// The parts that move with the file's animation among the nodes that are left.
     movers: Vec<Mover>,
     /// Per level of detail, the triangles a skinned prim of the level leaves out because a
@@ -3752,6 +3837,8 @@ impl WorldRenderer {
             streaming: None,
             stream_view: None,
             stream_counts: StreamingCounts::default(),
+            stream_cost: None,
+            stream_budgeted: false,
             synced: None,
             last_world: None,
             light_spots: None,
@@ -3805,6 +3892,9 @@ impl WorldRenderer {
             glow_materials: BTreeMap::new(),
             plant_species: BTreeMap::new(),
             coarsest: plants::Coarsest::default(),
+            stream_parts: None,
+            plant_meshes: PlantMeshes::default(),
+            chunk_uploads: 0,
             hlod_builds: 0,
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
@@ -3868,6 +3958,7 @@ impl WorldRenderer {
             heights,
             before.as_ref(),
             changed.as_deref(),
+            false,
         );
         self.last_world = Some(mounted.clone());
         problems
@@ -3912,7 +4003,9 @@ impl WorldRenderer {
     /// [`WorldRenderer::sync`] of the scene `world` (with streaming on, the resident cells'
     /// view of the mounted world `source`; without, `source` itself), given what changed
     /// since `before` (`None`: look at everything). The environment, the lights and the sea
-    /// are the mounted world's, the whole world's; what is drawn is the view's.
+    /// are the mounted world's, the whole world's; what is drawn is the view's. `budgeted`:
+    /// a live frame brought the resident cells in by its budgets, for the cost of the change
+    /// ([`WorldRenderer::stream_cost`]).
     fn sync_with(
         &mut self,
         source: &World,
@@ -3920,6 +4013,7 @@ impl WorldRenderer {
         heights: Option<&HeightField>,
         before: Option<&World>,
         changed: Option<&[EntityId]>,
+        budgeted: bool,
     ) -> Vec<String> {
         let mut spot_map = self.light_spots.take();
         let spots_changed = match changed {
@@ -4007,8 +4101,40 @@ impl WorldRenderer {
             self.move_characters(world);
             self.move_cables(world);
         } else {
-            self.rebuild(world, heights);
+            // While cells are streamed and a view has placed them, the scene is in parts
+            // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
+            // resident cells with the world as it was adds the parts of the cells that came
+            // in and drops those of the cells that left.
+            // The cells a live frame brought in by its budgets, built by the sync after the
+            // frame ([`Self::stream_at`]): its change is the frame's.
+            let budgeted = budgeted || self.stream_budgeted;
+            let in_parts = self.in_parts();
+            let standing = before.and_then(|b| source.changed_entities_since(b));
+            let stale = in_parts && (self.stream_parts.is_none() || self.stale_models(source));
+            // The terrain, the ground's grid, the sheets or the assets changed: what stands
+            // was built from other ground (the chunks, the roads, the tile maps).
+            let inputs = self
+                .synced
+                .as_ref()
+                .is_none_or(|key| !key.same_inputs(source, heights, self.assets_revision));
+            let whole = stale
+                || inputs
+                || standing
+                    .as_deref()
+                    .is_none_or(|list| Self::standing_changed(source, before, list));
+            match (in_parts, whole) {
+                (false, _) => self.rebuild(world, heights),
+                (true, true) => self.rebuild_parts(source, world, heights),
+                (true, false) => self.restream_cells(
+                    source,
+                    world,
+                    heights,
+                    standing.as_deref().unwrap_or(&[]),
+                    budgeted,
+                ),
+            }
             self.rebuilds += 1;
+            self.stream_budgeted = false;
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
@@ -4070,6 +4196,7 @@ impl WorldRenderer {
         // The scene is the resident cells' from the next sync on.
         self.stream_view = None;
         self.synced = None;
+        self.stream_cost = None;
         Ok(())
     }
 
@@ -4080,6 +4207,7 @@ impl WorldRenderer {
             self.stream_view = None;
             self.stream_counts.reset();
             self.synced = None;
+            self.stream_cost = None;
         }
     }
 
@@ -4090,8 +4218,10 @@ impl WorldRenderer {
     /// cells; a frame or a picture finds the eye itself. A point that is not a number
     /// changes nothing.
     pub fn set_view_point(&mut self, eye: [f64; 3]) {
-        if let Some(streamer) = self.streaming.as_mut() {
-            streamer.update(eye, None);
+        if let Some(streamer) = self.streaming.as_mut()
+            && streamer.update(eye, None)
+        {
+            self.stream_budgeted = false;
         }
     }
 
@@ -4109,6 +4239,7 @@ impl WorldRenderer {
             entities_left_out: self.stream_counts.entities_left_out,
             chunks: self.stream_counts.chunks,
             chunks_left_out: self.stream_counts.chunks_left_out,
+            last_change: self.stream_cost,
         })
     }
 
@@ -4132,13 +4263,39 @@ impl WorldRenderer {
     /// none, and the scene stays as it was built until the sync of the next frame builds it
     /// for the new cells ([`Self::stream_outdated`]).
     fn stream_at(&mut self, eye: [f64; 3], settled: bool, field: Option<&HeightField>) -> bool {
-        let budget = (!settled).then(|| {
-            self.streaming
-                .as_ref()
-                .map_or(0, |s| s.settings().cells_per_frame)
-        });
         if let Some(streamer) = self.streaming.as_mut() {
-            streamer.update(eye, budget);
+            if settled {
+                if streamer.update(eye, None) {
+                    self.stream_budgeted = false;
+                }
+            } else {
+                // A live frame: by both budgets, counting what each cell would upload before
+                // anything is.
+                let cells = streamer.settings().cells_per_frame;
+                let bytes = streamer.settings().budget_bytes;
+                let Self {
+                    last_world,
+                    stream_parts,
+                    plant_meshes,
+                    models,
+                    decal_images,
+                    room_atlases,
+                    ..
+                } = self;
+                if streamer.update_budgeted(eye, cells, bytes, &mut |cell| {
+                    cell_cost_of(
+                        last_world.as_ref(),
+                        stream_parts.as_ref(),
+                        plant_meshes,
+                        models,
+                        decal_images,
+                        room_atlases,
+                        cell,
+                    )
+                }) {
+                    self.stream_budgeted = true;
+                }
+            }
         }
         if !self.stream_outdated() {
             return false;
@@ -4147,10 +4304,9 @@ impl WorldRenderer {
             self.stream_view = None;
             return false;
         };
-        // The cells changed, not the world: the whole world's parts are looked at against the
-        // same world as before, and what is drawn is built for the new cells.
+        // The cells changed, not the world: what is drawn is built for the new cells.
         let (view, _) = self.restream(&source, Some(&source));
-        let _ = self.sync_with(&source, &view, Some(field), Some(&source), None);
+        let _ = self.sync_with(&source, &view, Some(field), Some(&source), None, !settled);
         true
     }
 
@@ -8210,19 +8366,15 @@ impl WorldRenderer {
     /// distance ([`Scene::decals`]), which culls its cells. A view whose decals are all
     /// placed as before uploads nothing.
     fn place_decals(&mut self, eye: DVec3) {
-        for group in &mut self.built.decals {
-            let mut instances = Vec::with_capacity(group.placed.len());
-            for p in &group.placed {
-                let (farthest, largest) = decals::sight(&p.placed, eye);
-                if let Some(lift) = decals::lift_m(farthest, largest) {
-                    instances.push(decals::matrix(&p.placed, lift));
-                }
-            }
-            if instances != group.instances {
-                self.renderer.set_instances(group.item, &instances);
-                group.instances = instances;
+        // Every build's decals: the scene's own and each resident cell's part.
+        let mut parts = self.stream_parts.take();
+        place_decals_of(&mut self.renderer, &mut self.built, eye);
+        if let Some(parts) = parts.as_mut() {
+            for part in parts.cells.values_mut() {
+                place_decals_of(&mut self.renderer, &mut part.built, eye);
             }
         }
+        self.stream_parts = parts;
     }
 
     /// Places again every sprite at its entity's pose, and shows or hides it as its
@@ -8377,18 +8529,25 @@ impl WorldRenderer {
     /// How many decal items the last build made (one per image, blend, tint and opacity): a
     /// count for tests.
     pub fn decal_items(&self) -> usize {
-        self.built.decals.len()
+        self.entity_builts().map(|built| built.decals.len()).sum()
     }
 
     /// How many items draw road markings after the last build (one per terrain chunk and
     /// look): a count for tests.
     pub fn marking_items(&self) -> usize {
         self.built.marking_items
+            + self
+                .stream_parts
+                .as_ref()
+                .map_or(0, |parts| parts.roads.built.marking_items)
     }
 
     /// How many decals the last build placed, over all its items: a count for tests.
     pub fn decal_instances(&self) -> usize {
-        self.built.decals.iter().map(|g| g.placed.len()).sum()
+        self.entity_builts()
+            .flat_map(|built| built.decals.iter())
+            .map(|g| g.placed.len())
+            .sum()
     }
 
     /// Places again the glows of the entities that walk (their quad follows the entity
@@ -8423,12 +8582,15 @@ impl WorldRenderer {
     /// How many glow items the last build made (one per colour, strength and sides): a count
     /// for tests.
     pub fn glow_items(&self) -> usize {
-        self.built.glows.len()
+        self.entity_builts().map(|built| built.glows.len()).sum()
     }
 
     /// How many glows the last build placed, over all its items: a count for tests.
     pub fn glow_instances(&self) -> usize {
-        self.built.glows.iter().map(|g| g.placed.len()).sum()
+        self.entity_builts()
+            .flat_map(|built| built.glows.iter())
+            .map(|g| g.placed.len())
+            .sum()
     }
 
     /// How many room atlases were uploaded so far: one per room ever drawn, a count for tests.
@@ -8787,9 +8949,7 @@ impl WorldRenderer {
     /// What each model item drew through the view projection, counted again by the renderer's
     /// rule ([`culling`]).
     fn account(&self, view_proj: Mat4, distance: LodDistance, lod_scale: f32) -> Vec<ModelStats> {
-        self.built
-            .models
-            .iter()
+        self.model_items()
             .map(|item| {
                 let count = culling::count(
                     &item.instances,
@@ -8833,6 +8993,33 @@ impl WorldRenderer {
                 }
             })
             .collect()
+    }
+
+    /// Every build of the scene that draws entities: the scene's own and, while cells are
+    /// streamed, each resident cell's part ([`WorldRenderer::stream_parts`]).
+    fn entity_builts(&self) -> impl Iterator<Item = &Built> {
+        std::iter::once(&self.built).chain(
+            self.stream_parts
+                .iter()
+                .flat_map(|parts| parts.cells.values().map(|part| &part.built)),
+        )
+    }
+
+    /// The model items of every build of the scene ([`Self::entity_builts`]).
+    fn model_items(&self) -> impl Iterator<Item = &ModelItem> {
+        self.entity_builts().flat_map(|built| built.models.iter())
+    }
+
+    /// How many terrain chunks were uploaded since the renderer was made: a count for tests
+    /// ([`Self::rebuild_parts`] uploads a chunk once while a resident cell touches it).
+    pub fn terrain_chunk_uploads(&self) -> u64 {
+        self.chunk_uploads
+    }
+
+    /// How many near meshes of plants were uploaded since the renderer was made: a count for
+    /// tests (a cell that enters uploads its plants' meshes; one that stands keeps them).
+    pub fn plant_mesh_uploads(&self) -> u64 {
+        self.plant_meshes.uploads()
     }
 
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
@@ -8994,6 +9181,7 @@ impl WorldRenderer {
             &mut self.model_uploads,
             &mut self.model_textures,
             &mut self.reserved_meshes,
+            &mut 0,
         );
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -9024,7 +9212,12 @@ impl WorldRenderer {
         // The ruts are not of the scene's build, so the build does not free them: they go
         // here and are made again below, on the new ground.
         self.clear_ruts();
-        free(&mut self.renderer, &mut self.built);
+        // The scene in parts, if cells were streamed: gone, as the world is drawn from one
+        // build again; the plant meshes too, which a single build uploads again.
+        self.free_parts();
+        free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
+        self.plant_meshes.clear(&mut self.renderer);
+        self.stream_cost = None;
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
         self.posed.clear();
@@ -9081,10 +9274,7 @@ impl WorldRenderer {
                 ));
             }
         }
-        let ground_color = match layers.first() {
-            Some(l) => l.color.map(|c| c as f32 * GROUND_SHADE),
-            None => GROUND_COLOR,
-        };
+        let ground_color = ground_color(&layers);
         upload_surfaces(
             &mut self.renderer,
             world,
@@ -9105,6 +9295,8 @@ impl WorldRenderer {
             revision: self.assets_revision,
             cascades: self.cascades,
             cache: &mut self.far_cache,
+            plant_meshes: &mut self.plant_meshes,
+            chunk_uploads: &mut self.chunk_uploads,
         };
         let natural = self.natural.clone();
         scene.roads(
@@ -9159,6 +9351,7 @@ impl WorldRenderer {
             &self.models,
             &plan.mounts,
             &mut built,
+            &mut 0,
             false,
         );
         self.hlod_builds += built as u64;
@@ -9169,6 +9362,7 @@ impl WorldRenderer {
             &self.models,
             &plan.mounts,
             &mut built,
+            &mut 0,
             true,
         );
         // A block that waits for its merged meshes is placed, and counted, by its cells': the
@@ -9392,6 +9586,7 @@ impl WorldRenderer {
             plant_count,
             plant_triangles,
             bounds,
+            ..
         } = upload_level(
             renderer,
             &mut KeptMaterials {
@@ -9858,6 +10053,7 @@ fn upload_missing(
     uploads: &mut u64,
     textures: &mut TextureCache,
     reserved: &mut Option<MeshRoom>,
+    bytes: &mut u64,
 ) -> Vec<String> {
     // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
     let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
@@ -9908,8 +10104,9 @@ fn upload_missing(
         if !resident.contains_key(&asset) {
             let parts = separable.get(&asset).map_or(&[][..], Vec::as_slice);
             let made = upload_model(r, &asset, files, textures, parts);
-            if made.is_ok() {
+            if let Ok(model) = &made {
                 *uploads += 1;
+                *bytes = bytes.saturating_add(model.bytes);
             }
             resident.insert(asset.clone(), made);
         }
@@ -9921,6 +10118,9 @@ fn upload_missing(
                 continue;
             }
             let made = build_variant(model, r, &asset, files, &hidden, Regions::NONE);
+            if let Ok(variant) = &made {
+                *bytes = bytes.saturating_add(variant.bytes);
+            }
             if let Err(why) = &made {
                 let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
                 problems.push(format!(
@@ -9952,6 +10152,9 @@ fn upload_missing(
         };
         if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
             let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
+            if let Ok(variant) = &made {
+                *bytes = bytes.saturating_add(variant.bytes);
+            }
             if let Err(why) = &made {
                 problems.push(format!(
                     "Model `{}`: its nodes could not be left out ({why}); they are drawn",
@@ -9961,7 +10164,16 @@ fn upload_missing(
             model.variants.insert(hidden.clone(), made);
         }
         if !regions.is_empty() {
-            build_covered(model, r, &m.asset, files, &hidden, regions, &mut problems);
+            build_covered(
+                model,
+                r,
+                &m.asset,
+                files,
+                &hidden,
+                regions,
+                &mut problems,
+                bytes,
+            );
         }
         for item in gamecraft_world::gear::resolve(&m.wears).items {
             let regions = hidden_in(m, resident, item.index);
@@ -9971,7 +10183,16 @@ fn upload_missing(
             let Some(Ok(model)) = resident.get_mut(item.mesh) else {
                 continue;
             };
-            build_covered(model, r, item.mesh, files, &[], regions, &mut problems);
+            build_covered(
+                model,
+                r,
+                item.mesh,
+                files,
+                &[],
+                regions,
+                &mut problems,
+                bytes,
+            );
         }
     }
     problems
@@ -9980,6 +10201,7 @@ fn upload_missing(
 /// Builds how `model` is drawn with the nodes `hidden` and the regions `regions` left out
 /// ([`build_variant`]), once per pair, and keeps it under both ([`ResidentModel::covered`]);
 /// a pair already built is kept, and one that could not be is said (the triangles are drawn).
+#[allow(clippy::too_many_arguments)]
 fn build_covered(
     model: &mut ResidentModel,
     r: &mut vc::Renderer,
@@ -9988,6 +10210,7 @@ fn build_covered(
     hidden: &[String],
     regions: Regions,
     problems: &mut Vec<String>,
+    bytes: &mut u64,
 ) {
     if model
         .covered
@@ -9997,6 +10220,9 @@ fn build_covered(
         return;
     }
     let made = build_variant(model, r, asset, files, hidden, regions);
+    if let Ok(variant) = &made {
+        *bytes = bytes.saturating_add(variant.bytes);
+    }
     if let Err(why) = &made {
         let names: Vec<String> = regions.names().map(|n| format!("`{n}`")).collect();
         problems.push(format!(
@@ -10875,8 +11101,9 @@ fn vc_light(s: &light::Spot) -> vc::Light {
     }
 }
 
-/// Removes everything a build added.
-fn free(r: &mut vc::Renderer, built: &mut Built) {
+/// Removes everything a build added. The near meshes of the plants it showed stay in the
+/// cache until nothing shows them ([`PlantMeshes::settle`]).
+fn free(r: &mut vc::Renderer, built: &mut Built, plants: &mut PlantMeshes) {
     built.ponds.clear();
     built.characters.clear();
     built.cables.clear();
@@ -10905,6 +11132,42 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     }
     for id in built.textures.drain(..) {
         r.remove_texture(id);
+    }
+    for recipe in built.plant_meshes.drain(..) {
+        plants.release(&recipe);
+    }
+    built.colours.clear();
+    built.plant_parts.clear();
+    built.uploaded = 0;
+}
+
+impl Built {
+    /// Asks again for the colours and the species' materials the build's items draw with, by
+    /// `build`: a part of the scene that stands through a change of the streamed cells was not
+    /// built again, and what it shows would go as stale at the end of the change
+    /// ([`WorldRenderer::rebuild_parts`]). The far levels do the same for a cell they keep.
+    fn ask_again(
+        &self,
+        r: &mut vc::Renderer,
+        colors: &mut BTreeMap<[u32; 3], ColourMaterial>,
+        species: &mut BTreeMap<String, PlantMaterials>,
+        problems: &mut Vec<String>,
+        build: u64,
+    ) {
+        for color in &self.colours {
+            colour_material(r, colors, build, color.map(f32::from_bits));
+        }
+        for part in &self.plant_parts {
+            plant_part_material(
+                r,
+                species,
+                problems,
+                build,
+                &part.species,
+                part.kind,
+                part.tint.map(f32::from_bits),
+            );
+        }
     }
 }
 
@@ -11290,6 +11553,7 @@ fn upload_model(
     let (data, used) = read_model(path, files, &[], parts)?;
     let mut out = ResidentModel {
         asset: path.to_string(),
+        bytes: 0,
         separable: parts.to_vec(),
         levels: Vec::new(),
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
@@ -11387,6 +11651,7 @@ fn upload_model(
         match mesh {
             Ok(mesh) => {
                 out.meshes.push(mesh);
+                out.bytes += mesh::packed_bytes(prim.positions.len(), prim.indices.len());
                 // The box of the mesh as the renderer holds it (its vertices), for the count.
                 for p in &prim.positions {
                     let p = Vec3::from(*p);
@@ -11416,6 +11681,11 @@ fn upload_model(
     // whose chain cannot be turned around leaves its triangles at rest.
     let (movers, at_rest) = movers_of(&data, &uploaded, &mut out.warnings);
     out.movers = movers;
+    out.bytes += out
+        .textures
+        .iter()
+        .map(|&id| r.texture_bytes(id))
+        .fold(0_u64, u64::saturating_add);
     let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &out.meshes, &out.movers, &at_rest);
     out.levels = levels;
     out.coarsest = coarsest;
@@ -11452,6 +11722,7 @@ fn build_variant(
     let mut meshes: Vec<vc::MeshId> = Vec::new();
     // Per level of detail, the triangles the regions cover.
     let mut covered: Vec<u64> = vec![0; data.lods.read.drawn.len()];
+    let mut bytes = 0_u64;
     let mut fail = None;
     for (i, prim) in data.prims.iter().enumerate() {
         let mask = drawn_at(&data, i);
@@ -11479,6 +11750,7 @@ fn build_variant(
         match mesh {
             Ok(mesh) => {
                 meshes.push(mesh);
+                bytes += mesh::packed_bytes(prim.positions.len(), indices.len());
                 cpu.push(Some((
                     prim.positions.clone(),
                     prim.normals.clone(),
@@ -11505,6 +11777,7 @@ fn build_variant(
     Ok(Variant {
         levels,
         coarsest,
+        bytes,
         movers,
         covered,
     })
@@ -11814,6 +12087,12 @@ struct Scene<'a> {
     /// The cooked far levels of the project ([`far_cache`]): a cell's merged meshes come from
     /// its file when the host keeps them and it matches.
     cache: &'a mut far_cache::FarCache,
+    /// The near meshes of plant recipes, kept from one build to the next
+    /// ([`WorldRenderer::plant_meshes`]).
+    plant_meshes: &'a mut PlantMeshes,
+    /// How many terrain chunks were uploaded since the renderer was made
+    /// ([`WorldRenderer::terrain_chunk_uploads`]).
+    chunk_uploads: &'a mut u64,
 }
 
 impl Scene<'_> {
@@ -11821,6 +12100,7 @@ impl Scene<'_> {
         match upload_mesh(self.r, m) {
             Ok(id) => {
                 self.built.meshes.push(id);
+                self.built.uploaded = self.built.uploaded.saturating_add(mesh::mesh_bytes(m));
                 Some(id)
             }
             Err(e) => {
@@ -11848,13 +12128,26 @@ impl Scene<'_> {
             .collect();
         let id = self.r.add_lod_item(&lods, instances);
         self.built.items.push(id);
+        self.count_instances(instances.len());
         id
+    }
+
+    /// What the `n` instances an item is made with upload as ([`INSTANCE_BYTES`]).
+    fn count_instances(&mut self, n: usize) {
+        self.built.uploaded = self
+            .built
+            .uploaded
+            .saturating_add(n as u64 * INSTANCE_BYTES);
     }
 
     /// The material of a plain linear colour: the world's, made the first time a build asks
     /// for the colour, and asked for by this build, so it stays
     /// ([`colour_material`]).
     fn color(&mut self, color: [f32; 3]) -> vc::MaterialId {
+        let key = color.map(f32::to_bits);
+        if !self.built.colours.contains(&key) {
+            self.built.colours.push(key);
+        }
         colour_material(self.r, self.colors, self.build, color)
     }
 
@@ -11907,22 +12200,39 @@ impl Scene<'_> {
             .into_iter()
             .chain(apron.filter(|a| !a.mesh.positions.is_empty()));
         for chunk in chunks {
-            let tc = vc::TerrainChunk {
-                positions: &chunk.mesh.positions,
-                normals: &chunk.mesh.normals,
-                indices: &chunk.mesh.indices,
-                weights: &chunk.weights,
-            };
-            match self.r.add_terrain_chunk(&tc) {
-                Ok(id) => {
-                    self.built.meshes.push(id);
-                    self.add_item(&[(id, material)], &[Mat4::IDENTITY]);
-                }
-                Err(e) => self.problems.push(format!(
+            self.terrain_chunk(&chunk, material);
+        }
+    }
+
+    /// One terrain chunk: its mesh and its one item, which the terrain's `material` draws at
+    /// the origin. What it uploaded is counted in [`Built::uploaded`].
+    fn terrain_chunk(
+        &mut self,
+        chunk: &mesh::TerrainChunkMesh,
+        material: vc::MaterialId,
+    ) -> Option<ChunkPart> {
+        let tc = vc::TerrainChunk {
+            positions: &chunk.mesh.positions,
+            normals: &chunk.mesh.normals,
+            indices: &chunk.mesh.indices,
+            weights: &chunk.weights,
+        };
+        match self.r.add_terrain_chunk(&tc) {
+            Ok(mesh) => {
+                let bytes = mesh::terrain_chunk_bytes(chunk);
+                *self.chunk_uploads += 1;
+                self.built.uploaded = self.built.uploaded.saturating_add(bytes);
+                self.built.meshes.push(mesh);
+                let item = self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
+                Some(ChunkPart { mesh, item })
+            }
+            Err(e) => {
+                self.problems.push(format!(
                     "The terrain chunk from sample ({}, {}) could not be uploaded and is \
                      missing: {e}.",
                     chunk.first_col, chunk.first_row
-                )),
+                ));
+                None
             }
         }
     }
@@ -12007,33 +12317,7 @@ impl Scene<'_> {
             let material = match materials.get(&chunk.look) {
                 Some(&m) => m,
                 None => {
-                    let texture = match chunk.look.file() {
-                        None => None,
-                        Some(file) => match images.get(file) {
-                            Some(Ok(image)) => Some(image.texture),
-                            Some(Err(why)) => {
-                                if said.insert(file.to_string()) {
-                                    self.problems.push(format!(
-                                        "Marking image `{file}` cannot be drawn, so the markings \
-                                         that show it are drawn in their colour: {why}."
-                                    ));
-                                }
-                                None
-                            }
-                            None => {
-                                if said.insert(file.to_string()) {
-                                    self.problems.push(format!(
-                                        "Marking image `{file}` was not handed to the renderer, so \
-                                         the markings that show it are drawn in their colour; the host \
-                                         reads it from the open project's packs (asset.list shows what \
-                                         they hold)."
-                                    ));
-                                }
-                                None
-                            }
-                        },
-                    };
-                    let m = self.add_material(&marking_material(&chunk.look, texture));
+                    let m = self.marking_material(&chunk.look, images, &mut said);
                     materials.insert(chunk.look.clone(), m);
                     m
                 }
@@ -12041,6 +12325,43 @@ impl Scene<'_> {
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
             self.built.marking_items += 1;
         }
+    }
+
+    /// The material of a marking look: blended, an image through its upload or in its colour
+    /// with a problem line (said once an image by `said`), for the markings of a whole build
+    /// and for one chunk of them ([`Scene::roads_diffed`]).
+    fn marking_material(
+        &mut self,
+        look: &crate::roads::MarkingLook,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+        said: &mut BTreeSet<String>,
+    ) -> vc::MaterialId {
+        let texture = match look.file() {
+            None => None,
+            Some(file) => match images.get(file) {
+                Some(Ok(image)) => Some(image.texture),
+                Some(Err(why)) => {
+                    if said.insert(file.to_string()) {
+                        self.problems.push(format!(
+                            "Marking image `{file}` cannot be drawn, so the markings that show \
+                             it are drawn in their colour: {why}."
+                        ));
+                    }
+                    None
+                }
+                None => {
+                    if said.insert(file.to_string()) {
+                        self.problems.push(format!(
+                            "Marking image `{file}` was not handed to the renderer, so the \
+                             markings that show it are drawn in their colour; the host reads it \
+                             from the open project's packs (asset.list shows what they hold)."
+                        ));
+                    }
+                    None
+                }
+            },
+        };
+        self.add_material(&marking_material(look, texture))
     }
 
     /// The material of a road look: a flat colour as before the material existed; a
@@ -12137,6 +12458,7 @@ impl Scene<'_> {
                     .add_lod_item(&[(units.of(kind), material, until as f32)], &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.built.items.push(item);
+                self.count_instances(instances.len());
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
             }
@@ -12289,6 +12611,7 @@ impl Scene<'_> {
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
         mounts: &IdMap<Vec<FarMount>>,
         built: &mut usize,
+        bytes: &mut u64,
         horizon: bool,
     ) {
         // Those that went, or whose plan changed: freed.
@@ -12364,6 +12687,7 @@ impl Scene<'_> {
                 plant_count,
                 plant_triangles,
                 bounds,
+                bytes: uploaded_bytes,
             } = upload_level(
                 self.r,
                 &mut KeptMaterials {
@@ -12390,6 +12714,7 @@ impl Scene<'_> {
             if item.is_some() {
                 *built += 1;
             }
+            *bytes = bytes.saturating_add(uploaded_bytes);
             kept.insert(
                 *cell,
                 HlodBuilt {
@@ -13088,6 +13413,7 @@ impl Scene<'_> {
         let item = self.r.add_lod_item(parts, instances);
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
+        self.count_instances(instances.len());
         RowItem {
             item,
             mover,
@@ -13305,56 +13631,47 @@ impl Scene<'_> {
         }
         for ((species, seed, growth_bits, _), (instances, near)) in groups {
             let growth = f64::from_bits(growth_bits);
-            let Some(plant) = plants::generate(&species, seed, growth) else {
-                continue;
+            let recipe = PlantRecipe {
+                species: species.clone(),
+                seed,
+                growth: growth_bits,
             };
-            if plant.parts.is_empty() {
+            // The plant is generated once, for the count a frame makes before the cell
+            // comes in, and kept for the take; its meshes are uploaded now, or were by a
+            // part of the scene that shows them still.
+            if self.plant_meshes.staged_bytes(&recipe).is_none() {
                 self.problems.push(format!(
                     "Plant species \"{species}\" with seed {seed} and growth {growth} produced \
                      no geometry, so it is not drawn; try a larger growth."
                 ));
                 continue;
             }
-            let mut parts = Vec::new();
-            for part in &plant.parts {
-                let tint = match part.kind {
-                    PartKind::Foliage => plant.foliage_tint,
-                    _ => [1.0; 3],
-                };
-                let Some(material) = plant_part_material(
-                    self.r,
-                    self.plants,
-                    self.problems,
-                    self.build,
-                    &species,
-                    part.kind,
-                    tint,
-                ) else {
-                    continue;
-                };
-                let uploaded = self.r.add_mesh(&vc::Mesh {
-                    positions: &part.positions,
-                    normals: &part.normals,
-                    indices: &part.indices,
-                    face_ids: None,
-                    uvs: Some(&part.uvs),
-                    wind: Some(&part.wind),
-                    skin: None,
-                    tangents: None,
-                });
-                match uploaded {
-                    Ok(id) => {
-                        self.built.meshes.push(id);
-                        parts.push((id, material));
-                    }
-                    Err(e) => self.problems.push(format!(
-                        "A part of plant species \"{species}\" could not be uploaded: {e}."
-                    )),
-                }
-            }
-            if parts.is_empty() {
+            let Some((parts, uploaded, notes)) =
+                self.plant_meshes
+                    .take(self.r, &recipe, &mut |r, species, kind, tint| {
+                        self.built.plant_parts.insert(PlantPart {
+                            species: species.to_string(),
+                            kind,
+                            tint,
+                        });
+                        plant_part_material(
+                            r,
+                            self.plants,
+                            self.problems,
+                            self.build,
+                            species,
+                            kind,
+                            tint.map(f32::from_bits),
+                        )
+                    })
+            else {
+                // A part could not be uploaded (said by the take), or the species' textures
+                // could not be: nothing to draw.
                 continue;
-            }
+            };
+            self.problems.extend(notes);
+            self.built.plant_meshes.push(recipe);
+            self.built.uploaded = self.built.uploaded.saturating_add(uploaded);
             if near.is_finite() {
                 let lods: Vec<(vc::MeshId, vc::MaterialId, f32)> = parts
                     .iter()
@@ -13363,6 +13680,7 @@ impl Scene<'_> {
                 let item = self.r.add_lod_item(&lods, &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.built.items.push(item);
+                self.count_instances(instances.len());
             } else {
                 self.add_item(&parts, &instances);
             }
@@ -13647,6 +13965,7 @@ impl Scene<'_> {
             // A glow casts no shadow: an opaque quad in front of a wall would shade the wall.
             self.r.set_item_shadow_cascades(item, u8::MAX);
             self.built.items.push(item);
+            self.count_instances(instances.len());
             self.built.glows.push(GlowItem {
                 item,
                 placed: group.placed.into_iter().map(|(p, _)| p).collect(),
@@ -13676,6 +13995,13 @@ struct RoomAtlases {
 }
 
 impl RoomAtlases {
+    /// Whether the room `seed` names has its atlas on the GPU already.
+    fn has(&self, seed: u64) -> bool {
+        self.uploaded
+            .get(crate::interior::slot(seed))
+            .is_some_and(Option::is_some)
+    }
+
     /// The atlas of the room `seed` names, uploaded when it is not yet; the error is the
     /// renderer's, saying why it could not be.
     fn take(&mut self, r: &mut vc::Renderer, seed: u64) -> Result<vc::TextureId, String> {

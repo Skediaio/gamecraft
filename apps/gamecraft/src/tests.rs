@@ -4251,6 +4251,7 @@ impl crate::control::Window for StandIn {
             entities_left_out: 0,
             chunks: 0,
             chunks_left_out: 0,
+            last_change: None,
         }))
     }
 
