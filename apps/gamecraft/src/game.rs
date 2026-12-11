@@ -3518,19 +3518,39 @@ impl Game {
                 age_s: (now - at).max(0.0),
             })
             .collect();
+        // The marks where what they stay on is shown, between the two ticks as the bodies
+        // are (`crate::pose::Poses`), so a hole rides a walking soldier as smoothly as the
+        // soldier walks; a body no pose covers yet is where the world has it, as the
+        // simulation says it stands; an entity that is no character (a crate) is where the
+        // world has it.
         let tick = sim.tick();
+        let alpha = self.step.alpha();
+        let world = self.session().current_world();
+        let shown = |id: EntityId| {
+            if let Some(pose) = self.poses.at(id, alpha) {
+                return Some(gamecraft_engine::Shown {
+                    position: pose.position,
+                    yaw_deg: pose.yaw_deg,
+                    posture: Some(pose.posture),
+                });
+            }
+            let posture = sim.posture(id).copied()?;
+            let e = world.entity(id)?;
+            Some(gamecraft_engine::Shown {
+                position: e.position,
+                yaw_deg: e.rotation_y_deg,
+                posture: Some(posture),
+            })
+        };
         let marks = self
             .session()
             .impact_marks()
             .marks()
-            .map(|m| gamecraft_render::marks::Mark {
-                point: m.point,
-                normal: m.normal,
-                material: m.material.clone(),
-                calibre_mm: m.calibre_mm,
-                exit: m.exit,
-                along: m.along,
-                age_s: m.age_s(tick),
+            .filter_map(|m| {
+                let placed = m.in_world_shown(|id| world.entity(id), shown)?;
+                Some(gamecraft_render::marks::Mark::placed(
+                    m.picture(placed, tick),
+                ))
             })
             .collect();
         Effects {

@@ -103,6 +103,9 @@ const GPU: &[Gpu] = &[
     // plant and the mounts), 40 s on the build server's software adapter for the first three,
     // times the 1.7 of the hosted runners of 2026-12-07, and half as much again for the last two.
     gpu("gamecraft-render", "attachment_far", 105),
+    // An estimate until its first gate reports: seven stills of 960x540 (40 s each on the
+    // build server's software adapter).
+    gpu("gamecraft-render", "body_marks", 165),
     gpu("gamecraft-render", "cables", 75),
     gpu("gamecraft-render", "cameras", 55),
     gpu("gamecraft-render", "clips", 60),

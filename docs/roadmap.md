@@ -1300,7 +1300,11 @@ day):
   dust where a round hit or went through*); ~~a scuff where a round glanced off~~ (done
   2026-12-09: a ricochet off a surface that stays leaves a scuff, long along the round's way,
   in the same ring of marks and drawn by the same path; `design/ballistics.md`, *As built: a
-  scuff where a round glanced off*; marks on characters and rigid bodies stay open).
+  scuff where a round glanced off*); ~~marks on characters and rigid bodies~~ (done 2026-12-11:
+  a mark is kept in the frame of what it hit, a body's or an entity's, and placed where that is
+  now in the window and in `view.render`; no dust on a character; `design/ballistics.md`, *As
+  built: marks on characters and rigid bodies*. Open in VisionCraft: a projected decal onto a
+  skinned mesh).
 - ~~**Step 3, bodies**~~: done 2026-11-29 (`design/ballistics.md`, *Bodies*). A `hit_zones`
   component (eight default zones as capsules in the body's frame, where the posture puts them; a
   pack replaces by name or adds), a `plates` component (a material of the table with a thickness

@@ -119,6 +119,8 @@ fn mark(point: [f64; 3], normal: [f64; 3], exit: bool, age_s: f64) -> Mark {
         exit,
         along: None,
         age_s,
+        on_body: false,
+        follows: false,
     }
 }
 

@@ -13,6 +13,11 @@
 //! dust lives [`DUST_LIFE_S`]: soft camera-facing puffs that grow, drift and fade out. A mark with a number that is not finite, or a normal with no
 //! direction, draws nothing.
 //!
+//! **On what moves.** A mark stays on what it hit (*As built: marks on characters and rigid
+//! bodies*): the engine keeps it in the frame of the body or the entity and hands it over
+//! placed where that is now ([`Mark::placed`]), so the window asks for every frame, between
+//! two ticks, and `view.render` for its tick. A mark on a body raises no dust.
+//!
 //! **Colours.** A world's materials (`materials`) say how a round meets them, not what they
 //! look like, so the dust takes the colour of the surface from a small named palette by what
 //! the material is called ([`surface_of`]): ground and anything with no material is earth.
@@ -172,9 +177,33 @@ pub struct Mark {
     pub along: Option<[f64; 3]>,
     /// Seconds since the hit, by the simulation's tick.
     pub age_s: f64,
+    /// Whether the mark is on a character's body: it raises no dust (a wound is another
+    /// topic).
+    pub on_body: bool,
+    /// Whether the mark stays on something that can move or turn, and is not a point of the
+    /// ground: a picture counts these (`WorldRenderer::followed_drawn`).
+    pub follows: bool,
 }
 
 impl Mark {
+    /// A mark the engine placed where what it stays on is now
+    /// (`gamecraft_engine::PlacedMark`, `gamecraft_engine::Session::placed_marks`): the one
+    /// way a host hands the marks over, so the window and `view.render` draw the same hole on
+    /// a walking soldier and a tumbling crate.
+    pub fn placed(mark: gamecraft_engine::PlacedMark) -> Mark {
+        Mark {
+            point: mark.point,
+            normal: mark.normal,
+            material: mark.material,
+            calibre_mm: mark.calibre_mm,
+            exit: mark.exit,
+            along: mark.along,
+            age_s: mark.age_s,
+            on_body: mark.on_body,
+            follows: mark.follows,
+        }
+    }
+
     /// The unit normal; `None` when it is not finite or has no direction.
     fn frame(&self) -> Option<(DVec3, DVec3)> {
         let n = DVec3::from_array(self.normal);
@@ -276,15 +305,16 @@ pub struct Puff {
     pub fade: f64,
 }
 
-/// The puffs of `mark`'s dust at its age: empty from [`DUST_LIFE_S`] on, and for a scuff (a
-/// ricochet's burst is the engine's effect, along the way the round flies on). Each grows from
+/// The puffs of `mark`'s dust at its age: empty from [`DUST_LIFE_S`] on, for a scuff (a
+/// ricochet's burst is the engine's effect, along the way the round flies on) and for a mark
+/// on a character's body (a wound is another topic). Each grows from
 /// [`DUST_START_SHARE`] of its radius to the full one (fast at first, as a burst does),
 /// drifts off the surface and spreads, and fades out linearly.
 pub fn dust_puffs(mark: &Mark) -> Vec<Puff> {
     let Some((point, normal)) = mark.frame() else {
         return Vec::new();
     };
-    if mark.age_s >= DUST_LIFE_S || mark.is_scuff() {
+    if mark.age_s >= DUST_LIFE_S || mark.is_scuff() || mark.on_body {
         return Vec::new();
     }
     let life = mark.age_s / DUST_LIFE_S;
@@ -384,6 +414,8 @@ mod tests {
             exit: false,
             along: None,
             age_s,
+            on_body: false,
+            follows: false,
         }
     }
 

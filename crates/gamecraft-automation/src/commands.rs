@@ -2088,11 +2088,9 @@ impl Host {
             reveals,
             parts,
             tracers,
-            marks: self
-                .session
-                .live()
-                .map(|_| self.session.impact_marks().marks().cloned().collect())
-                .unwrap_or_default(),
+            // Placed where what each mark stays on stands at the simulation's tick
+            // (`Session::placed_marks`): a picture draws them as they are handed over.
+            marks: self.session.placed_marks(),
             // What the launchers did in the steps: the clips, the kicks and the flashes, as the
             // window hands them over from each step's answer.
             shots: self.live_shots(),

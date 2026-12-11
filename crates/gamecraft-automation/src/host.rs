@@ -833,10 +833,12 @@ pub struct RenderRequest {
     /// in flight.
     pub tracers: Vec<gamecraft_sim::Streak>,
     /// The holes and the dust where rounds hit or went through, and the scuffs where they
-    /// glanced off ([`gamecraft_engine::MarkRing`], oldest first) and the simulation's tick they are aged
-    /// at (`ImpactMark::age_s`). A renderer applies them as
-    /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
-    pub marks: Vec<gamecraft_engine::ImpactMark>,
+    /// glanced off, oldest first, placed as the simulation stands at `tick`
+    /// (`gamecraft_engine::Session::placed_marks`): each where what it stays on is now, on
+    /// the ground, on a body or on an entity that moved. A renderer applies them as
+    /// `gamecraft_render::Effects::marks` (`gamecraft_render::marks::Mark::placed`). Empty
+    /// when nothing plays or nothing was hit.
+    pub marks: Vec<gamecraft_engine::PlacedMark>,
     /// The runs of the effects, for the particles a renderer draws with them
     /// ([`gamecraft_render::WorldRenderer::set_particles`] at `time_s` with `wind`): the
     /// runs the engine lists while the world plays ([`gamecraft_engine::Session::effect_runs`]),

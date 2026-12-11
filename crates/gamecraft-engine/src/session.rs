@@ -1354,11 +1354,24 @@ impl Session {
         self.mixer.borrow().bus_fade_json(bus)
     }
 
-    /// The play log.
     /// The marks the rounds of the running simulation left (holes and dust; a picture's,
     /// `crate::marks`): empty when nothing plays.
     pub fn impact_marks(&self) -> &crate::marks::MarkRing {
         &self.play.marks
+    }
+
+    /// The marks of the running simulation as a picture has them, placed as the simulation
+    /// stands at its tick ([`MarkRing::pictures`]): each where what it stays on is now. Empty
+    /// when nothing plays.
+    pub fn placed_marks(&self) -> Vec<crate::marks::PlacedMark> {
+        let Some(sim) = self.live() else {
+            return Vec::new();
+        };
+        self.play.marks.pictures(
+            |id| sim.world().entity(id),
+            |id| sim.posture(id),
+            sim.tick(),
+        )
     }
 
     /// What the launchers did in the ticks stepped since the last call, in order and each

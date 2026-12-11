@@ -150,13 +150,11 @@ pub struct Spot {
 impl Spot {
     /// The spot `point` (world metres) lies at on the body of `frame`.
     pub(crate) fn of(frame: &Frame, point: [f64; 3]) -> Spot {
-        let v = sub(point, frame.foot);
-        let q = nearest_on(point, frame.a, frame.b);
-        let side = sub(point, q);
+        let (along, right, front) = frame.where_on(point);
         Spot {
-            along: (dot(v, frame.u) / frame.length).clamp(0.0, 1.0),
-            right: dot(side, frame.right),
-            front: dot(side, frame.front),
+            along: along.clamp(0.0, 1.0),
+            right,
+            front,
             lost_m: 0.0,
         }
     }
@@ -742,9 +740,39 @@ fn nearest_on(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ray::along(a, ab, t)
 }
 
+/// Where a point lies on a character's body, in the frame of the capsule the simulation says
+/// the body is ([`Frame`]): how a mark a round leaves on a body is kept, so that it is the
+/// same place on the body while the body moves, turns, crouches or lies down
+/// (`docs/design/ballistics.md`, *As built: marks on characters and rigid bodies*). The
+/// frame's numbers, nothing of the world: never hashed.
+///
+/// A point on the surface of the capsule is the same point again for any posture, exactly: the
+/// capsule's axis may be shorter, tilted or thinner, and the spot is as far between its ends,
+/// as far out in radii, and out the same way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodySpot {
+    /// How far the point is from the lower end of the capsule's axis towards its upper end, as
+    /// a share: 0 at the lower end (by the hips when the body stands, by the feet when it
+    /// lies), 1 at the upper one.
+    pub between: f64,
+    /// Which way the point lies off the axis, a unit vector in the frame's axes: along the
+    /// body (sole to crown), to its right, and to its front.
+    pub out: [f64; 3],
+    /// How far off the axis, in radii of the capsule: 1 the surface of the body, less a point
+    /// inside it (the far side of a zone). Never negative: the way it lies off the axis is
+    /// `out`.
+    pub radii: f64,
+}
+
+/// Most a spot lies from its body: `between` may run this far beyond either end of the axis (a
+/// share) and `radii` this far off it. A point of the capsule's surface, or of a zone's inside
+/// it, lies well within; a number beyond is no place on the body and is held at its edge.
+pub(crate) const SPOT_RANGE: (f64, f64) = (-1.0, 4.0);
+
 /// The body of a character in its own frame: the capsule a shot meets, and where along it the
-/// zones go.
-pub(crate) struct Frame {
+/// zones go. Public for where a round leaves a mark on a body ([`BodySpot`]); made by
+/// [`Frame::of`] and never changed.
+pub struct Frame {
     /// The centres of the capsule's end spheres.
     a: [f64; 3],
     b: [f64; 3],
@@ -763,9 +791,10 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// The frame of the capsule `posture` gives the character; `None` when it cannot be
-    /// measured (then the round is treated as it always was).
-    pub(crate) fn of(
+    /// The frame of the capsule `posture` gives the character standing at `position`, turned
+    /// `yaw_deg`; `None` when it cannot be measured (then the round is treated as it always
+    /// was).
+    pub fn of(
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
@@ -793,6 +822,136 @@ impl Frame {
             front,
             length,
         })
+    }
+
+    /// The body's length, sole to crown, metres, as its posture puts it now.
+    pub fn length(&self) -> f64 {
+        self.length
+    }
+
+    /// The capsule's radius, metres.
+    pub fn radius(&self) -> f64 {
+        self.r
+    }
+
+    /// Where a world `point` lies in this frame: its height along the axis from the sole as a
+    /// share of the length, and its metres from the axis to the right and to the front. The
+    /// sole, the axis and the two ways across it are a basis, so the point is the sole, plus
+    /// the first along the axis, plus the other two along their ways, exactly.
+    fn where_on(&self, point: [f64; 3]) -> (f64, f64, f64) {
+        let v = sub(point, self.foot);
+        let q = nearest_on(point, self.a, self.b);
+        let side = sub(point, q);
+        (
+            dot(v, self.u) / self.length,
+            dot(side, self.right),
+            dot(side, self.front),
+        )
+    }
+
+    /// Whether a world `point` lies on the surface of this capsule, within `tolerance_m`: on
+    /// its side or on one of its caps. False for a number that is not finite, or a negative
+    /// tolerance.
+    pub fn holds(&self, point: [f64; 3], tolerance_m: f64) -> bool {
+        if !(point.iter().all(|c| c.is_finite()) && tolerance_m.is_finite() && tolerance_m >= 0.0) {
+            return false;
+        }
+        let distance = to_segment(point, self.a, self.b);
+        distance.is_finite() && (distance - self.r).abs() <= tolerance_m
+    }
+
+    /// Where a world `point` near this body lies, in this frame ([`BodySpot`]): on the
+    /// surface of the capsule, inside it, or past it. The way out of the body at that place
+    /// follows from the spot and the body ([`Frame::place`]). `None` for a number that is not
+    /// finite, or a point with no direction off the axis.
+    pub fn spot(&self, point: [f64; 3]) -> Option<BodySpot> {
+        if !point.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        // The point of the axis nearest to it, as a share of the way from one end to the other.
+        let q = nearest_on(point, self.a, self.b);
+        let from_a = sub(q, self.a);
+        let axis = sub(self.b, self.a);
+        let between = dot(from_a, axis) / dot(axis, axis).max(1e-24);
+        let off = sub(point, q);
+        let far = dot(off, off).sqrt();
+        let out = self.to_axes(off)?;
+        Some(BodySpot {
+            between: if between.is_finite() { between } else { 0.0 },
+            out,
+            radii: far / self.r,
+        })
+    }
+
+    /// A direction in the world as the frame's axes see it (along the body, to its right, to
+    /// its front), a unit vector: what a way along a body (a scuff's) is kept as. `None` when
+    /// `v` is not finite or has no direction.
+    pub fn to_axes(&self, v: [f64; 3]) -> Option<[f64; 3]> {
+        if !v.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let world = ray::normalize(v)?;
+        Some([
+            dot(world, self.u),
+            dot(world, self.right),
+            dot(world, self.front),
+        ])
+    }
+
+    /// The world point of a [`BodySpot`] on this body, and the way out of the body there: the
+    /// spot as far between the ends of the axis, as far off it in radii and out the same way as
+    /// this frame measures them now, which is the point it was taken from when the frame is the
+    /// same, and the same place on the body when the body has moved, turned or changed stance
+    /// since. The way out runs from the nearest point of the axis through the spot: square to
+    /// the body's side, from its centre over its ends. `None` for a number that is not finite,
+    /// a way with no direction, or a spot on the axis itself (nowhere to come out of); a spot
+    /// beyond [`SPOT_RANGE`] is held at the edge of the body.
+    pub fn place(&self, spot: &BodySpot) -> Option<([f64; 3], [f64; 3])> {
+        let BodySpot {
+            between,
+            out,
+            radii,
+        } = *spot;
+        if !(between.is_finite() && radii.is_finite()) {
+            return None;
+        }
+        let q = self.on_axis(between);
+        let far = radii.clamp(0.0, SPOT_RANGE.1) * self.r;
+        let off = self.to_world(out)?;
+        let point = [
+            q[0] + off[0] * far,
+            q[1] + off[1] * far,
+            q[2] + off[2] * far,
+        ];
+        if !point.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let out_of = ray::normalize(sub(point, nearest_on(point, self.a, self.b)))?;
+        Some((point, out_of))
+    }
+
+    /// A direction given in the frame's axes (along the body, to its right, to its front), in
+    /// world axes; `None` when it is not finite or has no direction.
+    pub fn to_world(&self, v: [f64; 3]) -> Option<[f64; 3]> {
+        if !v.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let world = [
+            self.u[0] * v[0] + self.right[0] * v[1] + self.front[0] * v[2],
+            self.u[1] * v[0] + self.right[1] * v[1] + self.front[1] * v[2],
+            self.u[2] * v[0] + self.right[2] * v[1] + self.front[2] * v[2],
+        ];
+        ray::normalize(world)
+    }
+
+    /// The point of the axis a share `between` from its lower end to its upper one, held
+    /// within [`SPOT_RANGE`].
+    fn on_axis(&self, between: f64) -> [f64; 3] {
+        ray::along(
+            self.a,
+            sub(self.b, self.a),
+            between.clamp(SPOT_RANGE.0, SPOT_RANGE.1),
+        )
     }
 
     /// The point `along` metres from the sole up the body's axis and `beside` metres to its
@@ -2120,5 +2279,265 @@ mod tests {
             limbs.rise_ceiling(),
             Some(crate::stance::broken_leg_upright())
         );
+    }
+
+    /// The ends of a frame's axis in world vectors, to measure a placed point against.
+    struct Ends {
+        lower: [f64; 3],
+        upper: [f64; 3],
+    }
+
+    /// Where a frame places the two ends of its axis (its own numbers, read back through
+    /// `place`, so the test measures against the capsule and not against a second copy of the
+    /// frame's maths).
+    fn ends(frame: &Frame) -> Ends {
+        let at = |between| frame.on_axis(between);
+        Ends {
+            lower: at(0.0),
+            upper: at(1.0),
+        }
+    }
+
+    #[test]
+    fn a_spot_of_the_body_is_the_same_point_again_whatever_the_posture() {
+        let c = Character::default();
+        let standing = Frame::of([0.0; 3], 0.0, &c, &Posture::default())
+            .expect("a standing body can be measured");
+        // The capsule every world had: 1.8 m tall, 0.3 m wide, standing on the entity's
+        // position: its axis runs from 0.3 m to 1.5 m.
+        assert!((standing.length() - 1.8).abs() < 1e-12);
+        assert!((standing.radius() - 0.3).abs() < 1e-12);
+        let stand_ends = ends(&standing);
+        assert_eq!(stand_ends.lower, [0.0, 0.3, 0.0]);
+        assert_eq!(stand_ends.upper, [0.0, 1.5, 0.0]);
+        // A round meets the front of the chest: 1.4 m up the body, the capsule's radius ahead
+        // of the axis, on the side the body faces (north, -Z).
+        let point = [0.0, 1.4, -0.3];
+        let normal = [0.0, 0.0, -1.0];
+        assert!(standing.holds(point, 0.005), "on the capsule");
+        assert!(!standing.holds([0.0, 1.4, -0.25], 0.005), "inside it");
+        assert!(!standing.holds([0.0, 1.4, -0.36], 0.005), "ahead of it");
+        assert!(
+            standing.holds([0.0, 1.4, -0.296], 0.005),
+            "within the tolerance"
+        );
+        assert!(
+            !standing.holds([0.0, 1.4, -0.29], 0.005),
+            "not within half of it"
+        );
+        // The crown, a cap of the capsule: 0.12 m beside the axis, where the sphere is.
+        let crown_y = 1.5 + (0.09_f64 - 0.0144).sqrt();
+        assert!(standing.holds([0.0, 1.8, 0.0], 1e-9));
+        assert!(standing.holds([0.12, crown_y, 0.0], 1e-9));
+        assert!(
+            !standing.holds([0.0, 1.799, 0.0], 1e-9),
+            "just under the crown"
+        );
+        assert!(!standing.holds([f64::NAN, 0.0, 0.0], 1.0));
+        assert!(!standing.holds([f64::INFINITY, 1.0, 0.0], 1.0));
+        let spot = standing.spot(point).expect("a point of the capsule");
+        // 1.1 m along an axis of 1.2 m: eleven twelfths of the way from the lower end to the
+        // upper one; one radius out, to the front; and out of the chest.
+        assert!(
+            (spot.between - 11.0 / 12.0).abs() < 1e-12,
+            "{}",
+            spot.between
+        );
+        assert_eq!(spot.out, [0.0, 0.0, 1.0]);
+        assert!((spot.radii - 1.0).abs() < 1e-12);
+        // The same point in the world again, and the same way out: square to the body's side
+        // where the round met it.
+        let (back, out) = standing.place(&spot).expect("it can be placed");
+        for k in 0..3 {
+            assert!(
+                (back[k] - point[k]).abs() < 1e-12,
+                "{back:?} against {point:?}"
+            );
+            assert!((out[k] - normal[k]).abs() < 1e-12, "{out:?}");
+        }
+        // A point on the side, met from the side.
+        let side = standing.spot([0.3, 1.0, 0.0]).expect("a side");
+        assert!((side.between - 7.0 / 12.0).abs() < 1e-12);
+        assert_eq!(side.out, [0.0, 1.0, 0.0]);
+        let (side_at, side_out) = standing.place(&side).expect("placed");
+        assert!((side_at[0] - 0.3).abs() < 1e-12 && (side_at[1] - 1.0).abs() < 1e-12);
+        assert_eq!(side_out, [1.0, 0.0, 0.0]);
+        // One on the crown, met from above: the upper end of the axis, one radius along the
+        // body, and the way out along the body too.
+        let crown = standing.spot([0.0, 1.8, 0.0]).expect("the crown");
+        assert!((crown.between - 1.0).abs() < 1e-12);
+        assert_eq!(crown.out, [1.0, 0.0, 0.0]);
+        assert!((crown.radii - 1.0).abs() < 1e-12);
+        let (crown_at, crown_out) = standing.place(&crown).expect("the crown placed");
+        assert_eq!(crown_at, [0.0, 1.8, 0.0]);
+        assert_eq!(crown_out, [0.0, 1.0, 0.0], "from the upper end of the axis");
+        // One inside the body, the far side of a zone: less than a radius out, off the axis
+        // the way the point is.
+        let inside = standing.spot([0.1, 1.0, -0.05]).expect("inside");
+        assert!((inside.radii - (0.0125_f64).sqrt() / 0.3).abs() < 1e-12);
+        assert!(
+            (inside.out[1] - 2.0 / (5.0_f64).sqrt()).abs() < 1e-12
+                && (inside.out[2] - 1.0 / (5.0_f64).sqrt()).abs() < 1e-12,
+            "{:?}",
+            inside.out
+        );
+        // Placed as it is, it is the same point again, with the way out from the axis through
+        // it. Brought out to the skin over it (a whole radius, the way it lies off the axis):
+        // on the capsule, and the way out is the same direction still.
+        let (inside_at, inside_out) = standing.place(&inside).expect("placed inside");
+        assert!((inside_at[0] - 0.1).abs() < 1e-12 && (inside_at[2] + 0.05).abs() < 1e-12);
+        assert!(
+            (inside_out[0] - 2.0 / (5.0_f64).sqrt()).abs() < 1e-12
+                && inside_out[1].abs() < 1e-12
+                && (inside_out[2] + 1.0 / (5.0_f64).sqrt()).abs() < 1e-12,
+            "{inside_out:?}"
+        );
+        let mut skin = inside;
+        skin.radii = 1.0;
+        let (skin_at, skin_out) = standing.place(&skin).expect("placed on the skin");
+        assert!(standing.holds(skin_at, 1e-9), "{skin_at:?} on the capsule");
+        assert!(
+            (skin_at[0] - 0.3 * 2.0 / (5.0_f64).sqrt()).abs() < 1e-12
+                && (skin_at[1] - 1.0).abs() < 1e-12
+                && (skin_at[2] + 0.3 / (5.0_f64).sqrt()).abs() < 1e-12,
+            "{skin_at:?}"
+        );
+        assert!((skin_out[0] - inside_out[0]).abs() < 1e-12);
+        // Beyond the body: held at its edge.
+        let far = BodySpot {
+            between: 9.0,
+            out: [1.0, 0.0, 0.0],
+            radii: 30.0,
+        };
+        let (far_at, _) = standing.place(&far).expect("held");
+        // Four shares past the upper end, four radii out: 0.3 + 4 x 1.2 + 4 x 0.3 m up.
+        assert!((far_at[1] - 6.3).abs() < 1e-9, "{far_at:?}");
+        assert!(far_at[0].abs() < 1e-12 && far_at[2].abs() < 1e-12);
+        for bad_point in [[f64::NAN, 1.0, 0.0], [0.0, f64::INFINITY, 0.0]] {
+            assert!(standing.spot(bad_point).is_none(), "{bad_point:?}");
+        }
+        // A point on the axis itself has no way off it, and a spot with no way off the axis
+        // is nowhere.
+        assert!(standing.spot([0.0, 1.0, 0.0]).is_none());
+        assert!(
+            standing
+                .place(&BodySpot {
+                    between: 0.5,
+                    out: [1.0, 0.0, 0.0],
+                    radii: 0.0,
+                })
+                .is_none()
+        );
+
+        // Lower stances and prone: the capsule shortens, then lies, thin and long. The spots
+        // of the chest, the side and the crown are still exactly on the surface of that
+        // capsule, as far between the ends of its axis, and their ways out point away from
+        // the axis: in radii, so the chest is one thin radius out and not the standing 30 cm.
+        for upright in [0.9, 0.7, 0.6, 0.45, 0.3, 0.1] {
+            let posture = Posture {
+                upright,
+                lean: 0.0,
+                ..Posture::default()
+            };
+            let frame = Frame::of([0.0; 3], 0.0, &c, &posture).expect("the body can be measured");
+            let ends = ends(&frame);
+            let axis = [
+                ends.upper[0] - ends.lower[0],
+                ends.upper[1] - ends.lower[1],
+                ends.upper[2] - ends.lower[2],
+            ];
+            let axis_long = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+            for (taken, share) in [(&spot, spot.between), (&side, side.between), (&crown, 1.0)] {
+                let (p, n) = frame.place(taken).expect("it can be placed");
+                assert!(
+                    frame.holds(p, 1e-9),
+                    "on the capsule at upright {upright}: {p:?}"
+                );
+                // The point of the axis nearest to it: as far along as the spot says.
+                let q = nearest_on(p, frame.a, frame.b);
+                let v = sub(q, ends.lower);
+                let along =
+                    (v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / (axis_long * axis_long);
+                assert!(
+                    (along - share).abs() < 1e-9,
+                    "as far along the axis at upright {upright}: {along}"
+                );
+                let n_len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                assert!((n_len - 1.0).abs() < 1e-9, "a unit normal: {n:?}");
+                // Out of the surface: away from where the axis is nearest.
+                let aside = sub(p, q);
+                assert!(
+                    n[0] * aside[0] + n[1] * aside[1] + n[2] * aside[2] > 0.0,
+                    "the way out of the body at upright {upright}: {n:?} {aside:?}"
+                );
+            }
+            // The inside point stays inside: less than a radius off, in a thinner capsule too.
+            let (p, _) = frame.place(&inside).expect("placed");
+            let q = nearest_on(p, frame.a, frame.b);
+            let off = sub(p, q);
+            assert!(
+                dot(off, off).sqrt() < frame.r,
+                "inside at upright {upright}"
+            );
+        }
+        // Prone, the chest's spot is one prone radius in front of the body, and the front of a
+        // body lying face down points at the ground.
+        let prone = Frame::of(
+            [0.0; 3],
+            0.0,
+            &c,
+            &Posture {
+                upright: 0.1,
+                ..Posture::default()
+            },
+        )
+        .expect("measured");
+        let (p, n) = prone.place(&spot).expect("placed");
+        assert!((n[1] + 1.0).abs() < 1e-9, "the chest faces down: {n:?}");
+        // The axis lies a radius above the ground, and the front of the body one radius
+        // below it: on the ground.
+        assert!(p[1].abs() < 1e-9, "{p:?}");
+        assert!(
+            (prone.radius() - 0.09).abs() < 1e-9,
+            "thin: {}",
+            prone.radius()
+        );
+        // Turned: the same spot on a body turned 90 degrees, at (10, 0, 5), faces -X: the
+        // mark is 30 cm that way from where it stands, and points out that way.
+        let turned = Frame::of([10.0, 0.0, 5.0], 90.0, &c, &Posture::default()).expect("measured");
+        let (p, n) = turned.place(&spot).expect("placed");
+        assert!(
+            (p[0] - 9.7).abs() < 1e-9 && (p[1] - 1.4).abs() < 1e-9,
+            "{p:?}"
+        );
+        assert!(
+            (p[2] - 5.0).abs() < 1e-9 && (n[0] + 1.0).abs() < 1e-9,
+            "{p:?} {n:?}"
+        );
+        // A spot that is not a number, or whose ways have no direction, is placed nowhere.
+        for broken in [
+            BodySpot {
+                between: f64::NAN,
+                ..spot
+            },
+            BodySpot {
+                radii: f64::INFINITY,
+                ..spot
+            },
+            BodySpot {
+                out: [0.0; 3],
+                ..spot
+            },
+            BodySpot {
+                out: [f64::NAN, 0.0, 1.0],
+                ..spot
+            },
+            BodySpot {
+                between: f64::NEG_INFINITY,
+                ..spot
+            },
+        ] {
+            assert!(standing.place(&broken).is_none(), "{broken:?}");
+        }
     }
 }
