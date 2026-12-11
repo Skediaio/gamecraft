@@ -68,6 +68,7 @@ mod projectile_cells;
 mod queries;
 mod recoil;
 mod relief_bound;
+mod reports;
 mod revive;
 mod river;
 mod river_bed;
