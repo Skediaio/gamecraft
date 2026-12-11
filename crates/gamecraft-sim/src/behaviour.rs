@@ -2633,16 +2633,22 @@ impl Mind<'_> {
     /// (`patrol::PatrolMode`), from the alertness after this tick's knowledge, in whatever
     /// state it is. A behaviour in any other mode, a calm patrol and one without the flag
     /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`); so
-    /// does a body a cover asked to crouch or lie ([`Mind::hide_stance`], behind a fallen
-    /// trunk): the crouch of wariness would stand it up over the wood.
+    /// does a body whose cover names a stance ([`Mind::hide_stance`], behind a fallen
+    /// trunk or a low wall): the cover's stance is the body's, down to hide and up to fire.
     fn in_its_stance(&self, brain: &Brain, mut input: Input) -> Input {
         let Some(ai) = brain.ai.as_ref() else {
             return input;
         };
+        // A cover that names a stance owns the body's: it goes down into it to hide and up
+        // from it to fire (a low wall, a fallen trunk), whatever the flag asks.
         if !self.behaviour.crouch_when_wary
             || !patrol::of_a_route(true, self.behaviour.mode)
             || input.stance != Stance::Stand
             || ordered_stance(self.me).is_some_and(|s| s != Stance::Crouch)
+            || ai
+                .cover
+                .as_ref()
+                .is_some_and(|c| c.at.stance != Stance::Stand)
         {
             return input;
         }

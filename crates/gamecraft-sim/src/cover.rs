@@ -84,6 +84,16 @@
 //! long). The place is weighed with that body, and a behaviour that takes it goes down into
 //! the stance when it hides there, and up again to fire.
 //!
+//! **A low wall** (2026-12-11) hides a crouched character and not a standing one. The places
+//! around a solid are weighed with the body as it is; where a threat sees it there, the place
+//! is weighed again with the same body crouched, and when that body is the better hidden
+//! there the candidate says `crouch` ([`Picker::behind_a_wall`]): the character's own crouched
+//! eyes and chest against the top of the solid, no height of a wall assumed. A character that
+//! is asked with its body down (ordered into a stance, or on its way into one) gets the same
+//! answer: a place is cover standing where it hides the body standing tall, and the crouch's
+//! where only a crouched body is hidden there. A behaviour that takes the place goes down into
+//! the crouch to hide and rises where it is to fire.
+//!
 //! **A seated character** (since 2026-12-09) is asked with its body where it sits
 //! (`CoverAsk::seated`: the eyes and the chest its seat gives it, `docs/design/physics.md`,
 //! *Seats*): the candidate where it is is weighed as it sits, by those; every other candidate
@@ -255,7 +265,8 @@ pub struct CoverPoint {
     /// Where it comes from.
     pub source: CoverSource,
     /// The stance the place was weighed in and asks for: [`Stance::Stand`] for every place
-    /// but a fallen trunk's, which hides a character only down in the stance it names.
+    /// but a fallen trunk's or a low wall's, which hide a character only down in the stance
+    /// it names.
     pub stance: Stance,
     /// The share of the threats that cannot see it there, neither its eyes nor its chest, 0 to 1.
     pub protection: f64,
@@ -591,7 +602,12 @@ impl Picker<'_> {
                         (CoverSource::Here, Some(seated)) => Body::as_seated(self.ask, seated),
                         _ => Body::as_asked(self.ask),
                     };
-                    self.weigh(xz, source, around, &body)
+                    match around {
+                        // Behind a solid: the place for the body that fits behind it (a low
+                        // wall hides a crouched body where it sees a standing one).
+                        Some(owner) => self.behind_a_wall(xz, source, owner),
+                        None => self.weigh(xz, source, None, &body),
+                    }
                 }
                 Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
             })
@@ -643,6 +659,58 @@ impl Picker<'_> {
         }
         sort_best_first(&mut points);
         points
+    }
+
+    /// The place at `xz` by the solid `owner` for the body that fits behind it (the module
+    /// docs), `None` where it cannot stand. Weighed as the character is, the place is what it
+    /// always was while that body is fully hidden there and stands tall. A body that is down
+    /// (ordered into a stance, or on its way into one: a character is asked with the posture
+    /// it has) is hidden where a standing one is seen, so the place is weighed again for the
+    /// body standing tall, and where that one is hidden it is cover standing, as for anybody.
+    /// Where the standing body is seen there, the place is weighed for the crouched body
+    /// ([`Body::in_stance`]) and is the crouched body's when that is hidden there at least as
+    /// well as the character is (a low wall); else it is the place as it was, in the stance
+    /// the character is in. A fallen trunk says the stance of its places by its own rule
+    /// ([`Picker::trunk_place`]) and the places around it are left as they were.
+    fn behind_a_wall(
+        &self,
+        xz: [f64; 2],
+        source: CoverSource,
+        owner: EntityId,
+    ) -> Option<CoverPoint> {
+        let found = self.weigh(xz, source, Some(owner), &Body::as_asked(self.ask))?;
+        if self.world.entity(owner).and_then(trunk).is_some() {
+            return Some(found);
+        }
+        let down = self.ask.upright.is_finite() && self.ask.upright < 1.0;
+        if found.protection >= 1.0 && !down {
+            return Some(found);
+        }
+        if down {
+            // A wall, whoever asks: standing where it hides a standing body.
+            let standing = self.weigh(
+                xz,
+                source,
+                Some(owner),
+                &Body::in_stance(self.ask, Stance::Stand),
+            );
+            if let Some(s) = standing.filter(|s| s.protection >= 1.0) {
+                return Some(if found.protection >= 1.0 { found } else { s });
+            }
+        }
+        match self.weigh(
+            xz,
+            source,
+            Some(owner),
+            &Body::in_stance(self.ask, Stance::Crouch),
+        ) {
+            // Hidden as it is and crouched, a body that is down has the crouch's place: it
+            // rises to fire from it as a standing body does.
+            Some(c) if c.protection > found.protection || (down && found.protection >= 1.0) => {
+                Some(c)
+            }
+            _ => Some(found),
+        }
     }
 
     /// Whether a candidate is a cover to bound to: it rings a solid and lies at least

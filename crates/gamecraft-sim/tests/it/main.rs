@@ -50,6 +50,7 @@ mod joints;
 mod jump;
 mod limit_circle;
 mod links;
+mod low_wall;
 mod lower;
 mod models;
 mod mounts;
