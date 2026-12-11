@@ -2024,7 +2024,8 @@ pub struct Recipe {
     pub name: String,
     /// A motion file (BVH, GLB or glTF) beside the model, to retarget.
     pub source: Option<String>,
-    /// A clip file beside the model (`gamecraft_clip` 1), as it is.
+    /// A clip file beside the model (`gamecraft_clip` 1), as it is: played under the recipe's
+    /// `name`, whatever name its own clip has.
     pub clip: Option<String>,
     /// Which animation of a glTF source: its name, or its number from 0.
     pub animation: Option<String>,
@@ -2333,7 +2334,8 @@ pub fn animation_index(doc: &gltf::Document, wanted: Option<&str>) -> Result<usi
 }
 
 /// Builds the clip of a recipe: reads the clip file it names, or retargets its motion file
-/// onto the skeleton. `read` gives the bytes of a file beside the model (the host reads it).
+/// onto the skeleton. The clip has the recipe's name, whichever it is. `read` gives the bytes
+/// of a file beside the model (the host reads it).
 pub fn build(
     recipe: &Recipe,
     target: &Target,
@@ -2343,13 +2345,26 @@ pub fn build(
         let bytes = read(file)?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| format!("{file}: not JSON: {e}"))?;
-        let clip = Clip::from_json(&value).map_err(|e| format!("{file}: {e}"))?;
+        let mut clip = Clip::from_json(&value).map_err(|e| format!("{file}: {e}"))?;
+        // The recipe's `name` is the name the clip plays under, as it is for a motion file:
+        // a pack renames the clip of a file by listing it under another name, as an engine's
+        // import settings do (`decisions.md`, 2026-12-11). The name the file has is said.
+        let own_name = std::mem::replace(&mut clip.name, recipe.name.clone());
         let still: Vec<String> = target
             .joints
             .iter()
             .filter(|j| clip.track(&j.name).is_none())
             .map(|j| j.name.clone())
             .collect();
+        let played_as = if own_name == clip.name {
+            format!("{file} is a clip file: it is played as it is")
+        } else {
+            format!(
+                "{file} is a clip file: it is played as it is, as `{}` (its own name is \
+                 `{own_name}`)",
+                clip.name
+            )
+        };
         let report = Report {
             name: clip.name.clone(),
             scheme: "clip file".to_string(),
@@ -2383,7 +2398,7 @@ pub fn build(
             seam_deg: 0.0,
             pinned: Vec::new(),
             contacts: Vec::new(),
-            notes: vec![format!("{file} is a clip file: it is played as it is")],
+            notes: vec![played_as],
         };
         return Ok((clip, report));
     }

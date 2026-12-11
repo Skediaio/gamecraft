@@ -429,6 +429,116 @@ fn a_clip_file_is_read_and_checked_as_it_is() {
     assert!(e.contains("`path`") && e.contains("motion"), "{e}");
 }
 
+/// A recipe of a clip file renames the clip it takes (`decisions.md`, 2026-12-11): the list
+/// beside the model plays the file's clip under the recipe's `name`, so `anim.get`,
+/// `anim.check` and `model.check` say that name, the clip as a file carries it, and one file
+/// gives two clips. The file read by itself keeps the name it has.
+#[test]
+fn a_recipe_of_a_clip_file_renames_its_clip() {
+    let dir = motions();
+    let nod = r#"{"gamecraft_clip": 1, "name": "nod", "speed_mps": 0, "times": [0, 0.5, 1.0],
+        "tracks": [{"joint": "head", "rotation": [[0, 0, 0, 1], [0.087, 0, 0, 0.996], [0, 0, 0, 1]]},
+                   {"joint": "pelvis", "translation": [[0, 0.9, 0], [0, 0.9, 0], [0, 0.9, 0]]}]}"#;
+    std::fs::write(dir.join("nod.clip.json"), nod).unwrap();
+    std::fs::create_dir_all(dir.join("clips")).unwrap();
+    std::fs::write(dir.join("clips/nod.clip.json"), nod).unwrap();
+    std::fs::write(
+        dir.join("mannequin.glb.clips.json"),
+        r#"{"gamecraft_clips": 1, "clips": [
+            {"name": "bow", "clip": "nod.clip.json"},
+            {"name": "nod", "clip": "nod.clip.json"},
+            {"name": "curtsy", "clip": "clips/nod.clip.json"}]}"#,
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    // The clip plays under the recipe's name: the answer, its clip and the clip as a file
+    // all say it, and the report says the name the file has.
+    let got = ok(
+        &mut h,
+        "anim.get",
+        json!({"path": "mannequin.glb.clips.json", "name": "bow", "full": true}),
+    );
+    assert_eq!(got["name"], "bow", "{got}");
+    assert_eq!(got["clip"]["name"], "bow", "{got}");
+    assert_eq!(got["file"]["name"], "bow", "{got}");
+    assert_eq!(got["scheme"], "clip file", "{got}");
+    let said: Vec<&str> = got["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert!(
+        said.iter()
+            .any(|n| n.contains("`nod`") && n.contains("`bow`")),
+        "{said:?}"
+    );
+    assert_eq!(got["tracks"][0]["joint"], "head", "{got}");
+    // One file, three names: the recipe that gives the file's own name has nothing to say.
+    let same = ok(
+        &mut h,
+        "anim.get",
+        json!({"path": "mannequin.glb.clips.json", "name": "nod"}),
+    );
+    assert_eq!(same["clip"]["name"], "nod", "{same}");
+    assert_eq!(
+        same["notes"],
+        json!(["nod.clip.json is a clip file: it is played as it is"]),
+        "{same}"
+    );
+    let curtsy = ok(
+        &mut h,
+        "anim.get",
+        json!({"path": "mannequin.glb.clips.json", "name": "curtsy"}),
+    );
+    assert_eq!(curtsy["clip"]["name"], "curtsy", "{curtsy}");
+    let checked = ok(
+        &mut h,
+        "anim.check",
+        json!({"path": "mannequin.glb.clips.json", "name": "bow"}),
+    );
+    assert_eq!(checked["clip"]["name"], "bow", "{checked}");
+    // A name that is a recipe's is a clip of the list, whichever its file says.
+    let e = err(
+        &mut h,
+        "anim.get",
+        json!({"path": "mannequin.glb.clips.json", "name": "captured"}),
+    );
+    assert!(e.contains("`bow`") && e.contains("`curtsy`"), "{e}");
+    // `model.check` builds the list as the renderer does, and the list is read as written.
+    let report = ok(&mut h, "model.check", json!({"path": "mannequin.glb"}));
+    let names: Vec<&str> = report["clip_list"]["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["bow", "nod", "curtsy"], "{report}");
+    assert_eq!(
+        report["clip_list"]["clips"][0]["clip_file"], "nod.clip.json",
+        "{report}"
+    );
+    assert_eq!(report["clip_list"]["problems"], json!([]), "{report}");
+    let listed = ok(
+        &mut h,
+        "anim.list",
+        json!({"path": "mannequin.glb.clips.json"}),
+    );
+    let names: Vec<&str> = listed["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["bow", "nod", "curtsy"], "{listed}");
+    // The file by itself keeps the name it has: the list is what renames.
+    let own = ok(&mut h, "anim.get", json!({"path": "nod.clip.json"}));
+    assert_eq!(own["name"], "nod", "{own}");
+    assert_eq!(own["clip"]["name"], "nod", "{own}");
+    let beside = ok(&mut h, "anim.list", json!({"path": "mannequin.glb"}));
+    assert_eq!(beside["clip_list"][2]["name"], "curtsy", "{beside}");
+}
+
 #[test]
 fn bad_parameters_are_named_with_the_nearest_valid_value() {
     let dir = motions();
