@@ -118,10 +118,16 @@ worlds/city/
   prefab instance's children are in their instance's file. A removal marker goes where the
   removed entity stood.
 - **Loading reads every cell** and joins them in cell order (x, then z), each cell's lines in
-  their order: the authoritative simulation needs the whole world. `Project::load_cells`
-  (`project.open` with `cells`) loads only some cells of layers split into cells, for the
-  streamer of step 2 (`design/streaming.md`: step 1 streams what is drawn, from the whole
-  world); such a project refuses to save. `cells_in_area` (`project.cells`) lists the
+  their order: the authoritative simulation needs the whole world. A large world is opened in
+  two steps though (`project.open` with `near`, 2026-12-11; `design/streaming.md`, *Opening
+  from the cells' files*): the cells round the view are read first, nearest first, and loaded
+  with `Project::load_cells`, so that a picture is drawn without the rest; before any other
+  command the rest is read and the project is opened whole, with the same world and ids as a
+  whole open, and it saves. `Project::load_cells` with `cells` only (`project.open` with
+  `cells`) loads those cells and never the rest, for a host that looks at an area; such a
+  project refuses to save. `Project::opening` says which world opens and the side of its cells
+  from the `pack.json` and `world.json` files alone, and `cells_round` lists the cells within
+  a radius of a place in the order they are read. `cells_in_area` (`project.cells`) lists the
   cells an area touches.
 - **Saving** splits each layer by cell, writes the cells whose text changed and removes the files
   of cells that became empty; `project.save {cell_size_m}` switches between one file per layer

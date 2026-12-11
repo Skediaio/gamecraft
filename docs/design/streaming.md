@@ -4,8 +4,9 @@ Decided 2026-12-10 (`decisions.md`, *Streaming keeps the picture resident, never
 simulation*). Step 1 is built: the rule (`crates/gamecraft-project/src/streaming.rs`), the
 renderer that draws by it (`crates/gamecraft-render`) and the command `view.streaming`. The
 scene is built in parts since 2026-12-11: a cell that enters adds its items, a cell that
-leaves drops them, and a live frame's budget is in bytes. Step 2, a client's resident set, is
-*(planned)*; everything named here that does not exist yet is marked.
+leaves drops them, and a live frame's budget is in bytes. A project is opened from the cells'
+files round the view since 2026-12-11 (*Opening from the cells' files*, below). Step 2, a
+client's resident set, is *(planned)*; everything named here that does not exist yet is marked.
 
 ## What it is, and what it is not
 
@@ -28,7 +29,7 @@ resident**:
 | Step | What is kept to the resident cells | Status |
 |---|---|---|
 | 1 | the renderer's scene: the entities (plants are entities) and the terrain chunks of the cells round the view | built, 2026-12-10 |
-| 2 | a client's resident set: the records of the cells round the view, loaded from their files or sent by the server | *(planned)* |
+| 2 | a client's resident set: the records of the cells round the view, loaded from their files or sent by the server | the files round the view are read first at an open (2026-12-11); a network client's records *(planned)* |
 
 A server holds everything and streams nothing: its world is whole by definition.
 
@@ -210,6 +211,88 @@ build kept of the world and left out for the streamer's sake, and what the last 
 the cells cost (`last_change`). A parameter that is wrong is refused naming it, and nothing
 changes. The document does not change and there is nothing to undo.
 
+A project opened with the cells round a view read first answers `near: {at, radius_m,
+read_first: [[cx, cz], ...], unread}`; a picture taken before the rest is read says the same
+in `near`, and `project.info` keeps how the open went in `opened_in_parts: {near, at,
+radius_m, rest_ms}` once the project is whole:
+
+```jsonl
+{"id": 1, "method": "engine.execute", "params": {"command": "project.open", "params": {"path": "skirmish-night-mod", "near": [820, -410], "radius_m": 1500}}}
+{"id": 2, "method": "engine.execute", "params": {"command": "view.render", "params": {"camera": {"position": [830, 30, -380], "target": [820, 0, -410]}}}}
+{"id": 3, "method": "engine.execute", "params": {"command": "project.info", "params": {}}}
+```
+
+The first reads the cells within 1500 m of (820, -410) and answers with the nine cells it read
+first and how many wait; the second is drawn from them alone; the third reads the rest before
+it answers, and the project is whole and saves from then on.
+
+## Opening from the cells' files
+
+A project split in cells is opened in two steps (`project.open` with `near: [x, z]`, and
+`radius_m`, 2000 m unless given), so that it is drawn sooner. A host that *plays* a world
+still needs the whole document, by the decision above, and the document is the small part of
+it: the scene is what costs memory. Whether a world too large to hold as a document at all can
+be played is not a question of streaming and is not decided here.
+
+1. **The cells round the view are read first, nearest first.** The host reads every file that
+   is not a cell file, as it always did, and lists the cell files. The world that opens and the
+   side of its cells are known from the `pack.json` and `world.json` files alone
+   (`Project::opening`), so the grid is known before any cell is read. The cells within the
+   radius are the streamer's own list (`cells_round`: the rule of *The radius rule* with no
+   band, nearest first, as near as each other by x then z), and their files are read in that
+   order; `Project::load_cells` loads them. The project is taken as open: the document holds
+   the entities of those cells over the whole world's terrain, environment and fields, and a
+   picture can be drawn at once (`view.render`, `view.streaming` work on it, and say in their
+   answer that the rest is unread: `near: {read_first, entities, unread}`).
+2. **The rest is read before any other command.** The next command that is not a picture
+   (`view.render`, `view.screenshot`, `view.streaming`) first reads the other cell files, in
+   the same order (the cells of the world nearest first, then those of other worlds), and
+   opens the project whole (`Project::load`): the document is replaced by the whole, with the
+   ids a whole open gives, and the project saves as any other. A command that replaces what is
+   open (`project.open`, `project.new`, `file.open`, `file.new`) has no use for the rest and
+   drops it unread when it succeeds; when it fails, what was open stays as it was, rest
+   included. A cell file that cannot be read, or that is no layer file (each is checked as it
+   is read: `check_layer_file`), is an error of the first command that needs it, naming the
+   file; what was read before stays read, and every command but a picture says the same error
+   until the file is mended, so nothing else runs on the part. A whole that does not load once
+   every file is read fails the same way each time, until the project is opened again.
+
+What follows from this:
+
+- **Nothing but a picture runs on the part.** No edit is made on it, so nothing is lost when
+  the whole replaces it; and no command that changes something hands out an id of the part.
+- **The ids of the part are not the whole's.** A runtime id is an entity's place in the
+  resolved order, and the cells unread hold places. So while the rest is unread `view.render`
+  refuses an entity named by id (`follow.entity`, `camera.entity`, `for`, `other` as a number)
+  with a sentence that says why: name it by name, or run any other command first. By name is
+  right, as it always is.
+- **A picture of the part is a picture of those cells**: the entities and chunks of the cells
+  read, the whole world's terrain, environment, sea and endless ground, and the lamps of the
+  cells read only (a lamp beyond the radius does not light a wall inside it until the rest is
+  read). The streamed picture of the whole differs there, and at the radius nothing else does.
+- **The index waits for the whole.** A project opened round a view makes no SQL index until
+  its rest is read (`index: {deferred}`): the rows of a part would be rebuilt at once. Whole,
+  the files read are the same set as a whole open reads, so an index on disk that holds their
+  world is recognised and reused as before.
+- **A project with every cell in the round is whole at once** (`near.unread` is 0). A world
+  not saved in cells has no cells to read first: it opens whole, with a warning that says so.
+- **`cells`** (`project.open` with `cells: [[cx, cz], ...]`) stays what it was: those cells
+  only, never the rest, for a host that looks at an area and saves nothing. Such a project
+  refuses to save. `cells` and `near` are not given together.
+- **Counted, not timed** (rule 18): the files are read in one order on disk, every cell file
+  once (`projects.rs`: the small files, then the round nearest first, then the rest); a load
+  with the round parses the cell files of the round only, though the packs hold every cell
+  (`pack.rs`); the cell files of the rest are parsed twice, checked as they are read and by
+  the load, the round's once; a save round trip of a project opened in parts is
+  byte-identical to one opened whole; the town of `open_oracle.rs` opened round a view plays at
+  the same pinned state hash.
+
+Not done here: the window does not open with `near` yet, because its start view is found from
+the document (the character it follows, or the world camera), which is not there before the
+cells are read; a start place in the world file, or the world camera, is a decision for the
+developer. Reading the rest on a thread while frames are drawn, and opening without replacing
+the document, come after that. The design keeps them possible: the part is only ever looked at.
+
 ## Step 2 *(planned)*
 
 - **A client's resident set.** A client of a network session holds the whole document and
@@ -217,13 +300,8 @@ changes. The document does not change and there is nothing to undo.
   entity's distance from a view point (`enter_m`, `leave_m`) with the same hysteresis. Step 2
   makes the client's world a view of the resident cells over what the server sends, by this
   same rule, so that the relevancy of the network and the residency of the host agree on what
-  is round the view.
-- **Opening from the cells' files.** A project is opened by reading its cells round the view
-  first (`Project::load_cells`), so that it is drawn sooner, and the rest of the cells after:
-  a host that *plays* a world still needs the whole document, by the decision above, and the
-  document is the small part of it (the scene is what costs memory). Until step 2 such a
-  project refuses to save. Whether a world too large to hold as a document at all can be
-  played is not a question of streaming and is not decided here.
+  is round the view. The files round the view are read first at an open (*Opening from the
+  cells' files*).
 - **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
   cells round the view point (the radius rule above): a picture from far above would then
   need no radius that reaches what it shows.

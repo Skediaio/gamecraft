@@ -589,10 +589,14 @@ replaces the prefab, an entity with an existing `id` replaces it, `{"id": "...",
 true}` removes it, `world.json` fields merge one by one, a layer file with `"replace": true`
 drops the earlier layer of its name).
 
-- **`project.open {path}`** loads a project and its dependencies into the document;
-  **`project.info`** lists packs, worlds, layers with entity counts, prefabs with their pack,
-  and the files `project.save` would write. **`project.new {path, id, name, world?}`** makes a
-  project of the current world.
+- **`project.open {path}`** loads a project and its dependencies into the document. A large
+  world saved in cells opens around a view sooner with `near: [x, z]` (and `radius_m`, 2000 m
+  unless given): the cells round that place are read first and the answer's `near` says which
+  ones and how many files wait; `view.render` draws them at once (name entities by name in it
+  until the rest is read), and the next command that is not a picture reads the rest, so the
+  project is whole and saves as any other. **`project.info`** lists packs, worlds, layers with
+  entity counts, prefabs with their pack, and the files `project.save` would write.
+  **`project.new {path, id, name, world?}`** makes a project of the current world.
 - **Layers.** `entity.add {layer}`, `entity.set {layer}` and `prefab.spawn {layer}` put an entity
   in a layer (a plain name; `""` or none is the world's default layer); `entity.get` and
   `world.inspect` show it. A layer is a file: put each area or kind in its own (`village`,

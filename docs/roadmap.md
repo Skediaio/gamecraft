@@ -372,9 +372,16 @@ picture is the same streamed and not. Since 2026-12-11 the scene is built in par
 enters adds its own (the items of the entities that stand in it and the terrain chunks it
 touches), a cell that leaves drops it, what moves or is whole over the view is built again at
 each change, and a live frame's budget is in bytes (`budget_bytes`), counted before anything is
-uploaded; the report says what the last change cost. Open: step 2, a client's resident set (the
-cells' files round the view, and a network client's records in step with the relevancy of
-`design/networking.md`) (`design/streaming.md`;
+uploaded; the report says what the last change cost. Also 2026-12-11, step 2: a project split
+in cells opens from the cells round a view (`project.open` with `near`): their files are read
+first, nearest first, and loaded, so that a picture is drawn without reading the rest of the
+world; before any other command the rest is read and the project is whole, with the world a
+whole open gives, and it saves (a save round trip is byte-identical to a whole open, and the
+pinned state hash of the opened town holds); nothing but a picture runs on the part, and a
+picture names no entity by id until the rest is read. Open: the window opening with `near`
+(its start view is found from the document), reading the rest on a thread while frames are
+drawn, a network client's resident set in step with the relevancy of `design/networking.md`,
+the cells a camera's frustum meets, and the browser's budget (`design/streaming.md`;
 `decisions.md`, *Streaming keeps the picture resident, never the simulation*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned

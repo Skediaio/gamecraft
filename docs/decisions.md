@@ -10650,3 +10650,48 @@ kept, as JSON), rule 6 (the command works while a world plays, and touches no do
 closed form; a small project's picture the same streamed and not), rule 13 (no VisionCraft type
 in the streamer's interface), rule 18 (work counted: a frame costs at most one build, a
 character that walks costs no walk of the world).
+
+### 2026-12-11: A project opens in two steps, and the host takes the second itself
+
+The step-2 bullet *Opening from the cells' files* of `design/streaming.md` is built as two
+steps of one open (`project.open` with `near: [x, z]` and `radius_m`, 2000 m). The simulation's
+half of streaming stays closed as decided the day before: a host that plays still needs the
+whole document, and the document is the small part of a world.
+
+- **The cells round the view are read first, nearest first, by the streamer's own rule.**
+  `cells_round` is `Streamer::update`'s entering half with no band, so what is drawn and what
+  is read follow one rule, in `gamecraft-project`. Which world opens and the side of its cells
+  are known from the `pack.json` and `world.json` files alone (`Project::opening`), so the
+  grid is known before any cell is read. Chosen over reading the files in the order they lie
+  on disk: the first picture would wait for every cell.
+- **The rest is read before any command but a picture, and the host does it, not the caller.**
+  A picture (`view.render`, `view.screenshot`, `view.streaming`) is drawn from the cells read
+  so far; every other command first reads the rest and opens the project whole
+  (`Project::load`), then runs. Chosen over a world that stays partial until the caller says
+  `project.complete` (as `cells` does): a caller that forgot would play or save a part of the
+  world, and the pin of that error is a state hash that depends on what was read.
+- **Nothing but a picture runs on the part.** So no edit is made on it, nothing is lost when
+  the whole replaces it, and a save of the completed project is byte-identical to a whole
+  open's (a test). A runtime id is an entity's place in the resolved order and the cells unread
+  hold places, so a picture taken from the part refuses an entity named by id, naming the
+  parameter: by name is right, as it always is (rule 7). The SQL index waits for the whole.
+- **A failure leaves the part as it was.** A command that replaces what is open drops the rest
+  when it succeeds only. A cell file of the rest that cannot be read, or is no layer file, is
+  checked as it is read (`check_layer_file`) and fails every command but a picture, naming the
+  file, until it is mended. Chosen over a cached parse of each cell in the pack (it would be
+  the same work once, but a public field of `PackSource`): the rest is parsed twice, counted,
+  and the round once.
+- **`cells` stays what it was**: those cells only, never the rest, for a host that looks at an
+  area and saves nothing; it refuses to save, and the sentence names `near`. The two are not
+  given together. A world not saved in cells opens whole with a warning.
+- **Not yet: the window.** Its start view is found from the document (the character it follows,
+  or the world camera), which is not there before the cells are read; a start place in the
+  world file is a decision for the developer. Reading the rest on a thread while frames are
+  drawn comes after that.
+
+Why: rule 3 (the document never depends on where a viewer stands: the opened town's pinned
+state hash holds, and the whole is the world a whole open gives), rule 4 (the open, the picture
+and `project.info` say in JSON what was read first and what waits), rule 6 (a running world
+takes the same commands: nothing changes for a world already whole), rule 7 (by name until the
+ids are the whole's), rule 12 (a bad file is an error naming it, never a panic), rule 18 (the
+order of the files on disk is counted in a test, and so is what a load parses).
