@@ -185,9 +185,8 @@ fn town() -> World {
     world
 }
 
-#[test]
-fn a_project_opens_as_the_world_it_was_made_of() {
-    let dir = TempDir::new("open-oracle");
+/// The town on disk as the project `game`, in cells of 256 m.
+fn on_disk(dir: &TempDir) -> World {
     let world = town();
     let (mut project, saving) =
         Project::create_cells("oracle", "Oracle", "main", &world, Some(256.0)).unwrap();
@@ -197,7 +196,13 @@ fn a_project_opens_as_the_world_it_was_made_of() {
         fs::write(file, text).unwrap();
     }
     project.finish_save(saving);
+    world
+}
 
+#[test]
+fn a_project_opens_as_the_world_it_was_made_of() {
+    let dir = TempDir::new("open-oracle");
+    let world = on_disk(&dir);
     let mut h = host_in(&dir);
     let opened = ok(&mut h, "project.open", json!({"path": "game"}));
     assert_eq!(opened["entities"], json!(world.entity_count()));
@@ -210,4 +215,29 @@ fn a_project_opens_as_the_world_it_was_made_of() {
         hash, OPENED_TOWN_STATE_HASH,
         "the world read from the project is not the one it was made of"
     );
+}
+
+/// The same town opened round a view (the cells round the guard read first, a picture drawn
+/// from them), then whole before the simulation starts: it plays the world it was made of,
+/// with the ids a whole open gives. Opening in parts must not move the hash.
+#[test]
+fn a_project_opened_round_a_view_plays_the_world_it_was_made_of() {
+    let dir = TempDir::new("open-oracle-parts");
+    let world = on_disk(&dir);
+    let mut h = host_in(&dir);
+    let opened = ok(
+        &mut h,
+        "project.open",
+        json!({"path": "game", "near": [0, 0], "radius_m": 300}),
+    );
+    assert!(opened["near"]["unread"].as_u64().unwrap() > 0, "{opened}");
+    assert!(opened["entities"].as_u64().unwrap() < world.entity_count() as u64);
+    ok(&mut h, "sim.start", json!({}));
+    let state = ok(&mut h, "sim.state", json!({}));
+    assert_eq!(
+        state["hash"], OPENED_TOWN_STATE_HASH,
+        "the town opened in parts is not the one it was made of"
+    );
+    let info = ok(&mut h, "project.info", json!({}));
+    assert_eq!(info["entities"], json!(world.entity_count()), "{info}");
 }

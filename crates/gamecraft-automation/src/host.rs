@@ -1283,6 +1283,11 @@ pub struct Host {
     /// The open project, if the document came from one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project: Option<crate::projects::OpenProject>,
+    /// A project opened with the cells round a view read first (`project.open` with `near`)
+    /// while the rest of its cells is not read yet: they are read, and the project opened
+    /// whole, before any command but a picture ([`crate::projects::Opening`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) opening: Option<crate::projects::Opening>,
     /// Opens the index of a project; without one, `project.query` says an index is needed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) indexer: Option<Box<dyn Indexer>>,
@@ -1373,6 +1378,8 @@ impl Host {
             remote: None,
             #[cfg(not(target_arch = "wasm32"))]
             project: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             indexer: None,
             #[cfg(not(target_arch = "wasm32"))]

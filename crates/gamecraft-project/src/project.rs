@@ -218,6 +218,87 @@ pub fn manifests(
     Ok(out)
 }
 
+/// Which world of a project opens and the side of the cells it is saved in, known from the
+/// `pack.json` and `world.json` files alone ([`Project::opening`]): a host knows the grid
+/// before it reads any cell, so it can read the cells round a view first
+/// (`docs/design/streaming.md`, *Opening from the cells' files*).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    /// The world that opens: the one asked for, else the first of the root pack, else of the
+    /// nearest dependency that lists one (as [`Project::load`] chooses).
+    pub world: String,
+    /// The side of the cells the world's layers are saved in, metres; `None` when every layer
+    /// is one file. What [`Project::cell_size`] says once the project is loaded.
+    pub cell_size_m: Option<f64>,
+    /// The packs in load order, dependencies first and the root last.
+    pub packs: Vec<String>,
+}
+
+impl Project {
+    /// [`Opening`] of the project whose root pack is `root`: the world `world` names or the
+    /// one a load chooses, and the side of its cells, from the `pack.json` and `world.json`
+    /// files alone. Every other file is left unread: a host reads the cells round a view
+    /// first ([`Self::load_cells`]) and the rest after. A world no pack lists, a bad
+    /// `cell_size_m` or a pack that is missing is refused as a load refuses it.
+    pub fn opening(
+        root: &str,
+        packs: &BTreeMap<String, PackSource>,
+        world: Option<&str>,
+    ) -> Result<Opening, ProjectError> {
+        let manifests = manifests(packs)?;
+        let order = dependency_order(root, &manifests)?;
+        let mut worlds: Vec<String> = Vec::new();
+        for id in &order {
+            let manifest = manifests
+                .get(id)
+                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
+            for w in &manifest.worlds {
+                if !worlds.contains(w) {
+                    worlds.push(w.clone());
+                }
+            }
+        }
+        let chosen = match world {
+            Some(w) if worlds.iter().any(|x| x == w) => w.to_string(),
+            Some(w) => {
+                return Err(ProjectError::new(format!(
+                    "no pack of the project has the world `{w}`; the worlds are: {}",
+                    list(&worlds)
+                )));
+            }
+            None => order
+                .iter()
+                .rev()
+                .find_map(|id| manifests.get(id).and_then(|m| m.worlds.first().cloned()))
+                .ok_or_else(|| {
+                    ProjectError::new(format!(
+                        "neither the pack `{root}` nor its dependencies list a world in `worlds`; \
+                         a game is a pack with worlds"
+                    ))
+                })?,
+        };
+        // The world's fields merge in load order, as `resolve` merges them: the cell size is
+        // whatever the last `world.json` that speaks of it says (a `null` drops it).
+        let mut fields: Map<String, Value> = Map::new();
+        for id in &order {
+            let source = packs
+                .get(id)
+                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
+            let path = world_path(&chosen);
+            if let Some(text) = source.files.get(&path) {
+                let given =
+                    crate::fields::parse_world(text, &format!("{}/{path}", source.location))?;
+                crate::fields::merge(&mut fields, &given);
+            }
+        }
+        Ok(Opening {
+            world: chosen,
+            cell_size_m: fields.get("cell_size_m").and_then(Value::as_f64),
+            packs: order,
+        })
+    }
+}
+
 /// The assets and the sounds of a chain of packs, both layered ([`pack_layer`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PacksLayered {
@@ -368,8 +449,13 @@ impl Project {
     }
 
     /// [`Project::load`] of only the entities in `cells` of layers split into cells (every
-    /// entity of a layer that is one file is loaded): what a streamer loads near a player.
-    /// Such a project refuses to save, since the other cells are not in its world.
+    /// entity of a layer that is one file is loaded): the first step of opening a large
+    /// world round a view. The cells come from [`crate::streaming::cells_round`], nearest
+    /// first; once they are loaded a picture can be drawn, and [`Project::load`] over the
+    /// packs with every cell read opens the project whole (the same world, ids included, as
+    /// if it had been opened whole from the start), which saves as any project does. A
+    /// project left at the first step refuses to save, since the other cells are not in its
+    /// world.
     pub fn load_cells(
         root: &str,
         packs: &BTreeMap<String, PackSource>,
@@ -971,7 +1057,8 @@ impl Project {
         if let Some(cells) = &self.partial {
             return Err(ProjectError::new(format!(
                 "the project was opened with {} of its cells only, so its world lacks the \
-                 others; open it whole (project.open without `cells`) to save",
+                 others; open it whole (project.open without `cells`, or with `near`, which \
+                 reads the rest of the cells before anything but a picture) to save",
                 cells.len()
             )));
         }
@@ -2086,6 +2173,63 @@ mod tests {
     fn the_root_packs_lines_are_kept_unless_the_world_says_more_than_they_do() {
         own_agrees(&hand_written(true), "p", 4);
         own_agrees(&hand_written(false), "p", 4);
+    }
+
+    /// A load round a view parses the cells of the round only, though the pack holds them
+    /// all (counted); the whole load after parses every cell file, and the two together
+    /// give the world a whole open gives.
+    #[test]
+    fn a_load_round_a_view_parses_those_cells_only_and_the_whole_load_all_of_them() {
+        use crate::pack::CELL_FILES_PARSED;
+        let (packs, world) = written();
+        let cell_files = |cells: &BTreeSet<Cell>| {
+            cells
+                .iter()
+                .filter(|c| {
+                    packs["probe"]
+                        .files
+                        .contains_key(&format!("worlds/main/layers/main/{c}.json"))
+                })
+                .count()
+        };
+        let all: BTreeSet<Cell> = packs["probe"]
+            .files
+            .keys()
+            .filter_map(|p| {
+                p.strip_prefix("worlds/main/layers/main/")?
+                    .strip_suffix(".json")
+            })
+            .filter_map(Cell::parse)
+            .collect();
+        let opening = Project::opening("probe", &packs, None).unwrap();
+        let round =
+            crate::streaming::cells_round([0.0, 0.0, 0.0], 500.0, opening.cell_size_m.unwrap())
+                .unwrap();
+        let only: BTreeSet<Cell> = round.iter().copied().collect();
+        assert!(
+            only.len() > cell_files(&only),
+            "cells of the round without a file"
+        );
+        CELL_FILES_PARSED.with(|n| n.set(0));
+        let (part, part_world) = Project::load_cells("probe", &packs, None, Some(&only)).unwrap();
+        assert_eq!(
+            CELL_FILES_PARSED.with(|n| n.get()),
+            cell_files(&only),
+            "the cells of the round only"
+        );
+        assert!(part_world.entity_count() < world.entity_count());
+        assert!(part.plan_save(&part_world).is_err());
+        CELL_FILES_PARSED.with(|n| n.set(0));
+        let (whole, loaded) = Project::load("probe", &packs, None).unwrap();
+        assert_eq!(CELL_FILES_PARSED.with(|n| n.get()), all.len());
+        assert!(whole.partial().is_none());
+        let (_, again) = Project::load("probe", &packs, None).unwrap();
+        assert!(
+            loaded == again,
+            "the world a whole open gives, ids included"
+        );
+        assert_eq!(loaded.entity_count(), world.entity_count());
+        assert!(whole.plan_save(&loaded).unwrap().plan.is_empty());
     }
 
     #[test]

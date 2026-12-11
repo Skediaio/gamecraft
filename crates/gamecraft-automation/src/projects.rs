@@ -44,7 +44,7 @@ pub(crate) const MAX_QUERY_ROWS: u64 = 1000;
 
 /// A project as the host just loaded it, before it is taken as the open project
 /// ([`Host::take_project`]).
-struct Loaded {
+struct Loaded<'a> {
     project: Project,
     /// The root pack's folder (resolved).
     dir: PathBuf,
@@ -54,7 +54,48 @@ struct Loaded {
     from_session: bool,
     /// The files it was loaded from: they say whether an index on disk already holds their
     /// world.
-    packs: BTreeMap<String, PackSource>,
+    packs: &'a BTreeMap<String, PackSource>,
+    /// The first step of an open in two steps: the cells round a view were read and loaded,
+    /// the rest is not read yet (`Host::project_open` with `near`). The index waits for the
+    /// whole. `Some(parts, None)` while the rest is unread; `Some(parts, Some(ms))` for the
+    /// whole, once it was read.
+    parts: Option<Parts>,
+}
+
+/// A project opened with the cells round a view read first, and the rest before the first
+/// command that is not a picture (`docs/design/streaming.md`, *Opening from the cells' files*).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Parts {
+    /// The cells that were read first, nearest first.
+    pub near: Vec<Cell>,
+    /// Where the view stands, `[x, z]`.
+    pub at: [f64; 2],
+    /// How far the round reached, metres.
+    pub radius_m: f64,
+    /// How long reading the rest and opening the whole took, in milliseconds (as JSON: the
+    /// clock's answer); `None` while the rest is unread.
+    pub rest_ms: Option<Value>,
+}
+
+/// A project opened with the cells round a view read first ([`Host::project_open`] with
+/// `near`), whose other cell files are not read yet ([`Host::finish_open`]): before any command
+/// but a picture they are read and the project is opened whole, with the world a whole open
+/// gives. Nothing but a picture runs on the part, so no edit is made on it and no id of the
+/// part is handed out by a command that changes something.
+pub(crate) struct Opening {
+    /// The root pack's id.
+    pub(crate) root: String,
+    /// The world.
+    pub(crate) world: String,
+    /// The packs as read so far, by id: the rest is read into them.
+    pub(crate) packs: BTreeMap<String, PackSource>,
+    /// The cell files not read yet, nearest first: the pack's id and the file.
+    pub(crate) rest: Vec<(String, CellFile)>,
+    /// What may still be read of the project, in bytes, and the most one file may be.
+    pub(crate) budget: u64,
+    pub(crate) cap: u64,
+    /// What the answer of the open said of the round, for `project.info` once it is whole.
+    pub(crate) parts: Parts,
 }
 
 /// A project the host has open.
@@ -77,6 +118,9 @@ pub(crate) struct OpenProject {
     pub index_problem: Option<String>,
     /// The terrain tiles the cache folder holds, by key, as last written or checked.
     pub terrain_keys: crate::terrain_cache::Keys,
+    /// A project opened with the cells round a view read first, and how that went; `None` for
+    /// a project opened whole.
+    pub parts: Option<Parts>,
 }
 
 /// The text of a `cell_size_m` parameter.
@@ -216,12 +260,34 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
                      (project.cells finds the cells of an area); layers that are one file load \
                      whole. Such a project cannot be saved. Left out: everything.",
                 ),
+                param(
+                    "near",
+                    T::Array,
+                    "\\[x, z]: open in two steps, for a large world saved in cells. The \
+                     cell files within `radius_m` of this place on the ground are read first, \
+                     nearest first, and loaded, so that a picture can be drawn at once; the \
+                     rest of the cells is read before the next command that is not a picture \
+                     (view.render, view.screenshot, view.streaming), and the project is then \
+                     whole, with the world a whole open gives, and saves as any other. Until \
+                     then nothing is edited, and a picture names no entity by id (its id in the \
+                     part is not the whole's): by name. Not with `cells`.",
+                ),
+                param(
+                    "radius_m",
+                    T::Number,
+                    "How far round `near` cells are read first, 16 to 20000 metres.",
+                )
+                .unit("m")
+                .default(json!(gamecraft_project::DEFAULT_RADIUS_M)),
             ],
             "{path, root, world, worlds, packs: [ids in load order], entities, cell_size_m, \
-             cells: null | [[cx, cz]], warnings, index, terrain: null | {tiles, from_cache, \
-             built, written, cache, problem, ms, heightmap: null | {tiles, content, from, \
-             written, error}}, timings_ms: {packs, cells, assets, heightmap, terrain, document, \
-             index, total}}",
+             cells: null | [[cx, cz]], near: null | {at, radius_m, read_first: [[cx, cz]], \
+             unread}, warnings, index, terrain: null | {tiles, from_cache, built, written, \
+             cache, problem, ms, heightmap: null | {tiles, content, from, written, error}}, \
+             timings_ms: {packs, cells, assets, heightmap, terrain, document, index, total}}; \
+             `near` says which cells round the view were read first and how many cell files \
+             wait (`unread`: 0 when every cell was read, the project being whole at once), and \
+             `index` is {deferred} until then",
             json!({"path": "skirmish-night-mod"}),
         ),
         host_spec(
@@ -476,6 +542,7 @@ fn read_pack(
     budget: &mut u64,
     cap: u64,
     worlds: bool,
+    list: Option<&mut Vec<CellFile>>,
 ) -> Result<(PackSource, Manifest), String> {
     if !dir.join("pack.json").exists() {
         return Err(format!(
@@ -625,7 +692,7 @@ fn read_pack(
             budget,
         )?;
     }
-    read_pack_rest(dir, &mut source, budget, cap, worlds)?;
+    read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
     Ok((source, manifest))
 }
 
@@ -639,11 +706,16 @@ fn read_pack_rest(
     budget: &mut u64,
     cap: u64,
     worlds: bool,
+    list: Option<&mut Vec<CellFile>>,
 ) -> Result<(), String> {
     if worlds {
-        read_worlds(dir, source, budget, &|relative, source, budget| {
-            read_pack_text(dir, cap, relative, source, budget)
-        })?;
+        read_worlds(
+            dir,
+            source,
+            budget,
+            &|relative, source, budget| read_pack_text(dir, cap, relative, source, budget),
+            list,
+        )?;
     }
     let mut listed = Vec::new();
     list_assets(dir, "assets", 0, &mut listed)?;
@@ -770,6 +842,13 @@ fn read_pack_bytes(
     fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))
 }
 
+// Every file the host read on this thread, in order, as `folder/path` (test code: the order
+// a project's cells are read in is counted, AGENTS.md rule 18).
+#[cfg(test)]
+thread_local! {
+    static READ_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// [`read_pack_bytes`] as text: the file must be UTF-8.
 fn read_pack_text(
     dir: &Path,
@@ -783,16 +862,34 @@ fn read_pack_text(
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("`{shown}` is not UTF-8 text, so it is no pack file"))?;
     source.files.insert(relative.to_string(), text);
+    #[cfg(test)]
+    READ_LOG.with_borrow_mut(|log| log.push(format!("{}/{}", dir.display(), relative)));
     Ok(())
 }
 
+/// A cell file of a pack on disk, as the host listed it before reading any of it: the cells
+/// round a view are read first and the rest after ([`Host::project_open`] with `near`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellFile {
+    /// Its path, relative to the pack.
+    pub path: String,
+    /// The world it is a cell of.
+    pub world: String,
+    /// Its layer.
+    pub layer: String,
+    /// Its cell.
+    pub cell: Cell,
+}
+
 /// The prefabs and worlds of the pack in `dir`: `prefabs/*.json`, `worlds/*/world.json`, each
-/// layer file (a layer split in cells too) and `worlds/*/terrain/edits.json`.
+/// layer file and `worlds/*/terrain/edits.json`. With `list`, the cell files of a layer split
+/// into cells are not read: each is listed instead, in the order of its folder.
 fn read_worlds(
     dir: &Path,
     source: &mut PackSource,
     budget: &mut u64,
     read: &dyn Fn(&str, &mut PackSource, &mut u64) -> Result<(), String>,
+    mut list: Option<&mut Vec<CellFile>>,
 ) -> Result<(), String> {
     for name in json_files(&dir.join("prefabs"))? {
         read(&format!("prefabs/{name}"), source, budget)?;
@@ -808,7 +905,20 @@ fn read_worlds(
         // A layer split into cells: layers/<layer>/<cx>_<cz>.json.
         for layer in sub_folders(&dir.join(&base).join("layers"))? {
             for name in json_files(&dir.join(&base).join("layers").join(&layer))? {
-                read(&format!("{base}/layers/{layer}/{name}"), source, budget)?;
+                let path = format!("{base}/layers/{layer}/{name}");
+                // A cell file is listed for an open that reads the cells round a view first.
+                // A file of the folder that is not named as a cell is read, and the project
+                // refuses it, naming it.
+                let cell = name.strip_suffix(".json").and_then(Cell::parse);
+                match (&mut list, cell) {
+                    (Some(list), Some(cell)) => list.push(CellFile {
+                        path,
+                        world: world.clone(),
+                        layer: layer.clone(),
+                        cell,
+                    }),
+                    _ => read(&path, source, budget)?,
+                }
             }
         }
         if dir.join(&base).join("terrain").join("edits.json").exists() {
@@ -1033,7 +1143,7 @@ pub(crate) fn ammo_of_packs(packs: &BTreeMap<String, PackSource>) -> Vec<gamecra
 /// depends on: the host's catalog, the models measured, as for an open project. Only the
 /// packs' manifests, assets and controls are read ([`PackAssets`]).
 pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets, String> {
-    let (root, packs) = read_packs(access, dir, false)?;
+    let Read { root, packs, .. } = read_packs(access, dir, false, false)?;
     let layered = gamecraft_project::pack_layer(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
@@ -1077,7 +1187,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     let manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
     let text = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
     source.files.insert("pack.json".into(), text);
-    read_pack_rest(folder, &mut source, &mut budget, cap, false)?;
+    read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
@@ -1098,11 +1208,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
 
 /// Reads the root pack in `dir` and every pack it depends on, directly or not; without
 /// `worlds`, the manifests and assets only.
-fn read_packs(
-    access: &Access,
-    dir: &Path,
-    worlds: bool,
-) -> Result<(String, BTreeMap<String, PackSource>), String> {
+fn read_packs(access: &Access, dir: &Path, worlds: bool, list_cells: bool) -> Result<Read, String> {
     let real_root = access
         .read_root
         .as_ref()
@@ -1110,9 +1216,17 @@ fn read_packs(
         .ok_or("this server may not read files: no read root is set")?;
     let cap = access.max_world_bytes();
     let mut budget = cap.max(MAX_PROJECT_BYTES);
-    let (root_source, root_manifest) = read_pack(dir, &mut budget, cap, worlds)?;
+    let mut listed = Vec::new();
+    let (root_source, root_manifest) = read_pack(
+        dir,
+        &mut budget,
+        cap,
+        worlds,
+        list_cells.then_some(&mut listed),
+    )?;
     let root_id = root_manifest.id.clone();
     let mut packs = BTreeMap::from([(root_id.clone(), root_source)]);
+    let mut cells = BTreeMap::from([(root_id.clone(), listed)]);
     let mut queue = VecDeque::from([root_manifest]);
     while let Some(manifest) = queue.pop_front() {
         let id = manifest.id;
@@ -1144,14 +1258,148 @@ fn read_packs(
             if !real.join("pack.json").is_file() {
                 continue;
             }
-            let (source, manifest) = read_pack(&real, &mut budget, cap, worlds)?;
+            let mut listed = Vec::new();
+            let (source, manifest) = read_pack(
+                &real,
+                &mut budget,
+                cap,
+                worlds,
+                list_cells.then_some(&mut listed),
+            )?;
             if manifest.id == dep.id {
                 queue.push_back(manifest);
             }
-            packs.insert(dep.id, source);
+            packs.insert(dep.id.clone(), source);
+            cells.insert(dep.id, listed);
         }
     }
-    Ok((root_id, packs))
+    Ok(Read {
+        root: root_id,
+        packs,
+        budget,
+        cells,
+    })
+}
+
+/// The cell files of `listed` (each pack's, by id) in the order a host reads them for a view
+/// at `at` on the ground: those of `world` within `round` come first, in the round's order
+/// ([`gamecraft_project::cells_round`]); then the other cells of that world, nearest first and
+/// as near as each other by x then z; then the cells of other worlds, as listed. Files of one
+/// cell in two packs come in load order, then by path. Without a round every file is listed.
+fn cell_order(
+    round: Option<&[Cell]>,
+    at: [f64; 2],
+    cell_m: f64,
+    world: &str,
+    load_order: &[String],
+    listed: &BTreeMap<String, Vec<CellFile>>,
+) -> Vec<(String, CellFile)> {
+    // The square of the distance from the view to the nearest point of a cell on the ground.
+    let near_sq = |cell: &Cell| {
+        let (lo_x, hi_x) = (f64::from(cell.x) * cell_m, f64::from(cell.x + 1) * cell_m);
+        let (lo_z, hi_z) = (f64::from(cell.z) * cell_m, f64::from(cell.z + 1) * cell_m);
+        let dx = (lo_x - at[0]).max(at[0] - hi_x).max(0.0);
+        let dz = (lo_z - at[1]).max(at[1] - hi_z).max(0.0);
+        (dx * dx + dz * dz).to_bits()
+    };
+    let mut out: Vec<(ReadKey, (String, CellFile))> = Vec::new();
+    for (id, files) in listed {
+        let place = load_order
+            .iter()
+            .position(|p| p == id)
+            .unwrap_or(usize::MAX);
+        for file in files {
+            let rank = round.and_then(|r| r.iter().position(|c| *c == file.cell));
+            let key = match (file.world == world, rank) {
+                (true, Some(rank)) => (0, rank as u64, 0, 0, place, file.path.clone()),
+                (true, None) => (
+                    1,
+                    near_sq(&file.cell),
+                    file.cell.x,
+                    file.cell.z,
+                    place,
+                    file.path.clone(),
+                ),
+                (false, _) => (2, 0, 0, 0, place, file.path.clone()),
+            };
+            out.push((key, (id.clone(), file.clone())));
+        }
+    }
+    out.sort_by(|a, b| std::cmp::Ord::cmp(&a.0, &b.0));
+    out.into_iter().map(|(_, file)| file).collect()
+}
+
+/// How soon a cell file is read: the cells of the round by their place in it, then the other
+/// cells of the world by the square of their distance (as bits: a non-negative `f64` sorts as
+/// its bits), by x and by z; other worlds last; then the pack's place in load order and the path.
+type ReadKey = (u8, u64, i32, i32, usize, String);
+
+/// What waits for the rest of an open in two steps: the world, the cell files not read yet,
+/// what may still be read of the project in bytes, and the most one file may be.
+type Unread = (String, Vec<(String, CellFile)>, u64, u64);
+
+/// Reads the cell files `files` (the pack's id and the file) into the packs, in order.
+fn read_cells(
+    packs: &mut BTreeMap<String, PackSource>,
+    files: &[(String, CellFile)],
+    cap: u64,
+    budget: &mut u64,
+) -> Result<(), String> {
+    for (id, file) in files {
+        let source = packs
+            .get_mut(id)
+            .ok_or_else(|| format!("the pack `{id}` is missing"))?;
+        let pack_dir = PathBuf::from(&source.location);
+        read_pack_text(&pack_dir, cap, &file.path, source, budget)?;
+    }
+    Ok(())
+}
+
+/// [`read_cells`] for one file, and checks that it is a layer file
+/// ([`gamecraft_project::check_layer_file`]): the rest of an open is checked as it is read,
+/// since a command runs on the whole right after. A file that is not a layer file is not read
+/// (its bytes are given back to the budget), so the error is the read's and a later command
+/// reads it again.
+fn read_cell_file(
+    packs: &mut BTreeMap<String, PackSource>,
+    id: &str,
+    file: &CellFile,
+    cap: u64,
+    budget: &mut u64,
+) -> Result<(), String> {
+    let source = packs
+        .get_mut(id)
+        .ok_or_else(|| format!("the pack `{id}` is missing"))?;
+    let pack_dir = PathBuf::from(&source.location);
+    read_pack_text(&pack_dir, cap, &file.path, source, budget)?;
+    let failed = source
+        .files
+        .get(&file.path)
+        .map(|text| {
+            let shown = format!("{}/{}", source.location, file.path);
+            let failed = gamecraft_project::check_layer_file(text, &shown).err();
+            failed.map(|e| (e, text.len() as u64))
+        })
+        .ok_or_else(|| format!("`{}/{}` was not read", source.location, file.path))?;
+    if let Some((e, bytes)) = failed {
+        *budget += bytes;
+        source.files.remove(&file.path);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// What [`read_packs`] read.
+struct Read {
+    /// The root pack's id.
+    root: String,
+    /// The packs by id.
+    packs: BTreeMap<String, PackSource>,
+    /// What may still be read of the project, in bytes.
+    budget: u64,
+    /// With `list_cells`, the cell files of every pack (by id) that were listed and not read;
+    /// empty otherwise.
+    cells: BTreeMap<String, Vec<CellFile>>,
 }
 
 /// What an index of the project is made from, as one number: the root pack, the world and the
@@ -1585,7 +1833,7 @@ impl Host {
     /// `index`), timed with `clock`.
     fn take_project(
         &mut self,
-        loaded: Loaded,
+        loaded: Loaded<'_>,
         clock: &mut crate::commands::Stopwatch,
         timings: &mut serde_json::Map<String, Value>,
     ) -> (Value, Value) {
@@ -1595,7 +1843,13 @@ impl Host {
             world,
             from_session,
             packs,
+            parts,
         } = loaded;
+        // The first step of an open in two steps: the index waits for the whole, which the
+        // next command that is not a picture brings.
+        let part = parts.as_ref().is_some_and(|p| p.rest_ms.is_none());
+        // What was open before, a rest of cells waiting included, is gone from here.
+        self.opening = None;
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         let markings = project.marking_catalog();
@@ -1702,7 +1956,13 @@ impl Host {
         self.provided.clear();
         self.handed = None;
         self.pack = Some(dir.clone());
-        let (index, problem) = self.index_project(&dir);
+        // A project opened round a view while the rest of its cells is unread makes no index:
+        // the rows of the part would be rebuilt at once when the whole comes.
+        let (index, problem) = if part {
+            (None, Value::Null)
+        } else {
+            self.index_project(&dir)
+        };
         let index_problem = problem
             .get("error")
             .and_then(Value::as_str)
@@ -1712,7 +1972,7 @@ impl Host {
         let content = index
             .as_ref()
             .filter(|i| i.location().is_some())
-            .map(|_| index_content(&packs, &project));
+            .map(|_| index_content(packs, &project));
         let loaded_view = Some(self.session.view_revision());
         self.project = Some(OpenProject {
             project,
@@ -1723,8 +1983,15 @@ impl Host {
             loaded_view,
             index_problem,
             terrain_keys,
+            parts,
         });
-        let index = if problem.is_null() {
+        let index = if part {
+            json!({
+                "deferred": "the project was opened with the cells round the view read first; \
+                             the index is made when the rest of the cells is read, before the \
+                             next command that is not a picture"
+            })
+        } else if problem.is_null() {
             self.refresh_index(content, clock)
                 .unwrap_or_else(|e| json!({"error": e}))
         } else {
@@ -1798,7 +2065,7 @@ impl Host {
         let (written, _) = write_plan(&dir, &saving)?;
         project.finish_save(saving);
         // Reload from the files: the document gets the ids and layers a later open gives.
-        let (_, packs) = read_packs(
+        let packs = read_packs(
             &Access {
                 read_root: Some(dir.clone()),
                 write_root: None,
@@ -1807,7 +2074,9 @@ impl Host {
             },
             &dir,
             true,
-        )?;
+            false,
+        )?
+        .packs;
         // A new project's packs have no controls yet; whatever was open before is forgotten.
         let _ = self.take_pack_controls(&packs);
         let (project, world) =
@@ -1820,7 +2089,8 @@ impl Host {
                 dir: dir.clone(),
                 world,
                 from_session: true,
-                packs,
+                packs: &packs,
+                parts: None,
             },
             &mut crate::commands::Stopwatch::start(),
             &mut timings,
@@ -1841,26 +2111,133 @@ impl Host {
         let world = p.str("world").map_err(strip_owner)?;
         let dir = resolve_dir(&self.access, given, Direction::Read, true)?;
         let cells = cells_param(p)?;
+        let near = point2(p, "near")?;
+        let radius_m = p.number("radius_m").map_err(strip_owner)?;
+        if let (Some(_), Some(_)) = (&cells, &near) {
+            return Err(
+                "give `cells` or `near`, not both: `cells` loads those cells only (the project \
+                 then cannot be saved), `near` reads the cells round a view first and the rest \
+                 before any other command"
+                    .into(),
+            );
+        }
         // Each phase is timed: reading the files, resolving the cells into one world, then
         // what `take_project` times (the models, the heightmap, the tile cache, the document,
         // the index).
         let whole = crate::commands::Stopwatch::start();
         let mut clock = crate::commands::Stopwatch::start();
         let mut timings = serde_json::Map::new();
-        let (root, packs) = read_packs(&self.access, &dir, true)?;
+        let Read {
+            root,
+            mut packs,
+            budget,
+            cells: listed,
+        } = read_packs(&self.access, &dir, true, near.is_some())?;
         // The controls of the packs, before anything else can fail: a bad file is a warning.
         let mut warnings = self.take_pack_controls(&packs);
         timings.insert("packs".into(), lap(&mut clock));
-        let (project, loaded) =
-            Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
+        // An open in two steps: the cells round the view are read now, nearest first, and
+        // loaded; the rest waits for the next command that is not a picture.
+        let mut parts: Option<Parts> = None;
+        let mut near_said = Value::Null;
+        // The world, the cell files not read yet, and what may still be read, for the rest.
+        let mut pending: Option<Unread> = None;
+        let (project, loaded) = match near {
+            None => {
+                let (project, loaded) = Project::load_cells(&root, &packs, world, cells.as_ref())
+                    .map_err(|e| e.to_string())?;
+                (project, loaded)
+            }
+            Some(at) => {
+                // Which world opens and the side of its cells, from the small files alone:
+                // the grid is known before any cell is read.
+                let which = Project::opening(&root, &packs, world).map_err(|e| e.to_string())?;
+                let radius_m = radius_m.unwrap_or(gamecraft_project::DEFAULT_RADIUS_M);
+                // The cells round the view, nearest first: the order their files are read in.
+                let round = match which.cell_size_m {
+                    Some(size) => Some(
+                        gamecraft_project::cells_round([at[0], 0.0, at[1]], radius_m, size)
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => {
+                        warnings.push(format!(
+                            "the world `{}` is not saved in cells, so there were no cells to \
+                             read round the view first: the project was opened whole (nothing \
+                             is lost by it)",
+                            which.world
+                        ));
+                        None
+                    }
+                };
+                // Every cell file in the order it is read: those of this world within the
+                // round first, the others after.
+                let order = cell_order(
+                    round.as_deref(),
+                    at,
+                    which.cell_size_m.unwrap_or_default(),
+                    &which.world,
+                    &which.packs,
+                    &listed,
+                );
+                let in_round = |file: &CellFile| {
+                    file.world == which.world
+                        && round.as_ref().is_some_and(|r| r.contains(&file.cell))
+                };
+                let (read_now, rest): (Vec<_>, Vec<_>) = if round.is_some() {
+                    order.into_iter().partition(|(_, file)| in_round(file))
+                } else {
+                    (order, Vec::new())
+                };
+                // The cells of the round that have a file, in the round's order.
+                let near: Vec<Cell> = round
+                    .iter()
+                    .flatten()
+                    .filter(|cell| {
+                        read_now
+                            .iter()
+                            .any(|(_, f)| in_round(f) && f.cell == **cell)
+                    })
+                    .copied()
+                    .collect();
+                let mut budget = budget;
+                let cap = self.access.max_world_bytes();
+                read_cells(&mut packs, &read_now, cap, &mut budget)?;
+                // A world not saved in cells opened whole: nothing was read first.
+                if round.is_some() {
+                    near_said = json!({
+                        "at": at,
+                        "radius_m": radius_m,
+                        "read_first": near.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>(),
+                        "unread": rest.len(),
+                    });
+                }
+                parts = round.is_some().then(|| Parts {
+                    near: near.clone(),
+                    at,
+                    radius_m,
+                    rest_ms: None,
+                });
+                // With cells left to read the project opens with the round only; every cell
+                // file read, it is whole at once.
+                let (project, loaded) = if rest.is_empty() {
+                    Project::load(&root, &packs, Some(&which.world))
+                } else {
+                    let only: BTreeSet<Cell> = near.iter().copied().collect();
+                    Project::load_cells(&root, &packs, Some(&which.world), Some(&only))
+                }
+                .map_err(|e| e.to_string())?;
+                if !rest.is_empty() {
+                    pending = Some((which.world.clone(), rest, budget, cap));
+                }
+                (project, loaded)
+            }
+        };
         self.check_menu_commands(&project)?;
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
         let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
         let far_writable = crate::far_cache::may_write(&self.access, &dir);
-        let result = json!({
-            "cell_size_m": project.cell_size(),
-            "cells": cells.map(|c| c.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>()),
+        let mut result = json!({
             "path": dir.display().to_string(),
             "root": root,
             "world": project.world(),
@@ -1878,24 +2255,130 @@ impl Host {
                 "files": crate::far_cache::files(&far_levels_dir),
             },
         });
+        if let Some(map) = result.as_object_mut() {
+            map.insert("cell_size_m".into(), json!(project.cell_size()));
+            map.insert(
+                "cells".into(),
+                cells.map_or(Value::Null, |c| {
+                    Value::Array(c.iter().map(|c| json!([c.x, c.z])).collect())
+                }),
+            );
+            // The cells round `near` that were read first, and how many cell files wait for
+            // the next command that is not a picture (`docs/design/streaming.md`).
+            map.insert("near".into(), near_said);
+        }
+        let parts_of_the_open = parts.clone();
         let (index, terrain) = self.take_project(
             Loaded {
                 project,
                 dir,
                 world: loaded,
                 from_session: false,
-                packs,
+                packs: &packs,
+                parts,
             },
             &mut clock,
             &mut timings,
         );
-        let mut result = result;
+        // The rest of the cells is read before the next command that is not a picture.
+        self.opening = pending.map(|(world, rest, budget, cap)| Opening {
+            parts: parts_of_the_open.unwrap_or_default(),
+            root,
+            world,
+            packs,
+            rest,
+            budget,
+            cap,
+        });
         if let Some(map) = result.as_object_mut() {
             map.insert("index".into(), index);
             map.insert("terrain".into(), terrain);
             map.insert("timings_ms".into(), timings_after(&timings, whole.ms()));
         }
         Ok(result)
+    }
+
+    /// Reads the rest of the cells of a project opened round a view ([`Host::project_open`]
+    /// with `near`) and opens it whole: the document is replaced by the whole, with the ids a
+    /// whole open gives, and the project saves as any other. Nothing is lost, since nothing
+    /// but a picture ran on the part. Called before any command but a picture. When a file
+    /// cannot be read, the project stays as it was, part and all, and the files from the one
+    /// that failed on stay waiting: the next command that is not a picture tries again and
+    /// says the same error, so nothing else runs on the part until the file is mended. A whole
+    /// that does not load once every file is read fails the same way each time, until the
+    /// project is opened again.
+    pub(crate) fn finish_open(&mut self) -> Result<(), String> {
+        let Some(mut opening) = self.opening.take() else {
+            return Ok(());
+        };
+        let mut clock = crate::commands::Stopwatch::start();
+        let mut read = 0;
+        let mut failed = None;
+        for (id, file) in &opening.rest {
+            match read_cell_file(
+                &mut opening.packs,
+                id,
+                file,
+                opening.cap,
+                &mut opening.budget,
+            ) {
+                Ok(()) => read += 1,
+                Err(e) => {
+                    failed = Some(format!(
+                        "the rest of the project's cells cannot be read: {e}"
+                    ));
+                    break;
+                }
+            }
+        }
+        if let Some(e) = failed {
+            // What was read stays read; the next command goes on from there.
+            opening.rest.drain(..read);
+            self.opening = Some(opening);
+            return Err(e);
+        }
+        // Every cell file is read now: a whole that does not load fails the same way again.
+        opening.rest.clear();
+        let whole = Project::load(&opening.root, &opening.packs, Some(&opening.world))
+            .map_err(|e| e.to_string())
+            .and_then(|(project, loaded)| {
+                self.check_menu_commands(&project)?;
+                Ok((project, loaded))
+            });
+        let (project, loaded) = match whole {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                self.opening = Some(opening);
+                return Err(e.to_string());
+            }
+        };
+        let dir = self
+            .project
+            .as_ref()
+            .map(|open| open.dir.clone())
+            .ok_or_else(|| "no project is open; open one with project.open".to_string())?;
+        let Opening {
+            root: _,
+            world: _,
+            packs,
+            mut parts,
+            ..
+        } = opening;
+        parts.rest_ms = Some(clock.ms());
+        let mut timings = serde_json::Map::new();
+        let _ = self.take_project(
+            Loaded {
+                project,
+                dir,
+                world: loaded,
+                from_session: false,
+                packs: &packs,
+                parts: Some(parts),
+            },
+            &mut clock,
+            &mut timings,
+        );
+        Ok(())
     }
 
     fn open_project(&self) -> Result<&OpenProject, String> {
@@ -2125,8 +2608,18 @@ impl Host {
             .map_err(|e| e.to_string())?;
         let dir = open.dir.display().to_string();
         let location = open.index.as_ref().map(|i| i.location());
+        let parts = open.parts.as_ref().map(|parts| {
+            json!({
+                "near": parts.near.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>(),
+                "at": parts.at,
+                "radius_m": parts.radius_m,
+                "rest_ms": parts.rest_ms,
+            })
+        });
         if let Some(map) = info.as_object_mut() {
             map.insert("path".into(), json!(dir));
+            // How this project was opened in two steps, when it was.
+            map.insert("opened_in_parts".into(), parts.unwrap_or(Value::Null));
             map.insert(
                 "index".into(),
                 match location {
@@ -2168,7 +2661,8 @@ impl Host {
             .map_err(|e| e.to_string())?;
         let text = manifest.to_text().map_err(|e| e.to_string())?;
         write_whole(&manifest_path, text.as_bytes())?;
-        let reopened = read_packs(&self.access, &dir, true).and_then(|(root, packs)| {
+        let reopened = read_packs(&self.access, &dir, true, false).and_then(|read| {
+            let Read { root, packs, .. } = read;
             // The controls of the packs as they are now (the new one may bring some).
             let (controls, _) = crate::controls::of_packs(&packs);
             Project::load(&root, &packs, Some(&world))
@@ -2200,7 +2694,8 @@ impl Host {
                 dir,
                 world: loaded,
                 from_session: false,
-                packs: sources,
+                packs: &sources,
+                parts: None,
             },
             &mut crate::commands::Stopwatch::start(),
             &mut serde_json::Map::new(),
@@ -2311,5 +2806,146 @@ mod dependency_tests {
         // Above the root a `..` is the root.
         let root = dependency_dir(Path::new("/"), Path::new("/"), "x", Some("../../x"));
         assert_eq!(root, PathBuf::from("/x"));
+    }
+}
+
+#[cfg(test)]
+mod open_cells_tests {
+    use super::*;
+    use gamecraft_world::{Component, EntityDraft, Shape, World};
+    use serde_json::json;
+
+    /// A folder of this test's own, removed when it ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "gamecraft-automation-open-cells-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A block at the centre of each cell of a 5 x 5 grid of 64 m cells.
+    fn blocks() -> World {
+        let mut world = World::new("Blocks", 7);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                world
+                    .add_entity(EntityDraft {
+                        name: format!("Block {cx} {cz}"),
+                        position: [
+                            f64::from(cx) * 64.0 + 32.0,
+                            0.0,
+                            f64::from(cz) * 64.0 + 32.0,
+                        ],
+                        components: vec![Component::Shape(Shape::default())],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+            }
+        }
+        world
+    }
+
+    fn host_in(dir: &Path) -> Host {
+        Host::new(
+            gamecraft_engine::example_world(),
+            Access {
+                read_root: Some(dir.to_path_buf()),
+                write_root: Some(dir.to_path_buf()),
+                max_world_bytes: None,
+                cache_beside_files: false,
+            },
+        )
+    }
+
+    fn log() -> Vec<String> {
+        READ_LOG.with_borrow(std::clone::Clone::clone)
+    }
+
+    /// The cells round the view are read nearest first, after every other file of the pack and
+    /// before the project is loaded; the rest waits for the next command that is not a picture
+    /// and is read in the same order. Counted on disk, file by file.
+    #[test]
+    fn the_cells_round_the_view_are_read_nearest_first_and_the_rest_before_the_next_command() {
+        let scratch = Scratch::new("order");
+        let dir = scratch.0.join("game");
+        let (_, saving) =
+            Project::create_cells("game", "Game", "main", &blocks(), Some(64.0)).unwrap();
+        for (path, text) in &saving.plan.writes {
+            let file = dir.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let mut h = host_in(&scratch.0);
+        READ_LOG.with_borrow_mut(Vec::clear);
+        let opened = h
+            .execute(
+                "project.open",
+                &json!({"path": "game", "near": [32, 32], "radius_m": 80}),
+            )
+            .unwrap();
+        assert_eq!(opened["entities"], 9);
+        let cell =
+            |cx: i32, cz: i32| format!("{}/worlds/main/layers/main/{cx}_{cz}.json", dir.display());
+        let round = [
+            cell(0, 0),
+            cell(-1, 0),
+            cell(0, -1),
+            cell(0, 1),
+            cell(1, 0),
+            cell(-1, -1),
+            cell(-1, 1),
+            cell(1, -1),
+            cell(1, 1),
+        ];
+        let mut expected = vec![
+            format!("{}/pack.json", dir.display()),
+            format!("{}/worlds/main/world.json", dir.display()),
+        ];
+        expected.extend(round.iter().cloned());
+        assert_eq!(log(), expected, "the small files, then the round");
+        // A picture reads nothing more.
+        let _ = h.execute("view.render", &json!({}));
+        assert_eq!(log().len(), expected.len());
+        // The next command reads the rest, nearest first, before it runs.
+        let info = h.execute("project.info", &json!({})).unwrap();
+        assert_eq!(info["entities"], 25);
+        let rest = [
+            cell(-2, 0),
+            cell(0, -2),
+            cell(0, 2),
+            cell(2, 0),
+            cell(-2, -1),
+            cell(-2, 1),
+            cell(-1, -2),
+            cell(-1, 2),
+            cell(1, -2),
+            cell(1, 2),
+            cell(2, -1),
+            cell(2, 1),
+            cell(-2, -2),
+            cell(-2, 2),
+            cell(2, -2),
+            cell(2, 2),
+        ];
+        expected.extend(rest.iter().cloned());
+        assert_eq!(log(), expected, "the whole project, each cell file once");
+        // Whole now: nothing is read again.
+        let _ = h.execute("project.info", &json!({}));
+        assert_eq!(log().len(), expected.len());
     }
 }
