@@ -151,6 +151,22 @@
     "palette.deuteranopia": "Deuteranopia",
     "palette.high_contrast": "High contrast",
     "palette.protanopia": "Protanopia",
-    "palette.tritanopia": "Tritanopia"
+    "palette.tritanopia": "Tritanopia",
+    "report.sighting.north": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, north",
+    "report.sighting.north_east": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, north-east",
+    "report.sighting.east": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, east",
+    "report.sighting.south_east": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, south-east",
+    "report.sighting.south": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, south",
+    "report.sighting.south_west": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, south-west",
+    "report.sighting.west": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, west",
+    "report.sighting.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}}, {distance} m, north-west",
+    "report.sighting_at.north": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north",
+    "report.sighting_at.north_east": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-east",
+    "report.sighting_at.east": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, east",
+    "report.sighting_at.south_east": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south-east",
+    "report.sighting_at.south": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south",
+    "report.sighting_at.south_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south-west",
+    "report.sighting_at.west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, west",
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-west"
   }
 }

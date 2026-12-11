@@ -112,10 +112,19 @@ pub fn direction(bearing: f64) -> &'static str {
 /// less than one step (an enemy at arm's length is "10 m", not "0 m"). A distance that is
 /// not finite or negative reads 0.
 pub fn rounded_distance_m(distance_m: f64) -> f64 {
+    distance_arg(distance_m) as f64
+}
+
+/// The distance argument of a report's words, whole metres ([`rounded_distance_m`]): a
+/// multiple of [`DISTANCE_STEP_M`], never less than one step, at most what fits; a distance
+/// that is not finite or negative reads 0.
+pub fn distance_arg(distance_m: f64) -> u64 {
     if !distance_m.is_finite() || distance_m < 0.0 {
-        return 0.0;
+        return 0;
     }
-    ((distance_m / DISTANCE_STEP_M).round() * DISTANCE_STEP_M).max(DISTANCE_STEP_M)
+    let cap = u64::MAX / (DISTANCE_STEP_M as u64);
+    let steps = ((distance_m / DISTANCE_STEP_M).round() as u64).clamp(1, cap);
+    steps.saturating_mul(DISTANCE_STEP_M as u64)
 }
 
 /// Whether the `zone` of `zone` holds the point `at`: horizontally in its footprint (a
@@ -375,6 +384,13 @@ mod tests {
         assert_eq!(rounded_distance_m(0.0), DISTANCE_STEP_M);
         assert_eq!(rounded_distance_m(-3.0), 0.0);
         assert_eq!(rounded_distance_m(f64::NAN), 0.0);
+        assert_eq!(distance_arg(284.7), 280);
+        assert_eq!(distance_arg(4.0), 10);
+        assert_eq!(distance_arg(0.0), 10);
+        assert_eq!(distance_arg(-3.0), 0);
+        assert_eq!(distance_arg(f64::NAN), 0);
+        assert_eq!(distance_arg(f64::MAX), u64::MAX - u64::MAX % 10);
+        assert_eq!(distance_arg(1e300), u64::MAX - u64::MAX % 10);
     }
 
     #[test]

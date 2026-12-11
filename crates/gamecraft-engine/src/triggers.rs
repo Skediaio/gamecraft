@@ -23,7 +23,9 @@
 //! `{target}` the names of the event's entities (their id when nameless). A placeholder
 //! without a value (an unknown variable, `{who}` of an event without one) stays as written
 //! and is reported once per trigger and placeholder in the trigger errors; the trigger still
-//! runs. Other braces are plain text.
+//! runs. Other braces are plain text. A step's parameter that is exactly `$who` or `$target`
+//! is that entity's id, and the `text` of a `message.show` that is exactly `$report`, in a
+//! trigger on a `report` event, is the report's words by key ([`crate::report_cmds`]).
 
 use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
@@ -102,6 +104,9 @@ pub(crate) fn rule_commands() -> String {
 pub(crate) const WHO: &str = "$who";
 /// The placeholder for the entity the event was about.
 pub(crate) const TARGET: &str = "$target";
+/// The placeholder for the words of a `report` event, by key: the whole `text` of a
+/// `message.show` in a trigger on that event ([`crate::report_cmds`]).
+pub(crate) const REPORT: &str = "$report";
 
 /// Who a message is for (`message.show`'s `to`).
 #[derive(Clone, Debug, PartialEq)]
@@ -347,6 +352,10 @@ pub(crate) struct PlayLog {
     /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
     /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
     pub(crate) shots_fresh: Vec<gamecraft_sim::Shots>,
+    /// The last [`crate::report_cmds::REPORTS_KEPT`] `report` events, oldest first, as they
+    /// were raised with their words by key and without a `text` (resolved when listed, in the
+    /// language in use: `ai.reports`). Never hashed.
+    pub(crate) reports: Vec<Value>,
 }
 
 /// How long the launchers' shots are kept for a picture: the kick of a shot is over in half a
@@ -447,6 +456,7 @@ impl Happening {
             | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
             | (Happening::Sim(EventKind::Contact { .. }), When::Contact { .. })
             | (Happening::Sim(EventKind::ContactLost { .. }), When::ContactLost { .. })
+            | (Happening::Sim(EventKind::Report { .. }), When::Report { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
@@ -582,8 +592,34 @@ pub(crate) fn expire_messages(session: &mut Session, tick: u64) {
     session.play_mut().messages.retain(|m| m.until_tick > tick);
 }
 
+/// The event as an answer lists it: a `report` with its words, by key and in the language
+/// in use ([`crate::report_cmds::words`]).
+fn event_json(session: &Session, tick: u64, happening: &Happening) -> Value {
+    let event = happening.to_json(tick);
+    let words = crate::report_cmds::words(session.current_world(), happening);
+    crate::report_cmds::with_words(event, words.as_ref(), &session.texts())
+}
+
 fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
-    push_event(session.play_mut(), happening.to_json(tick));
+    let event = event_json(session, tick, happening);
+    if matches!(happening, Happening::Sim(EventKind::Report { .. })) {
+        // Kept for `ai.reports` without the words of the moment: they are resolved anew, in
+        // the language in use when listed.
+        let mut kept = event.clone();
+        if let Value::Object(map) = &mut kept {
+            map.remove("text");
+        }
+        let play = session.play_mut();
+        play.reports.push(kept);
+        let over = play
+            .reports
+            .len()
+            .saturating_sub(crate::report_cmds::REPORTS_KEPT);
+        if over > 0 {
+            let _ = play.reports.drain(..over);
+        }
+    }
+    push_event(session.play_mut(), event);
 }
 
 fn push_event(play: &mut PlayLog, event: Value) {
@@ -671,6 +707,8 @@ fn run_triggers(
         .map(|t| t.id.clone())
         .collect();
 
+    // The words of a `report` event, for a step's `$report`; none for any other event.
+    let report = crate::report_cmds::words(session.current_world(), happening);
     // Made when the first expression of this pass needs one.
     let mut evaluator: Option<Evaluator> = None;
     for id in ids {
@@ -710,7 +748,8 @@ fn run_triggers(
             record_fired(session, &id, tick, happening, Err(why));
             continue;
         }
-        match run_actions(session, &mut evaluator, &trigger, tick, who, target) {
+        let report = report.as_ref().map(|words| &words.keyed);
+        match run_actions(session, &mut evaluator, &trigger, tick, who, target, report) {
             Ok(changed) => {
                 record_fired(session, &id, tick, happening, Ok(()));
                 chain.push(id.clone());
@@ -791,14 +830,9 @@ fn run_scripts(
         }
         let used = script_operations(session.play(), tick);
         let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
-        let run = crate::expr::evaluate_script(
-            session,
-            &script.source,
-            happening.to_json(tick),
-            who,
-            target,
-            remaining,
-        );
+        let event = event_json(session, tick, happening);
+        let run =
+            crate::expr::evaluate_script(session, &script.source, event, who, target, remaining);
         session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
         let outcome = run.result.and_then(|steps| {
             if steps.is_empty() {
@@ -1106,6 +1140,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::NavHeld { who, target }
         | When::Contact { who, target }
         | When::ContactLost { who, target }
+        | When::Report { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
@@ -1144,12 +1179,15 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
 }
 
 /// `params` with every top-level parameter that is exactly `$who` or `$target` replaced by
-/// that entity's id (as a string, which every entity parameter takes).
+/// that entity's id (as a string, which every entity parameter takes), and one that is
+/// exactly `$report` by the report's words as a text by key (`{key, args}`, which the `text`
+/// of a `message.show` takes).
 fn substitute(
     params: &Value,
     who: Option<EntityId>,
     target: Option<EntityId>,
     event: &str,
+    report: Option<&Keyed>,
 ) -> Result<Value, String> {
     let Value::Object(map) = params else {
         return Ok(params.clone());
@@ -1168,6 +1206,18 @@ fn substitute(
                     .0
                     .to_string()
             ),
+            Some(REPORT) => {
+                let report = report
+                    .ok_or_else(|| format!("`{REPORT}` has no value for a `{event}` event"))?;
+                let args: Map<String, Value> = report
+                    .args
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect();
+                json!({"key": report.key, "args": Value::Object(args)})
+            }
             _ => value.clone(),
         };
         out.insert(key.clone(), replaced);
@@ -1185,9 +1235,10 @@ fn run_actions(
     tick: u64,
     who: Option<EntityId>,
     target: Option<EntityId>,
+    report: Option<&Keyed>,
 ) -> Result<Vec<String>, String> {
     action_transaction(session, |session| {
-        run_steps(session, evaluator, trigger, tick, who, target)
+        run_steps(session, evaluator, trigger, tick, who, target, report)
     })
 }
 
@@ -1322,6 +1373,7 @@ fn run_steps(
     tick: u64,
     who: Option<EntityId>,
     target: Option<EntityId>,
+    report: Option<&Keyed>,
 ) -> Result<(), String> {
     let event = trigger.when.event();
     for (i, step) in trigger.actions.iter().enumerate() {
@@ -1347,8 +1399,8 @@ fn run_steps(
                 ));
             }
         }
-        let mut params =
-            substitute(&step.params, who, target, event).map_err(|why| format!("{at}: {why}"))?;
+        let mut params = substitute(&step.params, who, target, event, report)
+            .map_err(|why| format!("{at}: {why}"))?;
         let spec = has_expression
             .then(|| session.spec(&step.command).cloned())
             .flatten();

@@ -151,6 +151,22 @@
     "palette.deuteranopia": "Deuteranopie",
     "palette.high_contrast": "Hoog contrast",
     "palette.protanopia": "Protanopie",
-    "palette.tritanopia": "Tritanopie"
+    "palette.tritanopia": "Tritanopie",
+    "report.sighting.north": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, noord",
+    "report.sighting.north_east": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, noordoost",
+    "report.sighting.east": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, oost",
+    "report.sighting.south_east": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, zuidoost",
+    "report.sighting.south": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, zuid",
+    "report.sighting.south_west": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, zuidwest",
+    "report.sighting.west": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, west",
+    "report.sighting.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}}, {distance} m, noordwest",
+    "report.sighting_at.north": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noord",
+    "report.sighting_at.north_east": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordoost",
+    "report.sighting_at.east": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, oost",
+    "report.sighting_at.south_east": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuidoost",
+    "report.sighting_at.south": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuid",
+    "report.sighting_at.south_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuidwest",
+    "report.sighting_at.west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, west",
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordwest"
   }
 }

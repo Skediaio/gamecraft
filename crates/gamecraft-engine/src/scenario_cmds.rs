@@ -10,7 +10,9 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session, registered, registered_names};
 use crate::spec::{CommandSpec, ParamType as T, Scope, excerpt, nearest, param, spec};
-use crate::triggers::{Keyed, MAX_MESSAGES, Message, Recipient, TARGET, WHO};
+use crate::triggers::{
+    Keyed, MAX_MESSAGES, MESSAGE_COMMAND, Message, REPORT, Recipient, TARGET, WHO,
+};
 use gamecraft_project::locale::{Translate, keyed};
 use gamecraft_sim::TICK_HZ;
 use gamecraft_world::limits::MAX_TEXT_CHARS;
@@ -468,7 +470,8 @@ fn parse_do(v: &Value) -> Result<Vec<Step>, CommandError> {
         .collect()
 }
 
-/// Whether `v` holds the string `$who` or `$target` anywhere below its top level.
+/// Whether `v` holds the string `$who`, `$target` or `$report` anywhere below its top
+/// level.
 fn nested_placeholder(v: &Value, depth: usize) -> Option<&'static str> {
     const MAX_DEPTH: usize = 64;
     if depth > MAX_DEPTH {
@@ -477,6 +480,7 @@ fn nested_placeholder(v: &Value, depth: usize) -> Option<&'static str> {
     match v {
         Value::String(s) if s == WHO => Some(WHO),
         Value::String(s) if s == TARGET => Some(TARGET),
+        Value::String(s) if s == REPORT => Some(REPORT),
         Value::Array(items) => items.iter().find_map(|x| nested_placeholder(x, depth + 1)),
         Value::Object(m) => m.values().find_map(|x| nested_placeholder(x, depth + 1)),
         _ => None,
@@ -485,7 +489,8 @@ fn nested_placeholder(v: &Value, depth: usize) -> Option<&'static str> {
 
 /// Checks every command of a trigger's `do` against its spec: the command exists, may run in
 /// a trigger, its parameters fit, and `$who` / `$target` stand as the whole value of an entity
-/// parameter of an event that has them.
+/// parameter of an event that has them, and `$report` as the whole `text` of a
+/// `message.show` of a trigger on a `report` event.
 fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError> {
     for (i, step) in steps.iter().enumerate() {
         let command = step.command.as_str();
@@ -547,17 +552,41 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             let placeholder = match value.as_str() {
                 Some(WHO) => WHO,
                 Some(TARGET) => TARGET,
+                Some(REPORT) => REPORT,
                 _ => {
                     if let Some(p) = nested_placeholder(value, 1) {
+                        let stands = if p == REPORT {
+                            "the whole value of the `text` of a `message.show` in a trigger on \
+                             a `report` event"
+                        } else {
+                            "the whole value of an entity parameter (such as `id`)"
+                        };
                         return Err(bad(format!(
-                            "{at}: `{p}` inside `{}` is not replaced; `{p}` stands only as the \
-                             whole value of an entity parameter (such as `id`)",
+                            "{at}: `{p}` inside `{}` is not replaced; `{p}` stands only as \
+                             {stands}",
                             excerpt(key)
                         )));
                     }
                     continue;
                 }
             };
+            if placeholder == REPORT {
+                let of_a_message = command == MESSAGE_COMMAND && key == "text";
+                if !of_a_message || when.event() != "report" {
+                    let not = (!of_a_message)
+                        .then(|| format!(", not as `{}` of `{command}`", excerpt(key)));
+                    let other = (when.event() != "report")
+                        .then(|| format!("; this trigger waits for a `{}` event", when.event()));
+                    return Err(bad(format!(
+                        "{at}: `{REPORT}` has no value here: it stands for the words of a \
+                         report, as the whole value of the `text` of a `{MESSAGE_COMMAND}` in \
+                         a trigger on a `report` event{}{}",
+                        not.unwrap_or_default(),
+                        other.unwrap_or_default()
+                    )));
+                }
+                continue;
+            }
             let is_entity = spec.param(key).is_some_and(|p| p.ty == T::Entity);
             if !is_entity {
                 let ty = spec.param(key).map_or("any value", |p| p.ty.describe());
