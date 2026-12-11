@@ -8,6 +8,58 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: Getting up is a pack's clip by name, with its moments read from the file; the engine's own swing stays as the fallback
+
+Roadmap item M6, *getting up as it really goes, from a pack's clip* (`design/animation.md`,
+*Getting up from a clip*). The decision of 2026-12-09 left it open: the engine's get-up is one
+swing up about the feet, and no clip under a licence the engine may ship has a get-up. Decisions:
+
+- **The clip is the pack's, by name.** `get_up` for a body that lies face down or on its side,
+  `get_up_supine` for one on its back, as `down` and `idle` are named (rule 16: the mechanism
+  here, the clip in a pack), whether in the model's file or in a clip list beside it. The
+  engine ships none: the decision of 2026-11-29 on captures stands, and the mannequin's tests
+  use a clip made for them (CC0, `ATTRIBUTION.md`).
+- **The clip carries its own length and two moments**, in its `extras.gamecraft` or in the
+  recipe of a clip list: `interruptible_s`, from when what the character does may cut it
+  short, and `weight_bearing_s`, from when the body bears its weight again (the feet are put on
+  the ground and a weapon is held over the clip's pose). Chosen over fixed shares of the clip:
+  a get-up from a kneel bears weight long before one from a roll, and only the pack knows. A
+  value of another kind is as good as one absent; one beyond the clip is its length: the file
+  is input (rule 12), never a panic and never a guess beyond what it says.
+- **On the picture's clock, in phases**, with the engine's own blend at both ends: in over
+  0.2 s from the picture the body lay in (so at 0 it is that picture, to the bit), the clip
+  as a locomotion clip stands (in place, scaled, nothing shifted), out over the last 0.2 s to
+  the stance as the corrections left it. Chosen over playing the clip alone: the lying picture
+  is one the player saw (a breath, a small movement), and a cut from it to a clip's first key
+  would jump; and over moving the instance: a clip with root motion would need the simulation
+  to follow it, which is a mechanism for when a pack brings such a clip (2026-12-09).
+- **A cut depends on the frames a host drew**, and is the one thing here that does: from
+  `interruptible_s`, at the first picture on which the character acts, the clip stops where it
+  is and the same crossfade takes the body to the stance; on the first picture of the rise with
+  the action under way, the cut is the moment itself. Chosen over cutting at a fixed share of
+  the clip on a host that saw no frame: it would show the clip long after the character walked.
+  Nothing of it is hashed (rule 3 on the picture's side, as the breath).
+- **Which clip: by where the belly turns in the lying picture**, more than 30 degrees towards
+  the sky being on its back. The engine's own fall lays a body on its side with its axis
+  lifted a little: numerically its belly turns up by a few degrees, so "above horizontal"
+  would have read it as supine and found no clip (found by the drawn test on its first run).
+- **The fallback is unchanged to the bit** (no clip, crouched or prone, a seat, water): the
+  drawn test of 2026-12-09 still passes with its numbers, and its halfway still is the same
+  file as the base's.
+
+Why: rule 1 (nothing new to command: the clip is data, `asset.list` says what the model's file
+names), rule 3 (nothing in a hash moves: the native wasmcheck report is the base's), rule 4
+(`asset.list`'s `get_up`), rule 9 (the renderer reads the clip and the record the host hands
+over), rule 11 (red before green, counted poses), rule 12 (a clock, a clip or a picture that
+is not a number draws nothing of the clip: the stance, never a panic), rule 16, rule 17 (the
+stills were opened and looked at: all fours, both knees, rising over the feet).
+
+Out, and left open (`animation.md`, *Not yet*): a get-up clip under a licence the engine may
+ship for the default character; a sequence of poses for a pack that has no clip; a get-up
+that ends in a crouch. Since the recipe rename (below), a recipe of a clip file renames its
+clip to the recipe's `name` (`mocap.md`), so a pack can list one clip file twice, as `get_up`
+and as `get_up_supine`.
+
 ### 2026-12-11: The `name` of a recipe renames the clip of a clip file, as an engine's import settings do
 
 A recipe of a clip list beside a model (`<model>.clips.json`, `design/mocap.md`) gives `name`:
@@ -10983,53 +11035,3 @@ and `project.info` say in JSON what was read first and what waits), rule 6 (a ru
 takes the same commands: nothing changes for a world already whole), rule 7 (by name until the
 ids are the whole's), rule 12 (a bad file is an error naming it, never a panic), rule 18 (the
 order of the files on disk is counted in a test, and so is what a load parses).
-
-### 2026-12-11: Getting up is a pack's clip by name, with its moments read from the file; the engine's own swing stays as the fallback
-
-Roadmap item M6, *getting up as it really goes, from a pack's clip* (`design/animation.md`,
-*Getting up from a clip*). The decision of 2026-12-09 left it open: the engine's get-up is one
-swing up about the feet, and no clip under a licence the engine may ship has a get-up. Decisions:
-
-- **The clip is the pack's, named by the file.** `get_up` for a body that lies face down or on
-  its side, `get_up_supine` for one on its back, as `down` and `idle` are named (rule 16: the
-  mechanism here, the clip in a pack). The engine ships none: the decision of 2026-11-29 on
-  captures stands, and the mannequin's tests use a clip made for them (CC0, `ATTRIBUTION.md`).
-- **The clip carries its own length and two moments**, in its `extras.gamecraft` or in the
-  recipe of a clip list: `interruptible_s`, from when what the character does may cut it
-  short, and `weight_bearing_s`, from when the body bears its weight again (the feet are put on
-  the ground and a weapon is held over the clip's pose). Chosen over fixed shares of the clip:
-  a get-up from a kneel bears weight long before one from a roll, and only the pack knows. A
-  value of another kind is as good as one absent; one beyond the clip is its length: the file
-  is input (rule 12), never a panic and never a guess beyond what it says.
-- **On the picture's clock, in phases**, with the engine's own blend at both ends: in over
-  0.2 s from the picture the body lay in (so at 0 it is that picture, to the bit), the clip
-  as a locomotion clip stands (in place, scaled, nothing shifted), out over the last 0.2 s to
-  the stance as the corrections left it. Chosen over playing the clip alone: the lying picture
-  is one the player saw (a breath, a small movement), and a cut from it to a clip's first key
-  would jump; and over moving the instance: a clip with root motion would need the simulation
-  to follow it, which is a mechanism for when a pack brings such a clip (2026-12-09).
-- **A cut depends on the frames a host drew**, and is the one thing here that does: from
-  `interruptible_s`, at the first picture on which the character acts, the clip stops where it
-  is and the same crossfade takes the body to the stance; on the first picture of the rise with
-  the action under way, the cut is the moment itself. Chosen over cutting at a fixed share of
-  the clip on a host that saw no frame: it would show the clip long after the character walked.
-  Nothing of it is hashed (rule 3 on the picture's side, as the breath).
-- **Which clip: by where the belly turns in the lying picture**, more than 30 degrees towards
-  the sky being on its back. The engine's own fall lays a body on its side with its axis
-  lifted a little: numerically its belly turns up by a few degrees, so "above horizontal"
-  would have read it as supine and found no clip (found by the drawn test on its first run).
-- **The fallback is unchanged to the bit** (no clip, crouched or prone, a seat, water): the
-  drawn test of 2026-12-09 still passes with its numbers, and its halfway still is the same
-  file as the base's.
-
-Why: rule 1 (nothing new to command: the clip is data, `asset.list` says what the file
-names), rule 3 (nothing in a hash moves: the native wasmcheck report is the base's), rule 4
-(`asset.list`'s `get_up`), rule 9 (the renderer reads the clip and the record the host hands
-over), rule 11 (red before green, counted poses), rule 12 (a clock, a clip or a picture that
-is not a number draws nothing of the clip: the stance, never a panic), rule 16, rule 17 (the
-stills were opened and looked at: all fours, both knees, rising over the feet).
-
-Out, and left open (`animation.md`, *Not yet*): a get-up clip under a licence the engine may
-ship for the default character; a sequence of poses for a pack that has no clip; a get-up
-that ends in a crouch. A recipe of a clip file names no clip: the file's own name stands
-(`mocap.md`), so a pack's supine get-up is a clip file whose clip is named `get_up_supine`.

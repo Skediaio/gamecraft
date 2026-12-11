@@ -611,9 +611,10 @@ its start:
 
 A value of another kind than a number from 0 is as good as one that is absent; one beyond the
 clip is its length. A clip of a clip list beside a model (`mocap.md`) declares the same two
-numbers in its recipe. `asset.list` says of a get-up clip what the file says of it (`get_up:
-{from, interruptible_s, weight_bearing_s}`, a key only a clip named a get-up has;
-`control-protocol.md`).
+numbers in its recipe, and plays under the recipe's `name`. `asset.list` says of a get-up clip
+what the model's file says of its own (`get_up: {from, interruptible_s, weight_bearing_s}`, a
+key only a clip named a get-up has; `control-protocol.md`); the rig reads its get-up clips by
+name from the model's clips, clip-list ones included.
 
 **The picture** (`getup.rs`; nothing of it is in the world document or in a hash):
 
