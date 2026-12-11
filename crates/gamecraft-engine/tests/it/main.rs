@@ -85,6 +85,7 @@ mod prefab_cmds;
 mod queries;
 mod raycast_plants;
 mod records;
+mod reperfusion;
 mod reports;
 mod reset;
 mod revive;

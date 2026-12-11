@@ -50,6 +50,10 @@ pub enum Cause {
     /// The character ran out of breath under water until its health was used up
     /// (`docs/design/water.md`, *Diving and breath*); the character is its own `who`.
     Drowning,
+    /// The blood came back to a limb of the character that was long without it, when a
+    /// tourniquet was taken off, and used up its health
+    /// (`docs/design/ballistics.md`, *Reperfusion*); the character is its own `who`.
+    Reperfusion,
 }
 
 /// Where an item is in a container: the container, the slot by its name and the item's index
@@ -418,9 +422,10 @@ pub enum EventKind {
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
-    /// ([`EventKind::Wounded`]), the character bled out ([`EventKind::Bleeding`]) or it ran
-    /// out of breath under water until its health was used up ([`crate::dive`]); `who` fired
-    /// the round that caused it, or is the character itself for a drowning.
+    /// ([`EventKind::Wounded`]), the character bled out ([`EventKind::Bleeding`]), it ran
+    /// out of breath under water until its health was used up ([`crate::dive`]) or the blood
+    /// coming back to a limb used up its health ([`crate::ischaemia`]); `who` fired the round
+    /// that caused it, or is the character itself for a drowning or a reperfusion.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
@@ -436,8 +441,9 @@ pub enum EventKind {
         /// it.
         #[serde(skip_serializing_if = "is_false")]
         delayed: bool,
-        /// `bleed` when the character bled out and `drowning` when it ran out of breath under
-        /// water; left out for every other down, so their JSON is as it was.
+        /// `bleed` when the character bled out, `drowning` when it ran out of breath under
+        /// water and `reperfusion` when the blood coming back to a limb used up its health;
+        /// left out for every other down, so their JSON is as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
@@ -792,6 +798,29 @@ pub enum EventKind {
         zone: String,
         /// How long it had been without blood, added up over the tourniquets on it.
         without_blood_s: f64,
+    },
+    /// A tourniquet was taken off the `limb` of the character `target`, off the zone `zone`,
+    /// after the limb had been `without_blood_s` without blood since the blood last came
+    /// back to it, and the blood coming back took `damage` of the target's health, in health
+    /// points, at once ([`crate::ischaemia`], *Reperfusion*): the `reperfusion` block of the
+    /// zone says what a release takes. `who` took the tourniquet off (the character itself
+    /// for self-aid). Said only when it took something: a `down` event follows in the same
+    /// tick where that used up the character's health, or a `died` where it finished one
+    /// that was down and alive.
+    Reperfused {
+        /// The character that took the tourniquet off (`$who`).
+        who: EntityId,
+        /// The character whose limb it is (`$target`).
+        target: EntityId,
+        /// The limb, as its zone names it (`leg_right`).
+        limb: Limb,
+        /// The zone of its body the tourniquet that came off was on.
+        zone: String,
+        /// How long the limb had been without blood, since the blood last came back to it.
+        without_blood_s: f64,
+        /// What the release took off the target's health: what the zone's block makes of
+        /// that time, whatever health there was.
+        damage: f64,
     },
     /// The action `name` a pack declares turned on or off for the character `who`
     /// ([`crate::actions`]): `on` says which, `value` is what it is on with (1 for a button,
@@ -1154,6 +1183,7 @@ impl EventKind {
             EventKind::Thrown { .. } => "thrown",
             EventKind::Fracture { .. } => "fracture",
             EventKind::LimbLost { .. } => "limb_lost",
+            EventKind::Reperfused { .. } => "reperfused",
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
             EventKind::Weapon { .. } => "weapon",
@@ -1212,6 +1242,7 @@ impl EventKind {
             | EventKind::InventoryFailed { who, .. }
             | EventKind::Died { who, .. }
             | EventKind::Revived { who, .. }
+            | EventKind::Reperfused { who, .. }
             | EventKind::Dived { who, .. }
             | EventKind::Surfaced { who, .. }
             | EventKind::Entered { who, .. }
@@ -1267,7 +1298,8 @@ impl EventKind {
             | EventKind::Fragment { target, .. }
             | EventKind::Spall { target, .. }
             | EventKind::Fracture { target, .. }
-            | EventKind::LimbLost { target, .. } => Some(*target),
+            | EventKind::LimbLost { target, .. }
+            | EventKind::Reperfused { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
                 Some(*target)
             }

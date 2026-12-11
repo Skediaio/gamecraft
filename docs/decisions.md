@@ -101,6 +101,47 @@ character down and alive starving on, the same inputs twice) and
 `gamecraft-engine/tests/it/ischaemia.rs` (the commands, the state, the trigger, a journal
 replay, every refusal).
 
+### 2026-12-11: The body pays for the blood coming back, by a rule of the engine and numbers of a pack
+
+The ischaemia's last open item: a tourniquet off after hours can kill by reperfusion. Decided:
+
+- **The rule is the engine's, every number a pack's**, as for the ischaemia itself (rule 16).
+  The literature gives bands of time and the outcomes of casualties who were treated, and no
+  dose: no health lost against the time a limb was without blood. So the engine builds the
+  mechanism with a block of three numbers a pack sets, and says in *Open* that the shape is
+  a choice.
+- **The shape: nothing, a straight line, a ceiling.** `reperfusion {above_s, worst_at_s,
+  takes}` in the `ischaemia` of a zone: the simplest closed form with a floor (under two
+  hours a removal is safe), a ceiling (nobody loses more than all of `takes`) and one line
+  between; it can be made a step (`worst_at_s` just above `above_s`) or a long ramp. A
+  pack that finds a better curve asks for a field.
+- **Two counts per limb.** The limb's own count adds up over the tourniquets and is kept
+  (the limb does not get its time back); the body's load starts over at every release (the
+  blood that came back was cleared). So a tourniquet put back for a moment and taken off
+  again costs the body nothing more, where TCCC's "a failed conversion does not reset the
+  clock" is about the limb, which is kept. A tourniquet off a limb another still starves is
+  no release.
+- **It happens at once, off the health**, as the hypotension of a conversion does; a
+  character up that loses its last health to it goes down as one that bled out (`cause:
+  "reperfusion"`), and one down and alive is judged by the rule a hit is judged by
+  (`die_above_damage`), with its own `DeathCause`. Kidney failure over days, a compartment
+  syndrome and the limb's slow recovery are not modelled: a model of their own, for when a
+  pack asks for it.
+- **The load in the state hash under a mark of its own, only while any limb carries one**:
+  two plays that untie at different loads must part, and no world without the block writes
+  anything, so no pinned hash moves (rule 3).
+- **`reperfused` has a `$who`** (the character that took the tourniquet off, itself for
+  self-aid), where `limb_lost` has none: something is done here.
+
+Oracles: `gamecraft-sim/tests/it/reperfusion.rs` (the closed form at the floor, one tick past
+it, half-way, at the ceiling and beyond; the load since the blood last came back; no release
+while another tourniquet starves the limb; down as one that bled out, dead without the
+block, down and alive with it, finished above `die_above_damage` and not under it; a lost
+limb costing too; a block without `reperfusion` costing nothing; the same inputs twice) and
+`gamecraft-engine/tests/it/reperfusion.rs` (the commands, the state, the trigger, a journal
+replay, every refusal). No hash moved: the native wasmcheck report of this change is the
+base's for every other scenario, and `limb-reperfusion` is pinned natively.
+
 ### 2026-12-11: The work of the cover queries is counted in a tick's work, in no hash, and a caller's query counts nowhere
 
 AGENTS.md rule 18 (performance is a feature: count work where a test can, and record before

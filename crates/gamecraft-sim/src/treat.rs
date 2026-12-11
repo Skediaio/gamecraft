@@ -1205,16 +1205,47 @@ impl Sim {
             })
             .map(|(treater, _)| *treater)
             .collect();
+        // The characters a release of a limb brought down, or finished, in this tick's
+        // applications: what was still being applied to them is dropped below.
+        let mut felled: Vec<EntityId> = Vec::new();
         for treater in due {
             let Some(treatment) = self.treatments.remove(&treater) else {
                 continue;
             };
             let target = treatment.target;
+            // One the release of a limb brought down earlier in this tick is treated no
+            // further, as one that went down between two ticks is not
+            // ([`Sim::drop_broken_treatments`]); one down and alive keeps what is applied to it.
+            if felled.contains(&target)
+                && let Some(reason) = self.ended(&target, true)
+            {
+                self.end_heal(&treatment, tick);
+                events.push(EventKind::TreatmentDropped {
+                    who: treater,
+                    target,
+                    zone: treatment.zone,
+                    kind: treatment.data.kind,
+                    remove: treatment.remove,
+                    reason,
+                });
+                continue;
+            }
             let kind = treatment.data.kind;
             let mut revived: Option<EventKind> = None;
+            let mut reperfusion: Vec<EventKind> = Vec::new();
             let down_at_tick = match kind {
                 TreatKind::Tourniquet if treatment.remove => {
-                    self.untourniquet(target, &treatment.zone, tick)
+                    let down_at_tick = self.untourniquet(target, &treatment.zone, tick);
+                    // The blood is back: what that costs the body is taken in this tick
+                    // ([`crate::ischaemia`], *Reperfusion*), after the `treated` is said.
+                    reperfusion = self.reperfuse(treater, target, &treatment.zone, tick);
+                    if reperfusion
+                        .iter()
+                        .any(|e| matches!(e, EventKind::Down { .. } | EventKind::Died { .. }))
+                    {
+                        felled.push(target);
+                    }
+                    down_at_tick
                 }
                 TreatKind::Tourniquet => self.tourniquet(target, &treatment.zone, tick),
                 TreatKind::Dressing => {
@@ -1247,6 +1278,7 @@ impl Sim {
                 down_at_tick,
                 remove: treatment.remove,
             });
+            events.extend(reperfusion);
             events.extend(revived);
         }
         events

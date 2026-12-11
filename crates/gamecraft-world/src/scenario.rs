@@ -709,6 +709,19 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A tourniquet was taken off a limb of a character that was long without blood, and the
+    /// blood coming back cost the body (`docs/design/ballistics.md`, *Reperfusion*): the
+    /// `reperfusion` block of the zone's `ischaemia` says what a release takes of its health.
+    /// `who` is the character that took the tourniquet off (the character itself for
+    /// self-aid), `target` the character whose limb it is.
+    Reperfused {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A limb of a character was lost for good: it had been without blood under a tourniquet
     /// as long as the `ischaemia` block of its zone says (`docs/design/ballistics.md`,
     /// *Treatment and healing*). `target` the character; the event has no `who`.
@@ -874,6 +887,7 @@ impl When {
             When::TreatmentInterrupted { .. } => "treatment_interrupted",
             When::Died { .. } => "died",
             When::Revived { .. } => "revived",
+            When::Reperfused { .. } => "reperfused",
             When::LimbLost { .. } => "limb_lost",
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
@@ -926,6 +940,7 @@ impl When {
                 | When::TreatmentInterrupted { .. }
                 | When::Died { .. }
                 | When::Revived { .. }
+                | When::Reperfused { .. }
                 | When::NavHeld { .. }
                 | When::Contact { .. }
                 | When::ContactLost { .. }
@@ -1002,7 +1017,8 @@ impl When {
             | When::Treated { who, target }
             | When::TreatmentInterrupted { who, target }
             | When::Died { who, target }
-            | When::Revived { who, target } => {
+            | When::Revived { who, target }
+            | When::Reperfused { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

@@ -19,7 +19,7 @@ use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
 use gamecraft_sim::{
     EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
-    Stance, TICK_HZ, Treat, TreatKind, Treating,
+    Stance, TICK_HZ, Treat, TreatKind, Treating, release_damage,
 };
 use gamecraft_world::{Entity, EntityId, Limb, Terrain, World};
 use serde_json::{Map, Value, json};
@@ -82,7 +82,8 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      it for good: it works never again), \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
      one runs: `design/ballistics.md`, *Bodies*), down_since_tick?: number, downed_by?: id, \
-     down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\"} (only while its \
+     down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\" | \
+     \"reperfusion\"} (only while its \
      `health` has an `incapacitation` block that is on and it went down: since when it is down, \
      who downed it, how long it has before it dies (null while it is stabilised, nothing of its \
      wounds bleeding) and, once it died, when and of what: `design/ballistics.md`, *Down, revive \
@@ -102,6 +103,12 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      leaves it (0 once it is lost), and whether it is lost for good; `zone`, the first zone of \
      that limb with an `ischaemia` block; only while any limb remembers: design/ballistics.md, \
      *Treatment and healing*), \
+     reperfusion?: [{limb, zone, without_blood_s, damage}] (what a release of each limb would \
+     cost the body now, one per limb that carries a load: how long it has been without blood \
+     since the blood last came back to it, and what taking the last tourniquet that starves it \
+     off would take off the health, at once, by the `reperfusion` block of the first zone of \
+     that limb with one; only while any limb carries a load: design/ballistics.md, \
+     *Reperfusion*), \
      tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
      {treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase, \
      remove?} (the treatment on it that will be done first; only while one is applied), \
@@ -581,6 +588,42 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 // Only while any limb of its body was ever without blood under a tourniquet.
                 if !ischaemia.is_empty() {
                     fields.insert("ischaemia".to_owned(), Value::Array(ischaemia));
+                }
+                // Only while any limb carries a load: what a release of it would cost now.
+                let reperfusion: Vec<Value> = Limb::ALL
+                    .iter()
+                    .filter(|limb| body.limbs.carries_a_load(**limb))
+                    .map(|limb| {
+                        // The first zone of the limb whose block says what a release costs.
+                        let zones = e.zones();
+                        let block = zones.iter().find(|z| {
+                            z.limb == Some(*limb)
+                                && z.ischaemia
+                                    .as_ref()
+                                    .is_some_and(|i| i.reperfusion.is_some())
+                        });
+                        let without_blood = body.limbs.load_ticks(*limb);
+                        json!({
+                            "limb": limb.name(),
+                            "zone": block.map_or(Value::Null, |z| json!(z.name)),
+                            "without_blood_s": without_blood as f64 / f64::from(TICK_HZ),
+                            "damage": block.map_or(0.0, |z| {
+                                z.ischaemia
+                                    .as_ref()
+                                    .and_then(|i| i.reperfusion)
+                                    .map_or(0.0, |block| {
+                                        release_damage(
+                                            &block,
+                                            without_blood,
+                                            e.health().map_or(0.0, |h| h.max),
+                                        )
+                                    })
+                            }),
+                        })
+                    })
+                    .collect();
+                if !reperfusion.is_empty() {
+                    fields.insert("reperfusion".to_owned(), Value::Array(reperfusion));
                 }
                 if let Some(treating) = sim.treating(id) {
                     fields.insert(

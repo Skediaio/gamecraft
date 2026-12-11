@@ -1447,7 +1447,16 @@ pub(crate) fn fly(
                 // Down already: alive on its clock, a hit that hurts more than its block
                 // says finishes it; dead at once, nothing.
                 if let Some(kind) = incapacity::hit_downed(
-                    world, downs, bleeds, pending, target, damage, p.shooter, None, tick,
+                    world,
+                    downs,
+                    bleeds,
+                    pending,
+                    target,
+                    damage,
+                    p.shooter,
+                    None,
+                    tick,
+                    incapacity::DeathCause::Damage,
                 ) {
                     events.push(kind);
                 }
@@ -1557,6 +1566,7 @@ fn wound_body(
             p.shooter,
             wound.zone.clone(),
             tick,
+            incapacity::DeathCause::Damage,
         ) {
             events.push(kind);
         }

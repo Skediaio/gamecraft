@@ -190,17 +190,23 @@ impl<'a> Play<'a> {
 
     /// Steps `ticks`, stopping at every multiple of [`CHECKPOINT_TICKS`] to record the hash.
     fn step(&mut self, ticks: u64) -> Result<(), String> {
+        self.step_with(ticks, |_| {})
+    }
+
+    /// ... and hands every step's answer to `keep` (a play that tells every event of it).
+    fn step_with(&mut self, ticks: u64, mut keep: impl FnMut(&Value)) -> Result<(), String> {
         let (mut tick, _) = self.state()?;
         let end = tick.saturating_add(ticks);
         while tick < end {
             let next = (tick / CHECKPOINT_TICKS + 1)
                 .saturating_mul(CHECKPOINT_TICKS)
                 .min(end);
-            run(
+            let answer = run(
                 &mut self.session,
                 "sim.step",
                 &json!({"ticks": next - tick}),
             )?;
+            keep(&answer);
             tick = self.state()?.0;
             if tick != next {
                 return Err(format!(
@@ -7281,6 +7287,7 @@ pub fn limb_ischaemia(hashes: &mut Hashes) -> Result<(), String> {
         ischaemia: Some(gamecraft_world::Ischaemia {
             suffers_after_s: 60.0,
             lost_after_s: 180.0,
+            reperfusion: None,
         }),
         ..gamecraft_world::HitZone::default()
     };
@@ -7433,6 +7440,246 @@ pub fn limb_ischaemia(hashes: &mut Hashes) -> Result<(), String> {
     }
     hashes.push((format!("{} events", events.len()), hex(all.finish())));
     hashes.push(("ischaemia".to_owned(), hash_text(&target.to_string())));
+    Ok(())
+}
+
+/// Reperfusion (`docs/design/ballistics.md`, *Reperfusion*): a soldier's right thigh says
+/// its limb suffers after 60 s without blood and is lost after 180 s, and that a release
+/// costs the body nothing for 30 s, a straight line to half its health at 60 s, and no more.
+/// A medic within reach ties a tourniquet on it in no time, from the second tick. At 45 s, a
+/// quarter of the way to the worst, it comes off: a quarter of the health, 25 of 100, said
+/// in a `reperfused` event. On again at once and off after ten seconds: nothing, the load
+/// started over. On again and off after a minute and a half: half the health. The hash after
+/// each, the checkpoints every second, every event and the `sim.state` of what a release
+/// would cost: the same natively and in wasm.
+pub fn limb_reperfusion(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("limb-reperfusion", 47);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        ischaemia: Some(gamecraft_world::Ischaemia {
+            suffers_after_s: 60.0,
+            lost_after_s: 180.0,
+            reperfusion: Some(gamecraft_world::Reperfusion {
+                above_s: 30.0,
+                worst_at_s: 60.0,
+                takes: 0.5,
+            }),
+        }),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 100.0,
+                    current: 100.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    let keep = |answer: &Value, events: &mut Vec<String>| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+    };
+    // Steps with every event of it kept, the checkpoints as ever.
+    let step_kept = |play: &mut Play, ticks: u64, events: &mut Vec<String>| -> Result<(), String> {
+        play.step_with(ticks, |answer| keep(answer, events))
+    };
+    // The tourniquet of the right thigh on (or, with `remove`, off), in no time.
+    let tourniquet = |play: &mut Play, remove: bool| -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                     "kind": "tourniquet", "duration_s": 0, "remove": remove}}),
+        )
+        .map(|_| ())
+    };
+    // One tick, its events kept.
+    let one_tick = |play: &mut Play, events: &mut Vec<String>| -> Result<(), String> {
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 1, "hash": false}),
+        )?;
+        keep(&answer, events);
+        Ok(())
+    };
+    let soldier = |play: &mut Play| -> Result<Value, String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|cs| cs.iter().find(|c| c["name"] == "Target").cloned())
+            .ok_or_else(|| "the target is not listed".to_owned())
+    };
+    // One tick for the bodies to settle; the tourniquet is asked for in tick 1 and goes on
+    // in no time: on from the start of tick 2. By the end of tick t the limb was t - 1
+    // ticks without blood: 2700 at tick 2701, 3300 at 3301, 8700 at 8701.
+    one_tick(&mut play, &mut events)?;
+    tourniquet(&mut play, false)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("tourniquet on")?;
+    // Tick 2701: forty-five seconds without blood, a quarter of the way to the worst: the
+    // load is listed with what a release would take now.
+    play.step(2_699)?;
+    play.mark("forty-five seconds")?;
+    let target = soldier(&mut play)?;
+    let load = target.get("reperfusion");
+    if load
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 45.0, "damage": 25.0}]))
+        || target.get("health").and_then(|h| h.get("current")) != Some(&json!(100.0))
+    {
+        return Err(format!("the load is not listed as told: {target}"));
+    }
+    play.note("the load", &load.map_or(String::new(), Value::to_string));
+    // Off: a quarter of the health, at once.
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released")?;
+    // On again at once. Tick 3302: ten seconds; the load is ten seconds, and costs nothing.
+    tourniquet(&mut play, false)?;
+    step_kept(&mut play, 600, &mut events)?;
+    let target = soldier(&mut play)?;
+    let load = target.get("reperfusion");
+    if load
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 10.0, "damage": 0.0}]))
+    {
+        return Err(format!("the light load is not listed as told: {target}"));
+    }
+    play.note(
+        "ten seconds on",
+        &load.map_or(String::new(), Value::to_string),
+    );
+    // Off: nothing said, nothing paid.
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released for nothing")?;
+    // On again. Tick 8703: a minute and a half, three quarters of the way: half the health.
+    tourniquet(&mut play, false)?;
+    step_kept(&mut play, 5_400, &mut events)?;
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released for half")?;
+    play.step(56)?;
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            ["treating", "treated", "reperfused"]
+                .iter()
+                .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+                .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = [
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "reperfused",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "reperfused",
+    ];
+    if story != told {
+        return Err(format!(
+            "the reperfusion did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let said: Vec<&String> = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"reperfused\""))
+        .collect();
+    let as_told = said.len() == 2
+        && said.first().is_some_and(|e| {
+            e.contains("\"tick\":2702")
+                && e.contains("\"who\":2")
+                && e.contains("\"without_blood_s\":45.0")
+                && e.contains("\"damage\":25.0")
+        })
+        && said.get(1).is_some_and(|e| {
+            e.contains("\"tick\":8704")
+                && e.contains("\"without_blood_s\":90.0")
+                && e.contains("\"damage\":50.0")
+        });
+    if !as_told {
+        return Err(format!(
+            "the releases are not told as they were: {events:?}"
+        ));
+    }
+    // 25 of 100 paid in all; the limb's own count added up over the three tourniquets (145 s)
+    // and cost it two thirds of its function on the line; no load left.
+    let target = soldier(&mut play)?;
+    let ischaemia = target.get("ischaemia").and_then(|i| i.get(0));
+    if target.get("health")
+        != Some(&json!({"max": 100.0, "current": 25.0, "armor": 0.0, "down": false}))
+        || target.get("reperfusion").is_some()
+        || target.get("tourniquets").is_some()
+        || ischaemia.and_then(|i| i.get("without_blood_s")) != Some(&json!(145.0))
+        || ischaemia.and_then(|i| i.get("lost")) != Some(&json!(false))
+    {
+        return Err(format!("the target's state is not as told: {target}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("the soldier".to_owned(), hash_text(&target.to_string())));
     Ok(())
 }
 
