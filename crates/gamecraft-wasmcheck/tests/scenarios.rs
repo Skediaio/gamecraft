@@ -155,6 +155,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-width",
             "centre-of-mass",
             "surface-dries",
+            "limb-ischaemia",
         ]
     );
 }
@@ -2143,6 +2144,60 @@ fn the_treat_wounds_scenario_hashes_as_pinned() {
         ("interrupted", "6e04a223c32b97bd"),
         ("12 events", "7da8ceea4fd95df5"),
         ("wounds", "2fd0161a57fd1bb4"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
+}
+
+/// Ischaemia (`limb-ischaemia`) tells its story in order: tick 0, the tourniquet on, the
+/// checkpoints of every second with a mark at the ones that matter (a second short of what
+/// the limb bears, half, lost, the tourniquet off), then the events and the limb's count.
+#[test]
+fn the_limb_ischaemia_scenario_starves_a_leg_by_a_line_and_loses_it() {
+    let o = outcome("limb-ischaemia");
+    let labels = labels(&o);
+    let mut told: Vec<String> = vec!["tick 0".to_owned(), "tourniquet on".to_owned()];
+    told.extend((1..=60).map(|i| format!("tick {}", i * 60)));
+    told.push("sixty seconds".to_owned());
+    told.extend((61..=120).map(|i| format!("tick {}", i * 60)));
+    told.push("half".to_owned());
+    told.extend((121..=180).map(|i| format!("tick {}", i * 60)));
+    told.extend(
+        [
+            "lost",
+            "tourniquet off",
+            "tick 10860",
+            "5 events",
+            "ischaemia",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned()),
+    );
+    assert_eq!(labels, told, "{labels:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the ischaemia are pinned: what a tourniquet left on costs the limb, and what
+/// is hashed of it (the count before it costs anything, the function on the line, the loss),
+/// moves them on purpose, natively and in wasm alike. The last is the text of the target's
+/// state, not a state hash: it lists the count and the limb lost.
+#[test]
+fn the_limb_ischaemia_scenario_hashes_as_pinned() {
+    let o = outcome("limb-ischaemia");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 10860")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 8] = [
+        ("tourniquet on", "da5a7e6f39d01a55"),
+        ("sixty seconds", "706514d48c2e946b"),
+        ("half", "0e4460a10aeb82cf"),
+        ("lost", "6bb91a4a02086c71"),
+        ("tourniquet off", "99924379fb845bc0"),
+        ("tick 10860", "6d2d57264530a306"),
+        ("5 events", "96ae7c96509b8023"),
+        ("ischaemia", "1fc723dbc610c60e"),
     ];
     assert_eq!(got, pinned, "{got:?}");
 }

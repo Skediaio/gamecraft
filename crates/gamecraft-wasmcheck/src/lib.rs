@@ -93,6 +93,11 @@
 //! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
 //! dies of its clock: a hash after each, every event and the state of the revived and the dead.
 //!
+//! Ischaemia (`limb-ischaemia`, 2026-12-11): a medic ties a tourniquet on a soldier's thigh,
+//! whose zone says the limb suffers after 60 s without blood and is lost after 180 s, and
+//! takes it off a tick too late; the hash after each, the checkpoints every second, every
+//! event and the `sim.state` of the limb's count.
+//!
 //! Recoil and the sway of the sight line (`recoil-and-sway`, 2026-12-06): a rifleman whose
 //! rifle kicks 2 mrad a shot, back over 0.25 s, fires fifteen rounds, a shot every six ticks,
 //! with the sight line every standing character has; the state hash and what `sim.state` reads
@@ -559,6 +564,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "surface-dries",
         run: scenarios::surface_dries,
+    },
+    Scenario {
+        name: "limb-ischaemia",
+        run: scenarios::limb_ischaemia,
     },
 ];
 
