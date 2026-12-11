@@ -186,17 +186,9 @@ impl Pictures for FakePictures {
 
     fn streaming(&mut self) -> Option<StreamingReport> {
         let streamer = self.streamer.as_ref()?;
-        Some(StreamingReport {
-            settings: *streamer.settings(),
-            point: streamer.point(),
-            resident: streamer.resident().iter().copied().collect(),
-            pending: streamer.pending().to_vec(),
-            entities: 0,
-            entities_left_out: 0,
-            chunks: 0,
-            chunks_left_out: 0,
-            last_change: *self.last_cost.borrow(),
-        })
+        let mut report = streamer.report();
+        report.last_change = *self.last_cost.borrow();
+        Some(report)
     }
 
     fn render(

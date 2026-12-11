@@ -163,6 +163,31 @@ pub fn net_state(text: &str) {
     });
 }
 
+/// Tells the page how the window streams its cells: `window.__gcStream` holds the last text,
+/// what `view.streaming` answers as JSON, for a test or a tool that reads the page. The page
+/// is told again only when the text changed.
+pub fn stream_state(text: &str) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    SHOWN.with_borrow_mut(|shown| {
+        if shown != text {
+            *shown = text.to_string();
+            call("gcStream", &[text]);
+        }
+    });
+}
+
+/// What the browser says of the device's memory, GiB (`navigator.deviceMemory`: Chromium
+/// only, in a secure context, rounded down to a power of two and no more than 8); `None`
+/// when the browser says nothing usable.
+pub fn device_memory_gib() -> Option<f64> {
+    let navigator = web_sys::window()?.navigator();
+    let value = js_sys::Reflect::get(&navigator, &JsValue::from_str("deviceMemory")).ok()?;
+    let gib = value.as_f64()?;
+    (gib.is_finite() && gib > 0.0).then_some(gib)
+}
+
 /// Keeps the page's status card over the running game, saying that the world has no ground
 /// and why (`detail`: the tile's file and what is wrong with it). The game runs as the window
 /// does natively without the samples: nothing stands until the tiles are beside the file.

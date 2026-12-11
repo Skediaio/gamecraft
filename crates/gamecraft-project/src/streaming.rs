@@ -21,12 +21,17 @@
 //!   the radius comes in at once.
 //! - **Leaving is free.** Cells beyond the band go at once, whatever the budget: letting go
 //!   costs nothing next to building.
+//! - **A memory budget chooses the radius** ([`MemoryBudget`], step 2, 2026-12-11): a page has
+//!   far less memory than a native host. With [`StreamingSettings::memory_bytes`] the radius in
+//!   force is chosen at every update, the largest whole number of cells whose round is taken to
+//!   hold at most the budget from what the host told of the cells ([`Streamer::held`]), and a
+//!   live frame brings no cell in that would take the resident bytes past it.
 //! - **Before the first update** (no view yet) everything is resident: the whole world, as it
 //!   always was.
 
 use crate::ProjectError;
 use crate::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, DEFAULT_CELL_SIZE_M, MAX_AREA_CELLS};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far from the view a cell still enters, metres: twice the distance a model's own items
 /// draw at the most, so a view on foot holds what it can make out.
@@ -56,9 +61,26 @@ pub const DEFAULT_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 pub const MIN_BUDGET_BYTES: u64 = 1;
 /// Largest budget, bytes: more than any frame uploads on any host (64 GiB).
 pub const MAX_BUDGET_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+/// The most the resident cells may hold when a page learns nothing of its memory, bytes: what
+/// a page takes whose browser says nothing of the device (`docs/design/streaming.md`, *The
+/// browser*), as a device of 2 GiB does.
+pub const DEFAULT_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+/// Smallest memory budget, bytes: a view then holds its own cell, whatever it weighs.
+pub const MIN_MEMORY_BYTES: u64 = 1;
+/// Largest memory budget, bytes: a tebibyte, more than any host holds for a scene.
+pub const MAX_MEMORY_BYTES: u64 = 1 << 40;
+/// What a cell the host never told of is taken to hold until one is, bytes: a cell of the
+/// default side with its terrain at the finest ground (sixteen chunks of 318 KB) and the models
+/// of a hamlet. Taken large, as a guess that is wrong safely: a page that guesses low loses
+/// its device.
+pub const DEFAULT_CELL_BYTES: u64 = 8 * 1024 * 1024;
+/// The cells a memory budget remembers the bytes of; when it is full the farthest quarter from
+/// the view is forgotten first.
+pub const MAX_KNOWN_CELLS: usize = 4096;
 
-/// What a host decides of streaming: its two radii, its budget in cells and in bytes, and
-/// the side of a cell. Checked by [`StreamingSettings::check`] before a [`Streamer`] is made.
+/// What a host decides of streaming: its two radii, its budget in cells and in bytes, the side
+/// of a cell, and the most the resident cells may hold. Checked by
+/// [`StreamingSettings::check`] before a [`Streamer`] is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamingSettings {
     /// A cell enters when its nearest point is this close to the view, metres.
@@ -75,6 +97,13 @@ pub struct StreamingSettings {
     /// The side of a cell on the ground, metres: a project's `cell_size_m`, from which its
     /// cells are loaded.
     pub cell_m: f64,
+    /// The most the resident cells hold on the host, bytes: their parts and the terrain chunks
+    /// they touch, counted, never timed. `None`: no budget, and `radius_m` is the radius. With
+    /// one the radius in force is chosen at every update ([`MemoryBudget`]), the largest whole
+    /// number of cells whose round is taken to hold at most this, and `radius_m` is the most it
+    /// may be; a live frame brings no cell in that would take the resident bytes past it. Not
+    /// used by a server, which draws nothing.
+    pub memory_bytes: Option<u64>,
 }
 
 impl Default for StreamingSettings {
@@ -85,6 +114,7 @@ impl Default for StreamingSettings {
             cells_per_frame: DEFAULT_CELLS_PER_FRAME,
             budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: DEFAULT_CELL_SIZE_M,
+            memory_bytes: None,
         }
     }
 }
@@ -101,6 +131,7 @@ impl StreamingSettings {
             cells_per_frame,
             budget_bytes,
             cell_m,
+            memory_bytes,
         } = *self;
         if !radius_m.is_finite() || !(MIN_RADIUS_M..=MAX_RADIUS_M).contains(&radius_m) {
             return Err(ProjectError::new(format!(
@@ -130,6 +161,14 @@ impl StreamingSettings {
             return Err(ProjectError::new(format!(
                 "`cell_m` {cell_m} is outside {CELL_SIZE_MIN_M} to {CELL_SIZE_MAX_M} metres; \
                  use for example {DEFAULT_CELL_SIZE_M}"
+            )));
+        }
+        if let Some(memory) = memory_bytes
+            && !(MIN_MEMORY_BYTES..=MAX_MEMORY_BYTES).contains(&memory)
+        {
+            return Err(ProjectError::new(format!(
+                "`memory_bytes` {memory} is outside {MIN_MEMORY_BYTES} to {MAX_MEMORY_BYTES} \
+                 bytes; use for example {DEFAULT_MEMORY_BYTES}, or leave it out"
             )));
         }
         let side = cells_a_side(radius_m + band_m, cell_m);
@@ -179,6 +218,8 @@ pub struct Streamer {
     resident: BTreeSet<Cell>,
     /// The cells within the radius that wait for a frame's budget, nearest first.
     pending: Vec<Cell>,
+    /// The radius chosen from a memory budget ([`StreamingSettings::memory_bytes`]).
+    memory: Option<MemoryBudget>,
 }
 
 impl Streamer {
@@ -186,17 +227,74 @@ impl Streamer {
     /// The settings are checked first; the error names the parameter.
     pub fn new(settings: StreamingSettings) -> Result<Streamer, ProjectError> {
         settings.check()?;
+        let memory = settings.memory_bytes.map(MemoryBudget::new).transpose()?;
         Ok(Streamer {
             settings,
             point: None,
             resident: BTreeSet::new(),
             pending: Vec::new(),
+            memory,
         })
     }
 
     /// Its settings.
     pub fn settings(&self) -> &StreamingSettings {
         &self.settings
+    }
+
+    /// The radius in force, metres: the settings' [`StreamingSettings::radius_m`], or with a
+    /// memory budget the largest that fits it at the last view ([`Streamer::memory_budget`]).
+    pub fn radius_m(&self) -> f64 {
+        self.memory
+            .as_ref()
+            .and_then(MemoryBudget::choice)
+            .map_or(self.settings.radius_m, |choice| choice.radius_m)
+    }
+
+    /// The memory budget that chooses the radius, when the settings give one.
+    pub fn memory_budget(&self) -> Option<&MemoryBudget> {
+        self.memory.as_ref()
+    }
+
+    /// The memory budget that chooses the radius, to tell it what a cell holds
+    /// ([`Streamer::held`] does the same), when the settings give one.
+    pub fn memory_budget_mut(&mut self) -> Option<&mut MemoryBudget> {
+        self.memory.as_mut()
+    }
+
+    /// What the streamer keeps and waits for, for a host's report ([`StreamingReport`]) before
+    /// the host fills in what its scene holds: the entities and chunks kept and left out, what
+    /// the resident cells hold on it and the cost of the last change are 0 or `None` here.
+    pub fn report(&self) -> StreamingReport {
+        StreamingReport {
+            settings: self.settings,
+            point: self.point,
+            resident: self.resident.iter().copied().collect(),
+            pending: self.pending.to_vec(),
+            entities: 0,
+            entities_left_out: 0,
+            chunks: 0,
+            chunks_left_out: 0,
+            radius_m: self.radius_m(),
+            resident_bytes: 0,
+            memory: self.memory_report(),
+            last_change: None,
+        }
+    }
+
+    /// What the budget knows, for a report; `None` without a budget.
+    pub fn memory_report(&self) -> Option<MemoryReport> {
+        self.memory.as_ref().map(MemoryBudget::report)
+    }
+
+    /// Tells the memory budget that `cell` holds `bytes` on the host: what a renderer counts
+    /// of the part it built for the cell and the terrain chunks the cell brought. A cell is
+    /// taken to hold what it was told last; a cell never told of holds the largest told of
+    /// ([`MemoryBudget`]). Does nothing without a budget.
+    pub fn held(&mut self, cell: Cell, bytes: u64) {
+        if let Some(memory) = self.memory.as_mut() {
+            memory.told(cell, bytes);
+        }
     }
 
     /// Where the view stood at the last update; `None` before the first.
@@ -276,8 +374,12 @@ impl Streamer {
     /// upload is `cost`'s to say, counted before anything is uploaded: a cell whose cost is
     /// [`CellCost::Unmeasured`] (it needs a file that is not read yet) comes in only as the
     /// frame's first cell. A frame brings one cell in at the least, whatever it weighs, so
-    /// nothing starves. Otherwise as [`Streamer::update`]: cells beyond the band leave at
-    /// once, the rest enter nearest first and the others wait in [`Streamer::pending`].
+    /// nothing starves. With a memory budget the frame brings no cell in that would take the
+    /// bytes the resident cells hold past it, its first cell excepted; a frame that is already
+    /// over brings nothing in until cells leave. What `cost` says of a cell is told to the
+    /// budget, as what the cell holds. Otherwise as [`Streamer::update`]: cells beyond the
+    /// band leave at once, the rest enter nearest first and the others wait in
+    /// [`Streamer::pending`].
     pub fn update_budgeted(
         &mut self,
         point: [f64; 3],
@@ -310,11 +412,17 @@ impl Streamer {
         }
         self.point = Some(point);
         let StreamingSettings {
-            radius_m,
+            radius_m: most_m,
             band_m,
             cell_m,
             ..
         } = self.settings;
+        // With a memory budget the radius in force is the largest that fits it at this view;
+        // it is chosen before anything leaves or comes in, as the settings' is fixed.
+        let radius_m = match self.memory.as_mut() {
+            Some(memory) => memory.choose(point, band_m, cell_m, most_m).radius_m,
+            None => most_m,
+        };
         let leave_sq = (radius_m + band_m) * (radius_m + band_m);
         // Leaving: beyond the band, whatever the budget.
         let before = self.resident.len();
@@ -329,29 +437,76 @@ impl Streamer {
             .collect();
         let count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
         let cap = usize::try_from(budget.unwrap_or(count).min(count)).unwrap_or(usize::MAX);
-        let admitted = match frame {
-            None => cap,
-            Some((bytes, cost)) => {
-                // Nearest first, one cell at the least whatever it weighs: each next cell
-                // comes in while the bytes it uploads keep the frame within its budget, and
-                // one whose cost is not known only as the frame's first.
-                let (mut taken, mut total) = (0_usize, 0_u64);
-                for &(cell, _) in wanted.iter().take(cap) {
-                    match cost(cell) {
-                        CellCost::Bytes(cell_bytes) => {
-                            if taken > 0 && cell_bytes > bytes.saturating_sub(total) {
-                                break;
-                            }
-                            total = total.saturating_add(cell_bytes);
-                        }
-                        CellCost::Unmeasured if taken > 0 => break,
-                        CellCost::Unmeasured => {}
-                    }
-                    taken += 1;
-                }
-                taken
-            }
+        let own = Cell::of(point[0], point[2], cell_m);
+        // What a live frame may upload and what it says of its cells; a view that is not a
+        // frame (a still, a new rule) has neither, and a memory budget takes each cell to hold
+        // what it was told and one never told of the largest.
+        let (frame_bytes, mut cost) = match frame {
+            Some((bytes, cost)) => (Some(bytes), Some(cost)),
+            None => (None, None),
         };
+        let limit = self.settings.memory_bytes;
+        let mut held = self
+            .memory
+            .as_ref()
+            .map_or(0, |memory| memory.resident_bytes(&self.resident));
+        let largest = self
+            .memory
+            .as_ref()
+            .map_or(0, |memory| memory.largest_cell_bytes());
+        // What was told of the cells looked at, kept until the loop is over: it changes what
+        // an unknown cell is taken to hold, which the loop must not shift under itself.
+        let mut told = Vec::new();
+        let mut taken = 0_usize;
+        let mut total = 0_u64;
+        for &(cell, _) in wanted.iter().take(cap) {
+            let is_own = cell == own;
+            // Nearest first, one cell at the least whatever it weighs: each next cell comes in
+            // while the bytes it uploads keep a live frame within its budget, and one whose
+            // cost is not known only as a frame's first. With a memory budget the view's own
+            // cell comes in while the set is within the budget, whatever it weighs, and the
+            // others while what they are taken to add keeps it there.
+            let measured = cost.as_deref_mut().map(|cost| cost(cell));
+            let (bytes, taken_to_hold) = match measured {
+                Some(CellCost::Unmeasured) if taken > 0 => break,
+                // Not known before its files are read: it comes in as a frame's first, taken
+                // to hold the largest told of, and the host tells what it holds once it is
+                // built.
+                Some(CellCost::Unmeasured) => {
+                    if !is_own && limit.is_some_and(|limit| held > limit) {
+                        break;
+                    }
+                    (None, largest)
+                }
+                Some(CellCost::Bytes(bytes)) => {
+                    told.push((cell, bytes));
+                    (Some(bytes), bytes)
+                }
+                None => (
+                    None,
+                    self.memory.as_ref().map_or(0, |memory| memory.holds(cell)),
+                ),
+            };
+            if let Some(bytes) = bytes {
+                if taken > 0
+                    && frame_bytes.is_some_and(|budget| bytes > budget.saturating_sub(total))
+                {
+                    break;
+                }
+                total = total.saturating_add(bytes);
+            }
+            if !is_own && limit.is_some_and(|limit| taken_to_hold > limit.saturating_sub(held)) {
+                break;
+            }
+            held = held.saturating_add(taken_to_hold);
+            taken += 1;
+        }
+        let admitted = taken;
+        if let Some(memory) = self.memory.as_mut() {
+            for (cell, bytes) in told {
+                memory.told(cell, bytes);
+            }
+        }
         let (now, later) = wanted.split_at(admitted);
         self.resident.extend(now.iter().map(|&(cell, _)| cell));
         self.pending = later.iter().map(|&(cell, _)| cell).collect();
@@ -377,6 +532,8 @@ impl Streamer {
 ///
 /// Nothing is drawn here, so the settings' frame budgets ([`StreamingSettings::cells_per_frame`],
 /// [`StreamingSettings::budget_bytes`]) are not used: every cell of the round comes at once.
+/// Nor can a memory budget be: nothing tells what a cell holds, so
+/// [`StreamingSettings::memory_bytes`] is refused.
 /// Before the first view nothing is placed: a seat that looked at nothing holds everything, as
 /// a host that never says where it looks never streams.
 #[derive(Clone, Debug)]
@@ -393,6 +550,15 @@ impl Residency {
     /// error names the parameter.
     pub fn new(settings: StreamingSettings) -> Result<Residency, ProjectError> {
         settings.check()?;
+        if let Some(bytes) = settings.memory_bytes {
+            return Err(ProjectError::new(format!(
+                "`memory_bytes` {bytes} is for a host that draws its cells and tells what they \
+                 hold; a server's residency draws nothing and would send seats more than the \
+                 budget allows: leave `memory_bytes` out and set `radius_m` to what a seat may \
+                 hold, for example {}",
+                settings.radius_m
+            )));
+        }
         Ok(Residency {
             settings,
             resident: BTreeSet::new(),
@@ -530,6 +696,24 @@ pub fn cells_round(point: [f64; 3], radius_m: f64, cell_m: f64) -> Result<Vec<Ce
 /// with the square of each one's distance. `band_m` widens the square that is looked at, as
 /// the streamer's band does; it does not widen the radius itself.
 fn within(point: [f64; 3], radius_m: f64, cell_m: f64, band_m: f64) -> Vec<(Cell, f64)> {
+    let mut wanted: Vec<(Cell, f64)> = Vec::new();
+    each_within(point, radius_m, cell_m, band_m, |cell, near| {
+        wanted.push((cell, near));
+    });
+    wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+    wanted
+}
+
+/// Calls `found` for every cell of the grid within `radius_m` of the view at `point`, with the
+/// square of its distance: the one enumeration the streamer's lists and a memory budget's
+/// counts come from, so they cannot disagree on a cell.
+fn each_within(
+    point: [f64; 3],
+    radius_m: f64,
+    cell_m: f64,
+    band_m: f64,
+    mut found: impl FnMut(Cell, f64),
+) {
     let enter_sq = radius_m * radius_m;
     let reach = radius_m + band_m;
     // One cell beyond the square of the reach on every side, so that a cell whose
@@ -548,18 +732,15 @@ fn within(point: [f64; 3], radius_m: f64, cell_m: f64, band_m: f64) -> Vec<(Cell
             z: b.z.saturating_add(1),
         },
     );
-    let mut wanted: Vec<(Cell, f64)> = Vec::new();
     for x in a.x..=b.x {
         for z in a.z..=b.z {
             let cell = Cell { x, z };
             let near = nearest_sq(cell, cell_m, point);
             if near <= enter_sq {
-                wanted.push((cell, near));
+                found(cell, near);
             }
         }
     }
-    wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
-    wanted
 }
 
 /// The square of the distance from `(x, z)` to the nearest point of `cell` on the ground.
@@ -582,6 +763,279 @@ pub enum CellCost {
     /// Not known before the cell's files are read (a model or an image that is not resident
     /// yet): the cell comes in only as a frame's first.
     Unmeasured,
+}
+
+/// A radius chosen from a memory budget (`docs/design/streaming.md`, *The browser*; step 2,
+/// 2026-12-11): a page has far less memory than a native host, and takes the radius its
+/// memory allows instead of the host's.
+///
+/// - **What a cell holds is the host's to tell** ([`MemoryBudget::told`]): a renderer counts
+///   what the part it built for a cell holds on the GPU and the terrain chunks the cell brought.
+///   A cell never told of is taken to hold the largest cell told of ([`DEFAULT_CELL_BYTES`]
+///   before any): the guess that is wrong safely. At most [`MAX_KNOWN_CELLS`] cells are
+///   remembered; when that is full the farthest quarter from the view is forgotten.
+/// - **The radius in force is the largest that fits** ([`MemoryBudget::choose`]): a whole
+///   number of cells up to the most the host allows (and that most itself, when it is not a
+///   whole number), whose round, the cells within the radius and the band of the view (the set
+///   a cell can be resident in at that view, by the hysteresis rule), is taken to hold at most
+///   the budget, each cell by what it was told and the rest by the largest. The round is
+///   counted cell by cell by the streamer's own rule (the `within` of this module), and the largest
+///   radius is found by a search that halves the candidates: the round only grows with the
+///   radius. When not one cell's round fits, one cell is the radius whatever it holds, and
+///   the report says so ([`MemoryReport::fits`]).
+/// - **Counted, never timed**: the same view with the same tells and the same budget chooses
+///   the same radius on every run.
+///
+/// The streamer chooses at every update ([`Streamer::update`]), before anything leaves or
+/// comes in; and a live frame brings no cell in that would take the resident bytes past the
+/// budget, its first cell excepted ([`Streamer::update_budgeted`]).
+#[derive(Clone, Debug)]
+pub struct MemoryBudget {
+    bytes: u64,
+    /// What each cell the host told of holds, by cell.
+    held: BTreeMap<Cell, u64>,
+    /// The largest of the cells remembered; `None` before any, and [`DEFAULT_CELL_BYTES`] is
+    /// taken then.
+    largest: Option<u64>,
+    /// The view of the last choice: what the forgotten cells are measured from.
+    point: Option<[f64; 3]>,
+    /// The choice at the last view.
+    choice: Option<Choice>,
+}
+
+/// What a memory budget chose at a view: the radius in force, its round and whether the round
+/// fits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Choice {
+    /// The radius chosen, metres.
+    pub radius_m: f64,
+    /// The cells of its round: those within the radius and the band of the view.
+    pub cells: usize,
+    /// What the round is taken to hold, bytes.
+    pub bytes: u64,
+    /// Whether the round holds within the budget. False only when not even one cell's round
+    /// does: the radius is then one cell, whatever it holds.
+    pub fits: bool,
+}
+
+impl MemoryBudget {
+    /// A budget of `bytes` for the resident cells; it is checked, and the error names the
+    /// setting. Nothing is told yet: every cell is taken to hold [`DEFAULT_CELL_BYTES`].
+    pub fn new(bytes: u64) -> Result<MemoryBudget, ProjectError> {
+        if !(MIN_MEMORY_BYTES..=MAX_MEMORY_BYTES).contains(&bytes) {
+            return Err(ProjectError::new(format!(
+                "`memory_bytes` {bytes} is outside {MIN_MEMORY_BYTES} to {MAX_MEMORY_BYTES} \
+                 bytes; use for example {DEFAULT_MEMORY_BYTES}, or leave it out"
+            )));
+        }
+        Ok(MemoryBudget {
+            bytes,
+            held: BTreeMap::new(),
+            largest: None,
+            point: None,
+            choice: None,
+        })
+    }
+
+    /// The budget: the most the resident cells may hold.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Tells that `cell` holds `bytes` on the host. The largest told of is what a cell never
+    /// told of is taken to hold from then on. Over [`MAX_KNOWN_CELLS`] cells the farthest
+    /// quarter from the view is forgotten (the highest coordinates before any view).
+    pub fn told(&mut self, cell: Cell, bytes: u64) {
+        self.held.insert(cell, bytes);
+        self.largest = Some(self.largest.map_or(bytes, |largest| largest.max(bytes)));
+        if self.held.len() > MAX_KNOWN_CELLS {
+            self.forget();
+        }
+    }
+
+    /// Forgets the farthest cells until three quarters of [`MAX_KNOWN_CELLS`] are left.
+    fn forget(&mut self) {
+        let keep = MAX_KNOWN_CELLS - MAX_KNOWN_CELLS / 4;
+        let mut far: Vec<(u64, Cell)> = self
+            .held
+            .keys()
+            .map(|cell| {
+                let distance = self
+                    .point
+                    .map_or(0, |p| nearest_sq(*cell, 1.0, p).to_bits());
+                (distance, *cell)
+            })
+            .collect();
+        // The farthest first; as far as each other, the higher x then z, so before any view
+        // the highest coordinates go.
+        far.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        let gone = self.held.len().saturating_sub(keep);
+        for (_, cell) in far.into_iter().take(gone) {
+            self.held.remove(&cell);
+        }
+        self.largest = self.held.values().copied().max();
+    }
+
+    /// Remembers what `other` was told of the cells: a rule that starts where another ended,
+    /// with a budget of its own, knows what that one knew.
+    pub fn remember(&mut self, other: &MemoryBudget) {
+        for (cell, bytes) in &other.held {
+            self.told(*cell, *bytes);
+        }
+    }
+
+    /// Whether the budget was told of `cell` and remembers it.
+    pub fn is_known(&self, cell: Cell) -> bool {
+        self.held.contains_key(&cell)
+    }
+
+    /// What `cell` is taken to hold: what it was told, or the largest told of.
+    pub fn holds(&self, cell: Cell) -> u64 {
+        self.held
+            .get(&cell)
+            .copied()
+            .unwrap_or_else(|| self.largest_cell_bytes())
+    }
+
+    /// The largest a cell was told to hold ([`DEFAULT_CELL_BYTES`] before any).
+    pub fn largest_cell_bytes(&self) -> u64 {
+        self.largest.unwrap_or(DEFAULT_CELL_BYTES)
+    }
+
+    /// How many cells the budget remembers.
+    pub fn known_cells(&self) -> usize {
+        self.held.len()
+    }
+
+    /// What the cells of `resident` are taken to hold, counted.
+    pub fn resident_bytes(&self, resident: &BTreeSet<Cell>) -> u64 {
+        resident
+            .iter()
+            .fold(0_u64, |sum, cell| sum.saturating_add(self.holds(*cell)))
+    }
+
+    /// The round of `radius_m` at `point`: how many cells lie within the radius and the band
+    /// of the view, and what they are taken to hold, each by what it was told and the rest by
+    /// the largest.
+    pub fn predict(
+        &self,
+        point: [f64; 3],
+        radius_m: f64,
+        band_m: f64,
+        cell_m: f64,
+    ) -> (usize, u64) {
+        // The round by the streamer's own enumeration (`within`): every cell whose nearest
+        // point is within the radius and the band of the view.
+        let reach = radius_m + band_m;
+        let mut cells = 0_usize;
+        each_within(point, reach, cell_m, 0.0, |_, _| cells += 1);
+        // The told cells among them: the map is the shorter list to walk.
+        let reach_sq = reach * reach;
+        let (mut told, mut told_cells) = (0_u64, 0_usize);
+        for (cell, bytes) in &self.held {
+            if nearest_sq(*cell, cell_m, point) <= reach_sq {
+                told = told.saturating_add(*bytes);
+                told_cells += 1;
+            }
+        }
+        let rest = cells.saturating_sub(told_cells) as u64;
+        (
+            cells,
+            told.saturating_add(rest.saturating_mul(self.largest_cell_bytes())),
+        )
+    }
+
+    /// The choice at the last view; `None` before one.
+    pub fn choice(&self) -> Option<Choice> {
+        self.choice
+    }
+
+    /// What the budget knows and chose, for a report.
+    pub fn report(&self) -> MemoryReport {
+        let choice = self.choice.unwrap_or(Choice {
+            radius_m: 0.0,
+            cells: 0,
+            bytes: 0,
+            fits: true,
+        });
+        MemoryReport {
+            bytes: self.bytes,
+            radius_m: choice.radius_m,
+            round_cells: choice.cells,
+            round_bytes: choice.bytes,
+            fits: choice.fits,
+            largest_cell_bytes: self.largest_cell_bytes(),
+            known_cells: self.held.len(),
+        }
+    }
+
+    /// Chooses the radius in force for the view at `point`, with a band of `band_m` and cells
+    /// of `cell_m` metres, at most `most_m`: the largest whole number of cells (and `most_m`
+    /// itself when it is not one) whose round is taken to hold at most the budget
+    /// ([`MemoryBudget::predict`]); when not one cell's round does, one cell, or `most_m`
+    /// when that is below one cell, whatever it holds. The view is kept, as what forgotten
+    /// cells are measured from.
+    pub fn choose(&mut self, point: [f64; 3], band_m: f64, cell_m: f64, most_m: f64) -> Choice {
+        self.point = Some(point);
+        let whole = (most_m / cell_m).floor().max(0.0) as usize;
+        let top_is_whole = whole as f64 * cell_m == most_m;
+        let candidate = |index: usize| {
+            if index < whole {
+                (index + 1) as f64 * cell_m
+            } else {
+                most_m
+            }
+        };
+        let count = whole.max(1) + usize::from(whole > 0 && !top_is_whole);
+        let fits =
+            |index: usize| self.predict(point, candidate(index), band_m, cell_m).1 <= self.bytes;
+        // The last candidate that fits, by halving: a candidate's round contains every smaller
+        // one's, so what does not fit is never followed by what does. None: the first.
+        let (mut low, mut high) = (0_usize, count);
+        if fits(0) {
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if fits(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+        }
+        let radius_m = candidate(low);
+        let (cells, bytes) = self.predict(point, radius_m, band_m, cell_m);
+        let choice = Choice {
+            radius_m,
+            cells,
+            bytes,
+            fits: bytes <= self.bytes,
+        };
+        self.choice = Some(choice);
+        choice
+    }
+}
+
+/// What a memory budget knows and chose, for a host's report ([`StreamingReport::memory`]):
+/// plain numbers, nothing of a document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemoryReport {
+    /// The budget: the most the resident cells may hold, bytes.
+    pub bytes: u64,
+    /// The radius in force at the last view, metres; 0 before any view, as nothing was chosen
+    /// yet and the settings' [`StreamingSettings::radius_m`] is.
+    pub radius_m: f64,
+    /// The cells of its round: those within the radius and the band of the view.
+    pub round_cells: usize,
+    /// What the round is taken to hold: each cell by what the host told of it, the rest by the
+    /// largest told of.
+    pub round_bytes: u64,
+    /// Whether the round holds within the budget. False only when not even one cell's round
+    /// does: the radius is then one cell, whatever it holds.
+    pub fits: bool,
+    /// The largest a cell was told to hold ([`DEFAULT_CELL_BYTES`] before any).
+    pub largest_cell_bytes: u64,
+    /// How many cells the budget remembers.
+    pub known_cells: usize,
 }
 
 /// What a renderer's streamer keeps, for a host and its commands (`view.streaming`): the
@@ -608,6 +1062,15 @@ pub struct StreamingReport {
     pub chunks: usize,
     /// Terrain chunks the last build left out: no resident cell touches them.
     pub chunks_left_out: usize,
+    /// The radius in force, metres: the settings' [`StreamingSettings::radius_m`], or with a
+    /// memory budget the largest that fits it at the last view.
+    pub radius_m: f64,
+    /// What the resident cells hold on the host, counted by it: the bytes of their parts and of
+    /// the terrain chunks they touch, as the last build left them. A host that keeps no scene
+    /// says 0.
+    pub resident_bytes: u64,
+    /// What the memory budget knows and chose; `None` without one.
+    pub memory: Option<MemoryReport>,
     /// What the last change of the resident cells cost ([`StreamCost`]); `None` before any,
     /// and while nothing is streamed.
     pub last_change: Option<StreamCost>,
@@ -654,6 +1117,7 @@ mod tests {
             cell_m,
             cells_per_frame: DEFAULT_CELLS_PER_FRAME,
             budget_bytes: DEFAULT_BUDGET_BYTES,
+            memory_bytes: None,
         }
     }
 
@@ -1335,6 +1799,23 @@ mod tests {
         );
         s.budget_bytes = MAX_BUDGET_BYTES;
         assert!(s.check().is_ok(), "the largest budget a frame may have");
+        s = ok;
+        assert_eq!(s.memory_bytes, None, "no budget unless one is given");
+        s.memory_bytes = Some(0);
+        assert_eq!(
+            message(s),
+            "`memory_bytes` 0 is outside 1 to 1099511627776 bytes; use for example 268435456, or \
+             leave it out"
+        );
+        s.memory_bytes = Some(MAX_MEMORY_BYTES.saturating_add(1));
+        assert!(
+            message(s)
+                .starts_with("`memory_bytes` 1099511627777 is outside 1 to 1099511627776 bytes")
+        );
+        s.memory_bytes = Some(MAX_MEMORY_BYTES);
+        assert!(s.check().is_ok(), "the largest memory budget");
+        assert!(MemoryBudget::new(0).is_err());
+        assert!(MemoryBudget::new(MAX_MEMORY_BYTES.saturating_add(1)).is_err());
         // Together: a radius that makes the streamer look at more cells than it may.
         s = settings(2_000.0, 200.0, 16.0);
         let m = message(s);
@@ -1383,5 +1864,523 @@ mod tests {
         }
         assert_eq!(cells_a_side(f64::NAN, 512.0), usize::MAX);
         assert!(cells_a_side_cap() * cells_a_side_cap() <= MAX_AREA_CELLS as u32);
+    }
+
+    /// A streamer whose radius is at most `radius_m`, chosen from a memory budget of
+    /// `memory_bytes` (`docs/design/streaming.md`, *The browser*).
+    fn budgeted(radius_m: f64, band_m: f64, cell_m: f64, memory_bytes: u64) -> Streamer {
+        let mut s = settings(radius_m, band_m, cell_m);
+        s.memory_bytes = Some(memory_bytes);
+        Streamer::new(s).unwrap()
+    }
+
+    /// What each cell holds in the tests of the budget, by its coordinates: 1 KiB to 50 KiB, so
+    /// that neighbours differ and nothing is symmetric.
+    fn table(c: Cell) -> u64 {
+        let v = (i64::from(c.x) * 7 + i64::from(c.z) * 13).rem_euclid(50);
+        1_000 * (1 + v as u64)
+    }
+
+    /// The round of `radius` at `(x, z)`: its cells by the closed form, and their bytes by
+    /// `table`.
+    fn round_of_table(radius: f64, cell_m: f64, x: f64, z: f64) -> (usize, u64) {
+        let round = within(radius, cell_m, x, z);
+        let bytes = round.iter().copied().map(table).sum();
+        (round.len(), bytes)
+    }
+
+    /// The largest radius that is a whole number of `cell_m` metres (or `most`, when it is not
+    /// one) whose round at `(x, z)`, the cells within the radius and the band, holds at most
+    /// `bytes` by `what`: the closed form of a budget's choice, the smallest candidate when
+    /// nothing fits.
+    fn largest_that_fits(
+        bytes: u64,
+        most: f64,
+        cell_m: f64,
+        band_m: f64,
+        x: f64,
+        z: f64,
+        what: impl Fn(Cell) -> u64,
+    ) -> f64 {
+        let mut candidates: Vec<f64> = (1..)
+            .map(|k| k as f64 * cell_m)
+            .take_while(|r| *r <= most)
+            .collect();
+        if candidates.last().is_none_or(|r| *r != most) {
+            candidates.push(most);
+        }
+        candidates
+            .iter()
+            .rev()
+            .copied()
+            .find(|r| {
+                within(*r + band_m, cell_m, x, z)
+                    .iter()
+                    .copied()
+                    .map(&what)
+                    .sum::<u64>()
+                    <= bytes
+            })
+            .unwrap_or(most.min(cell_m))
+    }
+
+    /// The cells a view that is not a frame makes resident at `(x, z)` with `radius`: those
+    /// within the radius, nearest first as the streamer orders them, while they hold within
+    /// `bytes`; the first whatever it holds.
+    fn fitting_prefix(
+        bytes: u64,
+        radius: f64,
+        cell_m: f64,
+        x: f64,
+        z: f64,
+        what: impl Fn(Cell) -> u64,
+    ) -> BTreeSet<Cell> {
+        let mut order: Vec<(Cell, f64)> = within(radius, cell_m, x, z)
+            .into_iter()
+            .map(|cell| (cell, nearest_sq(cell, cell_m, [x, 0.0, z])))
+            .collect();
+        order.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+        let (mut held, mut out) = (0_u64, BTreeSet::new());
+        for (cell, _) in order {
+            if !out.is_empty() && what(cell) > bytes.saturating_sub(held) {
+                break;
+            }
+            held = held.saturating_add(what(cell));
+            out.insert(cell);
+        }
+        out
+    }
+
+    #[test]
+    fn a_radius_is_chosen_from_the_budget_the_largest_whole_number_of_cells_that_fits() {
+        // Every cell round each view was told beforehand, as a host that built them tells. The
+        // radius in force is the largest whole number of 100 m cells (or the most, 2000) whose
+        // round, the cells within the radius and the band, holds at most the budget by the
+        // table; one cell more is over. A view makes the cells of the round resident when they
+        // fit, and the nearest of them while they do, the rest waiting.
+        let (most, size, band) = (2_000.0, 100.0, 50.0);
+        for (x, z) in [
+            (250.0, 250.0),
+            (300.0, 300.0),
+            (-1_050.0, 770.0),
+            (0.0, 0.0),
+        ] {
+            for bytes in [300_000_u64, 2_000_000, 50_000_000] {
+                let mut s = budgeted(most, band, size, bytes);
+                let told = within(most + band + size, size, x, z);
+                assert!(told.len() < MAX_KNOWN_CELLS);
+                for cell in &told {
+                    s.held(*cell, table(*cell));
+                }
+                assert!(s.update([x, 0.0, z], None));
+                let want = largest_that_fits(bytes, most, size, band, x, z, table);
+                assert_eq!(s.radius_m(), want, "at ({x}, {z}) with {bytes} bytes");
+                let within_radius = within(want, size, x, z);
+                let settled = fitting_prefix(bytes, want, size, x, z, table);
+                assert_eq!(s.resident(), &settled, "the nearest cells that fit");
+                let (cells, held) = round_of_table(want + band, size, x, z);
+                if held <= bytes {
+                    assert_eq!(
+                        settled, within_radius,
+                        "every cell within the radius in force is resident"
+                    );
+                    assert!(s.pending().is_empty());
+                } else {
+                    // The round, band included, is over the budget; the cells within the
+                    // radius may still fit, and then all of them are resident.
+                    assert!(settled.len() <= within_radius.len());
+                }
+                assert_eq!(
+                    s.pending().len(),
+                    within_radius.len() - settled.len(),
+                    "the rest waits for room"
+                );
+                let report = s.memory_report().unwrap();
+                assert_eq!(
+                    (
+                        report.radius_m,
+                        report.round_cells,
+                        report.round_bytes,
+                        report.fits
+                    ),
+                    (want, cells, held, held <= bytes)
+                );
+                assert_eq!(
+                    (report.bytes, report.known_cells, report.largest_cell_bytes),
+                    (
+                        bytes,
+                        told.len(),
+                        told.iter().copied().map(table).max().unwrap()
+                    )
+                );
+                if want < most && want + size <= most {
+                    assert!(
+                        round_of_table(want + size + band, size, x, z).1 > bytes,
+                        "one cell more is over the budget"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_resident_bytes_stay_within_the_budget_as_the_view_moves() {
+        // A walk along x across 30 cells, a live frame at every step: four cells a frame, no
+        // frame budget in bytes, and a count that says the table's bytes before each cell comes
+        // in. At every step the resident cells hold within the budget, over it by the cell the
+        // view stands in alone when that came in; a frame that is over brings nothing else in
+        // until cells leave. Standing still, everything within the radius in force comes in and
+        // the resident cells hold within the budget.
+        let (most, size) = (2_000.0, 100.0);
+        let budget = 500_000_u64;
+        let mut s = budgeted(most, 0.0, size, budget);
+        let place = |step: i32| -> (f64, f64) {
+            let x = -150.0 + 7.0 * f64::from(step);
+            (x, 40.0 + 3.0 * (x / 500.0))
+        };
+        let held_of = |cells: &BTreeSet<Cell>| cells.iter().copied().map(table).sum::<u64>();
+        let mut widest = 0.0_f64;
+        for step in 0..=430 {
+            let (x, z) = place(step);
+            let own = Cell::of(x, z, size);
+            let before = s.resident().clone();
+            s.update_budgeted([x, 1.7, z], 4, u64::MAX, &mut |c| CellCost::Bytes(table(c)));
+            let after = s.resident();
+            let came_own = !before.contains(&own) && after.contains(&own);
+            let held = held_of(after);
+            let room = if came_own {
+                budget + table(own)
+            } else {
+                budget
+            };
+            widest = widest.max(s.radius_m());
+            assert!(
+                held <= room,
+                "step {step} ({x}, {z}): {} resident cells hold {held}, over {room}: {:?}",
+                after.len(),
+                after
+            );
+            if !came_own {
+                // Nothing else comes in while the set is over.
+                let stayed = held_of(&before.intersection(after).copied().collect());
+                assert!(
+                    after.len() == before.len() || stayed <= budget,
+                    "step {step}: a frame that is over brings nothing in"
+                );
+            }
+        }
+        assert!(widest < most, "the budget binds the radius: {widest}");
+        let (x, z) = place(430);
+        for _ in 0..50 {
+            if !s.update_budgeted([x, 1.7, z], 4, u64::MAX, &mut |c| CellCost::Bytes(table(c))) {
+                break;
+            }
+        }
+        let after = s.resident().clone();
+        assert!(
+            s.pending().is_empty(),
+            "everything within the radius came in"
+        );
+        assert!(within(s.radius_m(), size, x, z).is_subset(&after));
+        assert!(held_of(&after) <= budget, "{} bytes", held_of(&after));
+        assert!(s.memory_report().unwrap().fits);
+    }
+
+    #[test]
+    fn along_a_walk_the_radius_in_force_is_the_largest_that_fits_what_the_streamer_was_told() {
+        // The streamer is told of a cell when a frame counts it before it comes in. So at every
+        // step the radius in force is the largest that fits the budget by what was told until
+        // the step before, each cell by its bytes and the rest by the largest told (8 MiB
+        // before any), at the step's own place: the test's own statement of the rule.
+        let (most, size) = (700.0, 100.0);
+        let budget = 800_000_u64;
+        let mut s = budgeted(most, 50.0, size, budget);
+        let mut asked: BTreeSet<Cell> = BTreeSet::new();
+        let place = |step: i32| -> (f64, f64) {
+            let x = -50.0 + 9.0 * f64::from(step);
+            (x, 150.0 + 7.0 * (x / 300.0))
+        };
+        for step in 0..=120 {
+            let (x, z) = place(step);
+            let largest = asked
+                .iter()
+                .copied()
+                .map(table)
+                .max()
+                .unwrap_or(DEFAULT_CELL_BYTES);
+            let known = asked.clone();
+            let want = largest_that_fits(budget, most, size, 50.0, x, z, |c| {
+                if known.contains(&c) {
+                    table(c)
+                } else {
+                    largest
+                }
+            });
+            s.update_budgeted([x, 1.7, z], 16, u64::MAX, &mut |c| {
+                asked.insert(c);
+                CellCost::Bytes(table(c))
+            });
+            assert_eq!(
+                s.radius_m(),
+                want,
+                "step {step} ({x}, {z}) with {} cells told",
+                known.len()
+            );
+        }
+        assert!(asked.len() > 30, "{} cells were counted", asked.len());
+        assert!(s.radius_m() < most, "the budget binds the radius");
+    }
+
+    #[test]
+    fn two_streamers_with_one_budget_choose_the_same_radius_at_every_step_of_one_walk() {
+        let walk = |s: &mut Streamer| {
+            let mut radii = Vec::new();
+            for step in 0..200 {
+                let (x, z) = (
+                    1_300.0 * f64::from((step * 7) % 13) / 13.0,
+                    900.0 * f64::from((step * 5) % 11) / 11.0,
+                );
+                s.update_budgeted([x, 2.0, z], 3, 1 << 20, &mut |c| CellCost::Bytes(table(c)));
+                radii.push(s.radius_m());
+            }
+            radii
+        };
+        let mut a = budgeted(2_000.0, 100.0, 100.0, 1_500_000);
+        let mut b = budgeted(2_000.0, 100.0, 100.0, 1_500_000);
+        let (ra, rb) = (walk(&mut a), walk(&mut b));
+        assert_eq!(ra, rb);
+        assert!(ra.iter().any(|r| *r < 2_000.0), "the budget binds");
+        assert_eq!(a.resident(), b.resident());
+    }
+
+    #[test]
+    fn a_view_that_is_not_a_frame_keeps_within_the_memory_budget_too() {
+        // A still or a new rule counts nothing: every cell is taken to hold what it was told
+        // and one never told of the largest. Before anything was told that is the default, as
+        // much as the budget holds of one cell: the view's own cell, whatever it weighs.
+        let mut s = budgeted(100.0, 0.0, 100.0, DEFAULT_CELL_BYTES);
+        assert!(s.update([50.0, 0.0, 50.0], None));
+        assert_eq!(s.radius_m(), 100.0);
+        assert_eq!(s.resident(), &BTreeSet::from([cell(0, 0)]));
+        assert_eq!(s.pending().len(), 8);
+        // Told that each holds a sixth of the budget, the round of one cell (thirteen) does
+        // not fit: within the radius (nine cells) the view's cell and the five nearest come in,
+        // in the streamer's order, and the other three wait.
+        for c in within(150.0, 100.0, 50.0, 50.0) {
+            s.held(c, DEFAULT_CELL_BYTES / 6);
+        }
+        assert!(s.update([50.0, 0.0, 50.0], None));
+        assert_eq!(s.radius_m(), 100.0);
+        assert_eq!(s.resident().len(), 6);
+        assert_eq!(s.pending().len(), 3);
+        // In the streamer's order: nearest first, then by x and z.
+        let wanted: Vec<Cell> = super::within([50.0, 0.0, 50.0], 100.0, 100.0, 0.0)
+            .into_iter()
+            .map(|(cell, _)| cell)
+            .collect();
+        assert_eq!(wanted.len(), 9);
+        assert_eq!(s.pending(), &wanted[6..]);
+        let nearest: BTreeSet<Cell> = wanted[..6].iter().copied().collect();
+        assert_eq!(s.resident(), &nearest);
+        assert!(s.memory_report().unwrap().round_bytes > DEFAULT_CELL_BYTES);
+        assert!(!s.memory_report().unwrap().fits);
+    }
+
+    #[test]
+    fn a_cell_never_told_of_holds_the_largest_told_and_the_own_cell_comes_in_whatever_it_holds() {
+        // Nothing told: every cell is taken to hold 8 MiB, and a budget of half that holds no
+        // round: the radius is one cell, the report says the round is over, and the frame's
+        // first cell, the one the view stands in, comes in whatever it weighs; the others wait,
+        // and keep waiting.
+        let bytes = DEFAULT_CELL_BYTES / 2;
+        let mut s = budgeted(2_000.0, 0.0, 100.0, bytes);
+        let report = s.memory_report().unwrap();
+        assert_eq!(
+            (report.bytes, report.known_cells, report.largest_cell_bytes),
+            (bytes, 0, DEFAULT_CELL_BYTES)
+        );
+        assert!(
+            s.update_budgeted([50.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert_eq!(s.radius_m(), 100.0);
+        let report = s.memory_report().unwrap();
+        assert_eq!(
+            (report.round_cells, report.round_bytes, report.fits),
+            (9, 9 * DEFAULT_CELL_BYTES, false)
+        );
+        assert_eq!(s.resident(), &BTreeSet::from([cell(0, 0)]));
+        assert_eq!(s.pending().len(), 8);
+        // Told: the cell holds 5 MB, half again over the budget. The round is as it was taken
+        // when the radius was chosen; the next view takes every cell to hold the largest told
+        // of, and the set is over: nothing more comes in.
+        assert_eq!(
+            s.memory_report().unwrap().round_bytes,
+            9 * DEFAULT_CELL_BYTES,
+            "the round as it was taken when the radius was chosen"
+        );
+        assert_eq!(s.memory_report().unwrap().largest_cell_bytes, 5_000_000);
+        assert!(
+            !s.update_budgeted([50.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert_eq!(s.resident().len(), 1);
+        assert_eq!(
+            s.memory_report().unwrap().round_bytes,
+            9 * 5_000_000,
+            "every cell is taken to hold the largest told of"
+        );
+
+        // A budget that holds four of them: the frame brings the view's cell and three more
+        // in, nearest first by x then z, as it counts them; the fifth would pass the budget
+        // and waits, and keeps waiting.
+        let mut t = budgeted(2_000.0, 0.0, 100.0, 20_000_000);
+        assert!(
+            t.update_budgeted([50.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert_eq!(
+            t.resident(),
+            &BTreeSet::from([cell(0, 0), cell(-1, 0), cell(0, -1), cell(0, 1)])
+        );
+        assert_eq!(t.pending()[0], cell(1, 0));
+        assert!(
+            !t.update_budgeted([50.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert_eq!(t.resident().len(), 4);
+        assert_eq!(
+            (t.radius_m(), t.memory_report().unwrap().fits),
+            (100.0, false)
+        );
+        // The view moves on into the cell that waited: it is the view's own now, and comes in.
+        assert!(
+            t.update_budgeted([150.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert!(t.resident().contains(&cell(1, 0)));
+
+        // A budget that holds the round of the most: the radius is the most.
+        let mut u = budgeted(1_500.0, 0.0, 100.0, MAX_MEMORY_BYTES);
+        assert!(
+            u.update_budgeted([50.0, 0.0, 50.0], 16, u64::MAX, &mut |_| CellCost::Bytes(
+                5_000_000
+            ))
+        );
+        assert_eq!((u.radius_m(), u.resident().len()), (1_500.0, 16));
+        assert_eq!(
+            u.memory_report().unwrap().round_cells,
+            within(1_500.0, 100.0, 50.0, 50.0).len()
+        );
+    }
+
+    #[test]
+    fn the_radius_in_force_never_passes_the_most_the_host_allows() {
+        // A budget that holds anything: the radius is the most, a whole number of cells or the
+        // most itself; below one cell, the most is the only candidate.
+        let mut s = budgeted(2_000.0, 0.0, 512.0, MAX_MEMORY_BYTES);
+        assert_eq!(s.radius_m(), 2_000.0, "before any view: the settings'");
+        assert!(s.update([256.0, 0.0, 256.0], None));
+        assert_eq!(s.radius_m(), 2_000.0);
+        assert_eq!(
+            s.resident().len(),
+            within(2_000.0, 512.0, 256.0, 256.0).len()
+        );
+        for most in [1_536.0, 300.0, 16.0] {
+            let mut s = budgeted(most, 0.0, 512.0, MAX_MEMORY_BYTES);
+            s.update([256.0, 0.0, 256.0], None);
+            assert_eq!(s.radius_m(), most, "the most is {most}");
+            assert_eq!(s.resident(), &within(most, 512.0, 256.0, 256.0));
+        }
+    }
+
+    #[test]
+    fn what_was_told_of_a_cell_is_remembered_up_to_a_bound_the_farthest_first() {
+        // A square of cells told from its edge inwards, more than the budget remembers: at
+        // every full moment it forgets the farthest quarter, so what it keeps in the end is
+        // the nearest cells, and never more than the bound. The largest follows what is kept.
+        let mut m = MemoryBudget::new(MAX_MEMORY_BYTES).unwrap();
+        assert_eq!(m.holds(cell(3, 4)), DEFAULT_CELL_BYTES);
+        m.choose([0.5, 0.0, 0.5], 0.0, 1.0, 10.0);
+        let mut told = Vec::new();
+        for ring in (0..50).rev() {
+            for x in -ring..=ring {
+                told.push(cell(x, -ring));
+                told.push(cell(x, ring));
+            }
+            for z in -ring + 1..ring {
+                told.push(cell(-ring, z));
+                told.push(cell(ring, z));
+            }
+        }
+        assert!(told.len() > MAX_KNOWN_CELLS * 2, "{} told", told.len());
+        for cell in &told {
+            let ring = cell.x.unsigned_abs().max(cell.z.unsigned_abs());
+            m.told(*cell, 1_000 + 10 * u64::from(ring));
+            assert!(m.known_cells() <= MAX_KNOWN_CELLS);
+        }
+        assert!(m.known_cells() >= MAX_KNOWN_CELLS - MAX_KNOWN_CELLS / 4);
+        for ring in 0..=16 {
+            for x in -ring..=ring {
+                for z in [-ring, ring] {
+                    assert!(m.is_known(cell(x, z)), "{:?}", cell(x, z));
+                }
+            }
+        }
+        assert_eq!(
+            m.holds(cell(0, 0)),
+            1_000,
+            "the nearest, by what it was told"
+        );
+        for c in [cell(49, 49), cell(-49, 40), cell(40, -40), cell(0, 45)] {
+            assert!(!m.is_known(c), "forgotten: {c:?}");
+            assert_eq!(m.holds(c), m.largest_cell_bytes());
+        }
+        // From the full moment at ring 24 on, more cells within ring 40 were told than the
+        // budget keeps, and such a moment follows: none of ring 40 or out is kept.
+        assert!(
+            m.largest_cell_bytes() < 1_000 + 10 * 40,
+            "{}",
+            m.largest_cell_bytes()
+        );
+        // Before any view the highest coordinates go.
+        let mut m = MemoryBudget::new(MAX_MEMORY_BYTES).unwrap();
+        let mut told = 0_usize;
+        let mut full = false;
+        'tell: for x in -50..=50 {
+            for z in -50..=50 {
+                m.told(cell(x, z), 1_000);
+                told += 1;
+                if m.known_cells() < told {
+                    full = true;
+                    break 'tell;
+                }
+            }
+        }
+        assert!(full, "the square of cells overflows what the budget keeps");
+        assert_eq!(
+            m.known_cells(),
+            MAX_KNOWN_CELLS - MAX_KNOWN_CELLS / 4,
+            "the first full moment leaves three quarters"
+        );
+        assert!(m.is_known(cell(-50, -50)));
+        assert!(!m.is_known(cell(49, 50)));
+    }
+
+    #[test]
+    fn a_servers_residency_refuses_a_memory_budget() {
+        // Nothing tells a server what a cell holds: the budget could not be kept, and is not
+        // silently dropped.
+        let error = Residency::new(*budgeted(100.0, 0.0, 100.0, 1 << 20).settings())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("`memory_bytes`"), "{error}");
+        assert!(error.to_string().contains("radius_m"), "{error}");
+        assert!(Residency::new(settings(100.0, 0.0, 100.0)).is_ok());
     }
 }

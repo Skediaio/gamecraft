@@ -9,6 +9,9 @@
 //     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
 //     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240] [--title "GameCraft: "]
 //
+// With `--query "memory=<MiB>"` the page streams its cells within that memory budget
+// (`window.__gcStream`); `memory=0` streams none.
+//
 // Writes <out>/window-browser.png (after the first frames), <out>/window-browser-walked.png
 // (after the walk) and <out>/window-browser-loaded.png (after loading a quick save).
 // Exits 1 when a check failed. --software-gpu is for a machine without a GPU
@@ -28,6 +31,8 @@ const DIST = path.resolve(opt('dist', 'apps/gamecraft/dist'));
 const CHROME = opt('chrome', '/usr/bin/chromium-browser');
 const OUT = path.resolve(opt('out', 'out'));
 const QUERY = opt('query', '');
+// `?memory=<MiB>` of the query, if any: the page's memory budget, 0 for none.
+const MEMORY = (QUERY.match(/(?:^|&)memory=([^&]*)/) || [])[1];
 const [W, H] = opt('size', '1280x720').split('x').map(Number);
 const LOAD_TIMEOUT_S = Number(opt('timeout', '240'));
 // What the title starts with once the window runs: `GameCraft: <world>`; a bundled game (an
@@ -170,6 +175,24 @@ check('the page shows no error card', !state.failed,
 check(`at least ${FRAMES} frames were presented`, state.frames >= FRAMES, `${state.frames} frames`);
 const title = await evaluate('document.title');
 check('the title names the game', title.startsWith(TITLE), JSON.stringify(title));
+// The page streams its cells within a memory budget (docs/design/streaming.md, The browser):
+// `window.__gcStream` is what view.streaming answers, as JSON text. What the resident cells
+// hold on the GPU is counted, never timed, and stays within the budget and the largest a cell
+// was told to hold (the view's own cell comes in whatever it holds).
+const streamText = await evaluate("window.__gcStream ?? ''");
+let stream = null;
+try { stream = JSON.parse(streamText); } catch { /* no report: told below */ }
+if (MEMORY === '0') {
+  check('the page streams no cells with ?memory=0', stream === null, streamText.slice(0, 600));
+} else {
+  const askedOk = !MEMORY || Number(MEMORY) * 1048576 === stream?.memory?.bytes;
+  check('the page streams within a memory budget',
+    !!stream && stream.on === true && stream.memory?.bytes >= 1 && askedOk
+      && stream.radius_in_force_m <= stream.radius_m
+      && stream.resident_bytes <= stream.memory.bytes + stream.memory.largest_cell_bytes
+      && stream.memory.known_cells >= 1,
+    streamText.slice(0, 600));
+}
 // Which adapter drew: a fallback adapter (SwiftShader) where there is no GPU.
 const adapter = await evaluate("(async () => { const a = await navigator.gpu.requestAdapter(); " +
   "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');

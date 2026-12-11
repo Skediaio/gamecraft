@@ -188,7 +188,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "skinned_lod", 285),
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
-    gpu("gamecraft-render", "streaming", 55),
+    gpu("gamecraft-render", "streaming", 165),
     // Two stills of 640x360 (the pond and the same bodies without the water) and three of
     // 320x240 from the side, each after a sync of the scene: an estimate at the others'.
     gpu("gamecraft-render", "swim_pose", 180),
@@ -219,7 +219,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
-    gpu("gamecraft", "offscreen", 420),
+    gpu("gamecraft", "offscreen", 470),
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),
     gpu("gamecraft-cli", "debug_draw", 50),
