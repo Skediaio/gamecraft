@@ -636,6 +636,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: None,
         unit_m: Some(0.01),
         fps: None,
+        get_up: crate::skin::Moments::default(),
         options: Options::default(),
     };
     let gltf_recipe = Recipe {
@@ -645,6 +646,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: Some("walk".to_string()),
         unit_m: None,
         fps: Some(30.0),
+        get_up: crate::skin::Moments::default(),
         options: Options {
             speed_mps: Some(1.2),
             ..Options::default()
@@ -690,6 +692,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: None,
         unit_m: None,
         fps: None,
+        get_up: crate::skin::Moments::default(),
         options: Options::default(),
     };
     let mut read_file = |path: &str| {
@@ -727,6 +730,50 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
             .unwrap_err()
             .contains("`clip` is not a key")
     );
+}
+
+#[test]
+fn a_recipe_declares_the_moments_of_a_get_up_clip() {
+    use serde_json::json;
+    let list = br#"{"gamecraft_clips": 1, "clips": [
+        {"name": "get_up", "clip": "get-up.clip.json", "interruptible_s": 0.9, "weight_bearing_s": 1.4},
+        {"name": "again", "clip": "get-up.clip.json", "interruptible_s": 0},
+        {"name": "plain", "clip": "get-up.clip.json"}]}"#;
+    let read = read_list(list).expect("the list reads");
+    assert_eq!(
+        read[0].get_up,
+        crate::skin::Moments {
+            interruptible_s: Some(0.9),
+            weight_bearing_s: Some(1.4),
+        }
+    );
+    assert_eq!(
+        read[1].get_up,
+        crate::skin::Moments {
+            interruptible_s: Some(0.0),
+            weight_bearing_s: None,
+        }
+    );
+    assert_eq!(read[2].get_up, crate::skin::Moments::default());
+    // The list round-trips them, and only them.
+    let written = serde_json::to_value(write_list(&read)).unwrap();
+    assert_eq!(written["clips"][0]["interruptible_s"], json!(0.9));
+    assert_eq!(written["clips"][0]["weight_bearing_s"], json!(1.4));
+    assert_eq!(written["clips"][1]["interruptible_s"], json!(0.0));
+    assert!(written["clips"][1].get("weight_bearing_s").is_none());
+    assert!(written["clips"][2].get("interruptible_s").is_none());
+    assert!(written["clips"][2].get("weight_bearing_s").is_none());
+    // A number out of range is refused by name.
+    for (field, value) in [("interruptible_s", "-1"), ("weight_bearing_s", "5000")] {
+        let bad = format!(
+            "{{\"gamecraft_clips\": 1, \"clips\": [{{\"name\": \"get_up\", \"clip\": \"c.json\", \"{field}\": {value}}}]}}"
+        );
+        let err = read_list(bad.as_bytes()).unwrap_err();
+        assert!(
+            err.contains(&format!("`{field}` is not a number between 0 and 3600")),
+            "{err}"
+        );
+    }
 }
 
 #[test]

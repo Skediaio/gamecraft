@@ -367,6 +367,7 @@ impl Asked {
             animation: self.animation.clone(),
             unit_m: self.unit_m,
             fps: self.fps,
+            get_up: gamecraft_project::skin::Moments::default(),
             options: self.options.clone(),
         }
     }
@@ -687,6 +688,7 @@ impl Host {
                 animation: asked.animation.clone(),
                 unit_m: asked.unit_m,
                 fps: asked.fps,
+                get_up: gamecraft_project::skin::Moments::default(),
                 options,
             };
             let written = self.write_recipe(model, recipe)?;
