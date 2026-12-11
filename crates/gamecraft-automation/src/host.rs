@@ -1212,9 +1212,12 @@ pub trait NetBackend {
 
     /// Serves the world `document`, the one this host's session opened, on `port` (0: any free
     /// port; the answer names it) to clients that join it ([`NetBackend::join`])
-    /// (`net.host`). The answer says where: `{url, port}`.
-    fn host(&mut self, port: u16, document: &World) -> Result<Value, String> {
-        let _ = (port, document);
+    /// (`net.host`). `play` says whether the host plays a character of its own meanwhile, as a
+    /// window plays its player (kept from the seats); a host that watches plays none, and
+    /// every character is the seats'. A host without a player, as the command line's server,
+    /// makes nothing of it. The answer says where and that: `{url, port, play}`.
+    fn host(&mut self, port: u16, play: bool, document: &World) -> Result<Value, String> {
+        let _ = (port, play, document);
         Err("this host cannot serve a world: it has no listening socket".to_string())
     }
 

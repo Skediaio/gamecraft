@@ -318,15 +318,17 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Serves the world this host plays to clients over the network \
              (docs/design/networking.md, *Transport*, step 5): from now on clients join it \
              with net.join (a window, a page with `?net=`, `gamecraft-cli join`), each is \
-             given a character that is free (one this host plays itself, as a window's own \
-             player, stays its own), and the world goes on being played and edited here, as \
-             it was. \
+             given a character that is free, and the world goes on being played and edited \
+             here, as it was. A host that plays a character of its own (a window's player) \
+             keeps it, so no seat is given it; with `play` false the host only serves and \
+             watches, and every character is the seats' (the warden's window of a game whose \
+             players are all at the seats). \
              The server is the one `gamecraft-cli serve --net` runs. `port` 0 (the default) \
              takes any free port of this machine; the world is served on 127.0.0.1, so only \
              this machine reaches it unless the host says otherwise. A host that serves \
-             already, or that joined, refuses it: net.leave first. The answer says where: \
-             `{url, port}`. The world does not change; net.state and net.profile tell what \
-             the server knows.",
+             already, or that joined, refuses it: net.leave first. The answer says where, and \
+             whether it plays: `{url, port, play}`. The world does not change; net.state and \
+             net.profile tell what the server knows.",
             vec![
                 param(
                     "port",
@@ -334,8 +336,17 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "The port to serve on, 0 to 65535. Default 0: any free port.",
                 )
                 .default(json!(0)),
+                param(
+                    "play",
+                    T::Boolean,
+                    "Whether this host plays a character of its own while it serves, as a \
+                     window plays its player: that character is kept from the seats. False: it \
+                     only serves and watches, and every character is the seats'. Default \
+                     true.",
+                )
+                .default(json!(true)),
             ],
-            "{url, port}",
+            "{url, port, play}",
             json!({"port": 0}),
         ),
         host_spec(
@@ -1161,11 +1172,12 @@ impl Host {
             }
             "net.host" => {
                 let port = port_of(p)?;
+                let play = p.bool("play").map_err(strip_owner)?.unwrap_or(true);
                 let document = self.session.document().clone();
                 self.net
                     .as_mut()
                     .ok_or_else(|| NO_SOCKET.to_string())?
-                    .host(port, &document)
+                    .host(port, play, &document)
                     .map_err(|why| format!("{command}: {why}"))
             }
             "net.join" => {

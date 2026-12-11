@@ -24,20 +24,45 @@ use gamecraft_engine::Session;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_net::Epoch;
 use gamecraft_net::{
-    ClientState, Exact, Hello, Link, NetClient, NetError, Pose, Predictor, Role, engine,
+    ClientState, Exact, Hello, Link, NetClient, NetError, Plan, Pose, Predictor, Role, engine,
     fingerprint, target,
 };
 use gamecraft_world::{EntityId, World};
 use serde_json::{Map, Value, json};
 
-/// Besides a round trip, how far ahead of the server's clock a joined window's prediction runs,
-/// stamping each input for the tick it applies it at: the room a server leaves between an
-/// input's arrival and the tick it is for.
+/// Besides a round trip and the window's last frame, how far ahead of the server's clock a
+/// joined window's prediction runs, stamping each input for the tick it applies it at: the
+/// room a server leaves between an input's arrival and the tick it is for.
 const LEAD_TICKS: u64 = 2;
 
 /// The most ticks of lead: a server keeps a seat's inputs up to 120 ticks ahead of its clock
 /// and drops those beyond. A window whose frames take longer than this leads no longer.
 const MAX_LEAD_TICKS: u64 = 100;
+
+/// The longest frame whose seconds are counted in ticks: a minute.
+const A_LONG_FRAME_S: f64 = 60.0;
+
+/// The lead of a window whose last round trip in ticks was `round_trip` and whose last frame
+/// took `frame` ticks ([`Joined::lead`]).
+fn lead_for(round_trip: Option<u64>, frame: u64) -> u64 {
+    let round_trip = round_trip.unwrap_or(0).max(frame);
+    LEAD_TICKS
+        .saturating_add(round_trip)
+        .saturating_add(frame)
+        .min(MAX_LEAD_TICKS)
+}
+
+/// A frame's seconds in ticks: a frame that took longer than the lead counts
+/// as one of the lead's cap (the window's own stepping counts at most four, but its lead
+/// covers what the frame really took).
+fn frame_ticks(frame_s: f64) -> u64 {
+    if !frame_s.is_finite() || frame_s <= 0.0 {
+        return 0;
+    }
+    let ticks = frame_s.min(A_LONG_FRAME_S) * f64::from(gamecraft_sim::TICK_HZ);
+    // Bounded by `A_LONG_FRAME_S`: the cast cannot wrap.
+    ticks.ceil() as u64
+}
 
 /// For how many past ticks a joined window keeps the inputs it made: a predictor that starts,
 /// or starts again, within them steps them again.
@@ -70,8 +95,21 @@ pub(crate) trait Transport: Link {
 #[cfg(not(target_arch = "wasm32"))]
 impl Transport for gamecraft_net::SocketLink {
     fn ended(&self) -> Option<String> {
-        self.closed()
-            .then(|| "the connection to the server was lost".to_string())
+        if !self.closed() {
+            return None;
+        }
+        Some(match self.ending() {
+            Some(gamecraft_net::Ending::Closed(Some((code, reason)))) => {
+                format!("the server closed the connection (code {code}, {reason})")
+            }
+            // As a browser reports a close frame without a status: 1005.
+            Some(gamecraft_net::Ending::Closed(None)) => {
+                "the server closed the connection (code 1005, )".to_string()
+            }
+            Some(gamecraft_net::Ending::Lost) | None => {
+                "the connection to the server was lost".to_string()
+            }
+        })
     }
 
     fn close(&mut self) -> Result<(), NetError> {
@@ -110,6 +148,82 @@ pub(crate) struct Net {
     now: Rc<Cell<u64>>,
     /// The tokens that return this window to the seats it held, by seat.
     tokens: Rc<RefCell<BTreeMap<u32, u64>>>,
+    /// Whether a window that serves plays a character of its own meanwhile; `false` when it
+    /// only serves and watches (`net.host {play: false}`), and then every character is the
+    /// seats' and it sends no input.
+    watching: Rc<Cell<bool>>,
+    /// Where a window that named a session returns when the server lets its seat go
+    /// ([`ReturnTo`]).
+    pub(super) returning: Rc<RefCell<Option<ReturnTo>>>,
+    /// The plan the window was given (`?plan=`, `--plan`), kept until it is joined and handed
+    /// to the joined state it takes: a page reads its plan before it joins, and a window that
+    /// returns to its seat goes on with it ([`Game::follow_plan`]).
+    plan: Rc<RefCell<Option<Value>>>,
+}
+
+/// The most times in a row a window returns to the seat the server let go: a server that
+/// lets it go each time is the window's to leave.
+pub(crate) const MAX_RETURNS: u32 = 3;
+
+/// After this long seated, what went before is forgotten and the window may return again.
+const RETURNS_RESET_S: f64 = 30.0;
+
+/// A window's way back to the seat the server let go: the session's address, and how many
+/// times in a row it returned. A server closes the socket of a seat it does not hear from for
+/// `timeout_ticks` and of one that cannot keep up, saying why, and keeps the seat for its
+/// token: a page whose one long frame (a software adapter compiling pipelines) outlasted the
+/// timeout comes back with it instead of being out of the round for good.
+#[derive(Clone, Debug)]
+pub(crate) struct ReturnTo {
+    /// The session's address (`ws://HOST:PORT/`).
+    pub url: String,
+    /// The document the window opened with, as it was when it named the session: a returning
+    /// window joins from it. The document it was left with holds the server's edits and its
+    /// view, and a hello promises the project's fingerprint, which is the opening one's.
+    pub opening: World,
+    /// The seconds of frames it held a seat since it last returned.
+    held_s: f64,
+    /// The returns so far, in a row.
+    pub returns: u32,
+}
+
+impl ReturnTo {
+    /// A window's way back to the session at `url`, from the document `opening` it opens.
+    pub(super) fn new(url: &str, opening: &World) -> ReturnTo {
+        ReturnTo {
+            url: url.to_string(),
+            opening: opening.clone(),
+            held_s: 0.0,
+            returns: 0,
+        }
+    }
+
+    /// Whether the window returns once its connection ended with `why`: yes when the server
+    /// let the seat go or the connection failed or gave way under a long frame, and no when
+    /// the server refused the window, ended the session on purpose (a normal closure without
+    /// a reason, as `net.leave` sends) or went away (1001), and no past [`MAX_RETURNS`].
+    fn after(&mut self, why: &str) -> bool {
+        const CLOSED: &str = "the server closed the connection (";
+        if let Some(said) = why.strip_prefix(CLOSED) {
+            let let_go = said.starts_with("code 1000, the server let this seat go");
+            if !let_go {
+                return false;
+            }
+        }
+        self.returns < MAX_RETURNS
+    }
+
+    /// A frame of `frame_s` seconds in which the window held its seat: what went before is
+    /// forgotten after [`RETURNS_RESET_S`] of them.
+    fn held(&mut self, frame_s: f64) {
+        if frame_s.is_finite() && frame_s > 0.0 {
+            self.held_s += frame_s;
+        }
+        if self.held_s >= RETURNS_RESET_S {
+            self.held_s = 0.0;
+            self.returns = 0;
+        }
+    }
 }
 
 impl Net {
@@ -119,7 +233,17 @@ impl Net {
             state: Rc::default(),
             now: Rc::default(),
             tokens: Rc::default(),
+            watching: Rc::default(),
+            returning: Rc::default(),
+            plan: Rc::default(),
         }
+    }
+
+    /// Whether a window that serves sends no input of its own and keeps no character from
+    /// its seats: it only serves and watches (`net.host {play: false}`). `false` in every
+    /// other session, and for a window that plays.
+    pub(crate) fn watching(&self) -> bool {
+        self.watching.get()
     }
 
     /// The tick the window's session is at: remembered for what runs between two frames.
@@ -256,10 +380,10 @@ impl NetBackend for Net {
         }
     }
 
-    fn host(&mut self, port: u16, document: &World) -> Result<Value, String> {
+    fn host(&mut self, port: u16, play: bool, document: &World) -> Result<Value, String> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (port, document);
+            let _ = (port, play, document);
             Err(PAGE_CANNOT_SERVE.to_string())
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -268,7 +392,8 @@ impl NetBackend for Net {
             let address = format!("127.0.0.1:{port}");
             let server = Serving::bind(&address, self.now.get(), document)
                 .map_err(|e| format!("cannot serve the world on {address}: {e}"))?;
-            let answer = json!({ "url": server.url(), "port": server.port() });
+            let answer = json!({ "url": server.url(), "port": server.port(), "play": play });
+            self.watching.set(!play);
             *self.state.borrow_mut() = State::Serving(Box::new(server));
             Ok(answer)
         }
@@ -294,7 +419,12 @@ impl NetBackend for Net {
             "seat": seat,
             "url": url,
         });
-        *self.state.borrow_mut() = State::Joined(Box::new(Joined::new(client, link, url)));
+        let mut joined = Joined::new(client, link, url);
+        // The plan the window was given before it joined is followed from its seat.
+        if let Some(plan) = self.plan.borrow().as_ref() {
+            let _ = joined.follow_plan(plan);
+        }
+        *self.state.borrow_mut() = State::Joined(Box::new(joined));
         Ok(answer)
     }
 
@@ -346,6 +476,7 @@ impl NetBackend for Net {
                 Ok(json!({
                     "role": "server",
                     "url": server.url(),
+                    "play": !self.watching.get(),
                     "counted": gamecraft_net::counted(&server.counters().to_json()),
                     "seats": seats,
                 }))
@@ -437,6 +568,9 @@ struct Joined {
     /// The window's clock for its link ([`Joined::step`]): the server's tick as its last
     /// session packet gave it; its joined ticks until that came.
     now: u64,
+    /// The ticks of the window's last frame ([`Game::frame_joined`]): the margin of its
+    /// lead, and the least round trip it counts.
+    frame: u64,
     /// The prediction of the own character; `None` until the server's first state of it.
     predictor: Option<Predictor>,
     /// The inputs the window made, by the tick the prediction applied each at (the server's
@@ -458,6 +592,14 @@ struct Joined {
     proxies: Option<Session>,
     /// The reply lines of the server, for the control channel.
     lines: Vec<String>,
+    /// The plan this window follows, as a page's `?plan=` or the native `--plan` gives it: what
+    /// an agent playing this seat does, carried out against what the client shows
+    /// (`gamecraft_net::plan`). Its input is the window's for as long as it runs; its requests
+    /// go to the server as the window's own forwarded ones do.
+    plan: Option<Plan>,
+    /// The replies the server gave since the last frame, for the plan: they are the control
+    /// channel's too.
+    plan_replies: Vec<(u64, Result<Value, String>)>,
 }
 
 impl Joined {
@@ -467,6 +609,7 @@ impl Joined {
             link,
             url: url.to_string(),
             now: 0,
+            frame: 0,
             predictor: None,
             sent: BTreeMap::new(),
             stamped: None,
@@ -477,7 +620,46 @@ impl Joined {
             version: 0,
             proxies: None,
             lines: Vec::new(),
+            plan: None,
+            plan_replies: Vec::new(),
         }
+    }
+
+    /// Follows `plan` from now ([`Game::follow_plan`]): a plan that is wrong names its step,
+    /// and changes nothing.
+    fn follow_plan(&mut self, plan: &Value) -> Result<(), NetError> {
+        let plan = Plan::from_json(plan)?;
+        self.plan = Some(plan);
+        self.client.forget_position();
+        Ok(())
+    }
+
+    /// The plan's tick `now`: the input it asks for (none before the seat has its character
+    /// and once the plan ended, when the window's keys stand in), and what it asks goes to
+    /// the server as the window's own. An associated function of disjoint fields: it is
+    /// called once a tick of the prediction, which is borrowed then (so that a keeper decides
+    /// each tick from where the prediction has it), and once a frame while the prediction
+    /// does not run (a seat that plays no character, or whose character's record did not come
+    /// yet).
+    fn plan_tick(
+        plan: &mut Option<Plan>,
+        client: &mut NetClient,
+        replies: &mut Vec<(u64, Result<Value, String>)>,
+        now: u64,
+    ) -> Result<Option<Map<String, Value>>, NetError> {
+        let Some(plan) = plan.as_mut() else {
+            return Ok(None);
+        };
+        // The replies of this frame: the plan finds its own among them.
+        let taken = std::mem::take(replies);
+        let input = plan.tick_with(now, client, &taken);
+        *replies = taken;
+        let input = input?;
+        if plan.done() || plan.failed().is_some() {
+            // Over: the keys are back, and the timeline is read again.
+            client.forget_position();
+        }
+        Ok(input)
     }
 
     /// The character this seat plays.
@@ -495,13 +677,18 @@ impl Joined {
     }
 
     /// How far ahead of the server's clock as this window estimates it its prediction runs
-    /// and stamps its inputs: the lead, and a round trip when one was measured. The estimate
-    /// follows the last state packet, which is one trip old when it came (and older after a
-    /// long frame), and the record needs the trip back: with half a round trip every input
-    /// arrived after its tick, over a link of more than two ticks each way.
+    /// and stamps its inputs: the lead, a round trip when one was measured, and the window's
+    /// last frame. The estimate follows the last state packet, which is one trip old when it
+    /// came (and older after a long frame), and the record needs the trip back: with half a
+    /// round trip every input arrived after its tick, over a link of more than two ticks each
+    /// way. The frame is the margin, and the least round trip: a page reads the server once
+    /// a frame and answers its echoes there, so its round trip is at least its frame (two
+    /// frames close together once measured none, and that stood for the next half second),
+    /// and the two ticks were all the room its next burst had: at frames of half a second,
+    /// steady, the older half of every burst came after its tick (measured in the browser
+    /// smoke, 2026-12-11).
     fn lead(&self) -> u64 {
-        let round_trip = self.client.rtt_ticks().unwrap_or(0);
-        LEAD_TICKS.saturating_add(round_trip).min(MAX_LEAD_TICKS)
+        lead_for(self.client.rtt_ticks(), self.frame)
     }
 
     /// What the link and the prediction counted (`net.profile`): the client's packets and
@@ -546,7 +733,26 @@ impl Joined {
         while let Some(frame) = self.link.receive(self.now) {
             self.client.receive(&frame)?;
         }
-        for (request, answer) in self.client.take_replies() {
+        let replies = self.client.take_replies();
+        // The replies are the plan's this frame as much as the control channel's. While the
+        // prediction runs the plan is ticked once each of its ticks (`Joined::tick`); until
+        // then, once a frame.
+        self.plan_replies.clone_from(&replies);
+        // On the server's clock only: until the first session packet the link's clock is the
+        // window's joined ticks, and a step begun on it has ages to make up when the server's
+        // tick comes (a page that joins a server far into its run).
+        if self.predictor.is_none()
+            && let Some(clock) = self.client.clock()
+        {
+            let now = clock.tick;
+            Self::plan_tick(
+                &mut self.plan,
+                &mut self.client,
+                &mut self.plan_replies,
+                now,
+            )?;
+        }
+        for (request, answer) in replies {
             let reply = match answer {
                 Ok(result) => json!({ "net_reply": request, "ok": true, "result": result }),
                 Err(error) => json!({ "net_reply": request, "ok": false, "error": error }),
@@ -732,11 +938,32 @@ impl Joined {
         let mut answer = None;
         // One tick at a time, each with the window's input, each sent as it is stamped: a
         // frame that took long steps the ticks it missed with them, and the server is given
-        // an input for each.
+        // an input for each. A plan the window follows decides each of those ticks from where
+        // the prediction has its character, so that a page of a frame a second or three
+        // walks exactly to its mark in the prediction's time, not a frame's walk past it.
         while let Some(predictor) = self.predictor.as_mut() {
             if predictor.tick() >= target {
                 break;
             }
+            let own = predictor.own();
+            let now = predictor.tick();
+            // Where the prediction has the character: the simulation's state of it, not
+            // the document's (which keeps where it was written).
+            if let Some(position) = predictor
+                .session()
+                .live()
+                .and_then(|sim| sim.character_state(own))
+                .map(|state| state.position)
+            {
+                self.client.show_position(own, position);
+            }
+            let planned = Self::plan_tick(
+                &mut self.plan,
+                &mut self.client,
+                &mut self.plan_replies,
+                now,
+            )?;
+            let input = planned.as_ref().or(input);
             session.swap_running(predictor.session_mut());
             let stepped = predicted(predictor, input, proxies).and_then(|answer| {
                 let mut compared = Ok(());
@@ -930,6 +1157,111 @@ impl Game {
         self.own
     }
 
+    /// What a joined window's link and prediction counted, for a page (`window.__gcNet`) or
+    /// a tool: `{prediction: {predicted, matched, corrected, resimulated, dropped, restarts,
+    /// tick}, lead_ticks, server_tick, rtt_ms, returns}`; `returns` is how many times in a
+    /// row the window returned to the seat the server let go, `Null` when it named no session
+    /// to return to. `Null` in no session and in one it serves.
+    pub fn link_brief(&self) -> Value {
+        match &*self.net.state.borrow() {
+            State::Joined(joined) => {
+                let profile = joined.profile();
+                let field = |path: &str| profile.pointer(path).cloned().unwrap_or(Value::Null);
+                json!({
+                    "prediction": field("/prediction"),
+                    "lead_ticks": field("/lead_ticks"),
+                    "server_tick": field("/server_tick"),
+                    "rtt_ms": field("/rtt_ms"),
+                    "returns": self.net.returning.borrow().as_ref()
+                        .map(|back| json!(back.returns))
+                        .unwrap_or(Value::Null),
+                })
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Idle | State::Serving(_) => Value::Null,
+            #[cfg(target_arch = "wasm32")]
+            State::Idle => Value::Null,
+        }
+    }
+
+    /// Whether a window that serves plays a character of its own meanwhile: `true` unless it
+    /// serves and watches (`net.host {play: false}`), when every character is the seats'.
+    pub fn net_plays(&self) -> bool {
+        !self.net.watching()
+    }
+
+    /// Follows `plan` in the network session this window joined, or is joining: a seat's plan
+    /// (`gamecraft_net::plan`, the page's `?plan=<url>` and the native `--plan FILE`), a list
+    /// of steps an agent playing this seat does, carried out against what the client shows.
+    /// While the plan runs its input is the window's (the keys are not read), and its requests
+    /// go to the server as the window's own; once it is done, or when it fails, the keys are
+    /// back. A window in no session keeps the plan until it joins one (a page reads its
+    /// `?plan=` before it joins, once its frames run steady), and a window that serves refuses
+    /// it. A plan that is not one names its step and changes nothing.
+    pub fn follow_plan(&mut self, plan: &Value) -> Result<(), String> {
+        // Wrong, it is refused wherever the window is, naming its step, and kept nowhere.
+        Plan::from_json(plan).map_err(|e| e.to_string())?;
+        *self.net.plan.borrow_mut() = Some(plan.clone());
+        let mut state = self.net.state.borrow_mut();
+        match &mut *state {
+            State::Idle => Ok(()),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => {
+                *self.net.plan.borrow_mut() = None;
+                Err(
+                    "this window serves the session and sends no input to a server; a plan is \
+                     followed by a window that joined one (net.leave, then net.join)"
+                        .to_string(),
+                )
+            }
+            State::Joined(joined) => joined.follow_plan(plan).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Where the plan this window follows stands ([`Game::follow_plan`]): `Null` when it has
+    /// none; else `{step, steps, done, failed, log}`, at its first step while the window is
+    /// in no session yet.
+    pub fn plan_state(&self) -> Value {
+        match &*self.net.state.borrow() {
+            State::Joined(joined) => joined
+                .plan
+                .as_ref()
+                .map(Plan::state_json)
+                .unwrap_or(Value::Null),
+            // A plan kept until the window joins stands at its first step.
+            State::Idle => self
+                .net
+                .plan
+                .borrow()
+                .as_ref()
+                .and_then(|plan| Plan::from_json(plan).ok())
+                .map(|plan| plan.state_json())
+                .unwrap_or(Value::Null),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => Value::Null,
+        }
+    }
+
+    /// What the client of the network session this window joined holds of the moving entities,
+    /// for a test or a tool that compares it with the server's: each entity's id, the tick its
+    /// replica is of and the replica. `None` in no session, and in one it serves.
+    pub fn net_held(&self) -> Option<Vec<(EntityId, u64, gamecraft_net::Replica)>> {
+        match &*self.net.state.borrow() {
+            State::Joined(joined) => Some(
+                joined
+                    .client
+                    .replication()
+                    .entities()
+                    .map(|(id, held)| (id, held.tick, held.replica))
+                    .collect(),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Idle | State::Serving(_) => None,
+            #[cfg(target_arch = "wasm32")]
+            State::Idle => None,
+        }
+    }
+
     /// `ws://HOST:PORT/`, the address the window's server is joined at, when it serves one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn served_url(&self) -> Option<String> {
@@ -953,7 +1285,11 @@ impl Game {
             // The connection ended or the server refused: the window left the session.
             return 0;
         }
+        self.held_seat(frame_s);
         let ticks = self.step.advance(frame_s);
+        if let State::Joined(joined) = &mut *self.net.state.borrow_mut() {
+            joined.frame = frame_ticks(frame_s);
+        }
         let mut ran: u32 = 0;
         for _ in 0..ticks {
             match self.joined_tick() {
@@ -988,17 +1324,33 @@ impl Game {
         ran
     }
 
+    /// A frame of `frame_s` seconds in which the window held a seat: a window that named a
+    /// session counts how long it held it, for its returns are counted per row.
+    fn held_seat(&mut self, frame_s: f64) {
+        let seated =
+            matches!(&*self.net.state.borrow(), State::Joined(joined) if joined.token().is_some());
+        if seated && let Some(back) = self.net.returning.borrow_mut().as_mut() {
+            back.held(frame_s);
+        }
+    }
+
     /// Reads what the server sent a joined window and takes its replies for the control
-    /// channel. A connection that ended, or a server that refused, ends the session: told
-    /// why, and the window plays its own world again.
+    /// channel. A server that refused ends the session: told why, and the window plays its
+    /// own world again. A connection that ended does the same, unless the window named the
+    /// session to return to ([`Game::join_returning`]): then it goes back to the seat the
+    /// server let go with its token, told, at most [`MAX_RETURNS`] times in a row.
     fn net_read(&mut self) {
         let mut lines = Vec::new();
-        let (pumped, lost) = {
+        let (pumped, ended, refused) = {
             let mut state = self.net.state.borrow_mut();
             let State::Joined(joined) = &mut *state else {
                 return;
             };
+            let pumped = joined.pump();
             lines.append(&mut joined.lines);
+            // Read first, then taken: a page that was blocked from its hello until after the
+            // server let it go reads its welcome and the close in one frame, and its token
+            // is in that welcome.
             if let Some((seat, token)) = joined.token() {
                 self.net.tokens.borrow_mut().insert(seat, token);
             }
@@ -1010,24 +1362,92 @@ impl Game {
                 self.sent = None;
                 self.player_stale = true;
             }
-            let lost = joined.link.ended().or_else(|| {
-                joined
-                    .client
-                    .refusal()
-                    .map(|why| format!("the server refused this window: {why}"))
-            });
-            (joined.pump(), lost)
+            // A refusal is the server's word and comes first: a seat it sent away does not
+            // return by itself.
+            let refused = joined
+                .client
+                .refusal()
+                .map(|why| format!("the server refused this window: {why}"));
+            let ended = joined.link.ended();
+            (pumped, ended, refused)
         };
         self.net_lines.extend(lines);
         if let Err(e) = pumped {
             // A packet the protocol refuses is told; the session goes on.
             self.error(format!("net: {e}"));
         }
-        if let Some(why) = lost {
-            self.told.push(format!(
-                "{why}; the window left the network session and its own world plays here again"
-            ));
-            self.left_session();
+        if let Some(why) = refused {
+            self.out_of_session(&why);
+        } else if let Some(why) = ended
+            && !self.return_to_seat(&why)
+        {
+            self.out_of_session(&why);
+        }
+    }
+
+    /// The window is out of the network session: told `why`, and its own world plays here.
+    fn out_of_session(&mut self, why: &str) {
+        self.told.push(format!(
+            "{why}; the window left the network session and its own world plays here again"
+        ));
+        self.left_session();
+    }
+
+    /// Once the connection of a window that named a session ended, told `why`: whether it
+    /// went back to the seat it held, with its token. `false` when it holds no way back, was
+    /// never seated, the server's word was that it stays out, or it returned once too often:
+    /// then it left. A return that cannot be made is told, and the window left.
+    fn return_to_seat(&mut self, why: &str) -> bool {
+        let (url, opening, seat, returns) = {
+            let mut back = self.net.returning.borrow_mut();
+            let Some(back) = back.as_mut() else {
+                return false;
+            };
+            // The seat it held last: a window holds one at a time.
+            let Some(seat) = self.net.tokens.borrow().keys().next_back().copied() else {
+                return false;
+            };
+            if !back.after(why) {
+                return false;
+            }
+            back.returns = back.returns.saturating_add(1);
+            back.held_s = 0.0;
+            (back.url.clone(), back.opening.clone(), seat, back.returns)
+        };
+        // The plan it follows goes on where it was: the joined state it leaves holds it.
+        let plan = match &mut *self.net.state.borrow_mut() {
+            State::Joined(joined) => joined.plan.take(),
+            State::Idle => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => None,
+        };
+        // It returns as a window that joins: its hello promises the fingerprint of the
+        // document it opened with, and the client starts from it, as one that joins does.
+        // The document it was left with holds the server's edits, and a client of another
+        // document is refused. The window's own world is not put back: it is replaced by the
+        // server's when the seat is given again.
+        self.net.end();
+        self.own = None;
+        self.sent = None;
+        self.step.reset();
+        self.restart();
+        match self.net.join(&url, Some(seat), &opening) {
+            Ok(_) => {
+                if let Some(plan) = plan
+                    && let State::Joined(joined) = &mut *self.net.state.borrow_mut()
+                {
+                    joined.plan = Some(plan);
+                    joined.client.forget_position();
+                }
+                self.told.push(format!(
+                    "{why}; the window returns to seat {seat} ({returns} of {MAX_RETURNS})"
+                ));
+                true
+            }
+            Err(e) => {
+                self.out_of_session(&format!("{why}; returning to seat {seat} failed: {e}"));
+                false
+            }
         }
     }
 
@@ -1256,7 +1676,7 @@ impl Game {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn serve_host_command(&mut self) {
-        let player = self.player();
+        let player = self.player().filter(|_| !self.net.watching());
         let mut state = self.net.state.borrow_mut();
         if let State::Serving(server) = &mut *state {
             server
@@ -1312,6 +1732,39 @@ mod tests {
                 .expect("an entity");
         }
         world
+    }
+
+    /// The lead is two ticks, the round trip and the last frame, the round trip at least
+    /// that frame, at most a hundred. A page of half a second once lost the older half of
+    /// every burst with a lead of the round trip and two ticks (the browser smoke).
+    #[test]
+    fn the_lead_covers_the_round_trip_and_a_frame_for_margin() {
+        assert_eq!(lead_for(None, 0), 2, "nothing measured yet");
+        assert_eq!(
+            lead_for(Some(5), 1),
+            8,
+            "sixty frames a second on a link of five"
+        );
+        // A page of thirty ticks whose echo once measured nothing: the frame is the least.
+        assert_eq!(lead_for(Some(0), 30), 62);
+        assert_eq!(
+            lead_for(Some(30), 30),
+            62,
+            "its round trip is about its frame"
+        );
+        assert_eq!(lead_for(Some(300), 138), 100, "capped");
+    }
+
+    #[test]
+    fn a_frame_s_seconds_in_ticks() {
+        assert_eq!(frame_ticks(0.0), 0);
+        assert_eq!(frame_ticks(f64::NAN), 0);
+        assert_eq!(frame_ticks(-1.0), 0);
+        assert_eq!(frame_ticks(f64::INFINITY), 0);
+        assert_eq!(frame_ticks(1.0 / 60.0), 1);
+        assert_eq!(frame_ticks(0.5), 30);
+        // A minute at most, whatever a drag or a hidden tab took.
+        assert_eq!(frame_ticks(1e300), 60 * 60);
     }
 
     #[test]

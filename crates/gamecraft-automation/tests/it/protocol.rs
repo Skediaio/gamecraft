@@ -126,12 +126,21 @@ impl gamecraft_automation::NetBackend for Socket {
         Ok(())
     }
 
-    fn host(&mut self, port: u16, document: &gamecraft_world::World) -> Result<Value, String> {
+    fn host(
+        &mut self,
+        port: u16,
+        play: bool,
+        document: &gamecraft_world::World,
+    ) -> Result<Value, String> {
         if self.page {
             return Err(PAGE_CANNOT_SERVE.to_string());
         }
-        self.note(format!("host {port} {}", document.entity_count()));
-        Ok(json!({"url": "ws://127.0.0.1:7000/", "port": 7000}))
+        self.note(format!(
+            "host {port} {} {}",
+            if play { "playing" } else { "watching" },
+            document.entity_count()
+        ));
+        Ok(json!({"url": "ws://127.0.0.1:7000/", "port": 7000, "play": play}))
     }
 
     fn join(
@@ -243,6 +252,8 @@ fn a_socket_hosts_joins_leaves_and_profiles_and_the_rest_names_why_it_cannot() {
         ("net.host", json!({"port": 70000}), "port"),
         ("net.host", json!({"port": -1}), "port"),
         ("net.host", json!({"port": "seven"}), "port"),
+        ("net.host", json!({"play": "yes"}), "play"),
+        ("net.host", json!({"play": 1}), "play"),
         ("net.join", json!({}), "url"),
         ("net.join", json!({"url": 7}), "url"),
         (
@@ -289,7 +300,14 @@ fn the_examples_of_the_network_commands_run_as_they_say() {
     assert_eq!(given["seat"], 2);
     assert_eq!(given["state"], "connecting");
     let served = ok(&mut h, "net.host", json!({"port": 0}));
-    assert_eq!(served, json!({"url": "ws://127.0.0.1:7000/", "port": 7000}));
+    assert_eq!(
+        served,
+        json!({"url": "ws://127.0.0.1:7000/", "port": 7000, "play": true})
+    );
+    // A window that only hosts and watches plays no character: every character is the
+    // seats'.
+    let watched = ok(&mut h, "net.host", json!({"play": false}));
+    assert_eq!(watched["play"], false);
     let profile = ok(&mut h, "net.profile", json!({}));
     assert_eq!(profile["rtt_ms"], 16);
     assert_eq!(
@@ -302,12 +320,13 @@ fn the_examples_of_the_network_commands_run_as_they_say() {
     assert_eq!(
         calls,
         vec![
-            format!("host 0 {entities}"),
+            format!("host 0 playing {entities}"),
             format!("join ws://127.0.0.1:7000/ - {entities}"),
             "leave".to_string(),
             "profile".to_string(),
             format!("join ws://127.0.0.1:7000/ 2 {entities}"),
-            format!("host 0 {entities}"),
+            format!("host 0 playing {entities}"),
+            format!("host 0 watching {entities}"),
             "profile".to_string(),
             "leave".to_string(),
         ]

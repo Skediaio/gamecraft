@@ -498,7 +498,9 @@ the tick and the bytes, and the host runs what they ask on its own `Session`.
 - **Absent seats.** A seat not heard from for `timeout_ticks` (600) goes absent: the
   replication forgets its client whole, so a client that never acknowledged leaves nothing
   behind (step 1's open `leaving` list). The seat keeps its token and its characters; a hello
-  with the token returns to it and is sent the document afresh.
+  with the token returns to it and is sent the document afresh. The server closes the seat's
+  socket with a close frame that says why (code 1000; *As built: a seat let go is told*, below),
+  and a window that named its session returns with its token.
 - **`net.state`** (`gamecraft-automation`): a host command behind the trait `NetBackend`, as
   pictures are behind `Pictures`; a host without a session lists it disabled with the reason.
   `NetServer::state_json` and `NetClient::state_json` are what a backend answers.
@@ -794,8 +796,10 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
 - Measured: over lossy links (latency 3 ticks, jitter 2, 10 % loss, 5 % duplicates) the
   round ends at tick 1559 (26 s); over sockets on one machine both keepers' plans finish in
   about 19 s of wall time, the second keeper takes the ember at its first request.
-- Left for a host with a GPU and Chromium: the round played by two pages and a window
-  (step 5's rest: `net.host`, `net.join`, `?net=`) and the stills of the exported bundle;
+- ~~Left for a host with a GPU and Chromium: the round played by two pages and a window
+  (step 5's rest: `net.host`, `net.join`, `?net=`) and the stills of the exported bundle;~~
+  (played 2026-12-11, *As built: the example in two pages and a window*; the stills are
+  `hearthpages-report.md` of the handover's briefs)
   ~~and messages over the network~~ (they travel since 2026-12-10, below).
 
 | Test | Oracle |
@@ -990,8 +994,9 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
   the world the client holds, placed where their replicas are.
 - **The clock of a joined window.** The server's tick is estimated as the clock of its last
   state packet plus the window's ticks since. The prediction runs that estimate plus the
-  window's **lead**: two ticks and the measured round trip, at most a hundred (`LEAD_TICKS`,
-  `MAX_LEAD_TICKS`: a server keeps a seat's inputs up to 120 ticks ahead of its clock). It
+  window's **lead**: two ticks, the measured round trip (at least the window's last frame) and
+  that frame, at most a hundred (`LEAD_TICKS`, `MAX_LEAD_TICKS`: a server keeps a seat's
+  inputs up to 120 ticks ahead of its clock). It
   steps to it when it is behind, and one tick past it while it is less than eight ahead
   (`SLACK_TICKS`), else the frame waits a tick. It steps one tick at a time, each with the
   window's input, and each input goes out as it is stamped, **for the tick it is applied at
@@ -1042,7 +1047,9 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
   socket in between throws (found by the page's smoke test). The socket's handlers are taken
   off it before the closures they are are dropped, or the browser throws on its next event.
   Nothing waits on the socket, and the page tells `window.gcNet` its role, its seat's
-  character, where it stands and its tick (`window.__gcNet`), for a test or a tool. A page
+  character, where it stands and its tick (`window.__gcNet`), for a test or a tool; its `link`
+  also says how many times in a row the page returned to a seat the server let go
+  (`returns`). A page
   served over `https` cannot open a `ws://` socket: the server then needs `wss://`, behind the
   proxy that ends TLS.
 - **`gamecraft-cli mcp --net ws://HOST:PORT/ --file WORLD [--name NAME] [--role ROLE]
@@ -1065,9 +1072,10 @@ MCP server is a seat (`apps/gamecraft-cli/src/net.rs`), and the four commands of
   a lead before the server did, and its clock counted joined ticks, so a slow page drove
   nothing; a client's round trip was measured without the time between its frames; and the
   server's states of a tick the prediction had not reached yet were dropped.
-- **Open.** Two windows and a page in one picture (the round of Hearthward played by two pages
-  and a window); a mover's record applied to the running world in place, instead of a start over
-  at each relevancy change; `wss://`.
+- **Open.** A mover's record applied to the running world in place, instead of a start over
+  at each relevancy change; `wss://`. ~~Two windows and a page in one picture (the round of
+  Hearthward played by two pages and a window)~~: built 2026-12-11, below (*As built: the
+  example in two pages and a window*).
 
 | Test | Oracle |
 |---|---|
@@ -1188,6 +1196,184 @@ server sends. What the server holds does not change: everything.
 | `gamecraft-net` `lib` `resident::tests` | the cell of an entity is its root's, an item's its container's, and a missing parent or container ends the chain; the standing entities are listed by cell and follow their changes, a container's items with it; the agreement's two inequalities |
 | `gamecraft-net` `lib` `message::tests` | a resident message comes back as it went, its cells sorted and once, over its cap an error, and hostile shapes are errors |
 | `gamecraft-cli` `net_view` `a_client_s_picture_is_a_whole_build_of_its_resident_set` | a client holds the cubes of its 45 cells and two of three characters; its picture, streamed round its character, keeps all 182 entities of its document, leaves none out and is bit for bit a whole build of that document |
+
+## As built: the example in two pages and a window (2026-12-11)
+
+Hearthward's round, played by two joined windows and one that serves, through the window's own
+code (`apps/gamecraft/src/game/net.rs`): the same `Game` a native window and a page run, so
+the test of it stands in for both, and a browser smoke test drives two real pages, each in its
+own Chromium (`apps/gamecraft/browser-smoke/hearthward-smoke.mjs`).
+
+- **A host that watches.** `net.host` takes `play` (default true). A hosting window plays a
+  character of its own, as before, and keeps it from its seats; with `play: false` it only
+  serves and watches: `NetServer::set_host_characters` gets none, the window sends no input,
+  and every character is the seats'. *Decided*, because a hosting window took the first
+  character (Ana) and left one for two pages: the warden of a game whose players are all at
+  the seats is a host that watches. `net.profile` of a server says `play`. The command line's
+  server, which has no player, makes nothing of it.
+- **A window follows a plan.** `Game::follow_plan` (`?plan=<url>` in a page, `--plan FILE`
+  natively, with `?net=`/`--net`): a seat's plan, as `gamecraft-cli join --plan` runs one, but
+  carried out by the window between its frames against what its client shows
+  (`gamecraft_net::Plan`). Its requests go to the server as the window's own forwarded ones,
+  and their replies come back on the control channel as `net_reply` lines, as any request's
+  do. Once it is done, or when it fails, the keys are back. A plan is ticked on the server's
+  clock only: until the first session packet the link's clock is the window's joined ticks, a
+  few hundred, and a step begun on it had *not finished in 3600 ticks* at its second tick
+  once the server's came (a page joins a server thousands of ticks on: found in the smoke,
+  both plans failing before the warden played). A window in no session keeps the
+  plan until it joins one (a page reads its `?plan=` before it joins, once its frames run
+  steady; `plan_state` shows it at its first step meanwhile), and a window that returns to its
+  seat goes on with the plan where it was. A window that serves refuses a plan. `Plan::tick_with` is `Plan::tick`
+  over replies the host took off the client itself: the window shows every reply on its
+  channel, the plan's among them. `window.__gcNet.plan` (`{step, steps, done, failed, log}`) is
+  where the plan stands.
+- **The plan decides each tick of the prediction, from where the prediction has its
+  character.** The first design ticked the plan once a frame, from the timeline (the server's
+  states, six ticks behind the newest), and gave its input to every tick the frame stepped. A
+  page on a software renderer shows a frame a second or slower, and its prediction catches up
+  in one burst a frame: one decision a second or three, each carried out for the whole burst,
+  is a keeper that walks a frame's worth past its mark and back, and back: with frames of
+  three seconds neither keeper ever reached the ember. *Decided*: the plan is ticked in the
+  prediction's loop, once per tick it steps (`Joined::tick`), with `now` the prediction's tick,
+  and reads its own character where the prediction has it (`NetClient::show_position`: the
+  simulation's state of it, which a plan reads before the timeline; the document keeps where it
+  was written); what it does not predict, as the ember in another's hands, it still reads from
+  the timeline. While the prediction does not run (a seat without a character, or before its
+  record came) the plan is ticked once a frame, on the link's clock. So a keeper walks to its
+  mark in the prediction's time, whatever the pace of the frames.
+- **A keeper is where the server has it.** The prediction leads the server, and the server acts
+  on its own present: a `walk_to` step ends when the server's character is within `within_m`
+  of the mark as well as the prediction's (`NetClient::server_position`: the exact state of the
+  newest session packet), and a `take` walks on while the server's character is further than
+  `within_m` from the body, where the prediction's word stood before. Found twice (2026-12-11):
+  with a lead of a hundred ticks the first keeper's `put_down` was granted where the server
+  had it, a lead short of the handing stone, out of the second keeper's reach; and the second
+  keeper stood within reach in its prediction while the server had it 2.89 m from the ember
+  (the other keeper crossing its path, shown a lead and a trip late), and asked in place until
+  the step ran out. With the rule both plans end at sixty frames a second and at a frame a
+  second, and in the browser's pages.
+- **What a slow page can steer, and what it cannot.** An input reaches the server for the tick
+  it is stamped with only if it arrives before it: a burst at a frame sends the inputs of the
+  ticks from where the prediction was to the server's tick and the lead, and the lead is two
+  ticks, the round trip and the window's last frame, at most a hundred (`MAX_LEAD_TICKS`; the
+  server keeps a seat's inputs 120 ahead). The part before the server's tick is stale, the
+  part after is applied. A frame of up to the lead therefore sends no stale input and steers
+  every tick; a longer one leaves the ticks beyond the lead to the server's last input.
+  **The frame is the margin, and the least round trip** (found in the browser smoke,
+  2026-12-11). A page reads the server and answers its echoes once a frame, so its round trip
+  is about its frame; with two ticks of room the older half of every burst came after its
+  tick at frames of half a second, steady (measured: 1672 inputs applied, 1700 missing), and
+  two frames close together once measured no round trip at all, which stood for the next half
+  second and dropped the lead to two ticks. With the lead a frame longer, at a frame of half a
+  second in the browser (SwiftShader) both plans end and the round is won. Measured in the
+  window's test: at a frame a second the round is won (tick 3539, 59 s) with every tick's input
+  applied (3323, none late; 57 were before); at a frame of three seconds neither keeper arrives
+  (the ember "is not in front of" a keeper that was still walking when the ask came). *Open*
+  (`decisions.md`):
+  whether the lead's cap and the server's look-ahead grow to steer pages of two or three
+  seconds, or a slow page is told so.
+- **The browser smoke** (`hearthward-smoke.mjs`) opens the exported bundle's own page in each
+  of two Chromium processes (`?net=` and `?plan=`, no `?world=`: the bundled world is the built
+  one, byte for byte), at 320x180, on a software adapter. Measured there (2026-12-11, on a
+  shared build machine): with the lead covering the frame and the plan acting on the server's
+  position, six runs in a row played the round to its end in real pages (the second keeper at
+  the hearth 17 to 31 s of server time after the first took the ember), at 1.5 to 2 frames a
+  second; at 640x360 (1.3 to 1.9 s a frame) the round was won twice and the keepers' last
+  steps overshot. The smoke has three outcomes: a screenshot stops a page's clock for seconds
+  on SwiftShader and slows the other page with it, and when a page still drew more than a
+  quarter of the round in frames over 0.8 s (beyond what the lead steers) the plans, the round,
+  the interest checks and the inputs are **not judged** (exit 2): the machine was too loaded
+  for a verdict. Exit 1 is a judged check that failed, exit 0 all judged and passed.
+- **The warden is at the host's control channel.** The window that serves has no client to
+  run a plan with, so the warden's commands are sent to it as lines (`engine.execute`), as an
+  agent at the hosting window would; the first of them is the game's Play (`var.set {name:
+  phase, value: 1}`), which closes the start menu on every seat too: a seat's menus follow its
+  document, and the document travels.
+- **Found on the way.** A hosting window opened the start menu on every seat and left it there:
+  a plan's input is sent whatever menu is open, but the picture showed the menu. The warden's
+  Play travels with the document and closes it. **A server plays from its boot, and the
+  example's warden stand-in counted from the simulation's start**: in a browser the pages were
+  seated after 163 s (below), and the warden found `phase` 2: the stand-in had set the ember
+  down at 15 s and the round was lost at 135. The example's `played` trigger starts the
+  `warden` timer when `phase` becomes 1 (Play, the start menu's button), on a server and in a
+  window alike; before Play nothing runs, so a server waits for its players. A page's first
+  minute on SwiftShader is
+  shader compilation: the first frame comes in two seconds and the second after eighty to a
+  hundred and fifty, the GPU process on one core the while (Dawn makes a pipeline
+  synchronously, and the renderer's main thread waits for it); the clock is independent of the
+  canvas, so a smaller picture gains nothing there. Two pages in one browser compile in turn;
+  each in its own, at once. A reliable-channel unit a slow page acknowledged a second later
+  was resent four times before the acknowledgement came (`resend_ticks` 12): wasteful, and
+  correct.
+- **A seat let go is told, and returns.** The server forgot a seat it let go and left its
+  socket open, so the page went on sending into a connection nobody read: its `server_tick`
+  stood still, its round trip read ten seconds and nothing was told (seen in the browser smoke
+  as a page frozen at tick 891 while the server was at 8562). *Built*: `NetServer::take_let_go`
+  hands the host the connections of the seats it let go since its last look, each with why (not
+  heard from for `timeout_ticks`; could not keep up with the document, the records or the
+  messages), and `Serving` closes those sockets with a close frame that carries code 1000 and
+  the reason (`ws::close_frame_with`, cut to a control frame's 125 bytes). A socket is closed
+  well: the close frame is written, the write side ends, and a thread of its own reads on for
+  two seconds, for a socket dropped with data it did not read sends a reset and the other side
+  loses the frame and its reason. The native socket reads the code and the reason of a close
+  frame too (`SocketLink::ending`: `Closed(Some((code, reason)))`, `Closed(None)` for one
+  without, `Lost` for a stream that gave way), so a window says the same as a page:
+  `the server closed the connection (code 1000, the server let this seat go: it was not heard
+  from for 600 ticks)`. A window that named its session at its start (`?net=` in a page,
+  `--net` natively: `Game::join_returning`) then returns to the seat it held, with its token:
+  it joins again as a window that joins, and is told `...; the window returns to seat 1 (1 of
+  3)`. **Its hello promises the fingerprint of the document it opened with**, which
+  `ReturnTo` keeps for it (`Session::document()` when it named the session): the document it
+  is left with holds the round's edits and its view, and the server refused the returning page
+  of the smoke with `the server's project has the fingerprint 17b2a25fc11c5331 and this
+  client's 40e41ce228cd87ae`. The window's own world is not put back: the server's document
+  comes afresh when the seat is given again, and the plan the window followed goes on where it
+  was. The token is taken after a frame's packets are read, not before: a page blocked from
+  its hello until after the server let it go reads its welcome and the close in one frame, and
+  a page whose queue filled keeps what it holds (the welcome is the oldest of it) and drops
+  what comes. At most `MAX_RETURNS` (3) times in a row, and
+  what went before is forgotten after thirty seconds seated. It does not return when the
+  server refused it, ended the session on purpose (a close frame without a status, as
+  `net.leave` sends) or went away (1001); a connection that gave way or a page that did not
+  read its packets in time is returned from, once at most, and a return that cannot be made is
+  told and the window left.
+- **A page joins once its frames run steady.** A page with `?net=` joined at its start, and
+  its second frame (eighty to a hundred and fifty seconds of shader compilation on a software
+  adapter) outlasted `timeout_ticks`: it was let go before it drew one. *Built* (`App::frame`,
+  `LateJoin`): the page joins after three frames in a row under half a second, or at its
+  twelfth frame, whichever comes first, so a machine with a GPU joins within a few frames and
+  a software adapter after its compilation.
+- **The oracles, counted** (`apps/gamecraft/tests/hearthward_pages.rs`). At sixty frames a
+  second: the round is won at tick 1098 (18.3 s); both keepers' plans are done, neither failed,
+  the first took the ember once and put it down once, the second took it once; the objective is
+  done, `phase` 3 and one pass on the server and in every client's document; the second keeper
+  holds the ember; every replica a client holds is the server's of the tick it is labelled with
+  (6 checked); the prediction of the first keeper matched the server's exact state of its
+  character on 349 ticks and was corrected on 16, the second's on 310 and 55 (the pick-up and
+  the putting down are the client's own command's result, which it cannot foresee), none
+  dropped; the interest checks of each seat (9) all agreed and nothing was repaired; 1092
+  inputs applied for each character and none missing, none refused; the journal holds
+  `entity.add`, `body.pick_up`, `body.put_down`, `body.pick_up` and replays to its hash. At a
+  frame a second: the same round won at tick 3419; every replica the server's; matched 990 and
+  997 against corrected 35 and 28, 95 states of passed ticks dropped under newer ones; 3243
+  inputs applied of 3422, 57 missing; **the interest checks of a slow page differ**: 5 of 28
+  (a check is answered a second late, after more of the server's records came than the check's
+  tick knew), 2 repaired, none missed in a row, and what it holds at the end is the server's.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft` `hearthward_pages` `hearthward_is_won_by_two_keepers_in_joined_windows_and_a_warden_at_the_serving_window` | as the bullet above at sixty frames a second: the round won at tick 1098, every replica the server's, most predictions matched and the rest corrected, none dropped, every interest check agreed, every input applied, the journal replays |
+| `gamecraft` `hearthward_pages` `the_round_is_still_won_by_pages_whose_frames_take_a_second` | the same with two joined windows of a frame a second: won at tick 3539, every replica the server's, most predictions matched, fewer than one state in ten dropped, at most a quarter of the interest checks differed and each was repaired, and every tick has its input (until the lead covered the frame: 57 inputs were late) |
+| `gamecraft` `hearthward_pages` `a_window_that_hosts_playing_keeps_its_character_and_one_that_watches_keeps_none` | a hosting window that plays keeps its character and gives the seat another; one that watches keeps none, `net.profile` says `play` false, and the seat is given the first character |
+| `gamecraft` `hearthward_pages` `a_plan_is_refused_where_it_cannot_run_and_a_bad_one_names_the_step` | a bad step names the step and its key wherever the window is; a window in no session keeps a good plan at its first step and follows it once joined; one that serves refuses it; an empty one is done at once |
+| `gamecraft-net` `socket` `a_seat_not_heard_from_is_let_go_and_its_socket_is_closed` | a seated client that goes silent is let go after `timeout_ticks`, its socket is closed by the server in the same ticks, with code 1000 and the reason, and the server holds the connection no more |
+| `gamecraft-net` `ws` `a_close_frame_carries_a_code_and_a_reason_within_a_control_frame` | the close frame's payload is the code and the UTF-8 reason, masked as a client sends it, cut at a character's end within 125 bytes |
+| `gamecraft` `net` `a_window_that_named_its_session_returns_to_its_seat_when_the_server_lets_it_go` | three times the window is told why and returns to the same seat and character with its plan where it was, the fourth time it is told and left, and a server that stops is not returned to in a loop |
+| `gamecraft` `hearthward_pages` `a_page_let_go_mid_round_returns_to_its_seat_from_the_document_it_opened` | after the warden's `entity.add` travelled into its document, a window let go returns with the opening document's fingerprint, is seated again with the same character and is sent the document afresh with the edit |
+| `gamecraft` `net` `a_window_silent_from_its_hello_until_let_go_returns_to_its_seat` | over a link of ten ticks each way, a window that framed once (its hello) and then not until the server let it go is told, returns and is seated again |
+| `gamecraft` `net` `a_plan_kept_before_a_window_joined_starts_on_the_server_s_clock` | a plan kept before the window joined a server 7000 ticks into its run runs both its steps; it is not begun on the window's joined ticks |
+| `gamecraft` `app` `a_page_joins_once_its_frames_run_steady_and_by_the_twelfth_frame_at_the_latest` | three quick frames join at the third, a slow machine at the twelfth, a long frame starts the count again, a frame without a number is not quick |
+| `gamecraft-automation` `it` `protocol` `a_socket_hosts_joins_leaves_and_profiles_and_the_rest_names_why_it_cannot` | `net.host {play: false}` reaches the backend with it, its answer says `play` false, and a `play` that is no boolean names the parameter |
 
 ## The step plan
 

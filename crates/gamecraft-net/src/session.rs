@@ -613,6 +613,11 @@ pub struct NetServer {
     events: Vec<Event>,
     /// Welcomes and refusals, sent with the next packets.
     direct: Vec<(ClientId, Vec<u8>)>,
+    /// The seats let go since the host's last look, each with the connection it had and why:
+    /// the host closes that socket, so the client learns it ([`NetServer::take_let_go`]).
+    /// Before, the server forgot the connection and left the socket open, and a client blocked
+    /// in a long frame went on sending into nothing.
+    let_go: Vec<(ClientId, String)>,
     /// The exact states of the characters seats play, with the tick they are of
     /// ([`NetServer::note_owners`]).
     owner_states: BTreeMap<EntityId, (u64, Exact)>,
@@ -697,12 +702,21 @@ impl NetServer {
             standing,
             next_input_tick: 0,
             events: Vec::new(),
+            let_go: Vec::new(),
             direct: Vec::new(),
             stats: SessionStats::default(),
         })
     }
 
     /// The configuration.
+    /// The seats let go since the last call, each with the connection it had and why: the
+    /// host closes those sockets, saying it (as [`Serving`](crate::Serving) does), so that a
+    /// client learns it was let go and returns with its token instead of sending into a
+    /// connection nobody reads.
+    pub fn take_let_go(&mut self) -> Vec<(ClientId, String)> {
+        std::mem::take(&mut self.let_go)
+    }
+
     pub fn config(&self) -> &SessionConfig {
         &self.config
     }
@@ -771,6 +785,12 @@ impl NetServer {
 
     /// The seat goes absent: its connection and everything the replication knew of it go.
     fn make_absent(&mut self, seat_id: u32) {
+        self.make_absent_because(seat_id, None);
+    }
+
+    /// [`NetServer::make_absent`], and with `why` the seat's connection is the host's to
+    /// close, saying it: the seat was let go, not lost.
+    fn make_absent_because(&mut self, seat_id: u32, why: Option<&str>) {
         let Some(seat) = self.seats.get_mut(&seat_id) else {
             return;
         };
@@ -788,6 +808,9 @@ impl NetServer {
             // leaves nothing behind (its list of entities to tell it left among them).
             let _ = self.replication.remove_client(conn);
             self.conns.remove(&conn);
+            if let Some(why) = why {
+                self.let_go.push((conn, why.to_string()));
+            }
         }
         self.events.push(Event::Absent {
             seat: seat_id,
@@ -1584,7 +1607,10 @@ impl NetServer {
         // A client that cannot keep up with the document is let go; it returns with its token
         // and is sent the document afresh.
         for seat in overflowing {
-            self.make_absent(seat);
+            self.make_absent_because(
+                seat,
+                Some("the server let this seat go: it could not keep up with the document"),
+            );
         }
         Ok(())
     }
@@ -1743,7 +1769,10 @@ impl NetServer {
             }
         }
         for seat in overflowing {
-            self.make_absent(seat);
+            self.make_absent_because(
+                seat,
+                Some("the server let this seat go: it could not keep up with its records"),
+            );
         }
     }
 
@@ -1785,7 +1814,12 @@ impl NetServer {
             .map(|(id, _)| *id)
             .collect();
         for seat in silent {
-            self.make_absent(seat);
+            self.make_absent_because(
+                seat,
+                Some(&format!(
+                    "the server let this seat go: it was not heard from for {timeout} ticks"
+                )),
+            );
         }
         self.follow(world);
         let keep = self.absent.1;
@@ -2321,7 +2355,10 @@ impl NetServer {
         }
         // As for the document: a client that cannot keep up is let go.
         for seat in overflowing {
-            self.make_absent(seat);
+            self.make_absent_because(
+                seat,
+                Some("the server let this seat go: it could not keep up with its messages"),
+            );
         }
     }
 
@@ -2673,6 +2710,9 @@ pub struct NetClient {
     owner_states: Vec<(EntityId, u64, Exact)>,
     /// The newest tick of an owner state received.
     newest_owner_tick: u64,
+    /// Where the server last said each character of this seat is, and at which tick: the
+    /// newest of the exact states it sent ([`NetClient::server_position`]).
+    server_at: BTreeMap<EntityId, (u64, [f64; 3])>,
     /// Counts the changes of the world the client holds (an edit, a record that came or
     /// went), so that a predictor knows when to take it again.
     world_version: u64,
@@ -2698,6 +2738,9 @@ pub struct NetClient {
     /// ([`crate::resident`]): `None` until it was told (a seat that looked at nothing holds
     /// everything).
     resident: Option<ResidentCells>,
+    /// Where the host that runs this client shows its own character, ahead of the server's
+    /// states: a window's prediction ([`NetClient::show_position`]).
+    shown: Option<(EntityId, [f64; 3])>,
 }
 
 impl NetClient {
@@ -2727,6 +2770,7 @@ impl NetClient {
             interp_ticks: INTERP_TICKS,
             owner_states: Vec::new(),
             newest_owner_tick: 0,
+            server_at: BTreeMap::new(),
             world_version: 0,
             check_answer: None,
             events: Vec::new(),
@@ -2736,8 +2780,36 @@ impl NetClient {
             now: 0,
             echo_answers: Vec::new(),
             resident: None,
+            shown: None,
             stats: NetClientStats::default(),
         })
+    }
+
+    /// Says where the host shows the character `id` this client plays, as a window's
+    /// prediction has it, ahead of the server's states: a plan
+    /// ([`crate::plan`](crate)) reads it before the timeline, so that it decides each tick
+    /// from where the prediction has the character, whatever the pace of the frames. A
+    /// position that is not finite, or the character's not being this client's, changes
+    /// nothing; [`NetClient::forget_position`] drops it.
+    pub fn show_position(&mut self, id: EntityId, position: [f64; 3]) {
+        if self.welcome.as_ref().is_some_and(|w| w.owned.contains(&id))
+            && position.iter().all(|v| v.is_finite())
+        {
+            self.shown = Some((id, position));
+        }
+    }
+
+    /// Forgets where the host showed its own character ([`NetClient::show_position`]): the
+    /// timeline is read again.
+    pub fn forget_position(&mut self) {
+        self.shown = None;
+    }
+
+    /// Where the host last said it shows its own character, if it did and `id` is it.
+    pub fn shown_position(&self, id: EntityId) -> Option<[f64; 3]> {
+        self.shown
+            .filter(|(shown, _)| *shown == id)
+            .map(|(_, position)| position)
     }
 
     /// The cells whose records the client keeps, as the server last said them; `None` until
@@ -2766,6 +2838,14 @@ impl NetClient {
     /// call, oldest first, each with the tick it is of: what a [`Predictor`](crate::Predictor) reconciles with.
     pub fn take_owner_states(&mut self) -> Vec<(EntityId, u64, Exact)> {
         std::mem::take(&mut self.owner_states)
+    }
+
+    /// Where the server last said the character `id` is, and at which tick: its exact state
+    /// in the newest session packet that named it. `None` until the server said, and for a
+    /// character this seat does not play. It is the server's present, a round trip old at
+    /// least: what it will act on when a request comes.
+    pub fn server_position(&self, id: EntityId) -> Option<(u64, [f64; 3])> {
+        self.server_at.get(&id).copied()
     }
 
     /// Counts every change of the world the client holds; a predictor over an older count
@@ -2983,6 +3063,7 @@ impl NetClient {
             // A packet overtaken by a newer one says nothing new.
             if *tick >= self.newest_owner_tick {
                 self.newest_owner_tick = *tick;
+                self.server_at.insert(*id, (*tick, exact.position));
                 self.owner_states.push((*id, *tick, *exact));
             }
         }

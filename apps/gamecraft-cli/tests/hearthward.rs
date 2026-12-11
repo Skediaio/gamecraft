@@ -1,7 +1,8 @@
 //! Hearthward, the networked example of `examples/hearthward`, through the built binary: the
 //! world is what its `build.json` builds, its project opens, and a world nobody directs is
-//! not left without an ember: the warden's stand-in sets it down after fifteen seconds and the
-//! round's clock starts, with no trigger failing. The round itself is played over the network
+//! not left without an ember once it is played: fifteen seconds after Play the warden's
+//! stand-in sets the ember down and the round's clock starts, with no trigger failing (and
+//! nothing runs before Play: a server waits for its players). The round itself is played over the network
 //! (`crates/gamecraft-net/tests/hearthward.rs`, `tests/net_hearthward.rs`).
 #![allow(
     clippy::unwrap_used,
@@ -54,7 +55,11 @@ fn hearthward_world_is_what_its_build_script_builds() {
 #[test]
 fn without_a_warden_the_stand_in_sets_the_ember_down_and_the_clock_starts() {
     let temp = Temp::new("hearthward-alone");
-    let script = temp.write("idle.json", "[]");
+    // Play, as the start menu's button does; then nobody directs the game.
+    let script = temp.write(
+        "idle.json",
+        r#"[["var.set", {"name": "phase", "value": 1}]]"#,
+    );
     for world in [game().join("world.gamecraft"), game().join("project")] {
         let ran = run(&[
             "play",

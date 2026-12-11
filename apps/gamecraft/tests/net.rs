@@ -674,6 +674,278 @@ fn seated_through_a_slow_link() -> (Game, Game, EntityId, Clock) {
 /// stamped a round trip and two ticks ahead. With half a round trip every input came after
 /// its tick, over a link of more than two ticks each way, and the server drops those without
 /// a word: it took none.
+/// A window that named its session returns to the seat the server let go. The server closes
+/// the socket of a seat it does not hear from for `timeout_ticks` (600: a page whose one
+/// long frame, a software adapter's shader compilation, outlasts it), saying why, and the
+/// seat waits for its token: before, the server left the socket open, the page went on
+/// sending into nothing and its clock stood still. Now the window is told, returns with its
+/// token and plays the same character again, at most three times in a row; a server that
+/// ends the session on purpose (`net.leave`) is not returned to.
+#[test]
+fn a_window_that_named_its_session_returns_to_its_seat_when_the_server_lets_it_go() {
+    let mut host = Game::new(world());
+    let mut guest = Game::new(world());
+    let url = host.serve(0).expect("the window serves its world");
+    host.frame(DT);
+    guest
+        .join_returning(&url)
+        .expect("the window joins, to return");
+    let seat = |host: &mut Game, guest: &mut Game| -> Option<EntityId> {
+        for _ in 0..400 {
+            both(host, guest);
+            if let Some(id) = guest.joined_character() {
+                return Some(id);
+            }
+        }
+        None
+    };
+    let own = seat(&mut host, &mut guest).expect("the server gives the window a seat");
+    assert_eq!(guest.link_brief()["returns"], 0);
+    // The plan it follows goes on after a return: it was at its second step when the server
+    // let the seat go, and is still there, not from the first step again.
+    guest
+        .follow_plan(&json!([{"wait": 2}, {"walk_to": [66.0, 60.0]}]))
+        .expect("a plan");
+    for _ in 0..150 {
+        both(&mut host, &mut guest);
+    }
+    assert_eq!(
+        guest.plan_state()["step"],
+        json!(1),
+        "{:?}",
+        guest.plan_state()
+    );
+    // What the guest was told of the session, once the server's close reached its reader.
+    let word = |guest: &mut Game| {
+        for _ in 0..50 {
+            let line = guest
+                .take_notices()
+                .into_iter()
+                .find(|line| line.contains("returns to seat") || line.contains("left the network"));
+            if line.is_some() {
+                return line;
+            }
+            guest.frame(DT);
+            settle();
+        }
+        None
+    };
+
+    // Three times: the guest's frames stop for longer than the timeout, the server lets its
+    // seat go and closes its socket, and the guest's next frames return to the seat.
+    for returns in 1..=3_u64 {
+        for _ in 0..700 {
+            host.frame(DT);
+        }
+        settle();
+        let told = word(&mut guest).unwrap_or_else(|| {
+            panic!(
+                "round {returns}: the window was not told: {:?}",
+                guest.net_brief()
+            )
+        });
+        assert!(
+            told.contains("the server let this seat go: it was not heard from for 600 ticks")
+                && told.contains(&format!("returns to seat 1 ({returns} of 3)")),
+            "round {returns}: {told}"
+        );
+        assert_eq!(guest.net_role(), Some("client"), "round {returns}");
+        assert_eq!(guest.link_brief()["returns"], returns);
+        let again = seat(&mut host, &mut guest)
+            .unwrap_or_else(|| panic!("round {returns}: not seated again"));
+        assert_eq!(again, own, "round {returns}: the same seat and character");
+        assert_eq!(
+            guest.plan_state()["step"],
+            json!(1),
+            "round {returns}: the plan goes on where it was: {:?}",
+            guest.plan_state()
+        );
+        // It holds the seat a while: what it is shown is the server's world again.
+        for _ in 0..70 {
+            both(&mut host, &mut guest);
+        }
+    }
+
+    // The fourth time it stays out: told why, in its own world.
+    for _ in 0..700 {
+        host.frame(DT);
+    }
+    settle();
+    let told = word(&mut guest).expect("told that it left");
+    assert!(
+        told.contains("the server let this seat go") && told.contains("left the network session"),
+        "{told}"
+    );
+    assert_eq!(guest.net_role(), None);
+    assert!(
+        guest.session().is_playing(),
+        "its own world plays here again"
+    );
+    // The plan it was given stays its own, at its first step: followed again if it joins.
+    assert_eq!(
+        (
+            guest.plan_state()["step"].clone(),
+            guest.plan_state()["steps"].clone()
+        ),
+        (json!(0), json!(2)),
+        "{:?}",
+        guest.plan_state()
+    );
+
+    // A server that ends the session on purpose is not returned to: its close frame says so
+    // when the guest reads it, and when a reset hides it (a server that stops reading first)
+    // the one attempt cannot connect and the window stays out; never a loop.
+    let (mut host, mut guest, _) = host_and_guest_returning();
+    host.leave().expect("the server stops");
+    let told = word(&mut guest).expect("told that the session ended");
+    let closed = told.contains("the server closed the connection");
+    let refused_again = told.contains("returning to seat 1 failed: cannot connect");
+    assert!(
+        (closed || refused_again) && told.contains("left the network"),
+        "{told}"
+    );
+    assert_eq!(guest.net_role(), None, "{:?}", guest.net_brief());
+    assert_eq!(guest.link_brief()["returns"], Value::Null);
+}
+
+/// A window that said its hello and then showed no frame until the server let it go returns
+/// to its seat all the same: a page that joined and was blocked in its next frame (a pipeline
+/// compiled) for longer than the timeout reads its welcome and the close together. Its token
+/// is taken after what came is read, not before (found in the browser smoke, 2026-12-11: a
+/// page was told and left for it had none).
+#[test]
+fn a_window_silent_from_its_hello_until_let_go_returns_to_its_seat() {
+    let mut host = Game::new(world());
+    let url = host.serve(0).expect("the window serves its world");
+    // Over a link of ten ticks each way, so that nothing the server answers is read within
+    // the frame that asked.
+    let clock = Clock::default();
+    let port = lagging_link(&url, &clock);
+    let mut guest = Game::new(world());
+    host.frame(DT);
+    guest
+        .join_returning(&format!("ws://127.0.0.1:{port}/"))
+        .expect("the window joins, to return");
+    // The states of the server's seats, as `net.state` tells them.
+    let seats = |host: &mut Game| -> Vec<String> {
+        let line = json!({"id": 0, "method": "engine.execute", "params": {"command": "net.state", "params": {}}});
+        let reply: Value = serde_json::from_str(&host.control(&line.to_string()).expect("a reply"))
+            .expect("the reply is JSON");
+        reply["result"]["seats"]
+            .as_array()
+            .map(|seats| seats.iter().map(|seat| seat["state"].to_string()).collect())
+            .unwrap_or_default()
+    };
+    // A tick of the host, with what the link held going when its time came.
+    let host_tick = |host: &mut Game, clock: &Clock| {
+        host_frame(host, clock);
+        clock.release();
+        std::thread::sleep(Duration::from_secs_f64(DT));
+    };
+    // One frame of the guest: its hello goes out over the link, and it reads nothing. Then
+    // its frames stop: the server seats it and, hearing nothing more, lets it go and closes
+    // the socket. Its welcome is still on its way.
+    guest.frame(DT);
+    for _ in 0..200 {
+        host_tick(&mut host, &clock);
+    }
+    assert_eq!(
+        seats(&mut host),
+        ["\"connected\""],
+        "the server seated the window"
+    );
+    for _ in 0..700 {
+        host_tick(&mut host, &clock);
+    }
+    assert_eq!(seats(&mut host), ["\"absent\""], "let go for its silence");
+    // Its next frame reads the welcome and the close together: it returns all the same.
+    let mut told = Vec::new();
+    for _ in 0..400 {
+        guest.frame(DT);
+        host_tick(&mut host, &clock);
+        settle();
+        told.extend(guest.take_notices());
+        if guest.joined_character().is_some() && told.iter().any(|l| l.contains("returns")) {
+            break;
+        }
+    }
+    assert!(
+        told.iter().any(|line| line.contains("returns to seat")),
+        "{told:?}"
+    );
+    assert!(
+        !told.iter().any(|line| line.contains("left the network")),
+        "{told:?}"
+    );
+    assert!(
+        guest.joined_character().is_some(),
+        "seated again: {:?}",
+        guest.net_brief()
+    );
+    assert_eq!(guest.link_brief()["returns"], 1);
+}
+
+/// A plan a window kept before it joined starts on the server's clock. Until the first
+/// session packet the link's clock is the window's joined ticks (a few hundred), and the
+/// plan's first step began on it; the server of a page that joins late is thousands of ticks
+/// on, and the step had "not finished in 3600 ticks" at its second tick. Found in the browser
+/// smoke (2026-12-11): both keepers' plans failed before the warden played.
+#[test]
+fn a_plan_kept_before_a_window_joined_starts_on_the_server_s_clock() {
+    let mut host = Game::new(world());
+    let url = host.serve(0).expect("the window serves its world");
+    // The server is far into its run when the window joins, as a page's is.
+    for _ in 0..7000 {
+        host.frame(DT);
+    }
+    let mut guest = Game::new(world());
+    guest
+        .follow_plan(&json!([{"wait": 1}, {"walk_to": [61.0, 60.0]}]))
+        .expect("the plan is kept");
+    guest
+        .join_returning(&url)
+        .expect("the window joins, to return");
+    let mut seated_at = None;
+    for now in 0..400 {
+        both(&mut host, &mut guest);
+        if guest.joined_character().is_some() {
+            seated_at = Some(now);
+            break;
+        }
+    }
+    assert!(seated_at.is_some(), "seated within 400 frames");
+    for _ in 0..400 {
+        both(&mut host, &mut guest);
+    }
+    let plan = guest.plan_state();
+    assert_eq!(
+        (plan["failed"].clone(), plan["done"].clone()),
+        (Value::Null, json!(true)),
+        "the plan ran on the server's clock: {plan}"
+    );
+}
+
+/// [`host_and_guest`], with a guest that named the session.
+fn host_and_guest_returning() -> (Game, Game, EntityId) {
+    let mut host = Game::new(world());
+    let mut guest = Game::new(world());
+    let url = host.serve(0).expect("the window serves its world");
+    host.frame(DT);
+    guest
+        .join_returning(&url)
+        .expect("the window joins, to return");
+    let mut own = None;
+    for _ in 0..400 {
+        both(&mut host, &mut guest);
+        if let Some(id) = guest.joined_character() {
+            own = Some(id);
+            break;
+        }
+    }
+    let own = own.expect("the server gives the window a seat within 400 frames");
+    (host, guest, own)
+}
+
 #[test]
 fn a_joined_window_stamps_its_inputs_to_arrive_in_time_over_a_slow_link() {
     // Ten ticks each way: more than the two the old half round trip covers.

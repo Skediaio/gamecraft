@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: The lead of a joined window covers its last frame, and a plan acts on where the server has its character
+
+Built for Hearthward in two browser pages (`design/networking.md`, *As built: the example in
+two pages and a window*).
+
+- **The lead is two ticks, the measured round trip (at least the window's last frame) and that
+  frame, at most a hundred** (`LEAD_TICKS`, `MAX_LEAD_TICKS`). It was two ticks and the round
+  trip. A page reads the server and answers its echoes once a frame, so its round trip is
+  about its frame: the two ticks were all the room its next burst had, and at frames of half a
+  second, steady, the older half of every burst came after its tick (measured in Chromium on
+  a software adapter: 1672 inputs applied, 1700 missing). Two frames close together once
+  measured no round trip, and that stood for the next half second with the lead down to two
+  ticks. With the frame in the lead a window of a frame a second applies every tick's input
+  (3323, none late; 57 were late before). Chosen over a fixed margin: a window of sixty frames
+  a second gains one tick, and nothing changes for it.
+- **A `walk_to` step ends when the server's character is at the mark too, and a `take` walks
+  on while the server's character is far from the body** (`NetClient::server_position`). The
+  prediction leads the server and the server acts on its own present: ending a step on the
+  prediction alone put the ember down a lead short of the handing stone, out of the second
+  keeper's reach, and had the second keeper stand within reach in its prediction, 2.89 m from
+  the ember on the server, asking in place until the step ran out. Chosen over a smaller lead:
+  the lead is what makes a slow page steerable.
+- **A plan is ticked on the server's clock only**, never on the window's joined ticks before
+  the first session packet: a page joins a server thousands of ticks on, and its first step
+  had "not finished in 3600 ticks" at its second tick.
+
 ### 2026-12-11: Getting up is a pack's clip by name, with its moments read from the file; the engine's own swing stays as the fallback
 
 Roadmap item M6, *getting up as it really goes, from a pack's clip* (`design/animation.md`,
@@ -9153,6 +9179,41 @@ project was open.
   `--from`, a journal's path) stay relative to the folder it runs in.
 
 ## Open
+
+### An exported game's languages (open since 2026-12-11)
+
+A message shown with a key (`message.show {text: {key}}`) is translated from the project's
+`lang/<tag>.json` and its packs'. An export copies the world, its models, fonts, sounds and
+ground; it does not carry the languages, and `design/locale.md` does not say where they live
+in a bundle. So a page of Hearthward's exported bundle shows `hearthward.msg_welcome` where a
+window of the project shows "Two keepers, one ember: wait for the warden to set it down."
+(found in the stills of the browser smoke; `locale.list` of the bundle's world file counts 166
+keys a language, the project's 187). **Options:** (a) the exported world file carries the
+languages it uses (as it carries its fonts' names): one file, nothing to forget, and a world
+file opened natively translates too; (b) the bundle gets a `lang/` folder beside the world
+file, fetched by the page and found by a native window through the pack it finds above the
+file. **Proposal:** (a): a bundle is one folder a person may move, and the texts are the
+world's as its menus are. The developer decides.
+
+### Networking: how far ahead a slow page may steer (open since 2026-12-11)
+
+A joined window's prediction runs a lead ahead of the server: two ticks, the round trip (at
+least its last frame) and that frame, at most a hundred (`MAX_LEAD_TICKS`), and the server
+keeps a seat's inputs 120 ticks ahead. An input arrives in time for its tick only from within
+that lead, so a page whose frame takes longer than the lead steers the ticks of the lead and
+leaves the rest to its last input. A frame of half a second plays Hearthward's round to its
+end in two browser pages, and one of a second does in the window's test; one of two seconds
+and more does not (the keepers overshoot their marks: `design/networking.md`, *As built: the
+example in two pages and a window*). A page on a software renderer in a browser's smoke test
+draws a frame every half second at 320x180 and every second or two at 640x360.
+
+**Options:** (a) leave it: a page slower than 1.7 s a frame is unplayable anyway, and the
+smoke test sizes its pictures (320x180) so its frames stay under the lead; (b) raise the cap of the lead
+and the server's look-ahead together (150 or 200 ticks), which makes every client predict
+further ahead and rewind further at a correction; (c) a seat sends, each frame, the inputs of
+the ticks beyond the lead as a script the server applies tick by tick until a newer one comes.
+**Proposal:** (a) now, (c) when a page of a game must play on a machine that slow. The
+developer decides.
 
 ### Brakes and tyres: the default brake locks the rear wheels
 

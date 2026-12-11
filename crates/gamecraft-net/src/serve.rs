@@ -166,6 +166,7 @@ impl Serving {
         for id in ended {
             self.drop_connection(id);
         }
+        self.drop_let_go();
         let events = self.net.run_requests(now, session);
         for (_, entity, input) in self.net.take_inputs(now) {
             let mut params = input;
@@ -212,6 +213,7 @@ impl Serving {
         for conn in lost {
             self.drop_connection(conn);
         }
+        self.drop_let_go();
         true
     }
 
@@ -224,6 +226,7 @@ impl Serving {
         // Only a message too large for the channel fails here, and then the edit is dropped;
         // the next tick carries the state of then.
         let _ = self.net.sync_document(self.now, world, None, journal);
+        self.drop_let_go();
     }
 
     /// Answers `net.state` on a serving host: the session's report, where the epochs go and
@@ -296,6 +299,18 @@ impl Serving {
             link.close();
         }
         let _ = self.net.disconnect(id);
+    }
+
+    /// Closes the sockets of the seats the session let go since the last call, with a close
+    /// frame that says why: a seat not heard from, or one that could not keep up. Without it
+    /// the client never learns it was let go, and sends into a connection nobody reads.
+    fn drop_let_go(&mut self) {
+        for (id, reason) in self.net.take_let_go() {
+            if let Some(link) = self.sockets.get_mut(&id) {
+                link.close_saying(Some((1000, reason)));
+            }
+            self.drop_connection(id);
+        }
     }
 }
 

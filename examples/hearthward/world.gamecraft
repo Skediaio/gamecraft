@@ -290,7 +290,23 @@
               "key": "hearthward.msg_welcome"
             }
           }
-        },
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "played",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      },
+      "if": {
+        "var": "phase",
+        "op": "==",
+        "value": 1.0
+      },
+      "do": [
         {
           "command": "timer.start",
           "params": {

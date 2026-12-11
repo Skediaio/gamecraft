@@ -278,9 +278,14 @@ fn newest_source(workspace: &Path) -> Option<(PathBuf, SystemTime)> {
     ] {
         files.push(workspace.join(rel));
     }
-    for rel in [".cargo", "apps/gamecraft-cli"] {
-        tree(&workspace.join(rel), &mut files);
+    tree(&workspace.join(".cargo"), &mut files);
+    // The CLI's manifest, its build script and its `src/`: not its `tests/`, which cargo
+    // builds the binary without.
+    let cli = workspace.join("apps/gamecraft-cli");
+    for rel in ["Cargo.toml", "build.rs"] {
+        files.push(cli.join(rel));
     }
+    tree(&cli.join("src"), &mut files);
     if let Ok(crates) = std::fs::read_dir(workspace.join("crates")) {
         for crate_ in crates.flatten() {
             let dir = crate_.path();
@@ -448,16 +453,20 @@ mod tests {
         let engine = Engine::latest(&target, &workspace).unwrap().unwrap();
         assert!(engine.cli.ends_with("release/gamecraft-cli"));
         // A test file or an example newer than the binary does not make it stale: cargo
-        // builds the CLI again without them.
-        at(
-            &workspace.join("crates/c/tests/it.rs"),
-            now + Duration::from_secs(3600),
-        );
-        at(
-            &workspace.join("examples/g/world.gamecraft"),
-            now + Duration::from_secs(3600),
-        );
-        assert!(Engine::find(&target, "release", &workspace).is_ok());
+        // builds the CLI again without them (the CLI's own tests too: found when an export
+        // was refused after a test of `apps/gamecraft-cli/tests` was edited).
+        for rel in [
+            "crates/c/tests/it.rs",
+            "examples/g/world.gamecraft",
+            "apps/gamecraft-cli/tests/it.rs",
+        ] {
+            let file = put(&workspace, rel, "// a test: not built into the CLI");
+            at(&file, now + Duration::from_secs(3600));
+            assert!(
+                Engine::find(&target, "release", &workspace).is_ok(),
+                "{rel} made the binary stale"
+            );
+        }
         // A source does.
         at(&source, now + Duration::from_secs(7200));
         assert!(stale(

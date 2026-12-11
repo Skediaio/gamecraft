@@ -328,7 +328,24 @@
             },
             "seconds": 6
           }
-        },
+        }
+      ]
+    }
+  ],
+  [
+    "trigger.add",
+    {
+      "id": "played",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      },
+      "if": {
+        "var": "phase",
+        "op": "==",
+        "value": 1
+      },
+      "do": [
         {
           "command": "timer.start",
           "params": {
