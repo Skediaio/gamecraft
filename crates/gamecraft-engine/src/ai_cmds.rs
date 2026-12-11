@@ -133,8 +133,9 @@ fn set_spec() -> CommandSpec {
          pauses `wary_pause_s` at each corner of its route and looks towards the last shot it \
          heard (remembered for `wary_s`) or the enemy it last knew; from `alert_at` (default \
          combat) it leaves its route to search there for `search_s`, and returns. With \
-         `crouch_when_wary` (default false) that patrol crouches from `wary_at` on, in whatever \
-         state it is, until it is calm again, unless ordered to stand or lie (`gm.order`). \
+         `crouch_when_wary` (default false) that patrol, or a guard (2026-12-11), crouches from \
+         `wary_at` on, in whatever state it is, until it is calm again, unless ordered to stand \
+         or lie (`gm.order`) or held down by a cover that names a stance. \
          Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
          behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
@@ -244,9 +245,10 @@ fn set_spec() -> CommandSpec {
             param(
                 "crouch_when_wary",
                 T::Boolean,
-                "Whether a patrol crouches while it is wary or alert, from `wary_at` until it is \
-                 calm again, in whatever state it is; a stance ordered with `gm.order` wins. \
-                 Default false.",
+                "Whether a patrol, or a guard (2026-12-11), crouches while it is wary or alert, \
+                 from `wary_at` until it is calm again, in whatever state it is; a stance \
+                 ordered with `gm.order` wins, and so does a cover that names a stance (a \
+                 fallen trunk's, a low wall's). Default false.",
             ),
             param(
                 "held_after_s",

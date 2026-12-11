@@ -28,7 +28,13 @@
 //!   bound is ranked by what bounding needs, and the cover query is asked for the covers
 //!   that lie towards the threat ([`crate::cover::CoverAsk::towards`], 2026-12-07): by score
 //!   alone the nearest covers took the budget, and a row of cover ahead was never checked,
-//!   so a team could not bound through two rows. Nobody fires while a team mate crosses its
+//!   so a team could not bound through two rows. A cover to bound to is a place behind a
+//!   solid or one the relief of the terrain hides
+//!   ([`crate::cover::CoverPoint::hidden_by_the_relief`], 2026-12-11): where no solid is in
+//!   reach the team bounds along the relief, from fold to fold (a bound along it closes on
+//!   the threat by half the length of its way at least: by progress alone the team shuttled
+//!   along the last fold), and a member without dead ground ahead holds behind the cover it
+//!   has. Nobody fires while a team mate crosses its
 //!   line of fire ([`HOLD_FIRE_ANGLE_DEG`]). The behaviours make the inputs (`behaviour.rs`,
 //!   *Teams*).
 //!

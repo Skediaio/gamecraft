@@ -835,8 +835,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
   (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
   moves from cover to cover for `bound_s` while the other holds its cover and fires
-  from its peeks, and they swap. A patrol crouches while it is wary or alert when its
-  behaviour sets `crouch_when_wary` (`ai.set`).
+  from its peeks, and they swap. A patrol, or a guard, crouches while it is wary or alert
+  when its behaviour sets `crouch_when_wary` (`ai.set`).
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
 - **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how

@@ -23,7 +23,9 @@
 //! The state this needs (the noise, the pause and the corners it paused at, the place it last
 //! searched) is kept in [`Patrol`], on what the behaviour knows ([`crate::ai::Ai`]), and is in
 //! the state hash under [`HASH_MARK_PATROL`] only while any patrol has some: a world where no
-//! patrol ever heard a shot nor paused hashes as it did.
+//! patrol ever heard a shot nor paused hashes as it did. A guard shares the stance from the
+//! mode ([`takes_a_stance`], 2026-12-11): it has no route, and its mode is its alertness
+//! ([`guard_mode`]), so nothing of it is remembered here.
 
 use gamecraft_math::StateHasher;
 use gamecraft_world::{Alertness, Behaviour, EntityId};
@@ -260,6 +262,41 @@ pub(crate) fn on_the_route(
 /// leaves its route only when alert, and once per place ([`Patrol::leaves`]).
 pub(crate) fn of_a_route(ai: bool, mode: gamecraft_world::BehaviourMode) -> bool {
     ai && mode == gamecraft_world::BehaviourMode::Patrol
+}
+
+/// Whether the behaviour takes its stance from its mode with `crouch_when_wary`
+/// (`docs/design/ai.md`, *A stance from alertness*): a patrol or a guard with the numbers.
+pub(crate) fn takes_a_stance(ai: bool, mode: gamecraft_world::BehaviourMode) -> bool {
+    ai && matches!(
+        mode,
+        gamecraft_world::BehaviourMode::Patrol | gamecraft_world::BehaviourMode::Guard
+    )
+}
+
+/// The mode the stance of a behaviour follows with `crouch_when_wary`
+/// ([`crate::behaviour::Mind::in_its_stance`]): a patrol's ([`Patrol::mode`]); a guard's is
+/// its alertness alone ([`guard_mode`]).
+pub(crate) fn stance_mode(patrol: &Patrol, ai: &Ai, b: &Behaviour) -> PatrolMode {
+    if b.mode == gamecraft_world::BehaviourMode::Guard {
+        guard_mode(ai, b)
+    } else {
+        patrol.mode(ai, b)
+    }
+}
+
+/// The mode of a guard (2026-12-11): its alertness. A guard has no route to leave and keeps
+/// no shot of its own (one it heard it searches for, as any behaviour does), so what it is
+/// wary of is what the simulation says it is: alert from `alert_at`, or while it reacts to
+/// an enemy it does not see; wary from `wary_at`.
+pub(crate) fn guard_mode(ai: &Ai, b: &Behaviour) -> PatrolMode {
+    let level = ai.alertness.rank();
+    if level >= b.alert_at.rank() || ai.unseen_react().is_some() {
+        PatrolMode::Alert
+    } else if level >= b.wary_at.rank() {
+        PatrolMode::Wary
+    } else {
+        PatrolMode::Calm
+    }
 }
 
 fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {

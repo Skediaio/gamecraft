@@ -1718,10 +1718,11 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         "crouch_when_wary",
         "boolean",
         None,
-        "Whether a patrol crouches while it is wary or alert, from wary_at until it is calm \
-         again, in whatever state it is; a stance ordered with gm.order wins. One of the AI \
-         numbers: a behaviour that sets only this one knows its enemies gradually. Default \
-         false; written only when true.",
+        "Whether a patrol, or a guard (2026-12-11), crouches while it is wary or alert, from \
+        wary_at until it is calm again, in whatever state it is; a stance ordered with \
+        gm.order wins, and so does a cover that names a stance (a fallen trunk's, a low \
+        wall's). One of the AI numbers: a behaviour that sets only this one knows its enemies \
+        gradually. Default false; written only when true.",
     ),
 ];
 
