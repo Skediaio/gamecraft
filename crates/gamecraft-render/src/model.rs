@@ -1322,6 +1322,7 @@ pub fn parse_with_clips(
                             ClipInfo {
                                 speed_mps: said.speed_mps.map(|v| v as f32),
                                 looped: said.looped,
+                                get_up: said.get_up,
                             },
                         )
                     }))
@@ -1447,6 +1448,7 @@ fn clips_from_list(
                     ClipInfo {
                         speed_mps: Some(clip.speed_mps as f32),
                         looped: Some(clip.loop_),
+                        get_up: recipe.get_up,
                     },
                 ));
             }

@@ -51,6 +51,12 @@ change.
 |---|---|---|
 | `vendor/glamx`, root `Cargo.toml` (`[patch.crates-io]`) | `glamx` 0.3.1 by Dimforge, as published, with one change in `src/eigen3.rs`: its 3x3 symmetric eigensolver calls `acos` and `cos` through `simba::scalar::ComplexField`, so that its `libm` feature reaches them (in a std build they went to the platform's maths library, and a body's inertia differed in its last bits by platform). The copy, the patch and its reason are in `vendor/glamx/GAMECRAFT.md` and `docs/development.md`, *The patched glamx*; both go when a release of glamx has the change | MIT OR Apache-2.0 |
 
+## Test data made here
+
+| Where | Origin | Licence |
+|---|---|---|
+| `crates/gamecraft-render/tests/fixtures/get-up.clip.json` | Made by `tools/characters/get_up_clip.py`: the engine's own mannequin's `pose_prone` and `pose_stand` with the key poses between them aimed by hand (the legs and arms solved with two bones), for the tests of a get-up from a clip. Test data, not an asset the engine plays; nothing is captured and nothing is copied | CC0-1.0 |
+
 ## Assets made from others' data
 
 | Where | Origin | Licence |

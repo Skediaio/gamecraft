@@ -2033,10 +2033,14 @@ pub struct Recipe {
     pub unit_m: Option<f64>,
     /// The frame rate a glTF source is sampled at (30).
     pub fps: Option<f64>,
+    /// The moments of a get-up clip ([`crate::skin::Moments`]; `docs/design/animation.md`,
+    /// *Down and alive, and getting up*): `interruptible_s` and `weight_bearing_s`, in front
+    /// of what the file says of a clip of the same name.
+    pub get_up: crate::skin::Moments,
     pub options: Options,
 }
 
-const RECIPE_KEYS: [&str; 14] = [
+const RECIPE_KEYS: [&str; 16] = [
     "name",
     "source",
     "clip",
@@ -2051,7 +2055,12 @@ const RECIPE_KEYS: [&str; 14] = [
     "loop",
     "contact_speed_mps",
     "contact_height_m",
+    "interruptible_s",
+    "weight_bearing_s",
 ];
+
+/// The most a recipe's moments may be, seconds: as a least time of a graph's state.
+pub const MAX_MOMENT_S: f64 = 3600.0;
 
 impl Recipe {
     /// The recipe as the JSON of a clip list.
@@ -2069,6 +2078,14 @@ impl Recipe {
         put("animation", self.animation.clone().map(Value::from));
         put("unit_m", self.unit_m.map(Value::from));
         put("fps", self.fps.map(Value::from));
+        put(
+            "interruptible_s",
+            self.get_up.interruptible_s.map(Value::from),
+        );
+        put(
+            "weight_bearing_s",
+            self.get_up.weight_bearing_s.map(Value::from),
+        );
         put("scheme", self.options.scheme.map(|s| Value::from(s.name())));
         put("facing_deg", self.options.facing_deg.map(Value::from));
         put("scale", self.options.scale.map(Value::from));
@@ -2185,6 +2202,10 @@ impl Recipe {
             animation: text("animation")?,
             unit_m: number("unit_m", 1e-6, 100.0)?,
             fps: number("fps", 1.0, 240.0)?,
+            get_up: crate::skin::Moments {
+                interruptible_s: number("interruptible_s", 0.0, MAX_MOMENT_S)?,
+                weight_bearing_s: number("weight_bearing_s", 0.0, MAX_MOMENT_S)?,
+            },
             options: Options {
                 scheme,
                 map,

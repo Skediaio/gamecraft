@@ -911,7 +911,8 @@ fn the_extras_of_the_clips_and_of_a_skin_s_names_are_read() {
             skin::ClipExtras {
                 speed_mps: Some(1.6),
                 looped: Some(true),
-                blend_s: Some(0.3)
+                blend_s: Some(0.3),
+                get_up: skin::Moments::default(),
             }
         )
     );
@@ -932,6 +933,105 @@ fn the_extras_of_the_clips_and_of_a_skin_s_names_are_read() {
     assert!(skin::name_map(json, 1).is_empty(), "no such skin");
     assert!(skin::name_map(b"not json", 0).is_empty());
     assert!(skin::clip_extras(b"not json").is_empty());
+}
+
+/// The moments of a get-up clip are read from a clip's `extras.gamecraft`
+/// (`docs/design/animation.md`, *Down and alive, and getting up*): from when it may be cut
+/// short (`interruptible_s`) and from when the body bears its own weight again
+/// (`weight_bearing_s`), seconds from the clip's start. A value of another kind, or one below
+/// 0, is as good as one that is absent; which clips are get-ups is by their name
+/// (`skin::get_up_clip`), not by whether they carry the numbers.
+#[test]
+fn the_moments_of_a_get_up_clip_are_read_from_its_extras() {
+    let json = br#"{"animations": [
+        {"name": "get_up", "extras": {"gamecraft": {"interruptible_s": 0.9, "weight_bearing_s": 1.4}}},
+        {"name": "get_up_supine", "extras": {"gamecraft": {"interruptible_s": -1, "weight_bearing_s": "late"}}},
+        {"name": "walk", "extras": {"gamecraft": {"interruptible_s": 0.5}}},
+        {}]}"#;
+    let said = skin::clip_extras(json);
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert_eq!(
+        said[0].1.get_up,
+        skin::Moments {
+            interruptible_s: Some(0.9),
+            weight_bearing_s: Some(1.4),
+        }
+    );
+    assert_eq!(
+        said[1].1.get_up,
+        skin::Moments::default(),
+        "wrong kinds and negative numbers are absent"
+    );
+    assert_eq!(
+        said[2].1.get_up,
+        skin::Moments {
+            interruptible_s: Some(0.5),
+            weight_bearing_s: None,
+        },
+        "read by the clip whatever its name"
+    );
+    assert_eq!(said[3].1.get_up, skin::Moments::default());
+    // Which clips are get-ups is by name.
+    assert_eq!(
+        ["get_up", "get_up_supine", "walk", "GET_UP"].map(skin::get_up_clip),
+        [
+            Some(skin::Lying::Prone),
+            Some(skin::Lying::Supine),
+            None,
+            None
+        ]
+    );
+}
+
+/// `asset.list` says of a clip whether it is a get-up and what its file says of it: the
+/// posture it starts from (`from`: `prone` or `supine`) and its two moments, null where the
+/// file says nothing; a clip of another name is no get-up, whatever numbers it carries.
+#[test]
+fn a_get_up_clip_is_listed_with_its_posture_and_its_moments() {
+    let mut doc = plank();
+    let t1 = doc.accessor(F32, "SCALAR", 2, &f32s(&[0.0, 1.5]));
+    let v1 = doc.accessor(F32, "VEC3", 2, &f32s(&[0.0, 1.0, 0.0, 0.0, 1.2, 0.0]));
+    let clip = |name: Value, extras: Value| {
+        json!({
+            "name": name,
+            "extras": {"gamecraft": extras},
+            "channels": [{"sampler": 0, "target": {"node": JOINT_B, "path": "translation"}}],
+            "samplers": [{"input": t1, "output": v1, "interpolation": "LINEAR"}]
+        })
+    };
+    doc.json["animations"] = json!([
+        clip(
+            json!("get_up"),
+            json!({"interruptible_s": 0.9, "weight_bearing_s": 1.4})
+        ),
+        clip(json!("get_up_supine"), json!({"weight_bearing_s": 2})),
+        clip(
+            json!("walk"),
+            json!({"interruptible_s": 0.5, "weight_bearing_s": 0.6})
+        ),
+    ]);
+    let a = doc.inspect().unwrap().animations;
+    let said = |i: usize| a[i].get_up.map(|g| g.to_json());
+    assert_eq!(
+        said(0),
+        Some(json!({"from": "prone", "interruptible_s": 0.9, "weight_bearing_s": 1.4}))
+    );
+    assert_eq!(
+        said(1),
+        Some(json!({"from": "supine", "interruptible_s": null, "weight_bearing_s": 2.0}))
+    );
+    assert_eq!(said(2), None, "a clip of another name is no get-up");
+    // A get-up whose numbers are of the wrong kind or below 0 is still a get-up: it says
+    // nothing of them.
+    doc.json["animations"] = json!([clip(
+        json!("get_up_supine"),
+        json!({"interruptible_s": "soon", "weight_bearing_s": -3})
+    )]);
+    let a = doc.inspect().unwrap().animations;
+    assert_eq!(
+        a[0].get_up.map(|g| g.to_json()),
+        Some(json!({"from": "supine", "interruptible_s": null, "weight_bearing_s": null}))
+    );
 }
 
 #[test]

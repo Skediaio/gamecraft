@@ -510,14 +510,22 @@ fn animations_json(s: &ModelSummary) -> Value {
         s.animations
             .iter()
             .map(|a| {
-                json!({
-                    "name": a.name,
-                    "duration_s": a.duration_s,
-                    "channels": a.channels,
-                    "joints": a.joints,
-                    "loop": a.looped,
-                    "blend_s": a.blend_s,
-                })
+                {
+                    let mut row = json!({
+                        "name": a.name,
+                        "duration_s": a.duration_s,
+                        "channels": a.channels,
+                        "joints": a.joints,
+                        "loop": a.looped,
+                        "blend_s": a.blend_s,
+                    });
+                    // A get-up clip says how it starts and its moments; any other clip says
+                    // nothing of it (the row's shape is otherwise as it always was).
+                    if let (Some(get_up), Some(object)) = (a.get_up, row.as_object_mut()) {
+                        object.insert("get_up".to_string(), get_up.to_json());
+                    }
+                    row
+                }
             })
             .collect(),
     )

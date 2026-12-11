@@ -1239,7 +1239,7 @@ impl Skeleton {
     /// The look of a posture on `pose`: the head turns about the model's up for the yaw and
     /// about its right for the pitch, within [`Limits`]; the report says when it was stopped
     /// there. `globals` is kept in step with `pose`.
-    fn look(
+    pub(crate) fn look(
         &self,
         pose: &mut Pose,
         globals: &mut Vec<Mat4>,

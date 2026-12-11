@@ -97,7 +97,9 @@ its joint map from `<model>.joints.json`:
     {"name": "walk", "source": "motions/walk.bvh", "scheme": "cmu"},
     {"name": "idle", "source": "motions/idle.glb", "animation": "idle", "speed_mps": 0,
      "loop": true},
-    {"name": "nod", "clip": "clips/nod.clip.json"}
+    {"name": "nod", "clip": "clips/nod.clip.json"},
+    {"name": "get_up", "clip": "clips/get-up.clip.json", "interruptible_s": 0.9,
+     "weight_bearing_s": 1.4}
   ]
 }
 ```
@@ -113,6 +115,7 @@ its joint map from `<model>.joints.json`:
 | `scheme`, `map` | the bone map, as above; `anim.import` writes the scheme it read with |
 | `facing_deg`, `scale`, `speed_mps`, `loop` | the numbers of step 3, when they are given and not found |
 | `contact_speed_mps`, `contact_height_m` | what a contact is, written only when not the default |
+| `interruptible_s`, `weight_bearing_s` | the moments of a get-up clip, seconds from its start, 0 to 3600 (`animation.md`, *Getting up from a clip*): from when what the character does may cut it short, and from when the body bears its weight again. For a clip the recipe names `get_up` or `get_up_supine`; written only when given. A moment the list does not give is the clip's length, one beyond it is its length too |
 
 - A path is relative to the model's folder, with `..` where the file lies in a folder beside
   the model's, as a stored `.gltf` refers to `../textures/`: in a pack the models lie in
