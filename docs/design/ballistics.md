@@ -1908,10 +1908,12 @@ is the source of what a helmet and a plate cover.
   open in reality, covered here) and a band per side (a high-cut helmet covers less at the
   sides than in front)~~ (done 2026-12-09: a plate's `width_m` and `bands`, *Bodies*; *As
   built: a plate's width and a band per side*).
-- Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another topic; a
-  mark on a body that moves would stay behind in the air). That holds for the scuff of a
-  ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
-  wears, none off a rigid body.
+- ~~Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another
+  topic; a mark on a body that moves would stay behind in the air). That holds for the scuff of
+  a ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
+  wears, none off a rigid body.~~ (done 2026-12-11: a mark is kept in the frame of what it hit,
+  a body's or an entity's, and placed where that is now; *As built: marks on characters and
+  rigid bodies*. Still open: a projected decal onto a skinned mesh, a VisionCraft feature).
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
@@ -2237,8 +2239,10 @@ hash did not change.
   is out), else after it (one that flew on); a round that hits in the tick it was fired, or a
   launcher that names none, takes `DEFAULT_CALIBRE_MM` = 7.62. Held within 1 to 120 mm.
 - **Skipped.** Characters (a `hit` with a `zone`, a `penetrate` with a `zone`, a target that is
-  a character) and rigid bodies (they move): a wound is another topic, and a mark on a moving
-  thing would stay behind in the air. A point that is not finite, a normal with no length, and
+  a character) and rigid bodies (they move) were left out until 2026-12-11: a wound is another
+  topic, and a mark on a moving thing would stay behind in the air. Since then both are marked,
+  in the frame of what was hit (*As built: marks on characters and rigid bodies*); what stays
+  skipped is dust on a character. A point that is not finite, a normal with no length, and
   a calibre that is not a number draw nothing (`push` drops the first two; the third is the
   default). A ricochet leaves a scuff since 2026-12-09 (*As built: a scuff where a round
   glanced off*).
@@ -2305,9 +2309,10 @@ same order, the same renderer path. The simulation and the state hash did not ch
   kept in the order of the events, is dropped oldest first with the holes, is forgotten by
   `sim.start`, `sim.stop` and a new document, is never in the world document and never hashed.
 - **Skipped.** A skip off water (a `ricochet` that names no material: its surface keeps no
-  mark, the `splash` beside it is what shows), a bounce off a plate a character wears and off a
-  rigid body (as the holes: *Open*), and a way that is not finite or has no direction in the
-  surface (straight along the normal: `push` drops it, as it drops a normal with no length).
+  mark, the `splash` beside it is what shows), and a way that is not finite or has no direction
+  in the surface (straight along the normal: `push` drops it, as it drops a normal with no
+  length). A bounce off a plate a character wears and off a rigid body was skipped until
+  2026-12-11 and leaves its scuff since (*As built: marks on characters and rigid bodies*).
 - **Drawn** (`gamecraft-render/src/marks.rs`, `scuff_matrix`; `renderer.rs`, `place_holes`):
   the same `unit_cylinder` as a hole's disc, stretched to an ellipse whose middle is the
   glancing point: `SCUFF_LENGTH_PER_CALIBRE` = 4 times the round's diameter along the way and
@@ -2337,6 +2342,80 @@ same order, the same renderer path. The simulation and the state hash did not ch
   along y for a way up the wall, fewer than a hole's, darker than the wall and lighter than a
   hole at its middle, the same fresh and old (no dust), and a way with no direction in the
   wall draws nothing.
+
+## As built: marks on characters and rigid bodies (2026-12-11)
+
+A mark stays on what it hit. The ground keeps its marks as points of the world, as before;
+anything else can move or turn while the world plays, so a hole in a character's chest rides
+the body through a move, a turn, a crouch and lying down, and a hole in a crate rides the crate
+as the physics tumbles it. The simulation and the state hash did not change: the ring is a
+picture's (rule 2), and nothing of it is in the world document.
+
+- **Kept in the frame of what it hit** (`gamecraft-engine/src/marks.rs`, `Anchor`). An
+  `ImpactMark` gains `on`. The ground's is `None`: its `point` is where it is. A character's is
+  `Anchor::Body { entity, spot, along }`: a `gamecraft_sim::BodySpot` in the frame of the
+  capsule the simulation says its body is (`gamecraft-sim/src/zones.rs`, `Frame::of`, public
+  since 2026-12-11): how far between the ends of its axis the point is (a share), which way off
+  the axis and how far in radii, so that it is the same place on the body however the capsule
+  shortens, tilts or thins. Any other entity's is `Anchor::Entity { entity, point, normal,
+  along }`: the point, the normal and a scuff's way in the entity's own axes, from its base.
+- **Read at the hit** (`anchored`, which `note_marks` in `play_cmds.rs` asks of every `hit`,
+  `penetrate` and `ricochet` that names a target). A character's frame is its body as it stands
+  at the end of the tick, or as it stood before the tick when only that capsule holds the point
+  (within `FRAME_TOLERANCE_M` = 2 cm): a leg the round broke put the body on the ground after
+  the round met it. The engine lists the postures that are not standing tall before every tick
+  (`note_postures`), from the simulation's own list of bodies, so the world is not walked and
+  the tick's work oracle holds (`tick_walks`, `window_cost`). A round that met a zone under the
+  skin leaves its mark on the skin over it: the `point` of a `hit` on a `hit_zones` character is
+  where it entered the zone (13 cm inside the capsule for a level 5.7 mm round at the
+  shoulder), so the mark is brought out to one radius, the way the point lies off the axis, and
+  the way out of it is square to the body there (`Frame::place`). A round that stopped in what
+  a character wears ahead of its capsule leaves its mark there, at most `MAX_AHEAD_M` = 0.25 m
+  off the skin. A body that cannot be measured keeps the mark in the entity's frame. A target
+  that is gone, or a number that is not finite, leaves nothing, as before.
+- **Placed at every picture** (`ImpactMark::in_world`, `in_world_shown`, `picture`). A host asks
+  where each mark is now, with the entity as the world it draws has it and the body as it
+  stands; the window (`Game::effects`) asks with its poses between two ticks, so a hole rides a
+  walking soldier as smoothly as the soldier walks. `Session::placed_marks` and
+  `MarkRing::pictures` give `PlacedMark`s (where, the normal, a scuff's way, the material, the
+  calibre, the age, `on_body`, `follows`): all a picture needs and nothing of the simulation.
+  `view.render` hands them over (`RenderRequest::marks`, no longer the ring's own marks), and
+  the CLI and the window draw them through one door, `gamecraft_render::marks::Mark::placed`.
+- **No dust on a body** (`on_body`): a wound is another topic. A scuff raises none, as before;
+  a hole in a rigid body raises its dust as a wall's does.
+- **Pictures say what they drew.** `stats.marks.followed` (`WorldRenderer::followed_drawn`):
+  the marks drawn that stay on what they hit and move or turn with it. `holes`, `scuffs` and
+  `dust_puffs` count what they counted.
+- **Known limit.** The capsule is what the mark lies on. VisionCraft's renderer (fe256f7) has
+  no projected decal onto a skinned mesh, so on a character with a model the hole lies on the
+  capsule's surface, a few centimetres ahead of a narrower mesh (a chest, a limb); on the
+  mannequin's capsule it is exact. A projected decal is a VisionCraft feature, not an engine's.
+- **Tests**, red before green (the red is the run with the ring still skipping characters and
+  bodies: `a character is marked: []`, `one hole in the crate: []`, `one scuff: []`, three of
+  six of engine `impact_marks`). Sim `zones::tests::a_spot_of_the_body_is_the_same_point_again_whatever_the_posture`
+  (a chest, a side and a crown spot are the same points again at every upright share down to
+  prone, their ways out from the axis; an inside spot placed as it is and brought to the skin; a
+  spot beyond the body held at its edge; hostile numbers). Engine `marks::tests` (the ring:
+  a character and a rigid body leave marks that stay on them, a hit and a penetration on a
+  character an entry and an exit, the anchor read at the hit, the pre-tick posture, the way out
+  to the skin, `MAX_AHEAD_M`, a mark on a body following posture and facing, one in an
+  entity's frame following turn and move); `tests/it/impact_marks.rs` through the commands:
+  `a_shot_at_a_character_leaves_a_mark_on_its_body_that_follows_it_and_the_hash_is_the_same`
+  (a `hit` in a zone: one mark on the body, on the skin over where the round entered, the same
+  place on the body after `entity.set` moved it 5 m and turned it a half turn, and the hash the
+  same whether anybody reads the marks),
+  `a_shot_at_a_crate_that_is_a_rigid_body_leaves_a_mark_that_follows_a_teleport`
+  (`body.teleport` 5 m on and a quarter turn: the hole's offset turned with the crate, its face
+  looking east), `a_round_that_glances_off_a_steel_plate_leaves_a_scuff_that_stays_on_the_plate`
+  (a rigid steel plate: one scuff with its way, turned with the plate). Automation
+  `render::a_picture_is_handed_the_marks_on_a_body_where_the_body_is_now` (`view.render`'s
+  request). GPU `gamecraft-render/tests/body_marks.rs`, counted: a hole in a soldier's chest
+  from 1.2 m is 60 dark pixels at its own pixel and no puff (`marks_drawn` is `(1, 0)`,
+  `followed_drawn` 1), the same picture an hour later; the soldier moved 4 m and turned, the
+  same mark is 60 pixels again seen from its new front, and nothing is left where it stood; a
+  hole in a crate is 91 pixels with its dust (2484 more at a faint threshold), 60 without it,
+  and 60 on the face after the crate moved and turned. The stills are `out/body-marks.png`,
+  `out/body-marks-moved.png` and `out/body-marks-crate.png`.
 
 ## As built: treatment as data, and an application that takes time (2026-12-05)
 
