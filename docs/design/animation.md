@@ -529,10 +529,10 @@ by the engine from its skeleton, as the pose of a seat is; no asset of its own i
   seconds) no longer moves a corpse. A world without the block, where 0 is dead at once, says
   nothing of it: the host's `up` is read as dead while the world shows the character down.
 - **Getting up takes `GET_UP_S` (1.5 s)**, eased in and out, from the tick the simulation says
-  the character came back up in, unless its file names a get-up clip (*Getting up from a
-  clip*, 2026-12-11, below): (a revive, or a command that gave a character down and alive
+  the character came back up in (a revive, or a command that gave a character down and alive
   its health again; `sim.state` lists `up_since_tick` while it is up again and for half a
-  minute). The renderer keeps the pose each body down and alive was last drawn lying in, and
+  minute), unless the character's file names a get-up clip: then that clip plays (*Getting
+  up from a clip*, 2026-12-11, below). The renderer keeps the pose each body down and alive was last drawn lying in, and
   blends: every joint's local transform from the lying pose to the stance the character is in
   now (its weapon pose and its feet on the ground included), so no bone is stretched, and
   the pelvis carried from where it lay to where it stands by the one screw motion that takes
