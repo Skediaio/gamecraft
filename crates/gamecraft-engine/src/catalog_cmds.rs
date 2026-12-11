@@ -3008,10 +3008,17 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
      of the body's junctions (the groin, the axilla, the neck) that a dressing made for them is \
      for: without a `limb` such a zone is truncal otherwise. Default false; written only when \
      true (design/ballistics.md, Treatment and healing); `ischaemia`, on a zone with a `limb` \
-     only, `{suffers_after_s, lost_after_s}`: how long the limb is without blood under a \
+     only, `{suffers_after_s, lost_after_s, reperfusion?: {above_s, worst_at_s, takes}}`: how \
+     long the limb is without blood under a \
      tourniquet before it loses function, in a straight line to 0, and before it is lost for \
      good (seconds above 0 and at most a day, the second at least the first). Left out, a \
-     limb under a tourniquet loses nothing. Written only when given; refused on a zone without \
+     limb under a tourniquet loses nothing. `reperfusion`, what taking the tourniquet off \
+     costs the body once the limb was long without blood, at once: nothing up to `above_s`, a \
+     straight line up to `takes` of its `max` health (above 0 and at most 1) at `worst_at_s` \
+     (seconds above 0 and at most a day, at least `above_s`), and no more after; a `reperfused` \
+     event says it, and a character that loses its last health to it goes down with the cause \
+     `reperfusion` (design/ballistics.md, Reperfusion). Left out, a release costs nothing. \
+     Written only when given; refused on a zone without \
      a `limb` (design/ballistics.md, Treatment and healing).",
 )];
 
