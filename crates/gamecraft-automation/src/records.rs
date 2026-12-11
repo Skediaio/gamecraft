@@ -10,6 +10,8 @@
 use crate::host::Host;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+// The records file is native only: in the browser the page keeps the text.
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 /// The name of the records file in the save root of a world.
