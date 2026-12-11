@@ -124,7 +124,9 @@ Every tick the behaviour's alertness is **derived**, never stored as a decision:
 
 The level maps *from* the state machine; one rule now hangs on it: a **patrol** follows its
 alertness (*A patrol and its alertness*), and a scenario reads it (`ai.inspect`) to steer a
-story. A guard that reports contact to its squad is not built yet (*What is not here yet*).
+story. A guard says what it sees to its team as a report (*Teams*, *Reporting what was
+seen*, 2026-12-11); that its alertness changes what it does beyond its stance is not built
+yet (*What is not here yet*).
 
 ## Stress and near misses
 
@@ -572,6 +574,46 @@ nothing: it is said when one of them can. Triggers wait for both like for any ev
 and the enemy as `$who` and `$target`. What is kept to say it is a report of the state, never
 a decision: it is in no hash, and a trigger on it changes nothing until it runs.
 
+**Reporting what was seen** (2026-12-11). A team that meets the enemy says what it sees, in
+words an agent reads, as a soldier reports over the radio: who, what, how many, where and
+when. The tick a member with the AI numbers (a behaviour that sets none of them knows an
+enemy too little to report one) **first sees, by its own eyes, an enemy it has noticed**
+(knowledge `REACT_KNOWLEDGE`, 0.25) **that nobody of its team reported in this contact**, it
+says once what it sees as a `report` event of `sim.step`:
+`{tick, event: "report", team, entity, enemy, position, count, bearing_deg, distance_m,
+place}`:
+
+- **Who**: `entity` (`$who`), the member that reports: of the members with something to
+  report, the lowest id. A member that is only told of an enemy never reports it: `seen` is
+  perception's own.
+- **What and how many**: `enemy` (`$target`) is the nearest enemy it sees that nobody
+  reported (the lower id of equals); `count` is how many enemies it sees now.
+- **Where**: `position` is where it sees the enemy (its chest); `bearing_deg` and
+  `distance_m` are from the reporter to the enemy, the bearing clockwise from north as the
+  map's ruler; `place` is the smallest named `zone` the enemy stands in (the porch of a
+  yard, not the yard), absent in the open.
+- **When**: the tick.
+
+Each enemy is reported once a contact; a lost contact arms the reports again; a member says
+at most one report a tick, and one report covers every enemy its reporter is the first to
+tell of. A behaviour on its own reports too, with `team` left out.
+
+**The words.** The engine holds no English: the event carries its words by key and the
+language files give them ([`locale.md`](locale.md)). `direction` is the point of the compass
+the bearing lies in (eight of 45°, each centred on its own bearing); `key` is
+`report.sighting.<direction>`, or `report.sighting_at.<direction>` where the enemy stands
+in a named place; `args` are `who` (the reporter's name, its id when nameless), `count`,
+`distance` (rounded to ten metres, never less) and `place`; `text` is the key resolved in the
+language in use. The engine's own `en` and `nl-BE` files hold the words (`gamecraft-project`)
+and a pack's files override them. A trigger waits for it (`{"event": "report", "who"?,
+"target"?}`) and relays it with a `message.show` whose `text` is `$report`: the words by key,
+so that every player reads them in their own language; elsewhere `$report` is refused by
+`trigger.add`. A script reads `event.key` and `event.args`. `ai.reports` lists the reports of
+the run, oldest first, for a character, for a team or for all.
+
+Everything of it is what the simulation already knew, kept beside the contact's own report
+and in no hash: nothing of a decision depends on whether a report was said.
+
 **Contact and the bounding overwatch.** A team is in contact while any member that decides
 reacts to an enemy (alert, engaging, or searching for one it lost) or knows one well enough
 to react to it (knowledge 0.25, seen or told). Then, before the behaviours decide:
@@ -696,6 +738,9 @@ found when the world is taken over, so a tick never walks the world for them.
   role and rank; `graph` is the state machine it decides with: the one it names, the one
   it runs or would run (`refused` says why not the one it names), and while playing its state,
   what it was fed and what it found odd. A read.
+- **`ai.reports`** lists the reports of the run (*Teams*, *Reporting what was seen*), oldest
+  first: every `report` event with its words by key and `text` resolved anew in the language
+  in use; `entity` keeps those of a character or of a team. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
   given as points or entities, or left out for the ones the character's behaviour knows of;
   every candidate says `protection` and `concealment`, a plant's point has `source:
@@ -817,6 +862,20 @@ last press of `fire`. A world without rules keeps every hash.
   of 0 it does; hidden, it holds its fire beyond 20 m, answers when the enemy engages it,
   holds again, and fires within 20 m; a heard shot draws a character out of cover but not out
   of concealment, and it goes to look once what it knew faded.
+- `gamecraft-sim/tests/it/reports.rs` and `gamecraft-sim/src/reports.rs` (2026-12-11): a
+  member reports once what it sees, by a bearing and a distance, the tick after it first saw
+  and noticed the enemy, and not again; it waits until the enemy is noticed; the place is the
+  smallest named zone the enemy stands in; a member that is only told reports nothing and one
+  without the numbers never does; the bearing is clockwise from north, each point of the
+  compass is 45° wide, a zone holds the point in its footprint, turned and to scale, and the
+  distance of the words is rounded to ten metres.
+- `gamecraft-engine/tests/it/reports.rs` (2026-12-11): the event carries `direction`, `key`,
+  `args` and `text` in the language in use, in English and in Flemish, with the plural for two
+  enemies; a named place is in the words; a trigger on `report` relays `$report` as a message
+  by key, shown to its recipients in each language; a script relays `event.key` and
+  `event.args`; `trigger.add` refuses `$report` in a trigger on another event, in another
+  parameter and nested; `ai.reports` lists by character and by team and refuses an unknown
+  entity naming the parameter.
 - `gamecraft-sim/tests/it/patrol.rs` and `gamecraft-sim/src/patrol.rs`: a patrol that hears
   a shot is wary (stands and looks, walks at its pace, pauses once at a corner, remembers
   the shot for `wary_s`); without the numbers it searches as before; the thresholds and the
@@ -911,9 +970,10 @@ last press of `fire`. A world without rules keeps every hash.
 - **More than the file, on the move**: keeping the wedge's intervals on broken ground.
   Formations and a leader that waits are built (2026-12-08, *Teams*), and a bound along the
   relief where there is no cover (2026-12-11, *Teams*).
-- **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
-  (`ai.inspect` shows who told; `contact` and `contact_lost` say when a team meets the enemy,
-  2026-12-08; nothing says what was seen in words).
+- **Reporting**: what was seen in words is built (2026-12-11, *Teams*, *Reporting what was
+  seen*): who, how many, and where as a bearing, a distance and a named place, by key. Not
+  here: what the enemy is and carries, what it does (moving, loading, a casualty), the words
+  as sound (a voice on the radio), and a report by a member without the AI numbers.
 - **Firing from behind a low wall without standing up**: crouching behind a wall is built
   (2026-12-11, *A low wall*), and the soldier stands up over it to fire, in the enemy's sight
   for the length of its peek. Not here: a knee, a rest for the weapon on the wall, and a

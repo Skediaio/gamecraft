@@ -849,7 +849,12 @@ Fighting is three components and two commands; they name no weapon, a pack fills
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `contact` and `contact_lost` (a team, or a behaviour on its own, first reacts to an
   enemy, and knows none any more for ten seconds: once each; `$who` the member, `$target` the
-  enemy), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
+  enemy), `report` (a member with the AI numbers sees an enemy nobody of its team reported in
+  that contact: once per enemy; the event says who, how many and where, a bearing, a distance
+  and the named place, with its words by key in the language in use, `ai.reports` lists the
+  reports of the run, and a trigger's `message.show` with `"text": "$report"` relays the
+  words to the players in their own languages; `design/ai.md`, *Teams*, *Reporting what was
+  seen*), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
   in water deep enough to swim in: `$who` is the character, and the event says the speed and

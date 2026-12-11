@@ -8,6 +8,52 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: What was seen is an event with its words by key: the simulation says who, how many and where, the language files give the words, and nothing of it is in a hash
+
+Roadmap M7, the item *reporting* of `design/ai.md` (*What is not here yet*). Decisions:
+
+- **The simulation raises the report; it writes no sentence.** A `report` event of the
+  simulation says what a member sees (who, which enemy, how many, the enemy's position, a
+  bearing and a distance from the reporter and the named zone it stands in), as `contact`
+  does. The words are the language files': the event carries a `key` and `args`, and `text`
+  is the key resolved in the language in use. Why: the engine holds no English (rule 16: a
+  pack's language files override the engine's), the same words serve a trigger, a script,
+  a HUD and an agent, and a text resolved once would be in one language for everybody.
+- **A member reports what it sees by its own eyes, having noticed it, once per enemy per
+  contact.** `seen` is perception's own and knowledge 0.25 is the `REACT_KNOWLEDGE` a member
+  reacts from, so a member that is only told never reports and one does not report what it
+  has not made out. Once per enemy per contact, and armed again by a lost contact: a report
+  for every tick an enemy is in sight is noise an agent cannot read, and a fight that starts
+  again is news. Chosen over reporting from told knowledge too: the member told did not see
+  it, and the one that did is the lowest id away from saying it in the same tick.
+- **A member without the AI numbers does not report.** A behaviour that sets none of the
+  numbers keeps the hash of a world without it (`design/ai.md`, *Proven by*), notices an
+  enemy too gradually to tell of it in time, and has no cover, no alertness and no stress to
+  tell of either (`ai.inspect` reads null). The report itself is in no hash, so this is a line drawn for
+  one rule: the numbers are what makes a soldier a soldier.
+- **Where is a bearing, a distance and a named place.** A compass bearing clockwise from
+  north, as the map's ruler, in eight points of the compass of 45°, and a distance rounded
+  to ten metres: what a soldier says on a radio, and words a language file can pluralise.
+  The place is the smallest named `zone` that holds the enemy (the porch of a yard, not the
+  yard), so a scenario names the places its world wants heard; a zone without a name is no
+  place, and in the open the key is `report.sighting.<direction>` without one.
+- **`$report` is the words by key, and only in a `message.show` of a trigger on `report`.**
+  The message is shown by key, so every player reads it in their own language; `trigger.add`
+  refuses the placeholder in a trigger on another event, in another parameter and nested,
+  naming the step. A script has `event.key` and `event.args` for the same. Chosen over a
+  resolved string: it would be in one language, and the placeholders `$who` and `$target`
+  are ids for the same reason (the words are made where the language is known).
+- **`ai.reports` lists the reports of the run, outside the world and the hash**, as the
+  messages are: the last 64, with `text` resolved anew when listed (rule 4: nothing is
+  hidden, and an agent that was not listening to the events of a step still reads what was
+  said).
+
+No hash moved: a report is raised from what the tick already knew, through the events a step
+hands out, and what is kept of it (`ContactReport::reported`) is beside the contact's own
+report, in no state (`cargo xtask wasm-hash`; the native wasmcheck report byte-identical to
+the base). Oracles: `gamecraft-sim/tests/it/reports.rs` and
+`gamecraft-engine/tests/it/reports.rs` (*Proven by* of `design/ai.md`).
+
 ### 2026-12-11: Dead ground is a cover to bound to, judged where the soldier stops and worth its way; a team bounds along the relief where there is no cover
 
 Roadmap M7, the item *a bound along the relief where there is no cover* of `design/ai.md`
