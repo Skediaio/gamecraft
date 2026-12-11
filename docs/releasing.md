@@ -185,8 +185,10 @@ wraps it:
 - `credits.txt`, from `asset.credits`: the text of the CC-BY records, the packs with their
   licences and authors, and the assets under other licences with what each asks for.
 - **The check.** The bundle is written apart, opened again with the engine from inside it,
-  and its answer compared with the project's: the packs, the world, the entity count, and the
-  document byte for byte. A file the world uses that was not copied fails here.
+  and its answer compared with the project's: the packs, the world, the entity count, the
+  document byte for byte, and the languages the packs give (a web export: those its world
+  file finds beside it, against the project's `locale.list`). A file the world uses that was
+  not copied fails here.
 
 **The targets.**
 
@@ -216,7 +218,11 @@ wraps it:
   sounds of every pack are among the assets too, and `pack.json` beside the world file names
   them layered (the marker's `sounds`), so the page plays the world's sounds
   (`docs/design/sound.md`, *The samples a pack gives*; a project that names no sound has
-  neither). It is served by any static server and needs WebGPU in the browser; there is no
+  neither). The project's languages are written beside the file too, one `lang/<tag>.json` a
+  language with every pack's texts layered, and the marker names their tags (`languages`), so
+  the page speaks the game's words: its messages by key and its HUD
+  (`docs/design/locale.md`, *A bundle*; a project whose packs give no language has no `lang/`).
+  It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
   the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
 

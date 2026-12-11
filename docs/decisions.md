@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: An exported game carries its languages beside its world file, as it carries its sounds, and a world file speaks those of the pack it finds
+
+The open item of the same day (below, closed): a page of Hearthward's exported bundle showed
+`hearthward.msg_welcome` where a window of the project shows the sentence, because a web
+export is one world file and nothing handed its languages to the session, and `file.open`
+itself never gave a world file its pack's language files. Decided by the orchestrator for the
+developer:
+
+- **A bundle carries its languages the way it carries its fonts and its sounds.** Not (a), the
+  texts in the world file: nothing of a language is in the document (`design/locale.md`), and
+  the texts are a pack's as its menus are. Linux and Windows already mirror the packs with
+  their `lang/`; the Web gets the languages beside the world file.
+- **`project.export {with_assets: true}` writes them**: one `lang/<tag>.json` a language with
+  every pack's texts layered (a later pack's key over an earlier one's; the engine's own
+  strings stay in the engine), the same format a pack's file has, so the reader is one. The
+  answer's `languages` is `{dir, files, written}`. A layered language beyond a file's limits
+  (4096 messages, 256 KiB) refuses the export, naming it: nothing is written.
+- **The marker names the tags** (`languages`, with a `file` only): the page cannot list a
+  folder, so it fetches what the marker names and hands the tables to the session as one
+  layer over the engine's own. A native host needs no marker: `file.open` reads, with the
+  assets and the sounds, the `lang/` of the pack it finds (the folder an export wrote beside
+  the file stands for a pack), so a world file inside a pack, or an exported one opened by the
+  window, `run`, `render` or `play`, speaks the pack's words too. Its `pack.languages` says
+  which.
+- **The export is checked**: the languages the exported world file finds are compared with the
+  project's `locale.list`, as its sounds are; an export that lost a language file is refused.
+
+Why: the page fetches by URL and a chain of packs is not there to walk; the engine's own
+strings are compiled in and never a file's; and a message by key (`message.show`) is in the
+world document, so a world file needs its pack's languages wherever it opens.
+
 ### 2026-12-11: The lead of a joined window covers its last frame, and a plan acts on where the server has its character
 
 Built for Hearthward in two browser pages (`design/networking.md`, *As built: the example in
@@ -9006,20 +9037,14 @@ project was open.
 
 ## Open
 
-### An exported game's languages (open since 2026-12-11)
+### An exported game's languages (closed 2026-12-11)
 
-A message shown with a key (`message.show {text: {key}}`) is translated from the project's
-`lang/<tag>.json` and its packs'. An export copies the world, its models, fonts, sounds and
-ground; it does not carry the languages, and `design/locale.md` does not say where they live
-in a bundle. So a page of Hearthward's exported bundle shows `hearthward.msg_welcome` where a
-window of the project shows "Two keepers, one ember: wait for the warden to set it down."
-(found in the stills of the browser smoke; `locale.list` of the bundle's world file counts 166
-keys a language, the project's 187). **Options:** (a) the exported world file carries the
-languages it uses (as it carries its fonts' names): one file, nothing to forget, and a world
-file opened natively translates too; (b) the bundle gets a `lang/` folder beside the world
-file, fetched by the page and found by a native window through the pack it finds above the
-file. **Proposal:** (a): a bundle is one folder a person may move, and the texts are the
-world's as its menus are. The developer decides.
+A page of Hearthward's exported bundle showed the key `hearthward.msg_welcome` where a window
+of the project shows the sentence: a web export is one world file and carried no language
+(`locale.list` of the bundle's world file counted 166 keys a language, the project's 187).
+The proposal was (a), the texts in the world file. **Closed 2026-12-11** (*An exported game
+carries its languages beside its world file*, above): (b), as the fonts and the sounds are
+carried, since nothing of a language is in the world document.
 
 ### Networking: how far ahead a slow page may steer (open since 2026-12-11)
 

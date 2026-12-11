@@ -52,7 +52,7 @@ What is left, per milestone (the details are in each section):
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
 | M9 Many players | the model decided; steps 1 to 4 and 6 to 10 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, the spatial grid, the networked example Hearthward played to its end headless, in one process and over sockets (2026-12-09, `design/networking.md`), and messages and a seat's role reaching the clients (2026-12-10), a player's readings answering only of what its client holds (2026-12-10), and step 5's rest: the window's `net.host`/`net.join`/`net.leave`/`net.profile`, the page's `?net=` over a WebSocket and `mcp --net` as a seat (2026-12-10), and Hearthward's round played by two joined windows and one that serves and watches, through the window's own code, with a window following a plan (`?plan=`, `--plan`) and the oracles counted at sixty frames a second and at one a second (2026-12-11) | Hearthward's stills in a person's browser; the steering of pages slower than the lead (`decisions.md`) |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
-| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
+| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it); a bundle carries the game's languages (2026-12-11: beside the world file for the Web, named in the marker, and a world file speaks those of the pack it finds) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -2080,8 +2080,9 @@ Ten steps:
   lets go is told why and its socket is closed; a page joins once its frames run steady and
   returns to its seat with its token, and its plan goes on (2026-12-11). The stills of its
   exported bundle's own page, in two browsers on a software adapter, were looked at and
-  described, and the round plays to its end there (2026-12-11). Open: the same on a GPU; an
-  export does not carry the game's languages (`decisions.md`).
+  described, and the round plays to its end there (2026-12-11). Open: the same on a GPU. An
+  export carries the game's languages since 2026-12-11 (`design/locale.md`, *A bundle*): the
+  page of Hearthward's bundle shows the welcome text where it showed the key.
 - ~~**Step 5 (the rest)**: the window's and the page's link~~ (built 2026-12-10); WebTransport
   *(planned, step 9's transport)*; ~~then the networked example in two pages and a window~~
   (2026-12-11).
@@ -2613,8 +2614,9 @@ condition.
    (`examples/hearthward`): a warden sets an ember down on a heath at dusk and two keepers
    bring it to the hearth before it goes cold, handing it on at least once; played to the end
    by plans over lossy links and over sockets; a page joins a served world in headless Chromium
-   and walks its seat's character (2026-12-10, `browser-smoke/net-smoke.mjs`). Open: the round
-   by two pages and a window and the three stills of its exported bundle.
+   and walks its seat's character (2026-12-10, `browser-smoke/net-smoke.mjs`); the round by
+   two pages and a window, and the stills of its exported bundle, whose page speaks the game's
+   languages (2026-12-11).
 
 Later examples, each for what the first five do not test (the order follows the engine):
 

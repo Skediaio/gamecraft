@@ -259,11 +259,11 @@ pub fn bindgen(cargo: &str) -> Result<PathBuf, String> {
     Ok(bindgen)
 }
 
-/// What `project.export {with_assets: true}` wrote beside the world file (`assets.written`
-/// and `heightmap.written` of its answer), for the report.
+/// What `project.export {with_assets: true}` wrote beside the world file (`assets.written`,
+/// `heightmap.written` and `languages.written` of its answer), for the report.
 pub fn exported_files(answer: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    for part in ["assets", "heightmap"] {
+    for part in ["assets", "heightmap", "languages"] {
         if let Some(written) = answer
             .get(part)
             .and_then(|part| part.get("written"))
@@ -362,12 +362,17 @@ mod tests {
         let answer: Value = serde_json::from_str(
             r#"{"path": "/x/y.gamecraft",
                 "assets": {"dir": "/x/assets", "files": ["assets/m.glb"], "written": ["assets/m.glb", "assets/m.glb.license.json"]},
-                "heightmap": {"dir": "/x/terrain/heightmap", "files": ["terrain/heightmap/tile_0_0.bin"], "written": []}}"#,
+                "heightmap": {"dir": "/x/terrain/heightmap", "files": ["terrain/heightmap/tile_0_0.bin"], "written": []},
+                "languages": {"dir": "/x/lang", "files": ["lang/en.json", "lang/nl-BE.json"], "written": ["lang/nl-BE.json"]}}"#,
         )
         .unwrap();
         assert_eq!(
             exported_files(&answer),
-            ["assets/m.glb", "assets/m.glb.license.json"]
+            [
+                "assets/m.glb",
+                "assets/m.glb.license.json",
+                "lang/nl-BE.json"
+            ]
         );
         // Without assets asked for, the answer has neither part.
         let plain: Value =

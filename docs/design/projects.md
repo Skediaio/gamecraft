@@ -225,7 +225,11 @@ command names (`entity.add {layer}`), or to the world's default layer.
   exported file plays its sounds again, and the page of a web export reads its bank from
   it. The answer's `sounds` is `{manifest, files, packs}` (`manifest` the path written, null
   without the flag) or null when no pack names a sound; `assets.files` does not list the
-  manifest, which is no asset. Opened as a world file
+  manifest, which is no asset. The languages of every pack go beside the file too (2026-12-11,
+  `design/locale.md`, *A bundle*): one `lang/<tag>.json` a language with the packs' texts
+  layered, which `file.open` reads through the folder that stands for a pack, so the exported
+  file speaks them; the answer's `languages` is `{dir, files, written}` or null when the packs
+  give no language. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose

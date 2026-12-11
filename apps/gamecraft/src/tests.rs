@@ -3149,6 +3149,36 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
 }
 
 #[test]
+fn a_world_file_speaks_the_languages_of_the_pack_it_finds() {
+    let tmp = pack_with_a_world_file("world-file-lang");
+    std::fs::create_dir_all(tmp.join("demo/lang")).unwrap();
+    std::fs::write(
+        tmp.join("demo/lang/nl-BE.json"),
+        r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"demo.word": "Woord uit het pak"}}"#,
+    )
+    .unwrap();
+    // Inside the pack: the pack's words are the session's, over the engine's own.
+    let mut game = Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(got["text"], "Woord uit het pak", "{got}");
+    // Outside every pack, without --pack: the engine's own only; the key stands for itself.
+    let mut game = Game::from_world_file(&tmp.join("loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(
+        (got["text"].as_str(), got["found"].as_str()),
+        (Some("demo.word"), Some("key")),
+        "{got}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
     let mut game = Game::from_project(&dir, &play()).unwrap();

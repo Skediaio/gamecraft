@@ -710,7 +710,10 @@ its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a 
 `assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
 a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The sounds of every
 pack are copied with their records, and a web export's `pack.json` beside the world file
-names them layered for the page (the marker's `sounds`). The marker
+names them layered for the page (the marker's `sounds`). The project's languages are written
+beside the file too (`lang/<tag>.json`, every pack's texts layered), and the marker names
+their tags for the page (`languages`); a world file opened natively speaks them through the
+pack it finds (`docs/design/locale.md`, *A bundle*). The marker
 `game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).

@@ -50,6 +50,36 @@ a key to its text.
 - **Layers**: a later pack's key overrides an earlier one's, and the engine's own files are the
   lowest layer. A pack may reword an engine key (`hud.dead`) in its own `en.json`.
 
+## A bundle
+
+An exported game carries its languages, as it carries its fonts and its sounds
+(`releasing.md`, *Exporting a game*; 2026-12-11):
+
+- **Linux and Windows** mirror the project's packs, each with its `lang/` folder, and the
+  window opens the project as a window of the repository does: the packs' files are layered
+  over the engine's own.
+- **The Web** is one world file. `project.export {with_assets: true}` writes the project's
+  languages beside it, one `lang/<tag>.json` a language: every pack's texts layered (a later
+  pack's key over an earlier one's, as the catalog layers them), the engine's own strings left
+  out because they are the engine's. The bundle's marker names the tags (`languages`), the
+  page fetches each file beside the world file and hands them to the session as one layer over
+  the engine's own; a file that cannot be read is told on the console and left out, and its
+  keys show as themselves. The answer's `languages` is `{dir, files, written}`.
+- **A world file finds its languages through its pack** (`file.open`: the window, `run`,
+  `render`, `play`): the pack given, the host's own or the one above the file is read for its
+  language files too, and the folder an export wrote beside the file (`assets/` with its
+  marker, or the `pack.json` of the sounds) stands for a pack whose `lang/` is the export's.
+  So `locale.list` of an exported world file counts what the project's does, a message by key
+  (`message.show`) speaks the pack's words, and the HUD's texts by key are translated.
+  `file.open`'s `pack.languages` names the tags. A page joined to a server shows a message the
+  server sent by key in its own language, whatever the server's (`design/networking.md`,
+  *As built: step 2*): a server opened without the game's pack shows the key itself.
+
+A layered language can hold more texts than one file may (4096 messages, 256 KiB): the export
+is then refused, naming the language and the limit, and nothing is written. The export is
+checked: the languages the exported world file finds are compared with the project's, as its
+sounds are.
+
 ## Where keys are used
 
 Wherever a pack's file or a command takes words for the interface, it takes either a literal or

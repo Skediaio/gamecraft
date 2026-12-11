@@ -743,6 +743,12 @@ impl ApplicationHandler for App {
                         None => Game::open(world, &start)?,
                     };
                     game.set_bundle_fonts(crate::web::bundle_fonts());
+                    // The bundled game's languages, beside its world file (`design/locale.md`,
+                    // *A bundle*): one layer over the engine's own, before the first frame, so
+                    // the HUD and the messages by key speak them.
+                    if let Some(tables) = crate::web::load_bundle_languages().await {
+                        game.session_mut().set_locale_tables(&[tables]);
+                    }
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

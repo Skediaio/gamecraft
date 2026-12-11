@@ -299,7 +299,7 @@ impl Project {
     }
 }
 
-/// The assets and the sounds of a chain of packs, both layered ([`pack_layer`]).
+/// The assets, the sounds and the languages of a chain of packs, each layered ([`pack_layer`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PacksLayered {
     /// The assets by path inside `assets/`: a later pack's replaces an earlier one's.
@@ -310,6 +310,11 @@ pub struct PacksLayered {
     /// The effect presets of the packs' `effects.json` files, layered by id
     /// ([`crate::effects::of_packs`]).
     pub presets: Vec<gamecraft_world::EffectPreset>,
+    /// The language files of each pack, parsed, in load order (a language tag to its texts;
+    /// an empty layer for a pack without them): what a host layers over the engine's own
+    /// ([`crate::locale::Catalog::of_packs`]), as [`Project::locale_tables`] gives an open
+    /// project's.
+    pub locale: Vec<BTreeMap<String, crate::locale::Table>>,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -335,11 +340,13 @@ pub fn pack_layer(
     let manifests = manifests(packs)?;
     let order = dependency_order(root, &manifests)?;
     let mut checked = Vec::with_capacity(order.len());
+    let mut locale = Vec::with_capacity(order.len());
     for id in &order {
         let source = packs
             .get(id)
             .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
         checked.push((id.as_str(), source.location.as_str(), check_assets(source)?));
+        locale.push(crate::locale::pack_tables(&source.files, &source.location)?);
     }
     let assets = merged_assets(
         checked
@@ -364,6 +371,7 @@ pub fn pack_layer(
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
         presets: crate::effects::of_packs(packs, &order)?,
+        locale,
     })
 }
 
