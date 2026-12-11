@@ -624,7 +624,7 @@ impl NetBackend for SeatHandle {
         }
     }
 
-    fn host(&mut self, _port: u16, _document: &World) -> Result<Value, String> {
+    fn host(&mut self, _port: u16, _play: bool, _document: &World) -> Result<Value, String> {
         Err(
             "this host has no listening socket: `gamecraft-cli serve --net ADDR` serves a \
              world, and this host joins one with net.join"

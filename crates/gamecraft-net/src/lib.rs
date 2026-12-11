@@ -111,7 +111,7 @@ pub use session::{
     SessionConfig, SessionStats, audible_reach_m, counted, total_journal,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use socket::{Listener, SocketLink};
+pub use socket::{Ending, Listener, SocketLink};
 pub use view::{INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet.

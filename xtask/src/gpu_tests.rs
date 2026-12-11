@@ -315,6 +315,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "weapon_hold"),
     ("gamecraft", "control_socket"),
     ("gamecraft", "gm"),
+    ("gamecraft", "hearthward_pages"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),

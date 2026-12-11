@@ -41,6 +41,15 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a write may block before the other side is given up.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long a closed connection keeps reading after its close frame: until the other side
+/// takes the close, so that it reads the frame and not a reset.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a close frame may wait to be written. A peer that reads takes it at once (a
+/// browser's network process reads while the page itself is busy in a frame); one that
+/// reads nothing has a full window, and the host's thread does not wait on it.
+const CLOSE_WRITE: Duration = Duration::from_millis(100);
+
 /// A named thread; one that cannot be started is an error, not a panic.
 fn spawn(name: String, body: impl FnOnce() + Send + 'static) -> Result<(), NetError> {
     std::thread::Builder::new()
@@ -64,8 +73,18 @@ fn mask(rng: &mut Rng, masks: bool) -> Option<[u8; 4]> {
 enum Brought {
     /// A packet.
     Packet(Vec<u8>),
-    /// The connection ended.
-    Closed,
+    /// The connection ended, as the reader saw it end.
+    Closed(Ending),
+}
+
+/// How a connection ended, as its reader saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The other side sent a close frame, with the status code and the reason it carried when
+    /// it did (RFC 6455, 5.5.1): `None` for one without them (1005, no status received).
+    Closed(Option<(u16, String)>),
+    /// The stream ended or failed without a close frame.
+    Lost,
 }
 
 /// One end of a WebSocket connection: a [`Link`] over TCP.
@@ -81,6 +100,8 @@ pub struct SocketLink {
     counters: Counters,
     /// The reader thread ended, or the connection was closed here.
     ended: bool,
+    /// How the connection ended, once it did ([`SocketLink::ending`]).
+    ending: Option<Ending>,
 }
 
 impl std::fmt::Debug for SocketLink {
@@ -116,6 +137,7 @@ impl SocketLink {
             rng: Rng::new(seed.rotate_left(17)),
             counters: Counters::default(),
             ended: false,
+            ending: None,
         })
     }
 
@@ -163,11 +185,13 @@ impl Link for SocketLink {
                 self.counters.received(packet.len());
                 Some(packet)
             }
-            Ok(Brought::Closed) => {
+            Ok(Brought::Closed(ending)) => {
+                self.ending = Some(ending);
                 self.ended = true;
                 None
             }
             Err(TryRecvError::Disconnected) => {
+                self.ending.get_or_insert(Ending::Lost);
                 self.ended = true;
                 None
             }
@@ -183,12 +207,46 @@ impl SocketLink {
         self.ended || self.writer.is_none()
     }
 
+    /// How the connection ended, once it did: a close frame with its status code and reason
+    /// when the other side sent them (as a server that lets a seat go does), a close frame
+    /// without them, or a stream that gave way; `None` while the connection stands.
+    pub fn ending(&self) -> Option<Ending> {
+        self.ending.clone()
+    }
+
     /// Closes the connection: a close frame, then the stream.
     pub fn close(&mut self) {
+        self.close_saying(None);
+    }
+
+    /// Closes the connection with a close frame that carries `code` and `reason` (RFC 6455,
+    /// 7.4.1: 1000, a normal closure, for a server that lets a seat go), so the other side is
+    /// told why; a plain close frame when both are `None`.
+    pub fn close_saying(&mut self, said: Option<(u16, String)>) {
         if let Some(mut writer) = self.writer.take() {
             let masking = mask(&mut self.rng, self.masks);
-            let _ = writer.write_all(&ws::close_frame(masking));
-            let _ = writer.shutdown(Shutdown::Both);
+            let frame = match &said {
+                Some((code, reason)) => ws::close_frame_with(masking, *code, reason),
+                None => ws::close_frame(masking),
+            };
+            let _ = writer.set_write_timeout(Some(CLOSE_WRITE));
+            let _ = writer.write_all(&frame);
+            // The write side ends here; the read side goes on a moment in a thread of its
+            // own. A socket dropped with data it did not read sends a reset, and the other
+            // side then loses the close frame for an error, and a reason with it.
+            let _ = writer.shutdown(Shutdown::Write);
+            let _ = spawn(
+                "gamecraft-net: closing a connection".to_string(),
+                move || {
+                    let _ = writer.set_read_timeout(Some(CLOSE_GRACE));
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n) = writer.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                },
+            );
         }
         self.ended = true;
     }
@@ -289,9 +347,9 @@ fn read_connection(
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut frames = FrameReader::new(from_client);
     let mut chunk = vec![0u8; 16 * 1024];
-    'reading: loop {
+    let said = 'reading: loop {
         let n = match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => break None,
             Ok(n) => n,
         };
         frames.push(chunk.get(..n).unwrap_or_default());
@@ -307,11 +365,13 @@ fn read_connection(
                     let _ = stream.write_all(&ws::pong(&payload, mask(&mut pongs, !from_client)));
                 }
                 Ok(Some(Incoming::Pong)) => {}
-                Ok(Some(Incoming::Close)) | Err(_) => break 'reading,
+                Ok(Some(Incoming::Close(said))) => break 'reading said,
+                Err(_) => break 'reading None,
             }
         }
-    }
-    let _ = notes.send(Brought::Closed);
+    };
+    let ending = said.map_or(Ending::Lost, |said| Ending::Closed(Some(said)));
+    let _ = notes.send(Brought::Closed(ending));
 }
 
 /// A connection the accepting thread took.
@@ -441,6 +501,7 @@ fn accept(listener: TcpListener, stopping: Arc<AtomicBool>, ready: SyncSender<Ac
                 rng: Rng::new(u64::from(id.0)),
                 counters: Counters::default(),
                 ended: false,
+                ending: None,
             };
             let _ = ready.send(Accepted { id, link });
         });

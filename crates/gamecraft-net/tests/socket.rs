@@ -480,6 +480,101 @@ fn two_clients_join_a_served_world_over_sockets_walk_and_see_each_other() {
     assert!(free, "the listening socket closed with the server");
 }
 
+/// A seat the server lets go, because it was not heard from for `timeout_ticks`, has its
+/// socket closed by the server, saying why: before, the server forgot the connection and left
+/// the socket open, and a page blocked in a long frame (a software adapter's shader
+/// compilation) went on sending into nothing, its clock frozen, told nothing
+/// (`docs/design/networking.md`, *As built: the example in two pages and a window*).
+#[test]
+fn a_seat_not_heard_from_is_let_go_and_its_socket_is_closed() {
+    let world = world();
+    let mut session = Session::new(world.clone());
+    session.run("sim.start", &json!({})).expect("it plays");
+    let mut serving = Serving::bind("127.0.0.1:0", 0, session.document()).expect("a server");
+    let timeout = serving.net().config().timeout_ticks;
+    let url = serving.url();
+    let mut keeper = peer(&url, "South", &world, 12);
+    settle();
+    settle();
+
+    let mut now = 0;
+    let seated_at = loop {
+        now += 1;
+        serving.before_tick(now, &mut session);
+        session
+            .run("sim.step", &json!({"ticks": 1}))
+            .expect("a step");
+        assert!(serving.after_tick(now, &mut session));
+        tick(&mut keeper, now, None);
+        settle();
+        if keeper.client.state() == ClientState::Seated {
+            break now;
+        }
+        assert!(now < 200, "not seated after 200 ticks");
+    };
+    assert_eq!(serving.connections(), 1);
+
+    // Then the seat is silent: it reads, but sends nothing, as a page whose main thread is
+    // busy in one long frame.
+    let mut absent_at = None;
+    let mut closed_at = None;
+    while now < seated_at + timeout + 120 {
+        now += 1;
+        serving.before_tick(now, &mut session);
+        session
+            .run("sim.step", &json!({"ticks": 1}))
+            .expect("a step");
+        assert!(serving.after_tick(now, &mut session));
+        keeper.link.receive(now);
+        settle();
+        let absent = serving
+            .net()
+            .seats()
+            .iter()
+            .any(|(id, _, state, _)| *id == 1 && *state == gamecraft_net::SeatState::Absent);
+        if absent && absent_at.is_none() {
+            absent_at = Some(now);
+        }
+        for _ in 0..20 {
+            if keeper.link.closed() {
+                break;
+            }
+            keeper.link.receive(now);
+            settle();
+        }
+        if keeper.link.closed() && closed_at.is_none() {
+            closed_at = Some(now);
+            break;
+        }
+    }
+    let absent_at = absent_at.unwrap_or_else(|| panic!("not absent: {:?}", serving.net().seats()));
+    assert!(
+        absent_at > seated_at + timeout - 2,
+        "absent at {absent_at}, seated {seated_at}, timeout {timeout}"
+    );
+    let closed_at = closed_at.unwrap_or_else(|| {
+        panic!(
+            "the server left the silent seat's socket open: {:?}",
+            serving.net().seats()
+        )
+    });
+    assert!(
+        closed_at <= absent_at + 2,
+        "closed at {closed_at}, absent at {absent_at}"
+    );
+    // The server said why, as the page reads it too: code 1000 and the reason.
+    assert_eq!(
+        keeper.link.ending(),
+        Some(gamecraft_net::Ending::Closed(Some((
+            1000,
+            format!("the server let this seat go: it was not heard from for {timeout} ticks")
+        ))))
+    );
+    // Its socket is gone from the server's, and it does not come back on its own.
+    assert_eq!(serving.connections(), 0);
+    assert!(!keeper.link.receive(now).is_some());
+}
+
 #[test]
 fn a_plain_http_request_is_answered_400_and_a_client_of_another_world_is_refused() {
     let world = world();

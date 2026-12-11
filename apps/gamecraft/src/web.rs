@@ -247,13 +247,14 @@ impl WebLink {
                 };
                 let mut queue = inbox.borrow_mut();
                 // A page that shows no frame reads nothing: the connection ends there, as a
-                // socket's reader waits, instead of memory growing without end.
+                // socket's reader waits, instead of memory growing without end. What is
+                // queued stays, the welcome of a seat among it, which a page that returns
+                // needs; what comes now is dropped.
                 if queue.len() >= QUEUED_PACKETS {
-                    *ended.borrow_mut() =
-                        Some("the page did not read its packets in time".to_string());
-                    queue.clear();
-                }
-                if let Some(bytes) = bytes {
+                    ended.borrow_mut().get_or_insert_with(|| {
+                        "the page did not read its packets in time".to_string()
+                    });
+                } else if let Some(bytes) = bytes {
                     queue.push_back(bytes);
                 }
             });
@@ -409,7 +410,7 @@ pub async fn wait_for_webgpu() -> Result<(), String> {
 }
 
 /// Fetches `url` as text.
-async fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
     let response = JsFuture::from(window.fetch_with_str(url))
         .await

@@ -401,6 +401,18 @@ impl Plan {
         client: &mut NetClient,
     ) -> Result<Option<Map<String, Value>>, NetError> {
         let replies = client.take_replies();
+        self.tick_with(now, client, &replies)
+    }
+
+    /// [`Plan::tick`] over replies the host took off the client itself ([`NetClient::take_replies`])
+    /// and hands to more than this plan: a window that follows a plan shows every reply on its
+    /// control channel too, the plan's among them.
+    pub fn tick_with(
+        &mut self,
+        now: u64,
+        client: &mut NetClient,
+        replies: &[(u64, Result<Value, String>)],
+    ) -> Result<Option<Map<String, Value>>, NetError> {
         if client.state() != ClientState::Seated || self.failed.is_some() {
             return Ok(None);
         }
@@ -522,8 +534,19 @@ impl Plan {
                 let (Some(me), Some(there)) = (me, point_of(client, to)) else {
                     return Ok(Outcome::Input(stand(None)));
                 };
+                // There in what this client shows; the server's character is a lead behind
+                // it, and it is the server's that the next step acts on (a body is put down
+                // where the server has the keeper: with the step ending on the prediction
+                // alone, the ember landed a lead short of the handing stone, out of the
+                // second keeper's reach). So the step ends when the server has it there too.
                 if flat_distance(me, there) <= *within_m {
-                    return Ok(Outcome::Next(json!({"at": me})));
+                    let server_there = client
+                        .server_position(own)
+                        .is_none_or(|(_, at)| flat_distance(at, there) <= *within_m);
+                    if server_there {
+                        return Ok(Outcome::Next(json!({"at": me})));
+                    }
+                    return Ok(Outcome::Input(stand(None)));
                 }
                 Ok(Outcome::Input(walk(me, there, *run)))
             }
@@ -537,7 +560,14 @@ impl Plan {
                 let (Some(me), Some(there)) = (me, entity_point(client, body)) else {
                     return Ok(Outcome::Input(stand(None)));
                 };
-                if flat_distance(me, there) > *within_m {
+                // Close enough is where the server has the character, not where the
+                // prediction shows it: a prediction leads the server, and near another
+                // keeper that moves it is a metre or two off (the second keeper stood
+                // within reach in its prediction and 2.89 m from the ember on the server,
+                // and asked in place until the step ran out). Until the server said where it
+                // is, the prediction's word stands.
+                let at = client.server_position(own).map_or(me, |(_, at)| at);
+                if flat_distance(at, there) > *within_m {
                     return Ok(Outcome::Input(walk(me, there, false)));
                 }
                 self.ask(
@@ -597,9 +627,13 @@ enum Outcome {
     Fail(String),
 }
 
-/// Where the client shows the entity `id`: at the render tick when it moves, else where its
-/// document has it.
+/// Where the client shows the entity `id`: where the host's prediction has its own character
+/// when it said so ([`NetClient::show_position`]), else at the render tick when it moves, else
+/// where its document has it.
 fn position(client: &NetClient, id: EntityId) -> Option<[f64; 3]> {
+    if let Some(position) = client.shown_position(id) {
+        return Some(position);
+    }
     if let Some(pose) = client.timeline().pose(id, client.render_tick()) {
         return Some(pose.position);
     }

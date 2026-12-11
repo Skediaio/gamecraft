@@ -15,7 +15,7 @@ here was made with engine commands only.
 
 | File | What it is |
 |---|---|
-| `build.json` | The `gamecraft-cli run` script that builds the world from nothing: a flat heath of 64 m, a dusk sky, the warden's stone, the handing stone, the hearth (a zone and a light that is off), two cairns, the two keepers (characters with a `throw` block, tagged `player`), and the rules: five variables, the objective, two timers, the `picked` script and six triggers |
+| `build.json` | The `gamecraft-cli run` script that builds the world from nothing: a flat heath of 64 m, a dusk sky, the warden's stone, the handing stone, the hearth (a zone and a light that is off), two cairns, the two keepers (characters with a `throw` block, tagged `player`), and the rules: five variables, the objective, two timers, the `picked` script and seven triggers |
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `plans/warden.json`, `plans/first-keeper.json`, `plans/second-keeper.json` | A seat's plan each: what an agent playing over the network does (`gamecraft_net::plan`), carried out against what its own client shows. The warden sets the ember down by the cairns; the first keeper takes it, carries it to the handing stone, puts it down and watches; the second waits by the handing stone, takes it on and carries it into the hearth |
 | `project/` | The same world as a pack (`docs/design/projects.md`, `worlds/commons/`) with a HUD profile, two languages and three menus |
@@ -26,8 +26,11 @@ here was made with engine commands only.
 - **The ember** is a small rigid body of 2 kg with a light, tagged `ember`. The warden places it
   with `entity.add` and says so with `var.set {"name": "placed", "value": 1}`, which starts the
   two-minute clock (the `round` timer) and tells the keepers. A warden who places nothing within
-  fifteen seconds of the start is stood in for: the `warden` trigger sets the ember down by the
-  warden's stone.
+  fifteen seconds of Play is stood in for: the `warden` trigger sets the ember down by the
+  warden's stone. The fifteen seconds count from Play (the `played` trigger starts the timer
+  when `phase` becomes 1), not from the simulation's start, so a server can wait for its
+  players: a server plays its world from its boot, and a round whose clock ran while the pages
+  were still opening was lost before they were seated (2026-12-11).
 - **Taking it.** A keeper takes the ember with `body.pick_up {"entity": "Ember", "by": <their
   character>}`, or by looking at it and pressing E. The `picked` script remembers who holds it
   (`carrier`) and who held it last (`last_carrier`): a keeper who takes it from someone else's
@@ -65,11 +68,43 @@ example:
 Each `join` prints, when its plan is done, its client's `net.state`, the plan's log, the
 scenario's variables and objectives as the server sent them, and every entity it shows.
 
+## In two pages and a window
+
+The same round with two browser pages and a native window (`docs/design/networking.md`, *As
+built: the example in two pages and a window*). The window hosts the game and watches: it serves
+the world and keeps no character, so the pages play both keepers. An agent at its control
+channel is the warden.
+
+```sh
+# the warden's window: hosts, watches, and takes the warden's commands on --control
+gamecraft examples/hearthward/project --control /tmp/hearthward.sock
+#   engine.execute {"command": "net.host", "params": {"port": 7000, "play": false}}
+#   then Play and the warden's commands: var.set {"name": "phase", "value": 1}, entity.add ...
+# two pages from an exported web bundle, served by any static server with plans/ beside it,
+# each following a keeper's plan against what it is shown
+#   index.html?quality=low&net=ws://127.0.0.1:7000/&plan=plans/first-keeper.json
+#   index.html?quality=low&net=ws://127.0.0.1:7000/&plan=plans/second-keeper.json
+# natively, the same with a window that joins
+gamecraft examples/hearthward/project --net ws://127.0.0.1:7000/ \
+    --plan examples/hearthward/plans/first-keeper.json
+```
+
+A page's plan decides each tick of its prediction from where the prediction has its character,
+so it walks to its mark in the prediction's time however slow the frames are. A frame takes at
+most the lead (a hundred ticks, 1.7 s) to steer every tick: a page slower than that leaves the
+ticks beyond it to the server's last input. `window.__gcNet.plan` says where a page's plan
+stands. A page joins once its frames run steady (on a software adapter, after its shader
+compilation), and when the server lets its seat go for not hearing from it (one frame longer
+than ten seconds) it is told why and returns to its seat with its token, three times in a row
+at most. The browser smoke test is `apps/gamecraft/browser-smoke/hearthward-smoke.mjs`.
+
 ## In the window
 
-The window's own host and join (`net.host`, `net.join`) and the browser's `?net=` link are the
-rest of M9's step 5 and are not built yet: until then the window plays the world alone, with
-one keeper and the warden's stand-in (`gamecraft examples/hearthward/project`). The start menu
+Alone, the window plays the world with one keeper and the warden's stand-in
+(`gamecraft examples/hearthward/project`): the `warden` trigger sets the ember down fifteen
+seconds after Play, and the keeper cannot win alone (the hearth takes the ember only from the
+second pair of hands). With `net.host` the window serves the world to pages and other windows
+(*In two pages and a window*); with `net.join` (`--net`) it plays in another's. The start menu
 says the rules and the keys; the HUD counts the hand-offs and says when the ember is in your
 hands.
 
@@ -96,4 +131,13 @@ bash examples/hearthward/tools/make_project.sh   # world.gamecraft and project/w
   for the other's character or the body the other holds are refused.
 - `apps/gamecraft-cli/tests/net_hearthward.rs`: the same round over sockets, with `serve --net`,
   the warden on the server's standard input and two `join --plan` clients.
+- `apps/gamecraft/tests/hearthward_pages.rs`: the round in the window's own code, as a native
+  window and two pages run it: a window that serves and watches (`net.host {play: false}`), the
+  warden at its control channel and two joined windows that follow the keepers' plans
+  (`Game::follow_plan`), at sixty frames a second and at one frame a second (a software
+  renderer's); the oracles are counted.
+- `apps/gamecraft/browser-smoke/hearthward-smoke.mjs`: two real pages (the exported bundle's
+  own, with `?net=` and `?plan=`) in headless Chromium on a software adapter, each in its own
+  browser, against `gamecraft-cli serve --net`; the warden on the server's standard input. It
+  exits 2, not judged, when the machine framed too slowly for a page to steer.
 - `apps/gamecraft-cli/tests/hearthward.rs`: the world is what `build.json` builds.

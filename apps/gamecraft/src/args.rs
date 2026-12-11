@@ -1,8 +1,8 @@
 //! The native command line:
 //! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
 //! [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG] [--volume V] [--mute]
-//! [--lang TAG] [--ui-scale S] [--palette P] [--reduce-motion] [--play]`.
-//! [`parse_fov`] also reads the browser's `?fov=`; the settings flags have `?lang=`,
+//! [--lang TAG] [--ui-scale S] [--palette P] [--reduce-motion] [--play] [--net URL]
+//! [--plan FILE]`. [`parse_fov`] also reads the browser's `?fov=`; the settings flags have `?lang=`,
 //! `?ui_scale=`, `?palette=` and `?reduce_motion=` there (`docs/design/locale.md`), and
 //! `?play=` skips the start menu as `--play` does.
 
@@ -18,7 +18,7 @@ Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quali
                   [--view first|third] [--follow NAME] [--fov DEG] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
                   [--volume 0..1] [--mute] [--lang TAG] [--ui-scale S] [--palette P]
-                  [--reduce-motion] [--play] [--net URL]
+                  [--reduce-motion] [--play] [--net URL] [--plan FILE]
 
 Opens a window in which you walk a character of the world: the first character (by id), or the
 one --follow names. The window starts in the view the world names (its `view` setting), or in
@@ -64,6 +64,11 @@ Exporting a game), else the engine's example valley.
                      which serves this world (`gamecraft-cli serve --net` or a window's
                      net.host): the window plays the character the server gives its seat, in
                      the server's world, until net.leave
+  --plan FILE        with --net: follow a seat's plan (docs/design/networking.md, *As built:
+                     step 10*), a JSON list of steps an agent playing this seat does (walk to,
+                     take, put down, wait until near, send a command), against what the window
+                     is shown; its input is the window's while it runs, and the keys are back
+                     once it is done. The page reads one from `?plan=<url>`
   --help             print this
   --version          print the version and stop, before a window opens
 
@@ -76,7 +81,7 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 21] = [
+const FLAGS: [&str; 22] = [
     "--stdin",
     "--control",
     "--quality",
@@ -96,6 +101,7 @@ const FLAGS: [&str; 21] = [
     "--mute",
     "--play",
     "--net",
+    "--plan",
     "--help",
     "--version",
 ];
@@ -147,6 +153,8 @@ pub struct Args {
     /// Join, as a client, the server at this address (`--net`, `ws://HOST:PORT/`); `None`
     /// plays the window's own world.
     pub net: Option<String>,
+    /// Follow a seat's plan in the joined session (`--plan FILE`); `None` plays the keys.
+    pub plan: Option<PathBuf>,
     /// Print the usage and stop.
     pub help: bool,
     /// Print the version and stop, before a window opens (`--version` or `-V`).
@@ -175,6 +183,7 @@ impl Default for Args {
             mute: false,
             play: false,
             net: None,
+            plan: None,
             help: false,
             version: false,
         }
@@ -193,6 +202,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--invert-look" => out.invert_look = true,
             "--mute" => out.mute = true,
             "--play" => out.play = true,
+            "--plan" => {
+                let value = args.next().ok_or_else(|| {
+                    "--plan needs a value: the file of a seat's plan, like --plan \
+                     examples/hearthward/plans/first-keeper.json"
+                        .to_string()
+                })?;
+                out.plan = Some(PathBuf::from(value));
+            }
             "--net" => {
                 let value = args.next().ok_or_else(|| {
                     "--net needs a value: the address of the server, like --net \
@@ -453,6 +470,33 @@ mod tests {
     fn the_usage_names_every_flag() {
         for flag in FLAGS {
             assert!(USAGE.contains(flag), "the usage does not name {flag}");
+        }
+    }
+
+    #[test]
+    fn the_plan_flag_names_a_file_and_the_net_flag_an_address() {
+        let args = parse(
+            [
+                "--net",
+                "ws://127.0.0.1:7000/",
+                "--plan",
+                "plans/first-keeper.json",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(args.net.as_deref(), Some("ws://127.0.0.1:7000/"));
+        assert_eq!(
+            args.plan.as_deref(),
+            Some(std::path::Path::new("plans/first-keeper.json"))
+        );
+        assert_eq!(parse(Vec::new()).unwrap().plan, None, "no plan by default");
+        for (raw, said) in [
+            (vec!["--plan"], "--plan needs a value"),
+            (vec!["--net"], "--net needs a value"),
+        ] {
+            let e = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap_err();
+            assert!(e.contains(said), "{raw:?}: {e}");
         }
     }
 

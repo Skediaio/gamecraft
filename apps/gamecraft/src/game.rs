@@ -2681,7 +2681,11 @@ impl Game {
             self.poses.observe(world, ids, &postures);
             return 0;
         }
-        self.send_input();
+        // A window that only serves and watches (`net.host {play: false}`) sends no input:
+        // every character is a seat's.
+        if self.net_plays() {
+            self.send_input();
+        }
         self.place_ear();
         // A world that steps on its input does not step by the clock (`docs/design/turns.md`):
         // the session gives a tick when a move is pending (the player's input record changed
@@ -2727,7 +2731,9 @@ impl Game {
                     break;
                 }
             }
-            self.send_input();
+            if self.net_plays() {
+                self.send_input();
+            }
         }
         if self.serving() {
             self.serve_epoch(at);
@@ -3683,6 +3689,19 @@ impl Game {
         .map(|_| ())
     }
 
+    /// Joins as [`Game::join`] does, and names the session as the one to return to when the
+    /// server lets this window's seat go (`?net=`): it comes back with its token, at most
+    /// `MAX_RETURNS` times in a row.
+    pub fn join_returning(&mut self, url: &str) -> Result<(), String> {
+        // The document `net.join` promises the fingerprint of, and starts from: the one being
+        // edited, not the world the simulation shows.
+        *self.net.returning.borrow_mut() = Some(crate::game::net::ReturnTo::new(
+            url,
+            self.session().document(),
+        ));
+        self.join(url)
+    }
+
     /// Leaves the network session (`net.leave`): a server stops serving, a client closes its
     /// connection, and the window's own world plays here again.
     pub fn leave(&mut self) -> Result<(), String> {
@@ -3735,6 +3754,10 @@ impl Game {
                 .map(|entity| entity.position),
             // In a session the prediction's tick, in the server's tick numbers.
             "tick": self.net.predicted_tick_or(self.session()),
+            // The plan the window follows, when it follows one (`?plan=`, `--plan`).
+            "plan": self.plan_state(),
+            // What the link and the prediction counted (`Game::link_brief`).
+            "link": self.link_brief(),
         })
     }
 

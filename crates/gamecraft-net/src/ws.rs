@@ -253,6 +253,21 @@ pub fn close_frame(mask: Option<[u8; 4]>) -> Vec<u8> {
     control(OP_CLOSE, &[], mask)
 }
 
+/// A close frame that says why (RFC 6455, 5.5.1 and 7.4.1): the status `code` and a `reason`
+/// in UTF-8, cut at a character's end where a control frame's 125 bytes do not hold it.
+pub fn close_frame_with(mask: Option<[u8; 4]>, code: u16, reason: &str) -> Vec<u8> {
+    const MAX: usize = 123;
+    let mut payload = code.to_be_bytes().to_vec();
+    let mut end = reason.len().min(MAX);
+    while !reason.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    if let Some(kept) = reason.get(..end) {
+        payload.extend_from_slice(kept.as_bytes());
+    }
+    control(OP_CLOSE, &payload, mask)
+}
+
 fn control(op: u8, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 14);
     out.push(0x80 | op);
@@ -291,8 +306,16 @@ pub enum Incoming {
     Ping(Vec<u8>),
     /// A pong: nothing to do.
     Pong,
-    /// The other side closes.
-    Close,
+    /// The other side closes, with the status code and the reason its frame carried (RFC
+    /// 6455, 5.5.1) when it did: `None` for a close frame without them.
+    Close(Option<(u16, String)>),
+}
+
+/// The status code and the reason of a close frame's payload, `None` without them.
+fn close_said(payload: &[u8]) -> Option<(u16, String)> {
+    let code = u16::from_be_bytes([*payload.first()?, *payload.get(1)?]);
+    let reason = String::from_utf8_lossy(payload.get(2..).unwrap_or_default()).into_owned();
+    Some((code, reason))
 }
 
 /// A pong answering a ping's payload.
@@ -400,7 +423,7 @@ impl FrameReader {
             OP_BINARY => Ok(Some(Incoming::Message(payload))),
             OP_PING => Ok(Some(Incoming::Ping(payload))),
             OP_PONG => Ok(Some(Incoming::Pong)),
-            OP_CLOSE => Ok(Some(Incoming::Close)),
+            OP_CLOSE => Ok(Some(Incoming::Close(close_said(&payload)))),
             OP_TEXT => Err(bad("frame", "a text message; packets are binary")),
             other => Err(bad("frame", format!("opcode {other:#x} is not known"))),
         }
@@ -480,7 +503,84 @@ mod tests {
             Some(Incoming::Ping(b"hi".to_vec()))
         );
         server.push(&close_frame(Some([5; 4])));
-        assert_eq!(server.next_frame().unwrap(), Some(Incoming::Close));
+        assert_eq!(server.next_frame().unwrap(), Some(Incoming::Close(None)));
+        // A close that says why is read as it was sent, masked or not.
+        server.push(&close_frame_with(
+            Some([5; 4]),
+            1000,
+            "the server let this seat go",
+        ));
+        assert_eq!(
+            server.next_frame().unwrap(),
+            Some(Incoming::Close(Some((
+                1000,
+                "the server let this seat go".to_string()
+            ))))
+        );
+        // A code without a reason, a reason that is not UTF-8, and a body too short for a
+        // code.
+        server.push(&close_frame_with(Some([5; 4]), 1001, ""));
+        assert_eq!(
+            server.next_frame().unwrap(),
+            Some(Incoming::Close(Some((1001, String::new()))))
+        );
+        server.push(&control(OP_CLOSE, &[0x03, 0xE8, 0xFF], Some([5; 4])));
+        assert_eq!(
+            server.next_frame().unwrap(),
+            Some(Incoming::Close(Some((1000, "\u{fffd}".to_string()))))
+        );
+        server.push(&control(OP_CLOSE, &[0x03], Some([5; 4])));
+        assert_eq!(server.next_frame().unwrap(), Some(Incoming::Close(None)));
+    }
+
+    #[test]
+    fn a_close_frame_carries_a_code_and_a_reason_within_a_control_frame() {
+        // RFC 6455, 5.5.1 and 7.4.1: the payload is a two-byte status code and a reason
+        // that is UTF-8; a control frame's payload is at most 125 bytes.
+        let payload = |bytes: &[u8]| {
+            assert_eq!(bytes[0], 0x88, "FIN and the close opcode");
+            let (masked, len, rest) = match bytes[1] {
+                len if len & 0x80 == 0 => (None, usize::from(len), &bytes[2..]),
+                masked => (
+                    Some([bytes[2], bytes[3], bytes[4], bytes[5]]),
+                    usize::from(masked & 0x7F),
+                    &bytes[6..],
+                ),
+            };
+            let mut payload = rest[..len].to_vec();
+            if let Some(key) = masked {
+                for (i, byte) in payload.iter_mut().enumerate() {
+                    *byte ^= key[i % 4];
+                }
+            }
+            payload
+        };
+        let bytes = close_frame_with(None, 1000, "not heard from for 600 ticks");
+        let body = payload(&bytes);
+        assert_eq!(&body[..2], &1000u16.to_be_bytes());
+        assert_eq!(
+            std::str::from_utf8(&body[2..]).unwrap(),
+            "not heard from for 600 ticks"
+        );
+        // From a client, masked, as a browser sends it.
+        let bytes = close_frame_with(Some([7; 4]), 1000, "bye");
+        assert_eq!(payload(&bytes), [0x03, 0xE8, b'b', b'y', b'e']);
+        // A reason too long for a control frame is cut at a character's end: 61 two-byte
+        // characters fit beside the code, and the half character after them does not.
+        let long = "é".repeat(200);
+        let body = payload(&close_frame_with(None, 1000, &long));
+        assert!(body.len() <= 125, "{}", body.len());
+        assert_eq!(&body[..2], &1000u16.to_be_bytes());
+        let kept = std::str::from_utf8(&body[2..]).unwrap();
+        assert_eq!(
+            kept,
+            "é".repeat(61),
+            "{} of {} bytes",
+            kept.len(),
+            long.len()
+        );
+        // The plain close frame is the one without a code or a reason.
+        assert_eq!(payload(&close_frame(None)), Vec::<u8>::new());
     }
 
     #[test]
