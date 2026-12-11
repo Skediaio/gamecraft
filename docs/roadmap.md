@@ -384,11 +384,17 @@ streamer's rule, over what the server sends (the records of a cell come with the
 with it, an edit is cut to the cells, and a seat that looked at nothing holds everything until
 its first view); relevancy and residency are checked to agree, so a mover a seat is shown
 stands on ground it holds; and a client's streamed picture is a whole build of its document,
-bit for bit. Open: the window opening with `near` (its start view is found from the document),
+bit for bit. Also 2026-12-11, the browser: the page streams within a memory budget, an eighth
+of what the browser says the device has (256 MiB by default, `?memory=<MiB>` over it), and
+the radius in force is chosen at every view as the largest whose round of cells fits it, by
+what the host was told each cell holds, counted and never timed; the view's own cell alone
+comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
+the choice. Open: the window opening with `near` (its start view is found from the document),
 reading the rest on a thread while frames are drawn, a budget for the records of the cells
-that come in and what a player may read under residency, the cells a camera's frustum meets,
-and the browser's budget (`design/streaming.md`; `decisions.md`, *Streaming keeps the picture
-resident, never the simulation*, *A client keeps the records of its resident cells*).
+that come in and what a player may read under residency, and the cells a camera's frustum
+meets (`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+simulation*, *A client keeps the records of its resident cells*, *A page chooses its
+streaming radius from a memory budget*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles

@@ -7,8 +7,9 @@ scene is built in parts since 2026-12-11: a cell that enters adds its items, a c
 leaves drops them, and a live frame's budget is in bytes. A project is opened from the cells'
 files round the view since 2026-12-11 (*Opening from the cells' files*, below), and a
 network client's document is a view of its resident cells since 2026-12-11 (*A client's
-resident set*, below). The rest of step 2 is *(planned)*; everything named here that does not
-exist yet is marked.
+resident set*, below), and the page in a browser chooses its radius from a memory budget
+since 2026-12-11 (*The browser*, below). The rest of step 2 is *(planned)*; everything named
+here that does not exist yet is marked.
 
 ## What it is, and what it is not
 
@@ -207,10 +208,12 @@ What a change of the resident cells costs:
 {"id": 3, "method": "engine.execute", "params": {"command": "view.streaming", "params": {}}}
 ```
 
-It sets the rule and reports: the settings in force (`budget_bytes` among them), where the
-view stands, the cells that are resident (`[[x, z], ...]`) and those that wait, what the last
-build kept of the world and left out for the streamer's sake, and what the last change of
-the cells cost (`last_change`). A parameter that is wrong is refused naming it, and nothing
+It sets the rule and reports: the settings in force (`budget_bytes` and `memory_bytes` among
+them), the radius in force (`radius_in_force_m`: the setting's, or the budget's choice), where
+the view stands, the cells that are resident (`[[x, z], ...]`) and those that wait, what they
+hold on the host (`resident_bytes`), what the last build kept of the world and left out for
+the streamer's sake, and what the last change of the cells cost (`last_change`).
+`memory_bytes` is the budget of *The browser*, for any host; 0 is none. A parameter that is wrong is refused naming it, and nothing
 changes. The document does not change and there is nothing to undo.
 
 A project opened with the cells round a view read first answers `near: {at, radius_m,
@@ -354,12 +357,67 @@ place in another cell than its root's, which the renderer's view judges by the e
 position while the files and the server go by the root's; and an item in the slot of a moving
 character, which is neither replicated with the character nor a record of a cell.
 
+## The browser (step 2, 2026-12-11)
+
+A page has far less memory than a native host, so the window in a browser streams within a
+**memory budget**: a setting, `memory_bytes` of `StreamingSettings` (the command's
+`memory_bytes`; a project's document does not hold it, as none of the streamer's settings),
+with a named default, `DEFAULT_MEMORY_BYTES` = 256 MiB. With a budget `radius_m` is the cap,
+and the radius in force is chosen at every view as **the largest whole number of cells** (the
+cap itself when it is not one) **whose round fits the budget**: the cells within the radius
+and the band, each taken to hold what the host was told of it and a cell never told of the
+largest told of (`DEFAULT_CELL_BYTES` = 8 MiB before any). When not even one cell's round
+fits, the radius is one cell (the cap when that is below one cell), whatever it holds.
+
+- **Where the budget comes from** (`apps/gamecraft/src/stream_budget.rs`, a pure rule):
+  `?memory=<MiB>` (a whole number from 1 to 1048576; `0`: the page streams no cells, as
+  before); else an eighth of what the browser says the device has
+  ([`DEVICE_MEMORY_SHARE`]): `navigator.deviceMemory`, Chromium only and in a secure context,
+  rounded down to a power of two and no more than 8 GiB, so 32 MiB to 1 GiB; else the
+  default. What was decided, and why a `?memory=` was not used, is told on the console.
+- **What the page can learn of its memory** is that one approximate number, and nothing more:
+  no browser tells a page how much it may allocate. So the budget is a share of the device,
+  never a measurement of the tab.
+- **How resident-cell bytes map to a radius** (`MemoryBudget` in
+  `crates/gamecraft-project/src/streaming.rs`): the round's bytes are the sum over its cells
+  of what each was told (`Streamer::held`: a renderer tells each cell it built) and of the
+  largest told of for the rest. The choice is a search over the whole numbers of cells up to
+  the cap (at most a few dozen candidates, each counted over the cells the budget remembers:
+  `MAX_KNOWN_CELLS` = 4096, the farthest quarter forgotten when it is full).
+- **Counted, never timed** (rule 18): the renderer counts what the resident cells hold on
+  the GPU (`WorldRenderer::resident_bytes`): each cell's part (the bytes it uploaded) and the
+  terrain chunks its cells were the first to touch, with the apron when the whole field is
+  resident. Nothing is measured by the clock.
+- **No update brings a cell in over the budget**, a live frame or a view that is not one (a
+  still, a new rule), **except the view's own cell**: it comes in whatever it holds, and
+  nothing more until cells leave. So the resident set passes the budget by at most that one
+  cell.
+- **The page starts its streamer with the budget** when its device is made
+  (`GameView::stream_within_memory`), the other settings their defaults; the streamer stands
+  at the first frame's camera *before the first sync*, so the whole world is never built in
+  parts. The native window streams only when `view.streaming` asks for it, as before. The page
+  tells `window.__gcStream` what `view.streaming` answers, for a test or a tool.
+- **A server's residency refuses a budget** (`Residency::new`): nothing tells it what a cell
+  holds, so it could not keep one; the error says to leave `memory_bytes` out.
+- **Counted, not timed**: for a given budget the resident bytes stay under it (over it by the
+  own cell alone) as the view moves; the radius chosen is the largest that fits, by a closed
+  form over a table of what cells hold; two streamers with one budget choose alike at every
+  step of one walk; on the GPU, 1 byte leaves the view's own cell alone (16 chunks of a 2 km
+  field built for it, 256 in the field), 1 MiB holds three cells of a third of a megabyte,
+  16 MiB brings the radius to 160 m and 1 GiB to the cap, and the browser's smoke test reads
+  the budget back from the page (`gamecraft-project` and `gamecraft-render`, `streaming`;
+  `apps/gamecraft`, `stream_budget` and `offscreen`; `browser-smoke/smoke.mjs`).
+
+Not done here: what a cell holds on the GPU is counted as what was uploaded for it, not what
+the driver made of it (a texture's mipmaps, alignment); the whole view's own uploads and the
+models' files are not in it; and a page that joins a network session holds the cells of its
+seat (`Residency`), which know no budget.
+
 ## Step 2 *(planned)*
 
 - **A client's resident set**: built 2026-12-11, above. Open in it: a budget for what a cell
   costs as it comes in.
+- **The browser**: built 2026-12-11, above.
 - **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
   cells round the view point (the radius rule above): a picture from far above would then
   need no radius that reaches what it shows.
-- **The browser**: a radius chosen from a memory budget, since a page has far less than a
-  native host.

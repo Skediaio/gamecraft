@@ -8,6 +8,50 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: A page chooses its streaming radius from a memory budget: an eighth of what the browser says the device has, 256 MiB by default, counted and never timed
+
+The last bullet of step 2 of `design/streaming.md`, *The browser*. A page has far less memory
+than a native host. Decisions:
+
+- **The budget is a setting, `memory_bytes`, with a named default** (256 MiB,
+  `DEFAULT_MEMORY_BYTES`), held by the streamer's settings and set by `view.streaming` like
+  the others; not by a project's document, as none of the streamer's settings are (rule 3).
+  With one, `radius_m` is the cap. Chosen over a budget of the renderer's own: one rule, in
+  `gamecraft-project`, for any host.
+- **The radius in force is the largest whole number of cells whose round fits the budget**,
+  chosen again at every view; one cell (the cap below one cell) when not one cell's round
+  fits. Chosen over shrinking the radius only when the budget is passed: a view that moves
+  into heavier cells would then always overshoot first.
+- **What a cell holds is what the host was told it uploaded** (`Streamer::held`), and a cell
+  never told of is taken to hold the largest told of (8 MiB before any): the first view is
+  cautious, and the radius grows as cells are found lighter. The budget remembers 4096 cells
+  and forgets the farthest quarter. Counted, never timed (rule 18): nothing is measured by
+  the clock, and no simulation hash moves (rule 3).
+- **The view's own cell comes in whatever it holds; no other cell passes the budget**, in a
+  live frame and in a view that is not one alike. Chosen over a strict limit: the cell the
+  camera stands in must be drawn, and a frame already over brings nothing in until cells
+  leave.
+- **The page takes an eighth of `navigator.deviceMemory`** (`DEVICE_MEMORY_SHARE`): the one
+  number a browser says of the device, approximate (a power of two, 8 GiB at the most,
+  Chromium only, secure contexts), so 32 MiB to 1 GiB; nothing said, the default.
+  `?memory=<MiB>` overrides it and `?memory=0` streams not at all. Chosen over a budget read
+  from the adapter or the page's heap: no browser tells a page what it may allocate.
+- **The page starts its streamer with the budget and places it at the first frame's camera
+  before the first sync**, so the whole world is never built in parts; the native window
+  streams only when `view.streaming` asks, as before. The page publishes the report as
+  `window.__gcStream` for its smoke test.
+- **A server's residency refuses a budget**: nothing tells it what a cell holds. Chosen over
+  ignoring the setting silently: a seat would be sent more than the budget allows and nothing
+  would say so (rule 4).
+
+Why: rule 3 (nothing of it is in a document or a hash), rule 4 (`view.streaming` reports the
+radius in force, what the resident cells hold and the budget's choice as JSON),
+rule 8 (bytes and metres, named constants), rule 11 (the radius is the largest that fits by
+a closed form over a table of what cells hold; the resident bytes stay within the budget
+along walks; two streamers with one budget choose alike; on the GPU one byte leaves the own
+cell alone and a gigabyte reaches the cap), rule 18 (counted, never timed), and the browser
+smoke test stays green.
+
 ### 2026-12-11: A client keeps the records of its resident cells, an entity stands in the cell of its root, and relevancy never reaches past residency
 
 The step-2 bullet *A client's resident set* of `design/streaming.md` is built: a network
