@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: A low wall is cover for a crouched body, weighed with the character's own heights; a guard takes its stance from its alertness
+
+Roadmap M7, the two open items of `design/ai.md` left by *Cover* and *A stance from
+alertness*: crouching behind a low wall, and a stance from alertness for a guard. Decisions:
+
+- **A place a threat sees a standing body at is weighed again for the same body crouched,
+  and is the crouch's where that body is hidden there.** `Picker::behind_a_wall`
+  (`gamecraft-sim/src/cover.rs`), for the places around every solid that is not a fallen
+  trunk. Why: the character's own eyes and chest against the top of the solid decide, so no
+  height of a wall is assumed, nothing is data a pack sets, and the body is the one the
+  simulation puts there (`Body::in_stance`, as a trunk's places are). The place keeps its
+  score and gains the peek of a place the standing eyes see over: the behaviour hides down
+  and rises at the place itself to fire, as it does behind a trunk (`hide_stance`). Chosen
+  over a fixed "a wall below eye height is cover" (a 1.5 m wall was called cover while the
+  enemy saw the soldier over it, 2026-12-06) and over a stance the query would ask a pack
+  for.
+- **A body that is down gets the answer a standing one would.** A character is asked with the
+  posture it has, so a soldier on its way into the crouch asked with a body that was hidden
+  in every place behind the wall, ring points included, while the place at the wall came back
+  as standing cover without a peek: it scored below a ring point and the soldier left its
+  wall for it. Now a place around a solid is cover standing where it hides the body standing
+  tall, and the crouch's where only a crouched body is hidden, whoever asks; the other places
+  are weighed as the body is, as before. The places the standing body is hidden at are the
+  same bits as before.
+- **A guard's mode is its alertness.** `patrol::guard_mode`: alert from `alert_at` or while it
+  reacts to an enemy it does not see, wary from `wary_at`. Why: `Patrol::mode` is a patrol's,
+  made of what it remembers (the shot, the corner, the place it searched), and a guard keeps
+  none of that and must not (it would be hashed under the patrols' mark, and it has no route
+  to stay on); what it is wary of is what the simulation already says. So the flag costs a
+  guard nothing until it is set, and nothing new is hashed: the stance is what the input asks
+  for, and the cover is hashed as it was (point, protection, phase), by where it is.
+- **A cover that names a stance is the body's, before the flag.** `in_its_stance` leaves the
+  crouch of wariness to a cover that asks for one (a trunk's, a low wall's), as it already
+  left a body the cover asked to lie.
+
+Every hash of a world that sets none of it holds: no scenario and no example has a wall that
+hides a crouched body and not a standing one where a behaviour with the cover numbers looks
+(`cargo xtask wasm-hash`). Oracles: `gamecraft-sim/tests/it/low_wall.rs`, `contact.rs` and
+`gamecraft-engine/tests/it/ai_cmds.rs` (*Proven by* of `design/ai.md`).
+
 ### 2026-12-10: A river can cut its bed into the ground, as a layer derived over the ground the roads made
 
 Roadmap M3 (`design/water.md`, *A river cuts its bed*): the ground under a river was whatever

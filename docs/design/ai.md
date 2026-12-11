@@ -311,9 +311,29 @@ the place goes down into that stance when it hides there, keeps it on its way to
 and rises at the peek to fire: it rises to look before it sees, for from down behind the wood
 nothing is in view (until 2026-12-09 it rose only for an enemy it saw, and so never rose); a
 body that was ordered lower (`gm.order` with a `stance`) stays where it was ordered, at the
-peek too, and the crouch of a wary patrol (`crouch_when_wary`) does not stand up a body a
-cover asked to lie. Every other candidate says `stance: "stand"`. A low wall is still no
-cover for a standing soldier: its places are weighed standing (*What is not here yet*).
+peek too, and the crouch of a wary behaviour (`crouch_when_wary`) does not stand up a
+body a cover asked to lie. Every other candidate says `stance: "stand"` but a place behind
+a low wall, which says `crouch` (*A low wall*).
+
+### A low wall
+
+A solid lower than a character's standing eyes and higher than its crouched ones is cover for
+a crouched body (2026-12-11). The places around a solid are weighed with the body as it is;
+where a threat sees that body at one of them, the place is weighed again for the same body
+crouched, where the simulation puts its chest and its eyes (`stance.rs`), and when that body
+is the better hidden there the candidate says `stance: "crouch"`. The heights are the
+character's own, against the top of the solid: no height of a wall is assumed, so the same
+wall is no cover for a soldier that stands, cover crouched, and no cover at all for one who
+sees over it crouched; a wall lower than a crouched body hides nobody, and offers no place
+prone (a wall is no fallen trunk). A character asked with its body down (ordered into a stance, or on
+its way into one) gets the same answer: a place is cover standing where it hides the body
+standing tall, and the crouch's where only a crouched body is hidden there, so a soldier on
+its way down behind its wall is not led off it. A behaviour that takes the place goes down
+into the crouch to hide, out of the threat's sight, keeps it on its way to the peek and stands
+up at the place itself to fire: its standing eyes see the first threat over the wall, so the
+peek is the point itself and it steps nowhere. The query casts at most two more lines per
+threat for a place a standing body is seen at; a world where no behaviour with the cover
+numbers has such a wall in reach hashes as it did.
 
 ### The cycle
 
@@ -350,11 +370,12 @@ fires there for `PEEK_FIRE_S` before it ducks, whatever is left of the peek. Unt
 out took a second: with the regular's numbers (known in 2 s at half the range, reaction
 1 s) that was too little to spot and react, so a soldier in cover never fired.
 
-A place is cover only where the threats see neither its eyes nor its chest (2026-12-06): a
-soldier that stands behind a wall of 1.5 m is seen over it, so that is no cover, and a
-behaviour that finds none in reach holds and fires where it is. Crouching behind a low wall
-is not built (*What is not here yet*); behind a fallen trunk the place is weighed with the
-body that fits under it, and the behaviour takes that stance there (*A fallen trunk*).
+A place is cover only where the threats see neither its eyes nor its chest (2026-12-06), of
+the body that would stand there: a soldier that stands behind a wall of 1.5 m is seen over
+it, so that is no cover for a standing body. It is cover crouched (*A low wall*), as the
+places behind a fallen trunk are weighed with the body that fits under them (*A fallen
+trunk*), and the behaviour goes down into that stance there and rises at its peek to fire. A
+behaviour that finds no cover for any of them in reach holds and fires where it is.
 
 From a stress of 0.6 it does not peek at all: it stays down while the rounds keep coming, and
 comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
@@ -423,7 +444,17 @@ cover); once it is calm again it asks for what it asked before. A stance ordered
 numbers (the mode is derived from what the patrol knows, which needs the knowledge), so a
 behaviour that sets only it knows its enemies gradually and has a patrol's mode; a world
 where nobody sets it, or where nobody is ever wary, hashes as it did, since the stance is
-what the input asks for and nothing is kept.
+what the input asks for and nothing is kept. A cover that names a stance owns the body's (a
+fallen trunk's, a low wall's): it goes down into it to hide and up from it to fire, and the
+crouch of wariness does not stand it up over the wood or the wall.
+
+**A guard takes the same flag** (2026-12-11). It has no route to leave and keeps no shot of
+its own (one it hears it searches for, as any behaviour does), so its mode is its alertness
+alone: while that is `wary_at` or higher it asks for the crouch, and alert from `alert_at` or
+while it reacts to an enemy it does not see. A guard that hears a shot crouches from it until
+it is calm again, on its way to look and back at its post; one that fights crouches from the
+tick it engages on for as long as the fight lasts; calm at its post it stands. Without the
+flag nothing changes, and an order to stand or lie wins as it does for a patrol.
 
 ## Teams
 
@@ -610,7 +641,9 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
 
 A cover is a place no threat sees, neither its eyes nor its chest, so nobody fires from
 behind one without stepping out: in a team too, the fire comes from the peeks (2026-12-06;
-before, a chest behind a low wall counted as cover, and the members fired over it).
+before, a chest behind a low wall counted as cover, and the members fired over it). A low
+wall is cover for a crouched body (*A low wall*, 2026-12-11): standing up over it is that
+cover's peek.
 
 Everything is in id order, `f64` and without a random number. The entities with a team are
 found when the world is taken over, so a tick never walks the world for them.
@@ -799,7 +832,19 @@ last press of `fire`. A world without rules keeps every hash.
   the file holds again; it waits for nobody near its place, on a post or driven, and a leader
   removed while it waits is replaced. A wedge and a line put the followers at their places. A
   patrol with `crouch_when_wary` asks for the crouch from the shot it hears until it is calm
-  again, in the state it is; without the flag, or ordered to stand, it does not.
+  again, in the state it is; without the flag, or ordered to stand, it does not; so does a
+  guard (2026-12-11), from a shot it hears until it is back at its post, and from the tick it
+  engages on for as long as it fights, the same run giving the same hash.
+- `gamecraft-sim/tests/it/low_wall.rs` (2026-12-11): on the document and in the running
+  world the place behind a wall of 1 m is offered for a crouched body, protected by the wall
+  and with the place itself as its peek, and no other place around the wall is cover; behind
+  a wall of 2.2 m the place is cover standing and nothing crouches; one who sees over the
+  wall crouched, and everybody behind a wall of 0.5 m, gets no cover; asked with its body on
+  its way down or all the way down, the place is the same (crouched behind the low wall,
+  standing behind the tall one). A guard 3 m behind a low wall takes it from the alert, is
+  out of a standing enemy's sight while it is down, stands up at the place to fire and hits,
+  the same fight the same hash; behind a taller wall it hides standing, every tick of twelve
+  seconds.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
@@ -821,7 +866,8 @@ last press of `fire`. A world without rules keeps every hash.
   playing (2026-12-06); `formation` by name (2026-12-08), `waiting_for` through the commands,
   and `contact` and `contact_lost` running triggers with the member and the enemy as `$who`
   and `$target`. `gamecraft-engine/tests/it/ai_cmds.rs`: `crouch_when_wary` through `ai.set`
-  and `ai.inspect`, and the stance the patrol asks for. `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
+  and `ai.inspect`, and the stance the patrol asks for; the same for a guard (2026-12-11),
+  on the document and while playing, a value that is not a boolean refused by name. `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
   again by a second `sim.start` and by a `sim.stop` with `keep`, and stays spent over a
   resumed save.
 - The wasmcheck scenario `ai-teams`: two teams of four on a small map with walls of 2.2 m and
@@ -841,13 +887,11 @@ last press of `fire`. A world without rules keeps every hash.
 - **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
   (`ai.inspect` shows who told; `contact` and `contact_lost` say when a team meets the enemy,
   2026-12-08; nothing says what was seen in words).
-- **Alertness that changes behaviour** beyond the patrol: a stance from alertness for a guard
-  and a behaviour that ducks behind a low wall (below). A stance from alertness for a patrol
-  is built (2026-12-08).
-- **Crouching in cover behind a wall**: a behaviour that ducks behind a low wall and stands
-  up to fire, so that a wall of 1.5 m is cover (now the places around a solid are weighed
-  for a standing body only; behind a fallen trunk it goes down into the stance the place
-  needs, 2026-12-08).
+- **Firing from behind a low wall without standing up**: crouching behind a wall is built
+  (2026-12-11, *A low wall*), and the soldier stands up over it to fire, in the enemy's sight
+  for the length of its peek. Not here: a knee, a rest for the weapon on the wall, and a
+  lean. The stance from alertness is built for a patrol (2026-12-08) and for a guard
+  (2026-12-11).
 - **Peeking by a lean** ([`stance.md`](stance.md)) instead of a sidestep. A hedge as a wall
   and a fallen trunk are built (2026-12-08, *Cover*); a round that goes through leaves and
   loses its way, a log shape kind of the plant library, and a hedge that is not of the
