@@ -21,11 +21,16 @@
 //!   be lost, so it takes the channel the design gives what must arrive, and arrives exactly
 //!   once;
 //! - a seat's **role**, `{"seat": {id, role, entities}}`: what the server tells a seat the
-//!   moment the host changes its role ([`SeatChange`]).
+//!   moment the host changes its role ([`SeatChange`]);
+//! - a client's **resident cells**, `{"resident": {cell_m, cells, drop_rest}}`: the cells
+//!   whose records it keeps, all of them each time they change, and, at its join and when it
+//!   first says where it looks, whether it makes its whole document a view of them first
+//!   ([`ResidentCells`]).
 
 use std::collections::BTreeMap;
 
 use gamecraft_engine::{Keyed, Recipient};
+use gamecraft_project::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, MAX_AREA_CELLS};
 use gamecraft_world::{Entity, EntityId, Environment, Objective, VarValue};
 use serde_json::{Map, Value, json};
 
@@ -44,6 +49,10 @@ pub const MAX_NOTICE_ARGS: usize = 64;
 
 /// The most characters a notice says it reaches.
 pub const MAX_RECIPIENTS: usize = 4096;
+
+/// The most cells one message names: the cells one update of the streamer looks at, at the
+/// most (`gamecraft_project::cells::MAX_AREA_CELLS`).
+pub const MAX_RESIDENT_CELLS: usize = MAX_AREA_CELLS;
 
 /// What one command, or the ticks since the last edit, changed of the document every client
 /// holds.
@@ -150,6 +159,8 @@ pub enum Message {
     Notice(Box<Notice>),
     /// What the server tells a seat the moment the host changes its role.
     Seat(SeatChange),
+    /// The cells a client keeps the records of, whenever they change.
+    Resident(ResidentCells),
 }
 
 /// A message shown to the players (`message.show`, by a game master, a trigger or a script),
@@ -176,6 +187,91 @@ pub struct Notice {
     pub shown_at_s: f64,
     /// Until when, seconds of the simulation.
     pub until_s: f64,
+}
+
+/// The cells a client keeps the records of, as the server tells a seat whenever they change
+/// (`docs/design/streaming.md`, *A client's resident set*): the records of the entities that
+/// do not move and stand in these cells travel with the next `records` message, and those of
+/// a cell that left go as drops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResidentCells {
+    /// The side of a cell on the ground, metres.
+    pub cell_m: f64,
+    /// The resident cells, in order (x, then z), each once: all of them, every time.
+    pub cells: Vec<Cell>,
+    /// Whether the client first makes its whole document a view of these cells: at its join
+    /// (it opened the whole project, and keeps what stands in them), and when a seat that
+    /// looked at nothing, and so held everything, says where it looks.
+    pub drop_rest: bool,
+}
+
+impl ResidentCells {
+    /// The cells as they travel.
+    fn to_json(&self) -> Value {
+        json!({
+            "cell_m": self.cell_m,
+            "cells": self.cells.iter().map(|c| json!([c.x, c.z])).collect::<Vec<_>>(),
+            "drop_rest": self.drop_rest,
+        })
+    }
+
+    /// Reads the cells; any value whatever gives them or an error.
+    fn from_json(mut body: Map<String, Value>) -> Result<ResidentCells, NetError> {
+        let cell_m = take(&mut body, "cell_m")
+            .as_f64()
+            .filter(|m| m.is_finite() && (CELL_SIZE_MIN_M..=CELL_SIZE_MAX_M).contains(m))
+            .ok_or_else(|| {
+                malformed(format!(
+                    "a resident cell is {CELL_SIZE_MIN_M} to {CELL_SIZE_MAX_M} metres on a \
+                     side, and `cell_m` is not"
+                ))
+            })?;
+        let list = take(&mut body, "cells");
+        let Value::Array(list) = list else {
+            return Err(malformed("the resident `cells` are not a list"));
+        };
+        if list.len() > MAX_RESIDENT_CELLS {
+            return Err(NetError::TooLarge {
+                what: "the resident cells of a message,",
+                size: list.len(),
+                max: MAX_RESIDENT_CELLS,
+            });
+        }
+        let mut cells = Vec::with_capacity(list.len());
+        for item in list {
+            let Value::Array(pair) = item else {
+                return Err(malformed("a resident cell is not a pair [x, z]"));
+            };
+            let mut pair = pair.into_iter();
+            let (Some(x), Some(z), None) = (pair.next(), pair.next(), pair.next()) else {
+                return Err(malformed("a resident cell is not a pair [x, z]"));
+            };
+            let index = |v: Value| {
+                v.as_i64()
+                    .and_then(|i| i32::try_from(i).ok())
+                    .ok_or_else(|| malformed("a resident cell's indices are whole numbers"))
+            };
+            cells.push(Cell {
+                x: index(x)?,
+                z: index(z)?,
+            });
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let drop_rest = match take(&mut body, "drop_rest") {
+            Value::Bool(drop_rest) => drop_rest,
+            _ => {
+                return Err(malformed(
+                    "a resident message's `drop_rest` is not true or false",
+                ));
+            }
+        };
+        Ok(ResidentCells {
+            cell_m,
+            cells,
+            drop_rest,
+        })
+    }
 }
 
 /// What the server tells a seat when the host changes its role (`net.role`): its role from now
@@ -637,6 +733,7 @@ impl Message {
                 json!({ "notice": notice.to_value() })
             }
             Message::Seat(change) => json!({ "seat": change.to_json() }),
+            Message::Resident(cells) => json!({ "resident": cells.to_json() }),
         };
         serde_json::to_vec(&value).map_err(|e| malformed(format!("cannot be written: {e}")))
     }
@@ -651,7 +748,8 @@ impl Message {
         let mut outer = outer.into_iter();
         let (Some((kind, body)), None) = (outer.next(), outer.next()) else {
             return Err(malformed(
-                "it has not exactly one field: request, reply, doc, records, notice or seat",
+                "it has not exactly one field: request, reply, doc, records, notice, seat or \
+                 resident",
             ));
         };
         if kind == "records" {
@@ -716,8 +814,10 @@ impl Message {
             }
             "notice" => Ok(Message::Notice(Box::new(Notice::from_json(body)?))),
             "seat" => Ok(Message::Seat(SeatChange::from_json(body)?)),
+            "resident" => Ok(Message::Resident(ResidentCells::from_json(body)?)),
             other => Err(malformed(format!(
-                "`{other}` is no message; request, reply, doc, records, notice and seat are"
+                "`{other}` is no message; request, reply, doc, records, notice, seat and \
+                 resident are"
             ))),
         }
     }
@@ -826,6 +926,16 @@ mod tests {
                 entities: Vec::new(),
                 ..seat()
             }),
+            Message::Resident(ResidentCells {
+                cell_m: 512.0,
+                cells: vec![Cell { x: -2, z: 3 }, Cell { x: 0, z: 0 }],
+                drop_rest: true,
+            }),
+            Message::Resident(ResidentCells {
+                cell_m: 16.0,
+                cells: Vec::new(),
+                drop_rest: false,
+            }),
         ];
         for message in messages {
             assert_eq!(
@@ -874,9 +984,61 @@ mod tests {
             r#"{"seat": {"id": 1, "role": "player", "entities": ["x"]}}"#,
             r#"{"seat": {"id": 1, "role": "player"}}"#,
             r#"{"seat": {"role": "player", "entities": []}}"#,
+            r#"{"resident": 1}"#,
+            r#"{"resident": {}}"#,
+            r#"{"resident": {"cell_m": 0, "cells": [], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 16385, "cells": [], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [[0, 0], 3], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [[0, "x"]], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [[0, 0, 0]], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [[0]], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [[1.5, 0]], "drop_rest": false}}"#,
+            r#"{"resident": {"cell_m": 512, "cells": [], "drop_rest": "yes"}}"#,
         ] {
             assert!(Message::decode(text.as_bytes()).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_cells_of_a_resident_message_are_sorted_and_once() {
+        let body = serde_json::from_value(json!({
+            "cell_m": 64,
+            "cells": [[3, -1], [0, 0], [3, -1], [-2, 5]],
+            "drop_rest": false
+        }))
+        .unwrap();
+        let cells = ResidentCells::from_json(body).unwrap();
+        assert_eq!(
+            cells,
+            ResidentCells {
+                cell_m: 64.0,
+                cells: vec![
+                    Cell { x: -2, z: 5 },
+                    Cell { x: 0, z: 0 },
+                    Cell { x: 3, z: -1 }
+                ],
+                drop_rest: false
+            }
+        );
+        // More cells than one update may look at is an error, not a memory the sender chose.
+        let many: Vec<Value> = (0..=MAX_RESIDENT_CELLS).map(|i| json!([i, 0])).collect();
+        assert!(
+            Message::decode(
+                json!({"resident": {"cell_m": 64, "cells": many, "drop_rest": false}})
+                    .to_string()
+                    .as_bytes()
+            )
+            .is_err()
+        );
+        let most: Vec<Value> = (0..MAX_RESIDENT_CELLS).map(|i| json!([i, 0])).collect();
+        assert!(
+            Message::decode(
+                json!({"resident": {"cell_m": 64, "cells": most, "drop_rest": false}})
+                    .to_string()
+                    .as_bytes()
+            )
+            .is_ok()
+        );
     }
 
     #[test]

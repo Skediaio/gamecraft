@@ -5,8 +5,10 @@ simulation*). Step 1 is built: the rule (`crates/gamecraft-project/src/streaming
 renderer that draws by it (`crates/gamecraft-render`) and the command `view.streaming`. The
 scene is built in parts since 2026-12-11: a cell that enters adds its items, a cell that
 leaves drops them, and a live frame's budget is in bytes. A project is opened from the cells'
-files round the view since 2026-12-11 (*Opening from the cells' files*, below). Step 2, a
-client's resident set, is *(planned)*; everything named here that does not exist yet is marked.
+files round the view since 2026-12-11 (*Opening from the cells' files*, below), and a
+network client's document is a view of its resident cells since 2026-12-11 (*A client's
+resident set*, below). The rest of step 2 is *(planned)*; everything named here that does not
+exist yet is marked.
 
 ## What it is, and what it is not
 
@@ -29,7 +31,7 @@ resident**:
 | Step | What is kept to the resident cells | Status |
 |---|---|---|
 | 1 | the renderer's scene: the entities (plants are entities) and the terrain chunks of the cells round the view | built, 2026-12-10 |
-| 2 | a client's resident set: the records of the cells round the view, loaded from their files or sent by the server | the files round the view are read first at an open (2026-12-11); a network client's records *(planned)* |
+| 2 | a client's resident set: the records of the cells round the view, loaded from their files or sent by the server | built, 2026-12-11: the files round the view are read first at an open, and a network client keeps the records of the cells the server says are resident |
 
 A server holds everything and streams nothing: its world is whole by definition.
 
@@ -293,15 +295,69 @@ cells are read; a start place in the world file, or the world camera, is a decis
 developer. Reading the rest on a thread while frames are drawn, and opening without replacing
 the document, come after that. The design keeps them possible: the part is only ever looked at.
 
+## A client's resident set (step 2, 2026-12-11)
+
+A client of a network session used to hold the whole document and, over it, only the *records*
+of the relevant entities (`design/networking.md`): relevancy there is an entity's distance from
+a view point (`enter_m`, `leave_m`) with the same hysteresis. Now its world is a view of the
+resident cells over what the server sends, by the rule of *The radius rule*, so that the
+relevancy of the network and the residency of the host agree on what is round the view. The
+server holds everything and streams nothing (`gamecraft-net`, `resident.rs` and
+`NetServer::with_residency`):
+
+- **Each seat has its resident cells**, placed by `Residency` (the rule above for several view
+  points: a cell is resident within `radius_m` of any of them and leaves beyond
+  `radius_m + band_m` of all of them) round the view points the replication uses for that
+  seat: where its own characters are, and any extra points it was given. The settings are the
+  streamer's (`radius_m`, `band_m`, `cell_m`; the frame budgets are not used, a server draws
+  nothing). The server tells the seat its cells, all of them each time they change
+  (`{"resident": {cell_m, cells, drop_rest}}` on the reliable channel).
+- **The records of a cell come with the cell.** The entities that do not move are indexed by
+  the cell each stands in (`Standing`); when a cell comes into a seat's set, the seat is sent
+  the records of the cell's entities with its next records message (256 a message, so a cell
+  of plants travels in several), and when the cell leaves they are dropped. What moves keeps
+  its rule: a record with its first replica, while it is relevant.
+- **An entity stands in the cell of its root**, as in the cells' files
+  (`gamecraft-project/src/cells.rs`): the entity at the top of its chain of parents, so the
+  children of a prefab instance go with their instance; an item in a slot stands where its
+  container does (`standing_cell`). So what a host loads from the files round a view and what
+  a server sends for the same cells are the same records.
+- **Edits are cut to the cells.** What a command changed of the entities that do not move
+  reaches a seat when the entity stands in one of its resident cells, or when the seat held
+  its record and it left them (then it goes). The environment, the scenario, the journal and
+  the next id still reach every seat.
+- **At its join the client makes its document a view** of the cells it is told first
+  (`drop_rest`): it opened the whole project, and keeps what stands in them; the edit that
+  follows brings those records as the server has them now and drops the movers among them.
+  **A seat that looked at nothing holds everything** until it is given a view point (a game
+  master or a spectator without a camera): then its document is made a view the same way.
+- **Relevancy and residency are checked together** (`check_agreement`): `enter_m` within
+  `radius_m` and `leave_m` within `radius_m + band_m`, else a mover a seat is shown could
+  stand in a cell whose ground that seat does not hold. A server made with `NetServer::new`
+  starts from the streamer's defaults widened to its replication; `with_residency` refuses
+  settings that disagree, naming both rules.
+- **The client's picture is a whole build of its document**: streamed by the same rule round
+  its character, bit for bit the picture of the document drawn whole, nothing of it left out.
+- **Counted, not timed** (rule 18): round a view that runs 177 m, the cells the client is
+  told and the records it holds equal the rule's own statement at every packet tick, within
+  the radius and not beyond radius and band, nothing between flapping; 45 cells and 45
+  records at the join (the rounded square of 7 by 7 cells without its corners); as many
+  records as cells at every tick; every mover the client is shown has the server's record and
+  stands in a held cell; the server's counts of cells entered and left are the test's
+  (`gamecraft-net`, `tests/resident.rs`; the picture in `gamecraft-cli`'s `net_view`).
+
+Not done here: a budget for the records of the cells that come in (a cell of plants is sent
+whole, in as many messages as it takes); what a player may read, which is still cut down to
+the movers its client holds and not to its cells, so a reading of a player names what stands
+still wherever it stands (`design/networking.md`, *What a player may read*); an entity's own
+place in another cell than its root's, which the renderer's view judges by the entity's own
+position while the files and the server go by the root's; and an item in the slot of a moving
+character, which is neither replicated with the character nor a record of a cell.
+
 ## Step 2 *(planned)*
 
-- **A client's resident set.** A client of a network session holds the whole document and
-  only the *records* of the relevant entities (`design/networking.md`): relevancy there is an
-  entity's distance from a view point (`enter_m`, `leave_m`) with the same hysteresis. Step 2
-  makes the client's world a view of the resident cells over what the server sends, by this
-  same rule, so that the relevancy of the network and the residency of the host agree on what
-  is round the view. The files round the view are read first at an open (*Opening from the
-  cells' files*).
+- **A client's resident set**: built 2026-12-11, above. Open in it: a budget for what a cell
+  costs as it comes in.
 - **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
   cells round the view point (the radius rule above): a picture from far above would then
   need no radius that reaches what it shows.

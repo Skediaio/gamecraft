@@ -156,7 +156,8 @@ client that holds only part of the world never runs a command against it. Such c
 rare (a game master's hand, a script's action) and must arrive. An entity that moves is not
 announced to everyone: its document record (its components) travels with its first replica,
 to the clients it is relevant to, and is dropped by them when it leaves. So a client's
-document is the static world plus what is near.
+document is what is near: since 2026-12-11 the records of the cells round its view points and
+what is relevant, and not the static world whole (*As built: a client's resident set*).
 
 **Events, once** (built in step 8, *As built: step 8*). A shot, an impact, a sound, a notice: what the
 simulation raises in a tick and nobody can ask for later. The server sends an event to the
@@ -1133,6 +1134,60 @@ link cannot happen in time. It can in ticks, and an echo counts ticks.
 | `gamecraft-net` `session` `a_client_asks_again_once_it_heard_the_servers_clock` | a client seated before the server's first session packet asks in its host's ticks; when the clock comes that request is forgotten, its answer measures nothing, it asks again and measures twenty |
 | `gamecraft` `net` `a_joined_window_stamps_its_inputs_to_arrive_in_time_over_a_slow_link` | over a link of ten of the server's ticks each way the window counts at least eighteen and the server at least twenty-one (twenty, give or take the clock packets' three), and the inputs arrive before their ticks |
 | `gamecraft` `net` `a_joined_window_whose_frames_are_slow_still_drives_its_character` | with frames of ten ticks the window counts at least twenty-seven (thirty: three frames of the server's time; the old engine counted twenty-three or twenty-nine by turns), and the server takes an input for most ticks |
+
+## As built: a client's resident set (2026-12-11)
+
+The second step of streaming (`design/streaming.md`, *A client's resident set*): a client's
+document is a view of the cells round its view points, by the host's own rule, over what the
+server sends. What the server holds does not change: everything.
+
+- **The rule is the streamer's** (`gamecraft_project::streaming::Residency`: `radius_m`,
+  `band_m`, `cell_m`, several view points). A seat's view points are the replication's: where
+  its own characters are and the extra points it was given. The server places them at the
+  seat's hello (from the world as it is then) and again at each packet tick, from the replicas
+  of that tick, before it decides what the seat is told: so a mover's relevancy and its
+  ground's residency follow one view.
+- **Relevancy and residency are checked together** (`check_agreement`): `enter_m` within
+  `radius_m` and `leave_m` within `radius_m + band_m`. Then an entity relevant to a seat
+  stands in a cell that is resident to it: its cell was within `radius_m` of the view when the
+  entity came within `enter_m` (a cell's nearest point is as near as anything in it), and it
+  stays until beyond `radius_m + band_m`. A server made with `NetServer::new` widens the
+  streamer's defaults to its replication (radius 2000, or `enter_m`; band 200, or up to
+  `leave_m`); `NetServer::with_residency` refuses settings that disagree, naming both rules
+  and what to use.
+- **What travels.** `{"resident": {cell_m, cells, drop_rest}}` on the reliable channel,
+  whenever a seat's cells change: all of them, in order (x, then z), at most the cells one
+  update of the streamer looks at. With `drop_rest` the client first makes its whole document
+  a view of them: at its join (it opened the whole project), and when a seat that looked at
+  nothing is first given a view. The records of the entities that do not move travel by cell:
+  those of a cell that came in with the next `records` message (256 a message), and a cell
+  that left takes them, as drops. An edit of what does not move is cut to a seat's cells, and
+  what it held and left them goes as a drop; the environment, the scenario, the journal and
+  the next id reach every seat.
+- **An entity stands in the cell of its root**, or of its container when it sits in a slot
+  (`standing_cell`): the rule of the cells' files, so a host's files round a view and a
+  server's cells hold the same records.
+- **What stops moving is a record of its cell from then on.** An entity that loses its
+  `character` or `body` component used to be dropped by every seat that held its mover's
+  record and never sent again; it is now indexed again, sent whole where the seat keeps its
+  cell, and not dropped over that record, at a late join too.
+- **A seat without a view point holds everything**, as every client did before: a game
+  master's, a spectator's, until it is given a character or a view.
+- **Not done here**: what a player may read is still cut down to the movers its client holds
+  (*What a player may read*), not to its cells: a reading of a player names what stands still
+  wherever it stands, though its client's document holds only the cells round its view.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `resident` `the_records_and_cells_round_a_moving_view_agree_tick_by_tick` | round a character that runs 177 m, at every packet tick the cells the client is told are the rule's own statement (within 48 m in, beyond 64 m out, nothing between flapping) and its document holds exactly the posts of those cells, one a cell; 45 cells and 45 records at the join; every mover it is shown has the server's record and stands in a held cell, and the far one is never held; the server's `residency` in `net.state` says the same cells, records, entered and left |
+| `gamecraft-net` `resident` `a_masters_edits_are_cut_to_a_players_cells` | an entity added within the cells reaches the player and one added 300 m off does not; a post moved out of the cells and a post removed in them go; the master gets all five |
+| `gamecraft-net` `resident` `a_seat_that_looked_at_nothing_makes_its_document_a_view_when_it_is_given_a_character` | a game master holds every post and was told no cells; made a player, it is told the 41 cells within 48 m of its character with `drop_rest`, makes its document a view of them once, and holds the 41 posts |
+| `gamecraft-net` `resident` `a_body_that_stops_moving_is_a_record_of_its_cell_from_then_on` | a barrel the player holds as a mover's record, its pose stripped, that loses its body is held whole, where it stands, by the player and the master, and the server counts it a record of a cell |
+| `gamecraft-net` `resident` `a_cell_with_more_entities_than_one_message_holds_arrives_in_several` | 600 entities in a cell that comes in arrive whole, in messages of 256, and are counted as 600 records sent |
+| `gamecraft-net` `resident` `relevancy_and_residency_that_disagree_are_refused` | a server of `enter_m` 2500 starts with a radius of 2500; the streamer's defaults (2000) are refused for it, naming `enter_m`, `leave_m`, `radius_m`, `band_m` and `with_residency`; a radius of 0 is no settings |
+| `gamecraft-net` `lib` `resident::tests` | the cell of an entity is its root's, an item's its container's, and a missing parent or container ends the chain; the standing entities are listed by cell and follow their changes, a container's items with it; the agreement's two inequalities |
+| `gamecraft-net` `lib` `message::tests` | a resident message comes back as it went, its cells sorted and once, over its cap an error, and hostile shapes are errors |
+| `gamecraft-cli` `net_view` `a_client_s_picture_is_a_whole_build_of_its_resident_set` | a client holds the cubes of its 45 cells and two of three characters; its picture, streamed round its character, keeps all 182 entities of its document, leaves none out and is bit for bit a whole build of that document |
 
 ## The step plan
 

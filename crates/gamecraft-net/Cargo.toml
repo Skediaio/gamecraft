@@ -19,4 +19,6 @@ gamecraft-sim = { workspace = true }
 gamecraft-engine = { workspace = true }
 # The reliable channel's messages and the input record are JSON values (`message`, `input`).
 serde_json = { workspace = true }
+# A client's resident set is the streamer's rule, beside the cells it names (`resident`).
+gamecraft-project = { workspace = true }
 
