@@ -8,6 +8,52 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: Dead ground is a cover to bound to, judged where the soldier stops and worth its way; a team bounds along the relief where there is no cover
+
+Roadmap M7, the item *a bound along the relief where there is no cover* of `design/ai.md`
+(*Teams*, *What is not here yet*). Decisions:
+
+- **Relief is what the query already measures: no second definition of dead ground.** A
+  candidate is hidden by the relief of the terrain where it protects and no solid blocks the
+  lines (`CoverPoint::hidden_by_the_relief`: `protection` above 0 and `protected_by` null),
+  by the rays `query.cover` casts for every candidate, to the eyes and to the chest as the
+  threat sees it. Chosen over a slope or a curvature test of the height field: it is the same
+  sight the simulation and its rounds use, on any terrain, with no number of its own. The
+  fault was not the measure but the budget: only a solid's places had their way looked for
+  when a bound asked the query, and the dead ground ahead was never among the eight best by
+  score (the nearest places), so it could not be reached. Now a place the relief hides is a
+  cover to bound to as well (`Picker::a_bound_cover`, `Mind::choose_team_cover`), and the
+  query looks for the way to the covers that gain the most ground towards the threat.
+- **Dead ground is where the arriving soldier is hidden, not the point.** Where the relief
+  hides a place, the lines must be blocked from the highest ground within `ARRIVAL_SLACK_M`
+  (the cover cycle's `COVER_ARRIVE_M`, 0.35 m) of it too. Why: a character stops that far
+  from the place it was bound to, and on the 0.6 slope of the test's ground a place the point
+  was hidden at by 12 cm had the holder seen 0.3 m short of it. Chosen over a taller target
+  point (the top of the head): near a crest the blocking rise is within a step of the place,
+  and raising the target changes the line there by a few millimetres, while a step back up
+  the slope changes the soldier by the slope times the step. It costs two rays per threat,
+  only where that ground is higher, and nothing on flat ground or behind a solid.
+- **A place the relief hides closes on the threat by at least half the length of its way.**
+  For a solid's place the rule of 2026-12-07 stands (a metre of bearing at least, the most
+  progress in steps of 2 m, the shorter way). Why: dead ground runs along a fold, and with
+  the enemy straight ahead a 15 m bound along the last fold still gained a metre and a half
+  of bearing on one side of it and four on the other, and the team shuttled from one end to
+  the other (found by the test: 14.7 m moved in the last five seconds). A bound along a
+  wall gains a place to fire from; a bound along a fold gains nothing unless it closes.
+- **Taking cover is as it was**: a team takes cover behind a solid, and where there is none
+  the cycle's own choice among all candidates, which is how the team comes to stand in dead
+  ground in the first place. A member without dead ground ahead holds behind the cover it
+  has, as one without a row ahead does.
+- **A look over a crest is not here.** Behind a rise a holder peeks by a sidestep as behind a
+  wall, back up the slope where that lets its eyes over the crest; the query tests a peek
+  against the solids and not against the slope, so from the foot of a cliff it can offer a
+  point on top of it. Left as it is: it is the peek's rule on any steep ground, not the
+  bound's, and the holder at the foot is hidden all the while.
+
+No hash moved: the AI scenarios and the examples are flat or behind solids (`cargo xtask
+wasm-hash`; the native wasmcheck report byte-identical to the base). Oracles:
+`gamecraft-sim/tests/it/relief_bound.rs` (*Proven by* of `design/ai.md`).
+
 ### 2026-12-11: A low wall is cover for a crouched body, weighed with the character's own heights; a guard takes its stance from its alertness
 
 Roadmap M7, the two open items of `design/ai.md` left by *Cover* and *A stance from

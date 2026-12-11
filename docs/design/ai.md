@@ -245,7 +245,12 @@ named constants of `cover.rs`:
    box turned any way by its corners), so a lattice of bars is as open to the query as it is
    to a round: a line through a gap is clear for all three, a line into a bar is blocked for
    all three. A place that hides the chest only (a post, a wall to the neck, a gap at eye
-   height) is no cover: the threat sees the character there and fires (2026-12-06).
+   height) is no cover: the threat sees the character there and fires (2026-12-06). Where
+   the terrain hides the place, the lines must be blocked from the highest ground within
+   0.35 m of it as well (`ARRIVAL_SLACK_M`, the cover cycle's `COVER_ARRIVE_M`; 2026-12-11):
+   a character stops that far from the place it was bound to, on a slope that raises or
+   lowers it, and dead ground by a hand's breadth is no cover to hold. Two more rays per
+   threat, only where that ground is higher.
    **Concealment**: the mean over the threats of `1 - visibility` of the better of the
    lines from the threat's point to the point's eyes and to its chest, through the leaves as
    a character's sight counts them ([`ballistics.md`](ballistics.md), *Perception*); 0 with
@@ -257,7 +262,8 @@ named constants of `cover.rs`:
    first, and a bush only where there is none in reach.
 4. **The way there**, for the eight best, and, when a team's bound asks the query with the
    place to make progress towards (`CoverAsk::towards`, *Teams*), for as many more among the
-   covers a bound can go to (*Teams*: sheltered by the solid they ring) that gain the most
+   covers a bound can go to (*Teams*: sheltered by the solid they ring, or hidden by the
+   relief of the terrain, 2026-12-11) that gain the most
    ground towards it, in steps of `BOUND_BAND_M` (2 m), of equal step the nearer, never the
    better by score (2026-12-07: so a member's own wall, crowded in the score by the covers
    next to it, is checked too): clear at knee height
@@ -592,10 +598,14 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    of `bound_s` one half moves from cover to cover towards the threat while the other half
    holds its cover and peeks from it, firing at what it sees. Then they swap.
    **The next cover of a bound** (2026-12-07) is chosen among the covers to bound to of the
-   query (sheltered by the solid they ring, as for taking cover: a point on the enemy's side
+   query: sheltered by the solid they ring, as for taking cover (a point on the enemy's side
    of a wall is protected too where the row beyond shades it, and by progress comes first,
    but a bound there is a bound past the row into the open; one beside the end of a wall is
-   sheltered by it, but is no place of the row), that the member can reach, that protect
+   sheltered by it, but is no place of the row), or **hidden by the relief of the terrain**
+   (2026-12-11: dead ground behind a rise as the threat sees it, `protected_by` null; where
+   no solid is in reach the team bounds along the relief, from fold to fold, and before this
+   a member without a solid ahead held behind the cover it had for the rest of the fight);
+   that the member can reach, that protect
    from at least half the threats it knows (`BOUND_MIN_PROTECTION`), that lie at least a
    metre on towards the first threat, and that no team mate stands on or is going to
    (`BOUND_FRIEND_M`, 2 m), nor whose peek is where a team mate stands or is going (within
@@ -606,7 +616,10 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    nothing hides between two covers), of equal length the better score (2026-12-07: as the
    distance closed to the place the enemy was seen at, and to the decimetre, a diagonal
    bound of 15 m beat one straight ahead of 10 m, and the members closed in on that place
-   and chose walls beside each other). The query is asked with the threat as the place to make progress towards, so that
+   and chose walls beside each other). A place the relief hides must also close on the threat
+   by at least half the length of its way (2026-12-11): dead ground runs along a fold, and by
+   progress alone a member shuttled from one end of the last fold to the other for a metre
+   and a half of bearing. The query is asked with the threat as the place to make progress towards, so that
    the way to and the peek of the covers that lie towards it are looked for (*The query*).
    At each it hides 2 s, then peeks as out of a team: steps out, spots, fires, ducks, and
    goes on when the peek is over, or at once when the cover has nothing to peek from (before,
@@ -815,6 +828,20 @@ last press of `fire`. A world without rules keeps every hash.
   before it), all four behind the last row within 50 s, nobody down, no round of a friend
   hitting home, the same run giving the same hash. The wasmcheck scenario `ai-bound-depth`
   pins it natively and in wasm.
+- `gamecraft-sim/tests/it/relief_bound.rs` (2026-12-11): rolling ground built from a
+  control grid whose profile is a triangle wave, level across the line of advance, so that a
+  line of sight over it is closed form (lowest at a node of the grid), and the enemy on a
+  plateau beyond. A crest is seen and every valley is dead ground, as the closed form says;
+  where the character stands in a valley the query answers cover by the relief, with nothing
+  to peek from, and every candidate agrees with the closed form; asked for a bound, the dead
+  ground 15 m straight ahead has its way looked for although more than eight candidates
+  score better (before 2026-12-11 it was never checked). A team of four that takes cover
+  behind the first crest bounds from valley to valley, every cover it ever has dead ground by
+  the closed form and hidden by the relief alone, down at each of them it is hidden from both
+  enemies every tick, all four behind the last fold within 180 s, nobody down, no round of a
+  friend hitting home, then nobody leaves the last fold and in the last five seconds nobody
+  moves a metre; the same run gives the same hash. Before 2026-12-11 a member without a
+  solid ahead held behind the cover it had.
 - `gamecraft-sim/tests/it/teams.rs::a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line`
   (2026-12-07): a friend walking across the line 10 m ahead is fired over before and after,
   and not on while its chest is within the cone or the clearance; a friend beyond the target
@@ -881,9 +908,9 @@ last press of `fire`. A world without rules keeps every hash.
 - **Driving on roads**: the order that drives goes straight to its point over the ground; a
   road network, a navigation mesh for vehicles, going around what stands in the way, reversing
   out of a corner, and a convoy are not here.
-- **More than the file, on the move**: keeping the wedge's intervals on broken ground, and
-  bounding along the relief rather than from cover to cover where there is none. Formations
-  and a leader that waits are built (2026-12-08, *Teams*).
+- **More than the file, on the move**: keeping the wedge's intervals on broken ground.
+  Formations and a leader that waits are built (2026-12-08, *Teams*), and a bound along the
+  relief where there is no cover (2026-12-11, *Teams*).
 - **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
   (`ai.inspect` shows who told; `contact` and `contact_lost` say when a team meets the enemy,
   2026-12-08; nothing says what was seen in words).
@@ -896,8 +923,13 @@ last press of `fire`. A world without rules keeps every hash.
   and a fallen trunk are built (2026-12-08, *Cover*); a round that goes through leaves and
   loses its way, a log shape kind of the plant library, and a hedge that is not of the
   library's hedge kinds (a pack's own species marked so) are not.
-- **Moving on under fire**: a grenade thrown back, smoke, and a bound that uses the relief
-  where there is no cover (now a member without a cover ahead holds behind the one it has).
-  Holding the fire while a friend bounds across the line is built (2026-12-07, *Teams*).
+- **Moving on under fire**: a grenade thrown back and smoke. Holding the fire while a
+  friend bounds across the line is built (2026-12-07, *Teams*), and a bound along the relief
+  where there is no cover (2026-12-11).
+- **A look over a crest**: behind a rise a holder peeks as behind a wall, by a sidestep: back
+  up the slope where that lets its eyes over the crest, or to a point the query finds on top
+  of a cliff at the foot of which it stands (a sidestep of 2.5 m along the foot lies on the
+  plateau): the query tests a peek against the solids, not against the slope of the ground.
+  A crawl to the crest and a look over it are not built.
 - **The numbers of a pack**: a scenario or a game's data that gives a family of soldiers
   their numbers at once (a layer over the world; [`projects.md`](projects.md)).
