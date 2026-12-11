@@ -405,7 +405,7 @@ pub use water::{
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
-pub use zones::Spot;
+pub use zones::{BodySpot, Spot};
 
 use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
