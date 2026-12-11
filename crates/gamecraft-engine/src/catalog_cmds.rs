@@ -1227,6 +1227,29 @@ const TEAM_FIELDS: &[Field] = &[
          \"line\" (in pairs beside the leader). Left out: \"file\"; written only when it is not \
          the file.",
     ),
+    field(
+        "report_moved_m",
+        "number",
+        Some("m"),
+        "How far from where it was reported an enemy must stand for a member to report it \
+         again, 1 to 1000 (design/ai.md, Reporting what was seen). Left out: 50; written only \
+         when it is not 50.",
+    ),
+    field(
+        "report_every_s",
+        "number",
+        Some("s"),
+        "The least time between two reports of the team, 0.1 to 3600: a move, a changed count \
+         or an enemy down is said when it is up; a new enemy does not wait. Left out: 5; \
+         written only when it is not 5.",
+    ),
+    field(
+        "report_down",
+        "boolean",
+        None,
+        "Whether a member reports that an enemy the team reported went down. Left out: true; \
+         written only when it is false.",
+    ),
 ];
 
 const LAUNCHER_FIELDS: &[Field] = &[
@@ -2504,12 +2527,14 @@ const KINDS: &[Kind] = &[
                   spacing apart, and the leader waits for a follower that falls more than 15 m \
                   behind its place; what one member knows of an enemy is told to the others \
                   after share_delay_s, less share_loss, and a contact event says when the squad \
-                  first knows an enemy; in contact the squad bounds, one half from cover to \
-                  cover while the other holds and fires, swapping every bound_s. Its entity is \
-                  the team itself: it collides with nothing and is drawn nowhere.",
+                  first knows an enemy and a member reports what it sees, again when the \
+                  contact changed (report_moved_m, report_every_s, report_down); in contact the \
+                  squad bounds, one half from cover to cover while the other holds and fires, \
+                  swapping every bound_s. Its entity is the team itself: it collides with \
+                  nothing and is drawn nowhere.",
         fields: TEAM_FIELDS,
         minimal: || json!({"type": "team", "members": [3]}),
-        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12, "formation": "wedge"}),
+        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12, "report_moved_m": 25, "report_every_s": 10, "report_down": false, "formation": "wedge"}),
     },
     Kind {
         kind: "joint",

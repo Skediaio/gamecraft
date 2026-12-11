@@ -417,6 +417,103 @@ fn team_set_changes_only_what_is_given() {
 }
 
 #[test]
+fn the_numbers_of_the_reports_are_taken_by_the_team_commands_and_shown_by_inspect() {
+    // (2026-12-11) `report_moved_m`, `report_every_s` and `report_down` are the team's, as
+    // its other numbers: given to `team.add` and `team.set`, written only when they differ
+    // from the defaults (50 m, 5 s, on), shown by `team.inspect` and documented by
+    // `component.list`.
+    let mut s = field(json!(100));
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Squad", "members": ["Guard", "Patrol"], "report_moved_m": 25,
+               "report_every_s": 10, "report_down": false}),
+    );
+    let id = answer["team"]["id"].as_u64().unwrap();
+    assert_eq!(answer["team"]["report_moved_m"], 25.0);
+    assert_eq!(answer["team"]["report_every_s"], 10.0);
+    assert_eq!(answer["team"]["report_down"], false);
+    assert_eq!(
+        team_component(&mut s, id),
+        json!({
+        "type": "team", "leader": GUARD, "members": [GUARD, PATROL], "report_moved_m": 25.0,
+        "report_every_s": 10.0, "report_down": false})
+    );
+    let t = &ok(&mut s, "team.inspect", json!({"team": "Squad"}))["teams"][0];
+    assert_eq!(
+        (t["report_moved_m"].as_f64(), t["report_every_s"].as_f64()),
+        (Some(25.0), Some(10.0))
+    );
+    assert_eq!(t["report_down"], false);
+    // Back to the defaults: the field goes from the file, and the answer of `team.set` leaves
+    // it out again; one not given is as it was.
+    let answer = ok(
+        &mut s,
+        "team.set",
+        json!({"team": "Squad", "report_down": true, "report_every_s": 5}),
+    );
+    assert_eq!(
+        answer["team"]["report_moved_m"], 25.0,
+        "not given: as it was"
+    );
+    assert!(answer["team"].get("report_every_s").is_none(), "{answer}");
+    assert!(answer["team"].get("report_down").is_none(), "{answer}");
+    assert_eq!(
+        team_component(&mut s, id),
+        json!({"type": "team", "leader": GUARD, "members": [GUARD, PATROL], "report_moved_m": 25.0})
+    );
+    // A team made without them has the defaults, and nothing of them in its file or its
+    // answer; the inspect shows the defaults.
+    let answer = ok(
+        &mut s,
+        "team.add",
+        json!({"name": "Reserves", "members": ["Reserve"]}),
+    );
+    for key in ["report_moved_m", "report_every_s", "report_down"] {
+        assert!(answer["team"].get(key).is_none(), "{answer}");
+    }
+    assert_eq!(
+        team_component(&mut s, answer["team"]["id"].as_u64().unwrap()),
+        json!({"type": "team", "leader": RESERVE, "members": [RESERVE]})
+    );
+    let all = ok(&mut s, "team.inspect", json!({}));
+    let reserves = all["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Reserves")
+        .unwrap();
+    assert_eq!(
+        (
+            reserves["report_moved_m"].as_f64(),
+            reserves["report_every_s"].as_f64()
+        ),
+        (Some(50.0), Some(5.0))
+    );
+    assert_eq!(reserves["report_down"], true);
+    // `component.list` documents the three, and its example shows them.
+    let list = ok(&mut s, "component.list", json!({}));
+    let team = list["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "team")
+        .unwrap();
+    let names: Vec<&str> = team["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    for name in ["report_moved_m", "report_every_s", "report_down"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    assert_eq!(team["example"]["report_moved_m"], 25.0);
+    assert_eq!(team["example"]["report_every_s"], 10.0);
+    assert_eq!(team["example"]["report_down"], false);
+}
+
+#[test]
 fn team_remove_takes_the_component_and_the_entity_when_it_carries_nothing_else() {
     let mut s = field(json!(100));
     let id = ok(
@@ -553,7 +650,34 @@ fn the_team_commands_refuse_what_they_cannot_do_naming_the_parameter() {
         (
             // The team's entity goes on the ground: `position` is not a parameter.
             json!({"members": ["Reserve"], "at": [0, 0], "position": [0, 0, 0]}),
-            vec!["unknown parameter `position`", "bound_s, formation, at"],
+            vec![
+                "unknown parameter `position`",
+                "bound_s, report_moved_m, report_every_s, report_down, formation, at",
+            ],
+        ),
+        (
+            json!({"members": ["Reserve"], "report_moved_m": 0.5}),
+            vec!["`report_moved_m` is 0.5", "1 to 1000 metres"],
+        ),
+        (
+            json!({"members": ["Reserve"], "report_moved_m": 1001}),
+            vec!["`report_moved_m` is 1001", "nearest: 1000"],
+        ),
+        (
+            json!({"members": ["Reserve"], "report_every_s": 0}),
+            vec![
+                "`report_every_s` is 0",
+                "0.1 to 3600 seconds",
+                "nearest: 0.1",
+            ],
+        ),
+        (
+            json!({"members": ["Reserve"], "report_every_s": 3601}),
+            vec!["`report_every_s` is 3601"],
+        ),
+        (
+            json!({"members": ["Reserve"], "report_down": "yes"}),
+            vec!["`report_down` must be boolean"],
         ),
         (json!({"members": ["Reserve"], "at": [0]}), vec!["`at`"]),
     ] {
@@ -599,6 +723,22 @@ fn the_team_commands_refuse_what_they_cannot_do_naming_the_parameter() {
         json!({"team": "Squad", "bound_s": 0.5}),
         &["`bound_s` is 0.5"],
     );
+    for (params, needles) in [
+        (
+            json!({"team": "Squad", "report_moved_m": -1}),
+            vec!["`report_moved_m` is -1", "1 to 1000 metres"],
+        ),
+        (
+            json!({"team": "Squad", "report_every_s": 0.01}),
+            vec!["`report_every_s` is 0.01"],
+        ),
+        (
+            json!({"team": "Squad", "report_down": 1}),
+            vec!["`report_down` must be boolean"],
+        ),
+    ] {
+        refuse(&mut s, "team.set", params, &needles);
+    }
     refuse(
         &mut s,
         "team.remove",
