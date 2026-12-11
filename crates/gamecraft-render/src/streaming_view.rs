@@ -170,7 +170,7 @@ impl StreamView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_project::streaming::StreamingSettings;
+    use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
     use gamecraft_world::{Cable, Component, EntityDraft, entity_walks};
 
     fn streamer(radius_m: f64) -> Streamer {
@@ -178,6 +178,7 @@ mod tests {
             radius_m,
             band_m: 0.0,
             cells_per_frame: 16,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: 32.0,
         })
         .unwrap();

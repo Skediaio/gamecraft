@@ -19,7 +19,10 @@ use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
 use gamecraft_project::DEFAULT_CELL_SIZE_M;
 use gamecraft_project::cells::MAX_AREA_CELLS;
-use gamecraft_project::streaming::{DEFAULT_BAND_M, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M};
+use gamecraft_project::streaming::{
+    DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M,
+    MAX_BUDGET_BYTES,
+};
 use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
@@ -462,7 +465,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              of the view uploaded, and nothing of the cells beyond `radius_m + band_m`; between \
              the two a cell stays as it was, so one at the edge does not load and unload again \
              and again. Cells come in nearest first; a live frame brings in at most \
-             `cells_per_frame` of them and a picture every one within the radius. The followed \
+             `cells_per_frame` of them and until they upload `budget_bytes` (at least one cell \
+             a frame), and a picture every one within the radius. A cell that enters adds its \
+             items to the scene and a cell that leaves drops them; what the last change cost \
+             is in `last_change`. The followed \
              character stays drawn wherever it stands, a cable only when both its ends are \
              resident, the environment, the lights, the sea and the endless ground stay the \
              whole world's, and the simulation is unchanged: it \
@@ -510,6 +516,19 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 )
                 .default(json!(DEFAULT_CELLS_PER_FRAME)),
                 param(
+                    "budget_bytes",
+                    T::Integer,
+                    &format!(
+                        "The most bytes a live frame uploads for the cells it brings in: the \
+                         vertex, index and texture bytes of what they add, counted before they \
+                         are uploaded. Cells come in nearest first until the next would go over \
+                         it; one cell at the least, whatever it weighs. 1 to {MAX_BUDGET_BYTES}, \
+                         default {DEFAULT_BUDGET_BYTES}."
+                    ),
+                )
+                .unit("bytes")
+                .default(json!(DEFAULT_BUDGET_BYTES)),
+                param(
                     "cell_m",
                     T::Number,
                     &format!(
@@ -529,8 +548,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      streamer keeps its place. Does nothing while streaming is off.",
                 ),
             ],
-            "{on, radius_m?, band_m?, cells_per_frame?, cell_m?, eye, resident: [[x, z]], pending: \
-[[x, z]], entities: {kept, left_out}, terrain_chunks: {kept, left_out}}",
+            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, cell_m?, eye, resident: [[x, z]], \
+pending: [[x, z]], entities: {kept, left_out}, terrain_chunks: {kept, left_out}, last_change: null | \
+{cells_added, cells_dropped, cells_bytes, scene_bytes, bytes_uploaded, budgeted}}",
             json!({"on": true, "radius_m": 1500}),
         ),
         host_spec(

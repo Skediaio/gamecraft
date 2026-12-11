@@ -14,8 +14,11 @@
 //!   coordinates (x, then z). The same view at the same place gives the same order, on every
 //!   run.
 //! - **The budget.** A live frame brings in at most [`StreamingSettings::cells_per_frame`]
-//!   cells; the others wait, nearest first, for the frames after. A picture is settled: every
-//!   cell within the radius comes in at once.
+//!   cells, and until the bytes they upload reach [`StreamingSettings::budget_bytes`] (the
+//!   vertex, index and texture bytes of what they add, counted by the host before anything is
+//!   uploaded: [`Streamer::update_budgeted`]); one cell at the least, whatever it weighs. The
+//!   others wait, nearest first, for the frames after. A picture is settled: every cell within
+//!   the radius comes in at once.
 //! - **Leaving is free.** Cells beyond the band go at once, whatever the budget: letting go
 //!   costs nothing next to building.
 //! - **Before the first update** (no view yet) everything is resident: the whole world, as it
@@ -45,9 +48,17 @@ pub const DEFAULT_CELLS_PER_FRAME: u32 = 16;
 pub const MIN_CELLS_PER_FRAME: u32 = 1;
 /// Most cells a frame brings in.
 pub const MAX_CELLS_PER_FRAME: u32 = 4_096;
+/// How many bytes a live frame uploads for the cells it brings in, when the host says
+/// nothing: the vertex, index and texture bytes of what they add. About sixteen terrain
+/// chunks, or a few models: what a frame of a native host spends without a stutter.
+pub const DEFAULT_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
+/// Smallest budget, bytes: a frame still brings in one cell, whatever it weighs.
+pub const MIN_BUDGET_BYTES: u64 = 1;
+/// Largest budget, bytes: more than any frame uploads on any host (64 GiB).
+pub const MAX_BUDGET_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
-/// What a host decides of streaming: its two radii, its budget and the side of a cell. Checked
-/// by [`StreamingSettings::check`] before a [`Streamer`] is made.
+/// What a host decides of streaming: its two radii, its budget in cells and in bytes, and
+/// the side of a cell. Checked by [`StreamingSettings::check`] before a [`Streamer`] is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamingSettings {
     /// A cell enters when its nearest point is this close to the view, metres.
@@ -56,6 +67,11 @@ pub struct StreamingSettings {
     pub band_m: f64,
     /// The most cells a live frame brings in; the others wait for the frames after.
     pub cells_per_frame: u32,
+    /// The most bytes a live frame uploads for the cells it brings in: the vertex, index and
+    /// texture bytes of what they add, counted before they are uploaded, never timed. A
+    /// frame brings cells in, nearest first, until the next would go over it; one cell at
+    /// the least, whatever it weighs. A picture brings every cell in, whatever the bytes.
+    pub budget_bytes: u64,
     /// The side of a cell on the ground, metres: a project's `cell_size_m`, from which its
     /// cells are loaded.
     pub cell_m: f64,
@@ -67,6 +83,7 @@ impl Default for StreamingSettings {
             radius_m: DEFAULT_RADIUS_M,
             band_m: DEFAULT_BAND_M,
             cells_per_frame: DEFAULT_CELLS_PER_FRAME,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: DEFAULT_CELL_SIZE_M,
         }
     }
@@ -82,6 +99,7 @@ impl StreamingSettings {
             radius_m,
             band_m,
             cells_per_frame,
+            budget_bytes,
             cell_m,
         } = *self;
         if !radius_m.is_finite() || !(MIN_RADIUS_M..=MAX_RADIUS_M).contains(&radius_m) {
@@ -100,6 +118,12 @@ impl StreamingSettings {
             return Err(ProjectError::new(format!(
                 "`cells_per_frame` {cells_per_frame} is outside {MIN_CELLS_PER_FRAME} to \
                  {MAX_CELLS_PER_FRAME}; use for example {DEFAULT_CELLS_PER_FRAME}"
+            )));
+        }
+        if !(MIN_BUDGET_BYTES..=MAX_BUDGET_BYTES).contains(&budget_bytes) {
+            return Err(ProjectError::new(format!(
+                "`budget_bytes` {budget_bytes} is outside {MIN_BUDGET_BYTES} to {MAX_BUDGET_BYTES} \
+                 bytes; use for example {DEFAULT_BUDGET_BYTES}"
             )));
         }
         if !cell_m.is_finite() || !(CELL_SIZE_MIN_M..=CELL_SIZE_MAX_M).contains(&cell_m) {
@@ -247,12 +271,40 @@ impl Streamer {
         }
     }
 
+    /// Brings the cells within the radius in as a live frame does, by both budgets: at most
+    /// `cells` of them, and until the bytes they upload reach `bytes`. What a cell would
+    /// upload is `cost`'s to say, counted before anything is uploaded: a cell whose cost is
+    /// [`CellCost::Unmeasured`] (it needs a file that is not read yet) comes in only as the
+    /// frame's first cell. A frame brings one cell in at the least, whatever it weighs, so
+    /// nothing starves. Otherwise as [`Streamer::update`]: cells beyond the band leave at
+    /// once, the rest enter nearest first and the others wait in [`Streamer::pending`].
+    pub fn update_budgeted(
+        &mut self,
+        point: [f64; 3],
+        cells: u32,
+        bytes: u64,
+        cost: &mut dyn FnMut(Cell) -> CellCost,
+    ) -> bool {
+        self.admit(point, Some(cells), Some((bytes, cost)))
+    }
+
     /// The view at `point` updates the resident set and says whether it changed. Cells beyond
     /// `radius_m + band_m` leave at once. Cells within `radius_m` that are not resident enter
     /// nearest first (as near as each other: by x, then z), at most `budget` of them
     /// (`None`: every one, for a picture, which is settled); the others wait in
     /// [`Streamer::pending`]. A point that is not a number changes nothing.
     pub fn update(&mut self, point: [f64; 3], budget: Option<u32>) -> bool {
+        self.admit(point, budget, None)
+    }
+
+    /// [`Streamer::update`] at `point`, and with `frame` a live frame's budget in bytes too
+    /// ([`Streamer::update_budgeted`]): what each cell would upload, by the host's count.
+    fn admit(
+        &mut self,
+        point: [f64; 3],
+        budget: Option<u32>,
+        frame: Option<(u64, &mut dyn FnMut(Cell) -> CellCost)>,
+    ) -> bool {
         if point.iter().any(|v| !v.is_finite()) {
             return false;
         }
@@ -306,7 +358,30 @@ impl Streamer {
         }
         wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
         let count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
-        let admitted = usize::try_from(budget.unwrap_or(count).min(count)).unwrap_or(usize::MAX);
+        let cap = usize::try_from(budget.unwrap_or(count).min(count)).unwrap_or(usize::MAX);
+        let admitted = match frame {
+            None => cap,
+            Some((bytes, cost)) => {
+                // Nearest first, one cell at the least whatever it weighs: each next cell
+                // comes in while the bytes it uploads keep the frame within its budget, and
+                // one whose cost is not known only as the frame's first.
+                let (mut taken, mut total) = (0_usize, 0_u64);
+                for &(cell, _) in wanted.iter().take(cap) {
+                    match cost(cell) {
+                        CellCost::Bytes(cell_bytes) => {
+                            if taken > 0 && cell_bytes > bytes.saturating_sub(total) {
+                                break;
+                            }
+                            total = total.saturating_add(cell_bytes);
+                        }
+                        CellCost::Unmeasured if taken > 0 => break,
+                        CellCost::Unmeasured => {}
+                    }
+                    taken += 1;
+                }
+                taken
+            }
+        };
         let (now, later) = wanted.split_at(admitted);
         self.resident.extend(now.iter().map(|&(cell, _)| cell));
         self.pending = later.iter().map(|&(cell, _)| cell).collect();
@@ -327,6 +402,19 @@ fn nearest_sq(cell: Cell, cell_m: f64, [x, _, z]: [f64; 3]) -> f64 {
     let dx = (lo_x - x).max(x - hi_x).max(0.0);
     let dz = (lo_z - z).max(z - hi_z).max(0.0);
     dx * dx + dz * dz
+}
+
+/// What a cell would upload as it comes in, for a frame's budget in bytes
+/// ([`Streamer::update_budgeted`]): the host that keeps the scene counts it, before anything
+/// is uploaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellCost {
+    /// The bytes the cell uploads: the vertex, index and texture bytes of what it adds; 0 for
+    /// a cell that adds nothing to upload.
+    Bytes(u64),
+    /// Not known before the cell's files are read (a model or an image that is not resident
+    /// yet): the cell comes in only as a frame's first.
+    Unmeasured,
 }
 
 /// What a renderer's streamer keeps, for a host and its commands (`view.streaming`): the
@@ -353,6 +441,39 @@ pub struct StreamingReport {
     pub chunks: usize,
     /// Terrain chunks the last build left out: no resident cell touches them.
     pub chunks_left_out: usize,
+    /// What the last change of the resident cells cost ([`StreamCost`]); `None` before any,
+    /// and while nothing is streamed.
+    pub last_change: Option<StreamCost>,
+}
+
+/// What a change of the resident cells cost the host that keeps the scene, counted and never
+/// timed (`docs/design/streaming.md`): for `view.streaming`'s report, so an agent can read
+/// what a frame spent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamCost {
+    /// Cells the change brought in.
+    pub cells_added: usize,
+    /// Cells it let go (letting go uploads nothing).
+    pub cells_dropped: usize,
+    /// Bytes uploaded for the cells that came in: their terrain chunks, their entities'
+    /// geometry and the files they first showed (vertex, index and texture bytes). This is
+    /// what a live frame's [`StreamingSettings::budget_bytes`] bounds.
+    pub cells_bytes: u64,
+    /// Bytes uploaded for the rest of the scene over the same change, which follows from the
+    /// cells that changed and is not bounded: the far levels of the cells whose content
+    /// changed, the roads' chunks, the characters.
+    pub scene_bytes: u64,
+    /// Whether the cells came in by a live frame's budgets (in cells and in bytes), and not at
+    /// once: a picture brings every cell in, and so does a whole build (the first, or one
+    /// after the world itself changed).
+    pub budgeted: bool,
+}
+
+impl StreamCost {
+    /// All the change uploaded.
+    pub fn bytes_uploaded(&self) -> u64 {
+        self.cells_bytes.saturating_add(self.scene_bytes)
+    }
 }
 
 #[cfg(test)]
@@ -365,6 +486,7 @@ mod tests {
             band_m,
             cell_m,
             cells_per_frame: DEFAULT_CELLS_PER_FRAME,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
         }
     }
 
@@ -666,6 +788,106 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_admits_cells_until_their_bytes_reach_the_budget() {
+        // The 3 by 3 block of 100 m cells round an eye at the middle of (0, 0): the cell it
+        // stands in, the four off its sides (50 m) and the four corners (71 m). What each
+        // would upload is the test's: 100 bytes for the middle, 60 for a side, 40 for a
+        // corner. A frame of 200 bytes brings cells in until the next would go over it.
+        let mut cost = |c: Cell| -> CellCost {
+            CellCost::Bytes(match (c.x.abs() + c.z.abs(), c.x, c.z) {
+                (0, _, _) => 100,
+                (1, _, _) => 60,
+                _ => 40,
+            })
+        };
+        let mut s = Streamer::new(settings(100.0, 0.0, 100.0)).unwrap();
+        assert!(s.update_budgeted([50.0, 0.0, 50.0], 16, 200, &mut cost));
+        assert_eq!(s.resident(), &BTreeSet::from([cell(0, 0), cell(-1, 0)]));
+        assert_eq!(
+            s.pending()[..4],
+            [cell(0, -1), cell(0, 1), cell(1, 0), cell(-1, -1)]
+        );
+        assert!(s.update_budgeted([50.0, 0.0, 50.0], 16, 200, &mut cost));
+        assert_eq!(
+            s.resident().len(),
+            5,
+            "60 + 60 + 60: the next (40) would make 220"
+        );
+        assert!(s.update_budgeted([50.0, 0.0, 50.0], 16, 200, &mut cost));
+        assert_eq!(s.resident().len(), 9, "the four corners: 160");
+        assert_eq!(s.pending(), &[] as &[Cell]);
+        assert!(!s.update_budgeted([50.0, 0.0, 50.0], 16, 200, &mut cost));
+
+        // A budget no cell fits in: one cell a frame, the nearest, so nothing starves.
+        let mut t = Streamer::new(settings(100.0, 0.0, 100.0)).unwrap();
+        let mut frames = Vec::new();
+        while t.update_budgeted([50.0, 0.0, 50.0], 16, 50, &mut cost) {
+            frames.push(t.resident().len());
+        }
+        assert_eq!(frames, [1, 2, 3, 4, 5, 6, 7, 8, 9], "one cell a frame");
+
+        // The cells a frame may bring in hold too, whatever the bytes.
+        let mut u = Streamer::new(settings(100.0, 0.0, 100.0)).unwrap();
+        assert!(u.update_budgeted([50.0, 0.0, 50.0], 3, u64::MAX, &mut cost));
+        assert_eq!(u.resident().len(), 3);
+        assert!(u.update_budgeted([50.0, 0.0, 50.0], 3, u64::MAX, &mut cost));
+        assert_eq!(u.resident().len(), 6);
+
+        // Cells that upload nothing (a cell of shapes whose meshes are resident) cost 0:
+        // a budget of one byte brings them all in.
+        let mut v = Streamer::new(settings(100.0, 0.0, 100.0)).unwrap();
+        assert!(v.update_budgeted([50.0, 0.0, 50.0], 16, 1, &mut |_| CellCost::Bytes(0)));
+        assert_eq!(v.resident().len(), 9);
+    }
+
+    #[test]
+    fn a_cell_whose_cost_is_not_known_enters_only_as_a_frames_first() {
+        // The cell (1, 0) needs a file that is not read yet: its bytes are not known before
+        // it comes in. It never holds the cells after it back for long: it waits as the nearest
+        // until it is a frame's first cell, which comes in whatever it weighs.
+        let mut cost = |c: Cell| -> CellCost {
+            if c == cell(1, 0) {
+                CellCost::Unmeasured
+            } else {
+                CellCost::Bytes(10)
+            }
+        };
+        let mut s = Streamer::new(settings(100.0, 0.0, 100.0)).unwrap();
+        assert!(s.update_budgeted([50.0, 0.0, 50.0], 16, 1_000, &mut cost));
+        assert_eq!(
+            s.resident(),
+            &BTreeSet::from([cell(0, 0), cell(-1, 0), cell(0, -1), cell(0, 1)])
+        );
+        assert_eq!(
+            s.pending()[0],
+            cell(1, 0),
+            "it is still the nearest that waits"
+        );
+        // A frame that finds it first brings it in, then the rest as the budget allows.
+        assert!(s.update_budgeted([50.0, 0.0, 50.0], 16, 1_000, &mut cost));
+        assert!(s.resident().contains(&cell(1, 0)));
+        assert_eq!(s.resident().len(), 9);
+        assert_eq!(s.pending(), &[] as &[Cell]);
+        // The cells that leave go at once, whatever their cost or the budget.
+        let mut far = |_: Cell| CellCost::Unmeasured;
+        assert!(s.update_budgeted([1e6, 0.0, 1e6], 16, 1, &mut far));
+        assert_eq!(s.resident().len(), 1, "the one cell a frame brings in");
+        // The eye stands on a corner of four cells, as near as each other: the lowest x, then
+        // the lowest z, comes first.
+        assert_eq!(
+            s.resident().first(),
+            Some(&cell(9999, 9999)),
+            "{:?}",
+            s.resident()
+        );
+        assert!(s.pending().len() > 5);
+        // A point that is not a number changes nothing.
+        let before = s.resident().clone();
+        assert!(!s.update_budgeted([f64::NAN, 0.0, 0.0], 16, 1, &mut far));
+        assert_eq!(s.resident(), &before);
+    }
+
+    #[test]
     fn two_streamers_on_one_path_admit_the_same_cells_in_the_same_order() {
         let mut a = Streamer::new(StreamingSettings::default()).unwrap();
         let mut b = Streamer::new(StreamingSettings::default()).unwrap();
@@ -762,6 +984,19 @@ mod tests {
             message(s)
                 .starts_with("`cell_m` 15 is outside 16 to 16384 metres; use for example 512")
         );
+        s = ok;
+        assert_eq!(s.budget_bytes, DEFAULT_BUDGET_BYTES);
+        s.budget_bytes = 0;
+        assert_eq!(
+            message(s),
+            "`budget_bytes` 0 is outside 1 to 68719476736 bytes; use for example 8388608"
+        );
+        s.budget_bytes = MAX_BUDGET_BYTES.saturating_add(1);
+        assert!(
+            message(s).starts_with("`budget_bytes` 68719476737 is outside 1 to 68719476736 bytes")
+        );
+        s.budget_bytes = MAX_BUDGET_BYTES;
+        assert!(s.check().is_ok(), "the largest budget a frame may have");
         // Together: a radius that makes the streamer look at more cells than it may.
         s = settings(2_000.0, 200.0, 16.0);
         let m = message(s);

@@ -51,7 +51,7 @@ use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
-use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
+use gamecraft_project::streaming::{StreamCost, Streamer, StreamingReport, StreamingSettings};
 use gamecraft_world::attachments::{DrawDistance, Sockets, chain_scale, hidden_nodes, shown};
 use gamecraft_world::gear::Regions;
 use gamecraft_world::{
@@ -2829,6 +2829,10 @@ pub struct WorldRenderer {
     stream_view: Option<StreamView>,
     /// What the last build kept of the world for the streamer's sake, and left out.
     stream_counts: StreamingCounts,
+    /// What the last change of the resident cells cost
+    /// ([`gamecraft_project::streaming::StreamCost`]), for the report
+    /// ([`WorldRenderer::streaming`]); `None` before any.
+    stream_cost: Option<StreamCost>,
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
     environment: Option<(Environment, bool)>,
     /// The lights handed to the renderer at the last sync.
@@ -3752,6 +3756,7 @@ impl WorldRenderer {
             streaming: None,
             stream_view: None,
             stream_counts: StreamingCounts::default(),
+            stream_cost: None,
             synced: None,
             last_world: None,
             light_spots: None,
@@ -4109,6 +4114,7 @@ impl WorldRenderer {
             entities_left_out: self.stream_counts.entities_left_out,
             chunks: self.stream_counts.chunks,
             chunks_left_out: self.stream_counts.chunks_left_out,
+            last_change: self.stream_cost,
         })
     }
 

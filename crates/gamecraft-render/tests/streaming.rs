@@ -15,6 +15,7 @@
 )]
 
 use gamecraft_project::Cell;
+use gamecraft_project::streaming::DEFAULT_BUDGET_BYTES;
 use gamecraft_render::{
     Camera, CameraView, Picture, PictureRequest, StreamingSettings, WorldRenderer, encode_png,
     headless_gpu,
@@ -99,6 +100,7 @@ fn settings(radius_m: f64, band_m: f64, cell_m: f64, cells_per_frame: u32) -> St
         radius_m,
         band_m,
         cells_per_frame,
+        budget_bytes: DEFAULT_BUDGET_BYTES,
         cell_m,
     }
 }
@@ -307,6 +309,7 @@ fn a_live_frame_brings_the_cells_in_by_its_budget_along_a_path() {
             radius_m: radius,
             band_m: band,
             cells_per_frame: budget,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: cell,
         })
         .unwrap();

@@ -14,7 +14,9 @@
 use crate::common;
 use common::*;
 use gamecraft_project::DEFAULT_CELL_SIZE_M;
-use gamecraft_project::streaming::{DEFAULT_BAND_M, DEFAULT_CELLS_PER_FRAME};
+use gamecraft_project::streaming::{
+    DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELLS_PER_FRAME, MAX_BUDGET_BYTES,
+};
 use serde_json::{Value, json};
 
 /// Every cell of side `cell_m` whose nearest point is within `reach` of `(x, z)`, by the
@@ -60,6 +62,7 @@ fn nothing_asked_says_the_whole_world_is_resident() {
     assert_eq!(out["resident"], json!([]));
     assert_eq!(out["pending"], json!([]));
     assert_eq!(out["entities"], json!({"kept": null, "left_out": 0}));
+    assert_eq!(out["last_change"], Value::Null, "no change was built yet");
     // The command is a host's, and it is listed with its example.
     let reply = ask(
         &mut h,
@@ -88,6 +91,7 @@ fn it_streams_by_the_rule_and_says_what_is_resident() {
     assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
     assert_eq!(out["band_m"], json!(DEFAULT_BAND_M));
     assert_eq!(out["cells_per_frame"], DEFAULT_CELLS_PER_FRAME);
+    assert_eq!(out["budget_bytes"], DEFAULT_BUDGET_BYTES);
     assert_eq!(out["cell_m"], json!(DEFAULT_CELL_SIZE_M));
     assert_eq!(out["eye"], Value::Null, "no view was given yet");
     // The view stands somewhere: every cell of 512 m within 1500 m of it is resident, by
@@ -106,9 +110,14 @@ fn it_streams_by_the_rule_and_says_what_is_resident() {
     }
     assert_eq!(out["pending"], json!([]));
     // A setting given alone keeps the others as they were, and the streamer keeps its place.
-    let out = ok(&mut h, "view.streaming", json!({"band_m": 50}));
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"band_m": 50, "budget_bytes": 4096}),
+    );
     assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
     assert_eq!(out["band_m"].as_f64(), Some(50.0));
+    assert_eq!(out["budget_bytes"], 4096);
     assert_eq!(out["eye"], json!([300.0, 2.0, -200.0]));
     // Off again: the whole world is resident.
     let out = ok(&mut h, "view.streaming", json!({"on": false}));
@@ -151,6 +160,11 @@ fn bad_parameters_name_the_field() {
         (json!({"band_m": 5000}), "band_m"),
         (json!({"cells_per_frame": 0}), "cells_per_frame"),
         (json!({"cells_per_frame": 2.5}), "cells_per_frame"),
+        (json!({"budget_bytes": 0}), "budget_bytes"),
+        (json!({"budget_bytes": -1}), "budget_bytes"),
+        (json!({"budget_bytes": 4096.5}), "budget_bytes"),
+        (json!({"budget_bytes": "8 MiB"}), "budget_bytes"),
+        (json!({"budget_bytes": 1.5e20}), "budget_bytes"),
         (json!({"cell_m": 8}), "cell_m"),
         (json!({"eye": [1, 2]}), "eye"),
         (json!({"eye": [1, "up", 3]}), "eye"),
@@ -170,6 +184,50 @@ fn bad_parameters_name_the_field() {
     let out = ok(&mut h, "view.streaming", json!({}));
     assert_eq!(out["on"], true);
     assert_eq!(out["radius_m"].as_f64(), Some(1500.0));
+    // The largest budget a frame may have is accepted.
+    ok(
+        &mut h,
+        "view.streaming",
+        json!({"budget_bytes": MAX_BUDGET_BYTES}),
+    );
+}
+
+/// What the last change cost, as the renderer of a window or of the command line's pictures
+/// says it: the cells that came in and went, and the bytes uploaded for them.
+#[test]
+fn the_report_says_what_the_last_change_cost() {
+    let (mut h, _, cost) = host_with_pictures_cost(host());
+    ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "radius_m": 700, "cell_m": 128}),
+    );
+    ok(&mut h, "view.streaming", json!({"eye": [0.0, 2.0, 0.0]}));
+    // This host's fake pictures build nothing, so they count no change: null until a renderer
+    // that keeps a scene says one.
+    assert_eq!(
+        ok(&mut h, "view.streaming", json!({}))["last_change"],
+        Value::Null
+    );
+    *cost.borrow_mut() = Some(gamecraft_project::streaming::StreamCost {
+        cells_added: 2,
+        cells_dropped: 1,
+        cells_bytes: 123_456,
+        scene_bytes: 4_096,
+        budgeted: true,
+    });
+    let out = ok(&mut h, "view.streaming", json!({}));
+    assert_eq!(
+        out["last_change"],
+        json!({
+            "cells_added": 2,
+            "cells_dropped": 1,
+            "cells_bytes": 123_456,
+            "scene_bytes": 4_096,
+            "bytes_uploaded": 127_552,
+            "budgeted": true,
+        })
+    );
 }
 
 #[test]
