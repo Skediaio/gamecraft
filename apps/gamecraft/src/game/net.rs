@@ -1529,10 +1529,21 @@ impl Game {
             }
         };
         let own = self.own;
-        let messages = match &*self.net.state.borrow() {
+        let mut messages = match &*self.net.state.borrow() {
             State::Joined(joined) => joined.client.messages_json(own),
             _ => Value::Array(Vec::new()),
         };
+        // In this window's language: the server's words are in the server's, and a server
+        // opened without the game's pack shows a key where a window of the project shows the
+        // sentence (`crate::notices::in_own_language`).
+        {
+            let session = self.host.session();
+            crate::notices::in_own_language(
+                &mut messages,
+                session.locale_catalog(),
+                &session.language(),
+            );
+        }
         if let Some(map) = state.as_object_mut() {
             map.insert("messages".to_string(), messages);
         }

@@ -616,6 +616,75 @@ fn the_assets_of_a_chain_of_packs_without_a_world() {
 }
 
 #[test]
+fn the_languages_of_a_chain_of_packs_without_a_world_are_each_pack_s_in_load_order() {
+    // A world file inside the mod finds the chain: the base's language files and the mod's,
+    // each as that pack's tables, in load order (what a host layers over the engine's own).
+    let mut base = pack(
+        "base",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "base", "name": "Base"}"#,
+            ),
+            (
+                "lang/en.json",
+                r#"{"gamecraft_lang": 1, "lang": "en", "messages": {"pack.word": "Base"}}"#,
+            ),
+        ],
+    );
+    base.location = "base".into();
+    let mut modded = pack(
+        "demo",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "demo", "name": "Demo", "depends": [{"id": "base"}]}"#,
+            ),
+            (
+                "lang/nl-BE.json",
+                r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"pack.word": "Woord"}}"#,
+            ),
+            (
+                "lang/en.json",
+                r#"{"gamecraft_lang": 1, "lang": "en", "messages": {"pack.word": "Mod"}}"#,
+            ),
+        ],
+    );
+    modded.location = "demo".into();
+    let sources = packs(vec![("base", base), ("demo", modded)]);
+    let layered = gamecraft_project::pack_layer("demo", &sources).unwrap();
+    assert_eq!(layered.locale.len(), 2, "a layer a pack, the base first");
+    assert_eq!(layered.locale[0]["en"]["pack.word"], "Base");
+    assert_eq!(layered.locale[1]["nl-BE"]["pack.word"], "Woord");
+    assert_eq!(layered.locale[1]["en"]["pack.word"], "Mod");
+    // What an export writes beside a world file: the packs' texts layered, the mod's over the
+    // base's.
+    let tables = gamecraft_project::locale::packs_layered(&layered.locale);
+    assert_eq!(tables["en"]["pack.word"], "Mod");
+    assert_eq!(tables["nl-BE"]["pack.word"], "Woord");
+    // The base alone: its own, and a pack without language files gives an empty layer.
+    let layered = gamecraft_project::pack_layer("base", &sources).unwrap();
+    assert_eq!(layered.locale.len(), 1);
+    assert_eq!(layered.locale[0]["en"]["pack.word"], "Base");
+    // A broken language file of a pack the chain reads is an error naming it.
+    let mut broken = pack(
+        "demo",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "demo", "name": "Demo"}"#,
+            ),
+            ("lang/en.json", "{"),
+        ],
+    );
+    broken.location = "demo".into();
+    let e = gamecraft_project::pack_layer("demo", &packs(vec![("demo", broken)]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("demo/lang/en.json"), "{e}");
+}
+
+#[test]
 fn credits_name_every_cc_by_asset() {
     let source = with_assets(
         &[("assets/a.glb", 1), ("assets/b.glb", 1)],

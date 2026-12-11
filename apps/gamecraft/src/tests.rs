@@ -2236,6 +2236,64 @@ fn the_view_toggles() {
 
 // ---- notices ----
 
+/// A joined window shows a message the server sent by key in its own language: the server's
+/// words are in the server's, and a server opened without the game's pack (the example's
+/// `serve --file world.gamecraft`) shows the key itself where the page of its bundle has the
+/// sentence beside its world file.
+#[test]
+fn a_joined_window_shows_a_message_by_key_in_its_own_language() {
+    use gamecraft_project::locale::{Catalog, Table};
+    let pack = std::collections::BTreeMap::from([(
+        "en".to_string(),
+        Table::from([
+            (
+                "hearthward.msg_placed".to_string(),
+                "The ember is down. Take it, and hand it on.".to_string(),
+            ),
+            (
+                "hearthward.hud_passes".to_string(),
+                "Hand-offs: {value}".to_string(),
+            ),
+        ]),
+    )]);
+    let catalog = Catalog::of_packs(&[pack]);
+    let mut messages = json!([
+        {"text": "hearthward.msg_placed", "key": "hearthward.msg_placed", "args": {}, "role": "objective"},
+        {"text": "hearthward.msg_won", "key": "hearthward.msg_won"},
+        {"text": "De kooltje ligt er.", "key": "hearthward.msg_placed"},
+        {"text": "hearthward.hud_passes", "key": "hearthward.hud_passes", "args": {"value": 3}},
+        {"text": "The warden set the ember down by the cairns.", "to": null},
+        {"text": "hud.dead", "key": "hud.dead"},
+    ]);
+    crate::notices::in_own_language(&mut messages, &catalog, "en");
+    assert_eq!(
+        messages[0]["text"], "The ember is down. Take it, and hand it on.",
+        "the server showed the key"
+    );
+    assert_eq!(messages[0]["role"], "objective", "the rest stays");
+    assert_eq!(messages[0]["key"], "hearthward.msg_placed");
+    assert_eq!(
+        messages[1]["text"], "hearthward.msg_won",
+        "a key no language has: the server's words stay"
+    );
+    assert_eq!(
+        messages[2]["text"], "The ember is down. Take it, and hand it on.",
+        "not in the server's language: in this window's"
+    );
+    assert_eq!(messages[3]["text"], "Hand-offs: 3", "with its arguments");
+    assert_eq!(
+        messages[4]["text"], "The warden set the ember down by the cairns.",
+        "a literal is the server's"
+    );
+    let dead = messages[5]["text"].as_str().unwrap();
+    assert_ne!(dead, "hud.dead", "an engine key is translated too");
+    assert!(!dead.is_empty());
+    // Nothing to change: not a list.
+    let mut other = json!({"text": "hearthward.msg_placed", "key": "hearthward.msg_placed"});
+    crate::notices::in_own_language(&mut other, &catalog, "en");
+    assert_eq!(other["text"], "hearthward.msg_placed");
+}
+
 #[test]
 fn new_messages_and_objective_changes_are_told_once() {
     let mut n = Notices::default();
@@ -3145,6 +3203,36 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     .err()
     .unwrap();
     assert!(e.contains("nowhere"), "{e}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_world_file_speaks_the_languages_of_the_pack_it_finds() {
+    let tmp = pack_with_a_world_file("world-file-lang");
+    std::fs::create_dir_all(tmp.join("demo/lang")).unwrap();
+    std::fs::write(
+        tmp.join("demo/lang/nl-BE.json"),
+        r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"demo.word": "Woord uit het pak"}}"#,
+    )
+    .unwrap();
+    // Inside the pack: the pack's words are the session's, over the engine's own.
+    let mut game = Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(got["text"], "Woord uit het pak", "{got}");
+    // Outside every pack, without --pack: the engine's own only; the key stands for itself.
+    let mut game = Game::from_world_file(&tmp.join("loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(
+        (got["text"].as_str(), got["found"].as_str()),
+        (Some("demo.word"), Some("key")),
+        "{got}"
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

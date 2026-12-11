@@ -75,6 +75,15 @@ thread_local! {
     /// the page), when its packs name any.
     static BUNDLE_SOUNDS: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// The languages of the bundled game, as its marker names them (`lang/<tag>.json` beside
+    /// the page), when its packs give any.
+    static BUNDLE_LANGS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
+pub fn bundle_languages() -> Vec<String> {
+    BUNDLE_LANGS.with_borrow(Clone::clone)
 }
 
 /// The fonts of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -584,6 +593,40 @@ pub async fn load_bundle_fonts() -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The languages of the bundled game, as its marker names them ([`bundle_languages`]): each
+/// `lang/<tag>.json` fetched from beside the world file and read into one layer for the
+/// session ([`crate::bundled::language_tables`], over the engine's own, as the pack of a world
+/// file gives them to a native host; `docs/design/locale.md`, *A bundle*). `None` when the
+/// bundle names none. A file that cannot be fetched or read is told on the console and left
+/// out: its keys show as themselves, the rest of the languages still speak.
+pub async fn load_bundle_languages()
+-> Option<std::collections::BTreeMap<String, gamecraft_project::locale::Table>> {
+    let tags = bundle_languages();
+    if tags.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let base = base.as_str();
+    let mut tables = std::collections::BTreeMap::new();
+    for tag in &tags {
+        let path = gamecraft_project::locale::language_file(tag);
+        let url = format!("{base}{path}");
+        let read = match fetch_bytes(&url).await {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|why| why.to_string())
+                .and_then(|text| crate::bundled::language_tables(&[(tag.clone(), text)])),
+            Err(why) => Err(why),
+        };
+        match read {
+            Ok(one) => tables.extend(one),
+            Err(why) => console(&format!(
+                "The language {path} of the bundled game is not loaded: {why}"
+            )),
+        }
+    }
+    Some(tables)
+}
+
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
 /// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
 /// [`crate::heightmap::load`], [`crate::heightmap::TILES_IN_FLIGHT`] requests in flight at a
@@ -689,6 +732,7 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                 BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
                 BUNDLE_SOUNDS
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
+                BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

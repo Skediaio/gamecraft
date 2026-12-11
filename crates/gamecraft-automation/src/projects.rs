@@ -8,10 +8,12 @@
 //! read root; every file written lies inside the project's folder, inside the write root.
 //!
 //! A **world file** finds its pack too (`file.open`): the nearest `pack.json` above the file,
-//! the pack the command names, or the host's own; only that chain's assets are read then, not
-//! its worlds ([`open_pack_assets`], [`find_pack_above`]). Last of all it finds the `assets/`
-//! folder an export wrote beside it with `with_assets` ([`beside_assets`], [`EXPORT_MARKER`]),
-//! which stands for a pack without a `pack.json` ([`open_beside_assets`]).
+//! the pack the command names, or the host's own; only that chain's assets, sounds and
+//! languages are read then, not its worlds ([`open_pack_assets`], [`find_pack_above`]). Last of
+//! all it finds the `assets/` folder an export wrote beside it with `with_assets`
+//! ([`beside_assets`], [`EXPORT_MARKER`]), which stands for a pack without a `pack.json`
+//! ([`open_beside_assets`]); the languages the export wrote beside the file (`lang/<tag>.json`,
+//! the project's, layered) are that pack's (`docs/design/locale.md`, *A bundle*).
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -351,7 +353,10 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              With `with_assets` those files are also copied, at the same paths, into an assets/ \
              folder beside the file, licence records included, with the fonts of the project's \
              interface and their records (`design/ui.md`, *Fonts*; `fonts` names them beside \
-             the file, for the window's page), and the tiles of the world's \
+             the file, for the window's page), the sounds of every pack as a pack.json beside \
+             the file (`sounds`), the project's languages, layered, as lang/<tag>.json beside \
+             the file (`languages`; `design/locale.md`, *A bundle*: a world file opened there speaks \
+             them), and the tiles of the world's \
              heightmap into terrain/heightmap/ beside it: opened there, the file draws its \
              models from it (render FILE, run FILE and the window need no pack then), and the \
              window's page in the browser takes its ground from the tiles. Replacing an \
@@ -381,7 +386,8 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              folder], missing: [assets no pack has], assets: null | {dir, files: [the paths in \
              that folder, as `needs`], written: [paths written now]}, heightmap: null | {dir, \
              files, written}, fonts: null | {body: assets/fonts/<file>, title: assets/fonts/<file> \
-             | null}}",
+             | null}, sounds: null | {manifest: pack.json | null, files, packs}, languages: null | \
+             {dir, files: [lang/<tag>.json], written}}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -536,7 +542,7 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 /// when the world is built); a file or folder that is a link leading out of the pack is
 /// refused.
 /// Without `worlds` the prefabs and worlds are left out: a world file inside the pack needs
-/// its assets only.
+/// its assets, its sounds and its languages only.
 fn read_pack(
     dir: &Path,
     budget: &mut u64,
@@ -646,25 +652,9 @@ fn read_pack(
             budget,
         )?;
     }
-    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md): small text
-    // files, read with the rest; a file with another name there is left for the project to
-    // refuse when it parses the pack.
-    if worlds {
-        for (name, is_dir) in entries(&dir.join(gamecraft_project::LANG_DIR))? {
-            if is_dir || !name.ends_with(".json") {
-                continue;
-            }
-            let relative = format!("{}/{}", gamecraft_project::LANG_DIR, name);
-            read_pack_text(
-                dir,
-                cap.min(gamecraft_project::MAX_LANG_BYTES as u64),
-                &relative,
-                &mut source,
-                budget,
-            )
-            .map_err(|e| format!("{relative}: {e}"))?;
-        }
-    }
+    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md): read as a
+    // world file's pack's are too, for a message by key or a HUD of the world.
+    read_languages(dir, &mut source, budget, cap)?;
     // The state machine graphs the pack gives (`docs/design/state-machines.md`):
     // `graphs/<id>.json`, small text files read with the rest; the project layers them by id.
     for name in json_files(&dir.join(gamecraft_project::graphs::GRAPHS_DIR))? {
@@ -749,6 +739,32 @@ fn read_pack_rest(
             source.files.insert(relative.clone(), json);
         }
         source.assets.insert(relative, size);
+    }
+    Ok(())
+}
+
+/// The `lang/<tag>.json` files of the pack (or of the folder an export wrote beside a world
+/// file) in `dir`: small text files, read with the rest; a file with another name there is not
+/// read. The layering parses them ([`gamecraft_project::locale::pack_tables`]).
+fn read_languages(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+) -> Result<(), String> {
+    for (name, is_dir) in entries(&dir.join(gamecraft_project::LANG_DIR))? {
+        if is_dir || !name.ends_with(".json") {
+            continue;
+        }
+        let relative = format!("{}/{}", gamecraft_project::LANG_DIR, name);
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::MAX_LANG_BYTES as u64),
+            &relative,
+            source,
+            budget,
+        )
+        .map_err(|e| format!("{relative}: {e}"))?;
     }
     Ok(())
 }
@@ -1087,8 +1103,8 @@ pub fn common_ancestor(a: &Path, b: &Path) -> PathBuf {
 
 /// What opening a pack's assets gives: the host's catalog, the root pack's id, the ids of the
 /// packs in load order, the controls layer their `controls.json` files make together
-/// ([`crate::controls::of_packs`]) with a warning per file that is not used, and the root
-/// sounds, layered ([`gamecraft_project::SoundCatalog`]).
+/// ([`crate::controls::of_packs`]) with a warning per file that is not used, the root
+/// sounds, layered ([`gamecraft_project::SoundCatalog`]), and the packs' languages.
 pub(crate) struct PackAssets {
     /// The models measured, by asset path.
     pub catalog: crate::assets::Catalog,
@@ -1110,6 +1126,10 @@ pub(crate) struct PackAssets {
     /// ([`gamecraft_project::effects::of_packs`]): what the world's effects name beside the
     /// engine's.
     pub presets: Vec<gamecraft_world::EffectPreset>,
+    /// The language files of the packs, in load order (a language tag to its texts; an empty
+    /// layer for a pack without them): what the session layers over the engine's own
+    /// ([`gamecraft_engine::Session::set_locale_tables`]), as a project open does.
+    pub locale: Vec<BTreeMap<String, gamecraft_project::locale::Table>>,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1157,6 +1177,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         ammo,
         sounds: layered.sounds,
         presets: layered.presets,
+        locale: layered.locale,
     })
 }
 
@@ -1172,8 +1193,10 @@ pub(crate) fn beside_assets(folder: &Path) -> Option<PathBuf> {
 }
 
 /// The `assets/` folder an export wrote beside a world file in `folder`, as the pack it stands
-/// for ([`EXPORT_PACK_ID`]: no worlds, no dependencies, every file through the licence gate):
-/// the catalog, the pack's id and its id in load order, as [`open_pack_assets`] gives them.
+/// for ([`EXPORT_PACK_ID`]: no worlds, no dependencies, every file through the licence gate),
+/// and the languages the export wrote beside the file (`lang/<tag>.json`: the project's,
+/// layered): the catalog, the pack's id and its id in load order, as [`open_pack_assets`]
+/// gives them.
 pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackAssets, String> {
     let cap = access.max_world_bytes();
     let mut budget = cap.max(MAX_PROJECT_BYTES);
@@ -1188,6 +1211,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     let text = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
     source.files.insert("pack.json".into(), text);
     read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
+    read_languages(folder, &mut source, &mut budget, cap)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
@@ -1203,6 +1227,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         // The manifest of an export's folder names no sounds: nothing to hand over.
         sounds: layered.sounds,
         presets: layered.presets,
+        locale: layered.locale,
     })
 }
 
@@ -2495,6 +2520,28 @@ impl Host {
         } else {
             None
         };
+        // The languages of every pack, layered (`docs/design/locale.md`, *A bundle*): with
+        // `with_assets` they are written beside the file too, one `lang/<tag>.json` a
+        // language (the packs' texts, a later pack's key over an earlier one's; the engine's
+        // own strings stay in the engine), which the page fetches and a native host finds
+        // through the folder that stands for a pack. Checked against a language file's limits
+        // before anything is written: the texts of many packs can be more than one file holds.
+        let mut language_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        if with_assets {
+            let layered = gamecraft_project::locale::packs_layered(&open.project.locale_tables());
+            for (tag, messages) in &layered {
+                let path = gamecraft_project::locale::language_file(tag);
+                let text = gamecraft_project::locale::LangFile {
+                    lang: tag.clone(),
+                    messages: messages.clone(),
+                }
+                .to_text(&path)
+                .map_err(|e| {
+                    format!("the language `{tag}` of the project's packs cannot be written beside the file: {e}")
+                })?;
+                language_files.insert(path, text.into_bytes());
+            }
+        }
         let needs: Vec<String> = pack_files.keys().cloned().collect();
         let sound_files: Vec<String> = crate::assets::sound_sources(&catalog)
             .keys()
@@ -2530,6 +2577,11 @@ impl Host {
                     .iter()
                     .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
             )
+            .chain(
+                language_files
+                    .iter()
+                    .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
+            )
             .collect();
         let copies = match with_assets {
             true => Some(check_copies(&target, overwrite, &sources)?),
@@ -2546,12 +2598,14 @@ impl Host {
             .map(|(path, _)| path.as_str())
             .collect();
         let manifest_path = manifest.as_ref().map(|(path, _)| path.as_str());
+        let language_paths: BTreeSet<&str> = language_files.keys().map(String::as_str).collect();
         let files = |tiles: bool| -> Vec<&String> {
             written
                 .iter()
                 .filter(|path| {
                     tile_paths.contains(path.as_str()) == tiles
                         && Some(path.as_str()) != manifest_path
+                        && (tiles || !language_paths.contains(path.as_str()))
                 })
                 .collect()
         };
@@ -2578,6 +2632,22 @@ impl Host {
             .collect();
         let root = open.project.root().to_string();
         let dir = open.dir.display().to_string();
+        // The languages beside the file, as a web export's marker names them
+        // (`gamecraft::bundled`) and a host reads them: `null` when none were written.
+        let languages = match (copies.as_ref(), language_files.is_empty()) {
+            (Some((folder, _)), false) => {
+                let written: Vec<&String> = written
+                    .iter()
+                    .filter(|path| language_paths.contains(path.as_str()))
+                    .collect();
+                json!({
+                    "dir": folder.join(gamecraft_project::LANG_DIR).display().to_string(),
+                    "files": language_files.keys().collect::<Vec<&String>>(),
+                    "written": written,
+                })
+            }
+            _ => Value::Null,
+        };
         Ok(json!({
             "path": target.display().to_string(),
             "bytes": text.len(),
@@ -2588,6 +2658,7 @@ impl Host {
             "assets": assets,
             "heightmap": heightmap,
             "fonts": fonts,
+            "languages": languages,
             "sounds": if catalog.is_empty() {
                 Value::Null
             } else {

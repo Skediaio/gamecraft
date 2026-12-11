@@ -2,7 +2,9 @@
 //! (`game.gamecraft.json`, read by the window, `apps/gamecraft/src/bundled.rs`), the game's
 //! name, version and file names from its `pack.json`, `credits.txt` from `asset.credits`, and
 //! the files of a bundle as one sorted tree ([`Tree`]) that a folder, a zip and an AppImage
-//! are made of alike.
+//! are made of alike. A web export's marker names the fonts, the sounds and the languages the
+//! export wrote beside the world file ([`marker_of_file`]); a native export needs none of them
+//! in its marker: its packs keep their `assets/` and their `lang/` as a project's do.
 
 use crate::export::zip::Entry;
 use serde_json::Value;
@@ -140,11 +142,19 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
 }
 
 /// The marker of a bundle that opens a world file (a web export). The fonts of the game's
-/// interface are named too ([`Game::fonts`]): the page fetches them beside the file; and
-/// `sounds`, the manifest the export wrote beside the file when the project's packs name any
-/// sound (`project.export`'s `sounds.manifest`: the `sounds` of every pack, layered), which
-/// the page reads the world's sounds from as from a pack.
-pub fn marker_of_file(game: &Game, file: &str, sounds: Option<&str>) -> String {
+/// interface are named too ([`Game::fonts`]): the page fetches them beside the file; `sounds`,
+/// the manifest the export wrote beside the file when the project's packs name any sound
+/// (`project.export`'s `sounds.manifest`: the `sounds` of every pack, layered), which the page
+/// reads the world's sounds from as from a pack; and `languages`, the tags of the language
+/// files the export wrote beside the file (`project.export`'s `languages.files`,
+/// `lang/<tag>.json`: the project's languages, every pack's texts layered), which the page
+/// reads into the session (`docs/design/locale.md`, *A bundle*). Left out when there are none.
+pub fn marker_of_file(
+    game: &Game,
+    file: &str,
+    sounds: Option<&str>,
+    languages: &[String],
+) -> String {
     let fonts = match &game.fonts {
         Some((body, Some(title))) => format!(
             ",\n  \"fonts\": {{\n    \"body\": {},\n    \"title\": {}\n  }}",
@@ -157,12 +167,45 @@ pub fn marker_of_file(game: &Game, file: &str, sounds: Option<&str>) -> String {
     let sounds = sounds
         .map(|manifest| format!(",\n  \"sounds\": {}", quoted(manifest)))
         .unwrap_or_default();
+    let languages = if languages.is_empty() {
+        String::new()
+    } else {
+        let tags: Vec<String> = languages
+            .iter()
+            .map(|tag| format!("    {}", quoted(tag)))
+            .collect();
+        format!(",\n  \"languages\": [\n{}\n  ]", tags.join(",\n"))
+    };
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
     )
+}
+
+/// The tags of the language files `project.export` wrote beside the world file
+/// (`languages.files`: `lang/<tag>.json`), sorted: what a web export's marker names. A file
+/// that is not `lang/<tag>.json` is an error naming it: the answer and this code disagree on
+/// where a bundle keeps its languages (`docs/design/locale.md`, *A bundle*).
+pub fn language_tags(files: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let Some(tag) = file
+            .strip_prefix("lang/")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .filter(|tag| !tag.is_empty() && !tag.contains('/'))
+        else {
+            return Err(format!(
+                "project.export names the language file `{file}`; a bundle keeps its languages \
+                 as lang/<tag>.json beside the world file (docs/design/locale.md, A bundle); \
+                 update xtask/src/export/bundle.rs"
+            ));
+        };
+        out.push(tag.to_string());
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// `text` as a JSON string.
@@ -391,7 +434,7 @@ mod tests {
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["gamecraft_game"], 1);
         assert_eq!(value["project"], "game/skirmish-night");
-        let marker = marker_of_file(&game, "village.gamecraft", None);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
         assert!(
             marker.contains("\"file\": \"village.gamecraft\""),
             "{marker}"
@@ -399,12 +442,47 @@ mod tests {
         assert!(!marker.contains("project"), "{marker}");
         assert!(!marker.contains("fonts"), "{marker}");
         assert!(!marker.contains("sounds"), "{marker}");
+        assert!(!marker.contains("languages"), "{marker}");
         assert_eq!(world_file("village"), "village.gamecraft");
         // The sounds of a project whose packs name any: the manifest beside the file.
-        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"));
+        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"), &[]);
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["sounds"], "pack.json");
         assert_eq!(value["gamecraft_game"], 1);
+        assert!(value.get("languages").is_none(), "{marker}");
+    }
+
+    /// The languages of a project whose packs give any: the files beside its world file, their
+    /// tags in the marker for the page, sorted, each a file the export wrote.
+    #[test]
+    fn the_marker_names_the_languages_of_the_project_and_only_files_beside_the_world_file() {
+        let manifest: Value = serde_json::from_str(r#"{"id": "g", "name": "Game"}"#).unwrap();
+        let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
+        let tags =
+            language_tags(&["lang/nl-BE.json".to_string(), "lang/en.json".to_string()]).unwrap();
+        assert_eq!(tags, ["en", "nl-BE"], "sorted");
+        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"), &tags);
+        assert!(
+            marker.contains(
+                "\"sounds\": \"pack.json\",\n  \"languages\": [\n    \"en\",\n    \"nl-BE\"\n  ]\n}"
+            ),
+            "{marker}"
+        );
+        let value: Value = serde_json::from_str(&marker).unwrap();
+        assert_eq!(value["languages"], serde_json::json!(["en", "nl-BE"]));
+        assert_eq!(value["sounds"], "pack.json");
+        // A file the export did not name as lang/<tag>.json: the two disagree, an error says so.
+        assert_eq!(language_tags(&[]).unwrap(), Vec::<String>::new());
+        for (file, said) in [
+            ("en.json", "`en.json`"),
+            ("lang/nested/en.json", "`lang/nested/en.json`"),
+            ("lang/en.txt", "`lang/en.txt`"),
+            ("lang/.json", "`lang/.json`"),
+        ] {
+            let e = language_tags(&[file.to_string()]).unwrap_err();
+            assert!(e.contains(said), "{e}");
+            assert!(e.contains("lang/<tag>.json beside the world file"), "{e}");
+        }
     }
 
     #[test]
@@ -422,7 +500,7 @@ mod tests {
                 Some("fonts/round-bold.ttf".to_string())
             ))
         );
-        let marker = marker_of_file(&game, "village.gamecraft", None);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["fonts"]["body"], "fonts/round.ttf");
         assert_eq!(value["fonts"]["title"], "fonts/round-bold.ttf");
@@ -431,7 +509,7 @@ mod tests {
             serde_json::from_str(r#"{"id": "g", "fonts": {"body": "fonts/round.ttf"}}"#).unwrap();
         let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
         assert_eq!(game.fonts, Some(("fonts/round.ttf".to_string(), None)));
-        let marker = marker_of_file(&game, "village.gamecraft", None);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
         assert!(
             marker.contains("\"body\": \"fonts/round.ttf\"\n  }"),
             "{marker}"

@@ -10,6 +10,10 @@
 //! first to `en`, then to the key itself ([`Fallback`]): never a panic.
 //!
 //! The files are hostile input: every error names the file and the key, with what is allowed.
+//!
+//! An export carries a project's languages beside its world file, one `lang/<tag>.json` a
+//! language with the packs' texts layered ([`packs_layered`], [`LangFile::to_text`]): the page
+//! fetches them and a native host reads them as a pack's (`docs/design/locale.md`, *A bundle*).
 //! [`Catalog::check`] finds missing keys, unused keys and placeholders that do not match
 //! between languages: the checks a project runs when it opens and the command `locale.check`
 //! answers. Pure: no files, no clock. The player's other settings (the text size, the colour
@@ -1090,10 +1094,66 @@ impl LangFile {
             })
             .collect()
     }
+
+    /// The file as text, as an export writes one beside a world file (`docs/design/locale.md`,
+    /// *A bundle*): pretty, the version key first, the messages by key, a newline at the end.
+    /// `file` names it in the error when the texts are not a language file's: more than
+    /// [`MAX_MESSAGES`] messages, or more than [`MAX_LANG_BYTES`] bytes (the layered texts of
+    /// many packs can be); what is written is read back before it is given, so the engine
+    /// reads what this wrote.
+    pub fn to_text(&self, file: &str) -> Result<String, ProjectError> {
+        if self.messages.len() > MAX_MESSAGES {
+            return Err(ProjectError::in_file(
+                file,
+                format!(
+                    "messages list {} keys; a language file has at most {MAX_MESSAGES}",
+                    self.messages.len()
+                ),
+            ));
+        }
+        #[derive(serde::Serialize)]
+        struct Written<'a> {
+            gamecraft_lang: u32,
+            lang: &'a str,
+            messages: &'a BTreeMap<String, String>,
+        }
+        let text = crate::text::pretty_typed(&Written {
+            gamecraft_lang: LANG_VERSION,
+            lang: &self.lang,
+            messages: &self.messages,
+        })?;
+        if text.len() > MAX_LANG_BYTES {
+            return Err(ProjectError::in_file(
+                file,
+                format!(
+                    "the file is {} bytes; a language file is at most {MAX_LANG_BYTES}",
+                    text.len()
+                ),
+            ));
+        }
+        LangFile::parse(&text, file)?;
+        Ok(text)
+    }
 }
 
 /// The texts of one language as the layers give it together: a key to its message.
 pub type Table = BTreeMap<String, String>;
+
+/// The language files of the packs `packs` (each the tables of one pack, in load order)
+/// layered: a language tag to its texts, a later pack's key overriding an earlier one's, as
+/// [`Catalog::table`] layers them. The engine's own strings are not among them: they are the
+/// engine's, not a file's. What an export writes beside a world file, one file a language.
+pub fn packs_layered(packs: &[BTreeMap<String, Table>]) -> BTreeMap<String, Table> {
+    let mut out: BTreeMap<String, Table> = BTreeMap::new();
+    for pack in packs {
+        for (tag, table) in pack {
+            out.entry(tag.clone())
+                .or_default()
+                .extend(table.iter().map(|(key, text)| (key.clone(), text.clone())));
+        }
+    }
+    out
+}
 
 /// The language files of a project: the engine's own and every pack's, layered. A later
 /// layer's key overrides an earlier one's, as every layer does; the engine's files are the
@@ -1486,6 +1546,92 @@ mod tests {
         assert_eq!(tag_of_file("lang/nl-BE.json").unwrap(), "nl-BE");
         assert!(tag_of_file("hud/nl-BE.json").is_err());
         assert!(tag_of_file("lang/nl_BE.json").is_err());
+    }
+
+    #[test]
+    fn a_language_file_is_written_as_it_is_read_and_refused_beyond_a_file_s_limits() {
+        let file = LangFile::parse(
+            r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"hud.rounds": "Rondes", "pack.b": "B", "pack.a": "A"}}"#,
+            "lang/nl-BE.json",
+        )
+        .unwrap();
+        let text = file.to_text("lang/nl-BE.json").unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"gamecraft_lang\": 1,\n  \"lang\": \"nl-BE\",\n  \"messages\": {\n    \
+             \"hud.rounds\": \"Rondes\",\n    \"pack.a\": \"A\",\n    \"pack.b\": \"B\"\n  }\n}\n"
+        );
+        // What is written is what is read: the version key first, the messages by key.
+        assert_eq!(LangFile::parse(&text, "lang/nl-BE.json").unwrap(), file);
+        // More messages than a file holds (the layered texts of many packs can be): an error
+        // naming the file and the limit.
+        let many = LangFile {
+            lang: "en".into(),
+            messages: (0..=MAX_MESSAGES)
+                .map(|i| (format!("k{i}"), "x".to_string()))
+                .collect(),
+        };
+        let e = many.to_text("lang/en.json").unwrap_err().to_string();
+        assert!(e.contains("lang/en.json"), "{e}");
+        assert!(e.contains(&format!("at most {MAX_MESSAGES}")), "{e}");
+        // More bytes than a file holds.
+        let big = LangFile {
+            lang: "en".into(),
+            messages: (0..200)
+                .map(|i| (format!("k{i}"), "x".repeat(MAX_MESSAGE_CHARS)))
+                .collect(),
+        };
+        let e = big.to_text("lang/en.json").unwrap_err().to_string();
+        assert!(e.contains(&format!("at most {MAX_LANG_BYTES}")), "{e}");
+        // A text the engine could not read back is refused too.
+        let bad = LangFile {
+            lang: "en".into(),
+            messages: BTreeMap::from([("k".to_string(), "{plural, one {x}}".to_string())]),
+        };
+        assert!(bad.to_text("lang/en.json").is_err());
+    }
+
+    #[test]
+    fn the_packs_tables_are_layered_a_later_pack_over_an_earlier_one() {
+        let pack = |lang: &str, pairs: &[(&str, &str)]| {
+            BTreeMap::from([(
+                lang.to_string(),
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Table>(),
+            )])
+        };
+        let layered = packs_layered(&[
+            pack("en", &[("a", "1"), ("b", "1")]),
+            pack("en", &[("b", "2")]),
+            BTreeMap::new(),
+            pack("en", &[("c", "3")]),
+            pack("nl-BE", &[("a", "een")]),
+        ]);
+        assert_eq!(
+            layered.keys().collect::<Vec<_>>(),
+            ["en", "nl-BE"],
+            "every language any pack gives"
+        );
+        assert_eq!(layered["en"]["a"], "1");
+        assert_eq!(layered["en"]["b"], "2", "the later pack's");
+        assert_eq!(layered["en"]["c"], "3");
+        assert_eq!(layered["nl-BE"]["a"], "een");
+        assert!(packs_layered(&[]).is_empty());
+        // Over the engine's own, as a catalog layers them: the same texts as the packs in
+        // layers.
+        let layers = [
+            pack("en", &[("a", "1"), ("hud.dead", "DOOD")]),
+            pack("en", &[("a", "2")]),
+        ];
+        let as_layers = Catalog::of_packs(&layers).table("en").unwrap();
+        let as_one = Catalog::of_packs(&[packs_layered(&layers)])
+            .table("en")
+            .unwrap();
+        assert_eq!(as_layers, as_one);
+        assert_eq!(as_one["hud.dead"], "DOOD");
+        assert_eq!(as_one["a"], "2");
     }
 
     #[test]

@@ -7,15 +7,20 @@
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?,
-//! "sounds"?}`. `project` is a project folder, relative to the marker, opened with the world
+//! "sounds"?, "languages"?}`. `project` is a project folder, relative to the marker, opened with the world
 //! `world` names (else its first); `file` is a `.gamecraft` world file beside the marker, with
 //! its `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
 //! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
 //! bundle whose pack gives its screens a font (`docs/design/ui.md`, *Fonts*). `sounds` names
 //! the manifest an export wrote beside the file (`pack.json`: the `sounds` of every pack of
 //! the project, layered), which the page reads the world's sounds from as from a pack; left
-//! out when nothing names a sound.
+//! out when nothing names a sound. `languages` names the language files an export wrote beside
+//! the file (`lang/<tag>.json`: the project's languages, every pack's texts layered), which the
+//! page reads into the session ([`language_tables`]) as the pack of a world file gives them to
+//! a native host; left out when the project's packs give no language (`docs/design/locale.md`,
+//! *A bundle*).
 
+use gamecraft_project::locale::{self, LangFile, Table};
 use gamecraft_world::format::Format;
 use serde_json::{Map, Value};
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,6 +46,9 @@ pub const GAME_FORMAT: Format = Format {
 /// Most characters in a game's name, in a path of the marker and in the engine's version.
 const MAX_NAME_CHARS: usize = 200;
 const MAX_PATH_CHARS: usize = 400;
+/// Most languages a bundle's marker names: a pack gives at most 32 (`locale::MAX_LANGS`), and
+/// a project's layered languages are a handful; the list sizes what the page fetches.
+const MAX_BUNDLE_LANGS: usize = 128;
 
 /// The game a marker names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +70,12 @@ pub struct Game {
     /// export writes it: the `sounds` of every pack of the project, layered), for the page in
     /// a browser; `None` when the packs name no sound or the bundle is a project.
     pub sounds: Option<String>,
+    /// The languages beside a world file (`lang/<tag>.json`, as an export writes them: the
+    /// project's languages, every pack's texts layered), their tags canonical and sorted, for
+    /// the page in a browser ([`language_tables`]); empty when the packs give no language or
+    /// the bundle is a project. A native host needs no marker for them: `file.open` reads the
+    /// folder the world file finds.
+    pub languages: Vec<String>,
 }
 
 /// The fonts of a bundled game's interface, as its marker names them: the body's and the
@@ -106,7 +120,7 @@ impl Game {
         let unknown = |key: &str| -> String {
             format!(
                 "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
-                 or file, world, engine, fonts and sounds (GameCraft {})",
+                 or file, world, engine, fonts, sounds and languages (GameCraft {})",
                 gamecraft_world::format::ENGINE_VERSION
             )
         };
@@ -119,6 +133,7 @@ impl Game {
             engine: text_field(map, file, "engine", false)?,
             fonts: fonts_field(map, file)?,
             sounds: text_field(map, file, "sounds", false)?,
+            languages: languages_field(map, file)?,
         };
         for key in map.keys() {
             if !matches!(
@@ -131,6 +146,7 @@ impl Game {
                     | "engine"
                     | "fonts"
                     | "sounds"
+                    | "languages"
             ) {
                 return Err(unknown(key));
             }
@@ -192,6 +208,11 @@ impl Game {
                 ));
             }
         }
+        if !game.languages.is_empty() && game.file.is_none() {
+            return Err(format!(
+                "{file}: `languages` goes with a `file`, beside which lang/ holds them"
+            ));
+        }
         Ok(game)
     }
 
@@ -229,8 +250,99 @@ impl Game {
         if let Some(sounds) = &self.sounds {
             map.insert("sounds".into(), Value::from(sounds.clone()));
         }
+        if !self.languages.is_empty() {
+            map.insert(
+                "languages".into(),
+                Value::Array(
+                    self.languages
+                        .iter()
+                        .map(|tag| Value::from(tag.clone()))
+                        .collect(),
+                ),
+            );
+        }
         Value::Object(map)
     }
+}
+
+/// The marker's `languages`: absent, `null` or empty is none; else a list of language tags,
+/// each valid and canonical (`nl-BE`: the name of its file, `lang/nl-BE.json`), none twice,
+/// at most [`MAX_BUNDLE_LANGS`]. The tags are given sorted.
+fn languages_field(map: &Map<String, Value>, file: &str) -> Result<Vec<String>, String> {
+    let Some(value) = map.get("languages") else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(list) = value.as_array() else {
+        return Err(format!(
+            "{file}: `languages` is {value}; it is a list of language tags, or left out"
+        ));
+    };
+    if list.len() > MAX_BUNDLE_LANGS {
+        return Err(format!(
+            "{file}: `languages` lists {} tags; a bundle names at most {MAX_BUNDLE_LANGS}",
+            list.len()
+        ));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for (index, item) in list.iter().enumerate() {
+        let Some(tag) = item.as_str() else {
+            return Err(format!(
+                "{file}: `languages[{index}]` is {item}; it is a language tag, as \"nl-BE\""
+            ));
+        };
+        if !locale::is_language_tag(tag) {
+            return Err(format!(
+                "{file}: `languages[{index}]` is {tag:?}; it is a language tag, as \"nl-BE\""
+            ));
+        }
+        let canonical = locale::canonical_tag(tag);
+        if canonical != tag {
+            return Err(format!(
+                "{file}: `languages[{index}]` is {tag:?}; it is not in the form its file is \
+                 named by: write it {canonical:?}"
+            ));
+        }
+        if out.iter().any(|seen| seen == tag) {
+            return Err(format!(
+                "{file}: `languages` lists {tag:?} twice; a language is one file"
+            ));
+        }
+        out.push(tag.to_string());
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The texts of the language files a bundle names beside its world file, for the session
+/// (`gamecraft_engine::Session::set_locale_tables`, one layer over the engine's own):
+/// `files` are the marker's tags with the text of each `lang/<tag>.json` as it was fetched.
+/// Each is read as a pack's language file is ([`LangFile::parse`], an error naming the file and
+/// what is wrong), and a file that says it is another language than the one it is named for
+/// is refused, as is a tag given twice. The tables by tag.
+pub fn language_tables(
+    files: &[(String, String)],
+) -> Result<std::collections::BTreeMap<String, Table>, String> {
+    let mut out: std::collections::BTreeMap<String, Table> = std::collections::BTreeMap::new();
+    for (tag, text) in files {
+        let file = locale::language_file(tag);
+        let parsed = LangFile::parse(text, &file).map_err(|e| e.to_string())?;
+        if parsed.lang != *tag {
+            return Err(format!(
+                "{file} says it is the language `{}`; the bundle names it `{tag}`",
+                parsed.lang
+            ));
+        }
+        if out.contains_key(tag) {
+            return Err(format!(
+                "{file} is named twice in the bundle's languages; a language is one file"
+            ));
+        }
+        out.insert(tag.clone(), parsed.messages);
+    }
+    Ok(out)
 }
 
 /// The marker's `fonts`: absent or `null` is `None`; else an object whose `body` is a font
@@ -447,6 +559,7 @@ mod tests {
                 engine: Some("0.1.0".into()),
                 fonts: None,
                 sounds: None,
+                languages: Vec::new(),
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -577,12 +690,136 @@ mod tests {
             ),
             (
                 r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "voice": 1}"#,
-                "fonts and sounds",
+                "fonts, sounds and languages",
             ),
         ] {
             let e = Game::parse(bad, "game.gamecraft.json").unwrap_err();
             assert!(e.contains(said), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn a_marker_names_the_languages_beside_its_world_file_or_leaves_them_out() {
+        let quiet = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft"}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        assert!(quiet.languages.is_empty());
+        assert!(
+            !quiet
+                .to_value()
+                .as_object()
+                .unwrap()
+                .contains_key("languages"),
+            "left out, not an empty list"
+        );
+        let none = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "languages": null}"#,
+            "m",
+        )
+        .unwrap();
+        assert!(none.languages.is_empty());
+        // The files an export wrote beside its own world file: named for the page, sorted,
+        // and written back as they were read.
+        let loud = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "languages": ["nl-BE", "en"]}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        assert_eq!(loud.languages, ["en", "nl-BE"]);
+        let written = loud.to_value();
+        assert_eq!(written["languages"], serde_json::json!(["en", "nl-BE"]));
+        assert_eq!(
+            Game::parse(&written.to_string(), "game.gamecraft.json").unwrap(),
+            loud
+        );
+        let three = Game::parse(
+            r#"{"name": "G", "file": "w.gamecraft", "languages": ["fr", "de", "en"]}"#,
+            "m",
+        )
+        .unwrap();
+        assert_eq!(three.languages, ["de", "en", "fr"], "sorted");
+        for (bad, said) in [
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "languages": "en"}"#,
+                "it is a list of language tags",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "languages": [3]}"#,
+                "`languages[0]` is 3",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "languages": ["dutch language"]}"#,
+                "`languages[0]` is \"dutch language\"",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "languages": ["nl-be"]}"#,
+                "write it \"nl-BE\"",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "languages": ["en", "en"]}"#,
+                "lists \"en\" twice",
+            ),
+            (
+                r#"{"name": "G", "project": "game", "languages": ["en"]}"#,
+                "`languages` goes with a `file`",
+            ),
+        ] {
+            let e = Game::parse(bad, "m").expect_err(bad);
+            assert!(e.contains(said), "{bad}: {e}");
+        }
+        // More tags than a bundle names.
+        let many = format!(
+            "{{\"name\": \"G\", \"file\": \"w.gamecraft\", \"languages\": {}}}",
+            serde_json::to_string(&vec!["en"; MAX_BUNDLE_LANGS + 1]).unwrap()
+        );
+        let e = Game::parse(&many, "m").expect_err(&many);
+        assert!(e.contains("names at most 128"), "{e}");
+    }
+
+    #[test]
+    fn the_language_files_of_a_bundle_are_read_into_tables_for_the_session() {
+        let en = r#"{"gamecraft_lang": 1, "lang": "en", "messages": {"pack.word": "Word"}}"#;
+        let nl = r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"pack.word": "Woord", "hud.dead": "JE BENT DOOD"}}"#;
+        let tables = language_tables(&[
+            ("en".to_string(), en.to_string()),
+            ("nl-BE".to_string(), nl.to_string()),
+        ])
+        .unwrap();
+        assert_eq!(
+            tables,
+            [
+                (
+                    "en".to_string(),
+                    [("pack.word".to_string(), "Word".to_string())].into()
+                ),
+                (
+                    "nl-BE".to_string(),
+                    [
+                        ("hud.dead".to_string(), "JE BENT DOOD".to_string()),
+                        ("pack.word".to_string(), "Woord".to_string())
+                    ]
+                    .into()
+                )
+            ]
+            .into()
+        );
+        assert!(language_tables(&[]).unwrap().is_empty());
+        // A file of another language than the one it is named for, a tag twice, a file that
+        // is not a language file: each refused, naming the file.
+        let e = language_tables(&[("fr".to_string(), en.to_string())]).unwrap_err();
+        assert!(e.contains("lang/fr.json"), "{e}");
+        assert!(e.contains("the language `en`"), "{e}");
+        let e = language_tables(&[
+            ("en".to_string(), en.to_string()),
+            ("en".to_string(), en.to_string()),
+        ])
+        .unwrap_err();
+        assert!(e.contains("named twice"), "{e}");
+        let e = language_tables(&[("en".to_string(), "{".to_string())]).unwrap_err();
+        assert!(e.contains("lang/en.json"), "{e}");
+        assert!(e.contains("not valid JSON"), "{e}");
     }
 
     #[test]

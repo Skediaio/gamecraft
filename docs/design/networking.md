@@ -841,7 +841,10 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
   `until_tick` and `left_s`, the time left at the server's tick the client knows; with `who`,
   what that character sees. The client drops what is over by the server's clock, and all of it
   when the server's clock jumps far back (a restart). The words are the server's, in its
-  language; `key` and `args` let a client resolve them anew in its own.
+  language; `key` and `args` let a client resolve them anew in its own, which the window and
+  the page do before they draw or tell a line (`apps/gamecraft/src/notices.rs`,
+  `in_own_language`, 2026-12-11): a server opened without the game's pack (`serve --file` on a
+  bare world file) shows a key where a page of the game's bundle shows the sentence.
 - **A seat's role reaches it at once.** The host's `net.role` sends `Message::Seat {seat,
   role, entities}` on the same channel. A client follows its own seat's message (its
   `net.state` shows `seat_role` and `entities`, and counts `role_changes`) and refuses another

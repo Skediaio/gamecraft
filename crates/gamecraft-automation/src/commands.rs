@@ -684,8 +684,10 @@ fn file_specs() -> Vec<CommandSpec> {
              the nearest pack.json above the file (searched up to the read root), else the \
              assets/ folder an export wrote beside the file (project.export with with_assets), \
              so a world file inside a pack or beside its exported assets draws its models and \
-             its solid models collide; `pack: null` wants none. That pack's assets are read (each through the licence gate: a broken \
-             one is an error that names the file). A world whose terrain is a heightmap \
+             its solid models collide; `pack: null` wants none. That pack's assets, sounds and \
+             language files are read (each asset through the licence gate: a broken \
+             one is an error that names the file): the world's messages by key and its HUD speak the \
+             pack's languages, over the engine's own, as a project's do. A world whose terrain is a heightmap \
              finds the samples the file does not keep in terrain/heightmap/ beside it, where \
              project.export with with_assets writes them (read through the same reader as a \
              project's): a missing or bad tile is named in `heightmap.error`, and the world \
@@ -709,7 +711,8 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
              has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\" | \"beside\", assets, sounds (null, or what the packs' sounds hold: events, \
+             | \"above\" | \"beside\", assets, languages (the tags of the language files the pack's \
+             chain gives, sorted), sounds (null, or what the packs' sounds hold: events, \
              ambience, blast, crack, step, impact, files, packs)}; heightmap is null, or {tiles, error} when the \
              terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
              missing or bad tile",
@@ -2673,6 +2676,7 @@ impl Host {
         self.pack = None;
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
+        self.session.set_locale_tables(&[]);
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -2733,11 +2737,11 @@ impl Host {
             may_cache(&self.access, &path),
         )?;
         // The pack whose assets the world's models come from; its models measured, their
-        // bounds handed over with the world, and its ambience layers handed to the session.
-        // Nothing is kept until all of it could be read.
+        // bounds handed over with the world, its ambience layers and its languages handed to
+        // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, sounds) = match pack {
+        let (pack_json, assets, pack_dir, sounds, locale) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -2756,10 +2760,17 @@ impl Host {
                     ammo,
                     sounds,
                     presets,
+                    locale,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
+                let mut languages: Vec<&str> = locale
+                    .iter()
+                    .flat_map(|pack| pack.keys().map(String::as_str))
+                    .collect();
+                languages.sort_unstable();
+                languages.dedup();
                 world.set_ammo_catalog(ammo);
                 world.set_effect_presets(presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
@@ -2774,6 +2785,7 @@ impl Host {
                 // says the same of its sounds): what a bundle's check compares.
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
+                    "languages": languages,
                     "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
@@ -2781,13 +2793,14 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), sounds)
+                (described, catalog, Some(dir), sounds, locale)
             }
             None => (
                 Value::Null,
                 std::collections::BTreeMap::new(),
                 None,
                 gamecraft_project::SoundCatalog::default(),
+                Vec::new(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -2809,6 +2822,10 @@ impl Host {
         self.project = None;
         self.opening = None;
         self.assets = assets;
+        // The languages of the pack the file found, over the engine's own (`docs/design/locale.md`):
+        // a world file's messages by key and HUD speak them, as a project's do. A file without
+        // a pack has the engine's own only.
+        self.session.set_locale_tables(&locale);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();
