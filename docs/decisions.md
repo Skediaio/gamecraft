@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: A client keeps the records of its resident cells, an entity stands in the cell of its root, and relevancy never reaches past residency
+
+The step-2 bullet *A client's resident set* of `design/streaming.md` is built: a network
+client's document is a view of the cells round its view points, over what the server sends.
+
+- **The rule is the streamer's, with several view points** (`Residency`, in
+  `gamecraft-project`, beside the streamer): a cell is resident within `radius_m` of any view
+  point and leaves beyond `radius_m + band_m` of all of them. With one view point it is the
+  host's set. Chosen over a rule of its own for the network: one rule at both ends of a link
+  and of a picture, as decided the day before.
+- **An entity stands in the cell of its root**, or of its container when it sits in a slot:
+  the rule of the cells' files, so that what a host loads round a view and what a server sends
+  for the same cells are the same records. The renderer's view still judges an entity by its
+  own place: open, for a child whose own place is in another cell than its root's.
+- **Relevancy may never reach past residency.** `enter_m` within `radius_m` and `leave_m`
+  within `radius_m + band_m` are checked where the two meet (`check_agreement`): a server
+  widens the streamer's defaults to its replication, and explicit settings that disagree are
+  refused. Chosen over letting them disagree: a mover a seat is shown would stand in a cell
+  whose ground that seat does not hold, and nothing would say so.
+- **A seat that looked at nothing holds everything**, as every client did before, until its
+  first view point; then its document is made a view once (`drop_rest`). Chosen over sending
+  such a seat nothing: a game master and a spectator read the whole world, and a client that
+  opens the whole project already has it.
+- **The records of a cell travel whole, 256 a message, with no budget.** Chosen for this step
+  over a budget in bytes: the cells that come in at a walk hold few entities, and a cell of
+  plants is the case to measure first.
+
+Why: rule 3 (nothing of it is in the document the server simulates, in the journal or in the
+hash: a client's view is its own), rule 4 (`net.state` says each seat's cells, records and
+changes, and the rule in force), rule 7 (records are cut by the cell of an entity's root, so
+an id means the same on both ends), rule 11 (the cells and the records round a running view
+are the rule's own statement at every packet tick, counted; 45 cells and 45 records at the
+join; the picture bit for bit a whole build), rule 12 (a hostile resident message is an
+error), rule 18 (cells, records, enters and leaves are counted, never timed).
+
 ### 2026-12-11: The work of the cover queries is counted in a tick's work, in no hash, and a caller's query counts nowhere
 
 AGENTS.md rule 18 (performance is a feature: count work where a test can, and record before
@@ -10660,7 +10695,8 @@ step follows it.
 - **Streaming decides what a host keeps drawn and resident.** Step 1 (built): the renderer's
   scene holds only the entities (plants are entities) of the cells within a radius of the view
   and only the terrain chunks they touch; the followed character, the environment, the lights,
-  the sea and the endless ground stay whole. Step 2 *(planned)*: a client's resident set.
+  the sea and the endless ground stay whole. Step 2: a client's resident set, built
+  2026-12-11 (*A client keeps the records of its resident cells*, above).
 - **The rule lives in `gamecraft-project`, beside the cells it names**, not in the renderer
   and not in the simulation: a cell enters when its nearest point is within `radius_m` (2000 m)
   of the view and leaves only beyond `radius_m + band_m` (200 m more), nearest first and as
