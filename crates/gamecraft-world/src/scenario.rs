@@ -491,6 +491,17 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A member of a team, or a behaviour on its own, says what it sees (`docs/design/ai.md`,
+    /// *Teams*, *Reporting what was seen*): `who` is the member that reports, `target` the
+    /// enemy it reports.
+    Report {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this enemy, or enemies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A projectile went through a solid layer of a material and flies on. `who` is the
     /// shooter, `target` the entity it went through.
     Penetrate {
@@ -836,6 +847,7 @@ impl When {
             When::NavHeld { .. } => "nav.held",
             When::Contact { .. } => "contact",
             When::ContactLost { .. } => "contact_lost",
+            When::Report { .. } => "report",
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
@@ -908,6 +920,7 @@ impl When {
                 | When::NavHeld { .. }
                 | When::Contact { .. }
                 | When::ContactLost { .. }
+                | When::Report { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -960,6 +973,7 @@ impl When {
             | When::NavHeld { who, target }
             | When::Contact { who, target }
             | When::ContactLost { who, target }
+            | When::Report { who, target }
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
             | When::Fragment { who, target }

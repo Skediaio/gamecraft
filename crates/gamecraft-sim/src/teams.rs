@@ -44,6 +44,12 @@
 //!   last knew it; once nobody knows any enemy at all for [`CONTACT_LOST_S`], that is said
 //!   once as `contact_lost`. A contact that returns within the time is the same contact.
 //!   What is kept to say it is a report of the state, never a decision: it is in no hash.
+//! - **Reporting what was seen** ([`crate::reports`], 2026-12-11): the tick a member first
+//!   sees, by its own eyes, an enemy it has noticed that nobody of its team reported in this
+//!   contact, it says once what it sees as a `report` event: who, which enemy and where, how
+//!   many, the bearing and the distance, and the named zone the enemy stands in. Each enemy
+//!   is reported once a contact (kept beside the contact's own report, in no hash); a lost
+//!   contact arms the reports again.
 //! - **A leader that waits** ([`waiting`], 2026-12-08): out of contact, a follower further
 //!   than [`WAIT_FOR_M`] behind its place, counted along the leader's facing, has the leader
 //!   stand until it is within [`WAIT_UNTIL_M`] of it again, for at most [`WAIT_MAX_S`]: a
@@ -445,6 +451,9 @@ pub(crate) struct ContactReport {
     entity: EntityId,
     enemy: EntityId,
     position: [f64; 3],
+    /// The enemies reported in this contact ([`crate::reports`]): each is reported once.
+    /// Kept beside the rest, in no hash.
+    reported: BTreeSet<EntityId>,
 }
 
 impl Default for ContactReport {
@@ -455,6 +464,7 @@ impl Default for ContactReport {
             entity: EntityId(0),
             enemy: EntityId(0),
             position: [0.0; 3],
+            reported: BTreeSet::new(),
         }
     }
 }
@@ -545,7 +555,8 @@ impl Contacts {
 /// then, while any reacts or knows any enemy at all, whom the episode is about follows the
 /// best informed; once none does for [`CONTACT_LOST_S`], a `contact_lost` is raised, naming
 /// the member, the enemy and the place it last knew. A contact that returns within the time
-/// is the same contact.
+/// is the same contact. While the contact lasts, the members say what they see
+/// ([`crate::reports::raise`]): the `contact` is said first, the reports after it.
 fn episode(
     team: Option<EntityId>,
     deciding: &[EntityId],
@@ -602,6 +613,7 @@ fn episode(
         report.entity = entity;
         report.enemy = enemy;
         report.position = position;
+        crate::reports::raise(team, deciding, world, brains, &mut report.reported, raised);
         return;
     }
     if let Some(&(entity, enemy, position, _)) =
@@ -624,7 +636,9 @@ fn episode(
             });
             *report = ContactReport::default();
         }
+        return;
     }
+    crate::reports::raise(team, deciding, world, brains, &mut report.reported, raised);
 }
 
 /// Has every leader that waits for a follower do so or go on ([`waiting`], the module docs),

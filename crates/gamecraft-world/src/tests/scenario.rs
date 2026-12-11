@@ -312,6 +312,55 @@ fn entity_references_accept_an_id_or_a_name() {
     assert!(e.contains("id or name"), "{e}");
 }
 
+/// A `report` trigger waits for a member saying what it sees (`docs/design/ai.md`, *Teams*,
+/// *Reporting what was seen*): `who` is the member, `target` the enemy.
+#[test]
+fn a_report_when_reads_the_member_and_the_enemy() {
+    let w = World::from_json(
+        r#"{"gamecraft": 1, "triggers": [
+            {"id": "radio", "when": {"event": "report", "who": "Scout", "target": "tag:enemy"}, "do": []},
+            {"id": "any", "when": {"event": "report"}, "do": []}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        w.triggers[0].when,
+        When::Report {
+            who: Some(EntityRef("Scout".into())),
+            target: Some(EntityRef("tag:enemy".into()))
+        }
+    );
+    assert_eq!(
+        w.triggers[1].when,
+        When::Report {
+            who: None,
+            target: None
+        }
+    );
+    for when in [&w.triggers[0].when, &w.triggers[1].when] {
+        assert!(when.has_who() && when.has_target());
+        assert_eq!(when.event(), "report");
+    }
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"event\": \"report\"")
+            && text.contains("\"who\": \"Scout\"")
+            && text.contains("\"target\": \"tag:enemy\""),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.to_json().unwrap(), text);
+    // A reference that is neither is refused.
+    let e = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "report", "who": [1]}, "do": []}]}"#,
+    );
+    assert!(e.contains("id or name"), "{e}");
+    let e = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "report", "why": 1}, "do": []}]}"#,
+    );
+    assert!(e.contains("why"), "{e}");
+}
+
 #[test]
 fn every_event_and_condition_form_reads_and_writes() {
     let text = r#"{"gamecraft": 1, "vars": {"n": 2, "s": "x", "b": true}, "triggers": [

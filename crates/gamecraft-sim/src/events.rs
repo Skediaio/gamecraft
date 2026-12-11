@@ -1,6 +1,7 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
 //! a character held back on its way over the navigation mesh, a team or a behaviour on its
-//! own coming into contact and losing it ([`crate::teams`]),
+//! own coming into contact and losing it ([`crate::teams`]) and a member saying what it sees
+//! ([`crate::reports`]),
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
@@ -700,6 +701,40 @@ pub enum EventKind {
         /// Where it last knew the enemy, world metres.
         position: [f64; 3],
     },
+    /// A member of a team, or a behaviour on its own, says what it sees ([`crate::reports`],
+    /// `docs/design/ai.md`, *Teams*, *Reporting what was seen*): the tick it first sees, by
+    /// its own eyes, an enemy it has noticed that nobody of its team reported in this
+    /// contact. Said once per enemy per contact: the others it is the first to tell of in
+    /// the same tick are this report's too. `team` is the entity with the `team` component,
+    /// left out for a behaviour in no team; `entity` (`$who`) the member that reports;
+    /// `enemy` (`$target`) the nearest of the enemies it is the first to tell of (the lowest
+    /// id on a tie); `position` where it sees that enemy (its chest), world metres; `count`
+    /// how many enemies it sees now; `bearing_deg` and `distance_m` from the reporter to that
+    /// enemy: a compass bearing, clockwise from north (0 north, 90 east), and the horizontal
+    /// distance; `place` the smallest named `zone` entity that holds the point, `None` in the
+    /// open. Everything of it is what the simulation already knew, so it is in no hash. A
+    /// trigger waits for it with `{"event": "report", "who"?, "target"?}`; the session
+    /// adds the words, by key (`docs/design/locale.md`).
+    Report {
+        /// The team, for a member of one; `None` for a behaviour on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<EntityId>,
+        /// The member that reports (`$who`).
+        entity: EntityId,
+        /// The enemy it reports (`$target`).
+        enemy: EntityId,
+        /// Where it sees the enemy (its chest), world metres.
+        position: [f64; 3],
+        /// How many enemies it sees now.
+        count: u32,
+        /// From the reporter to the enemy: a compass bearing, clockwise from north, degrees.
+        bearing_deg: f64,
+        /// From the reporter to the enemy, horizontally, metres.
+        distance_m: f64,
+        /// The smallest named `zone` entity that holds the enemy's place; `None` in the open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<EntityId>,
+    },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
     /// nothing until it leaves them.
@@ -1124,6 +1159,7 @@ impl EventKind {
             EventKind::NavHeld { .. } => "nav.held",
             EventKind::Contact { .. } => "contact",
             EventKind::ContactLost { .. } => "contact_lost",
+            EventKind::Report { .. } => "report",
             EventKind::VehicleHit { .. } => "vehicle_hit",
             EventKind::VehicleDisabled { .. } => "vehicle_disabled",
         }
@@ -1168,6 +1204,7 @@ impl EventKind {
             | EventKind::NavHeld { who, .. }
             | EventKind::Contact { entity: who, .. }
             | EventKind::ContactLost { entity: who, .. }
+            | EventKind::Report { entity: who, .. }
             | EventKind::VehicleDisabled { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
@@ -1244,7 +1281,9 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::NavHeld { target, .. } => *target,
-            EventKind::Contact { enemy, .. } | EventKind::ContactLost { enemy, .. } => Some(*enemy),
+            EventKind::Contact { enemy, .. }
+            | EventKind::ContactLost { enemy, .. }
+            | EventKind::Report { enemy, .. } => Some(*enemy),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

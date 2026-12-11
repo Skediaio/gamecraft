@@ -95,6 +95,7 @@ mod play_cmds;
 mod prefab_cmds;
 mod projectile_cmds;
 mod record_cmds;
+mod report_cmds;
 pub mod rights;
 mod road_cmds;
 mod road_junction_cmds;

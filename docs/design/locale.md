@@ -32,8 +32,9 @@ a key to its text.
 ```
 
 - **Keys** are 1 to 128 ASCII letters, digits, `.`, `_`, `-` and `:`, by namespace: the engine's
-  own are `hud.*`, `menu.*`, `action.*`, `palette.*`, `inventory.*` and `notice.*`; a pack's
-  name its own things (`mymod.quest.oak`).
+  own are `hud.*`, `menu.*`, `action.*`, `palette.*`, `inventory.*`, `notice.*` and
+  `report.*` (what was seen, `ai.md`, *Teams*, *Reporting what was seen*); a pack's name its
+  own things (`mymod.quest.oak`).
 - **Placeholders** are `{name}`: named, filled from the arguments. A placeholder a text names
   that the caller gives no value stays as written.
 - **Plurals** are a small subset of ICU's: `{name, plural, one {...} other {...}}`, with the

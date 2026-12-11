@@ -297,6 +297,7 @@ pub mod perception;
 pub mod physics;
 mod queries;
 pub mod ray;
+pub mod reports;
 mod ruts;
 mod seats;
 mod solid;
@@ -1535,8 +1536,9 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
-    /// What is kept to say `contact` and `contact_lost` once each, for every team and every
-    /// behaviour on its own ([`teams`]): a report of the state, in no hash.
+    /// What is kept to say `contact` and `contact_lost` once each, and which enemies of a
+    /// contact were reported, for every team and every behaviour on its own ([`teams`],
+    /// [`reports`]): a report of the state, in no hash.
     contacts: teams::Contacts,
     /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
     /// task as it was taken and its stand point.
@@ -4494,7 +4496,7 @@ impl Sim {
 
     /// The behaviours decide: each writes its character's input, and so does each worker
     /// ([`tasks`]): the task it goes to or works on. What the teams and the workers raised
-    /// comes back: `contact`, `contact_lost`, `task_started`, `task_done`.
+    /// comes back: `contact`, `contact_lost`, `report`, `task_started`, `task_done`.
     fn think(&mut self) -> Vec<EventKind> {
         let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
