@@ -617,22 +617,24 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     assert_eq!(before["ok"], true, "{before}");
     assert_eq!(
         before["result"]["stats"]["marks"],
-        json!({"holes": 0, "scuffs": 0, "dust_puffs": 0})
+        json!({"holes": 0, "scuffs": 0, "dust_puffs": 0, "followed": 0})
     );
     // A round that stops in the wall leaves a hole and dust while it lives (one through a
-    // material leaves two of each: `gamecraft-automation`'s render tests).
+    // material leaves two of each: `gamecraft-automation`'s render tests). The hole is kept
+    // in the wall's own frame, so it is followed: it stays on the wall if a command moves it.
     s.ok("sim.fire", json!({"entity": "Gun"}));
     s.ok("sim.step", json!({"ticks": 30}));
     let fresh = s.ok("view.render", view.clone());
     let marks = &fresh["stats"]["marks"];
     assert_eq!(marks["holes"], 1, "{fresh}");
     assert_eq!(marks["dust_puffs"], 6, "one mark of six puffs: {fresh}");
+    assert_eq!(marks["followed"], 1, "{fresh}");
     // A second later the dust is gone and the holes stay.
     s.ok("sim.step", json!({"seconds": 1}));
     let later = s.ok("view.render", view);
     assert_eq!(
         later["stats"]["marks"],
-        json!({"holes": 1, "scuffs": 0, "dust_puffs": 0}),
+        json!({"holes": 1, "scuffs": 0, "dust_puffs": 0, "followed": 1}),
         "{later}"
     );
     assert!(s.finish());

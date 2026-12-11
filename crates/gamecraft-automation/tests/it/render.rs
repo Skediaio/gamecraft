@@ -1063,15 +1063,90 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     assert_eq!(request.marks.len(), 2, "an entry and an exit: {request:?}");
     assert!(!request.marks[0].exit && request.marks[1].exit);
     assert_eq!(request.tick, 30);
-    let age = request.marks[0].age_s(request.tick);
+    let age = request.marks[0].age_s;
     assert!(
         age > 0.4 && age < 0.5,
         "{age}: the round arrived within the first tick or two"
     );
+    // Placed as the wall stands: on its face, where the round met it (a metre and a half up).
+    let at = request.marks[0].point;
+    assert!(
+        at[0].abs() < 1e-2 && (at[2] + 10.0).abs() < 1e-2 && (at[1] - 1.5).abs() < 0.1,
+        "{at:?}"
+    );
+    assert!(request.marks.iter().all(|m| m.follows && !m.on_body));
     // The marks go with the simulation.
     ok(&mut h, "sim.stop", json!({}));
     ok(&mut h, "view.render", json!({}));
     assert!(seen.borrow().last().unwrap().request.marks.is_empty());
+}
+
+/// A picture of a running world is handed the marks on a character's body where they are on
+/// it now: on the capsule of the standing body, not where the round entered a zone under the
+/// skin; they move and turn with the character when a command moves it.
+#[test]
+fn a_picture_is_handed_the_marks_on_a_body_where_the_body_is_now() {
+    use gamecraft_world::{Terrain, TerrainSource, World};
+    let mut world = World::new("Range", 12);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "launcher",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.05,
+            "diameter_mm": 5.7, "penetrator": 0.6}]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Target", "position": [0, 0, -20], "components": [
+            {"type": "character"}, {"type": "health"}, {"type": "hit_zones"}]}),
+    );
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "sim.step", json!({"ticks": 30}));
+    ok(&mut h, "view.render", json!({}));
+    let marks = seen.borrow().last().unwrap().request.marks.clone();
+    assert!(
+        !marks.is_empty() && marks.iter().all(|m| m.on_body && m.follows),
+        "{marks:?}"
+    );
+    // One radius of the standing capsule ahead of its axis, on the side the body faces.
+    assert!(
+        marks
+            .iter()
+            .all(|m| (m.point[2] + 19.7).abs() < 1e-3 && m.point[0].abs() < 0.01),
+        "{marks:?}"
+    );
+    // Moved and turned: the same place on the body, 5 m on.
+    ok(
+        &mut h,
+        "entity.set",
+        json!({"id": "Target", "position": [5, 0, -20], "rotation_y_deg": 180}),
+    );
+    ok(&mut h, "view.render", json!({}));
+    let moved = seen.borrow().last().unwrap().request.marks.clone();
+    assert_eq!(moved.len(), marks.len());
+    for (was, now) in marks.iter().zip(&moved) {
+        // The same place on the body, 5 m on and facing back: its offset from the base
+        // is mirrored across, kept in height.
+        assert!(
+            (now.point[0] - (5.0 - was.point[0])).abs() < 1e-9
+                && (now.point[1] - was.point[1]).abs() < 1e-9
+                && (now.point[2] - (-40.0 - was.point[2])).abs() < 1e-9,
+            "{:?} then {:?}",
+            was.point,
+            now.point
+        );
+    }
 }
 
 /// The window and a picture take the same shots from one list, each once: what the window is

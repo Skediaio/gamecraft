@@ -390,15 +390,8 @@ impl GpuPictures {
             marks: request
                 .marks
                 .iter()
-                .map(|m| gamecraft_render::marks::Mark {
-                    point: m.point,
-                    normal: m.normal,
-                    material: m.material.clone(),
-                    calibre_mm: m.calibre_mm,
-                    exit: m.exit,
-                    along: m.along,
-                    age_s: m.age_s(request.tick),
-                })
+                .cloned()
+                .map(gamecraft_render::marks::Mark::placed)
                 .collect(),
         });
         // The particles of the effects on the clock of the picture, in the wind of the world:
@@ -685,6 +678,8 @@ impl GpuPictures {
         let stats = gpu.renderer.far_level_cache_stats();
         let (holes, dust_puffs) = gpu.renderer.marks_drawn();
         let scuffs = gpu.renderer.scuffs_drawn();
+        // The marks that stay on what they hit, a body or an entity that can move.
+        let followed = gpu.renderer.followed_drawn();
         // After the picture: what it showed of the shots, counted on its clock (the pose
         // forgot the plays that were over, as it drew).
         let drawn = gpu.renderer.playback().shots_drawn(request.time_s);
@@ -752,7 +747,12 @@ impl GpuPictures {
                     },
                     // The holes and puffs of dust where rounds hit or went through, and the
                     // scuffs where they glanced off.
-                    "marks": {"holes": holes, "scuffs": scuffs, "dust_puffs": dust_puffs},
+                    "marks": {
+                        "holes": holes,
+                        "scuffs": scuffs,
+                        "dust_puffs": dust_puffs,
+                        "followed": followed,
+                    },
                     // What the picture shows of the shots it was handed: the muzzle flashes
                     // that show at its clock, the kicks that hold what fired, and the clips of
                     // the shots that play (`gamecraft_render::Playback::shots_drawn`).
