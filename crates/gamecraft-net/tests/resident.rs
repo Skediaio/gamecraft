@@ -33,7 +33,10 @@ use gamecraft_net::{
 };
 use gamecraft_project::cells::Cell;
 use gamecraft_project::streaming::StreamingSettings;
-use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource,
+    World,
+};
 use serde_json::{Map, Value, json};
 
 const FINGERPRINT: u64 = 0x005e_ed0f_9a3e;
@@ -788,6 +791,81 @@ fn a_seat_that_looked_at_nothing_makes_its_document_a_view_when_it_is_given_a_ch
     assert_eq!(
         host.seat_state(150, gil)["residency"]["whole"],
         json!(false)
+    );
+}
+
+/// A body that stops moving is from then on a record of its cell, whole: the edit brings the
+/// entity as it is, and the record of its time as a mover, whose pose was stripped, is not
+/// dropped over it.
+#[test]
+fn a_body_that_stops_moving_is_a_record_of_its_cell_from_then_on() {
+    let (mut world, places) = world();
+    let barrel = world
+        .add_entity(EntityDraft {
+            name: "barrel".to_owned(),
+            position: [14.0, 0.0, 8.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.0; 3],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut host = Host::new(world.clone(), settings());
+    let mut peers = two_peers(&mut host, &world);
+    let remove = json!({"id": barrel.0, "type": "body"});
+    run(
+        &mut host,
+        &mut peers,
+        1..=60,
+        &[false, false],
+        |_, _, _, _, _| {},
+    );
+    // While it moves it is a mover's record: its pose is the replica's, not the record's.
+    assert_eq!(
+        peers[0].client.world().entity(barrel),
+        Some(&record(
+            host.session.current_world().entity(barrel).unwrap()
+        ))
+    );
+    assert_eq!(
+        peers[0].client.world().entity(barrel).unwrap().position,
+        [0.0; 3]
+    );
+    run(
+        &mut host,
+        &mut peers,
+        61..=150,
+        &[false, false],
+        |_, now, index, _, peer| {
+            if index == 1 && now == 70 {
+                peer.ask("entity.remove_component", remove.clone());
+            }
+        },
+    );
+    assert!(peers[1].ok("entity.remove_component", &remove));
+    let server = host.session.current_world().entity(barrel).unwrap();
+    let d = |a: f64, b: f64| (a - b).abs();
+    assert!(
+        d(server.position[0], 14.0) < 1.0 && d(server.position[2], 8.0) < 1.0,
+        "where it was put, give or take its settling: {:?}",
+        server.position
+    );
+    // Both hold the barrel as it is now, where it stands.
+    for peer in &peers {
+        assert_eq!(peer.client.world().entity(barrel), Some(server));
+    }
+    // It stands in a resident cell of the player: the server counts it a record of a cell.
+    let state = host.seat_state(150, host.seat_of(places.ana));
+    assert_eq!(state["residency"]["records"], json!(45 + 1));
+    assert_eq!(
+        state["document"]["records_held"],
+        json!(1),
+        "only Ana moves"
     );
 }
 

@@ -1176,8 +1176,9 @@ impl NetServer {
         placed: Option<&Residency>,
         statics: &BTreeMap<EntityId, Cell>,
     ) -> Result<Vec<u8>, NetError> {
-        let mut movers = moving(&self.base);
-        movers.extend(moving(&self.shown));
+        // What moves now comes with its replicas; what stopped moving since the document was
+        // opened is a record of its cell, and differs from the client's own copy.
+        let movers = moving(&self.shown);
         let mut ids: BTreeSet<EntityId> = self.base.entities().map(|e| e.id).collect();
         ids.extend(self.shown.entities().map(|e| e.id));
         let mut entities: Vec<(EntityId, Option<Entity>)> = Vec::new();
@@ -1457,8 +1458,6 @@ impl NetServer {
             || now.saturating_sub(self.last_environment_check)
                 >= self.config.environment_every_ticks;
         let now_movers = moving(world);
-        let mut movers = now_movers.clone();
-        movers.extend(moving(&self.shown));
         let candidates: Vec<EntityId> = match world.changes_since(&self.shown) {
             Some(changes) => changes.touched(),
             None => {
@@ -1473,19 +1472,21 @@ impl NetServer {
         // dropped by every seat that held their record (they come back by relevancy).
         let mut crossed: Vec<EntityId> = Vec::new();
         for id in candidates {
-            if movers.contains(&id) {
-                if now_movers.contains(&id) && self.standing.cell_of(id).is_some() {
+            if now_movers.contains(&id) {
+                if self.standing.cell_of(id).is_some() {
                     self.standing.remove(id);
                     crossed.push(id);
                 }
+                // What sits in the slots of a mover is indexed again with it: it goes with
+                // the mover, as long as the mover is touched.
+                self.standing.reindex(world, id, true, cell_m);
                 continue;
             }
+            // What does not move now is a record of its cell, also what stopped moving: it
+            // is indexed again, with what sits in its slots, and sent whole where the seat
+            // held a mover's record of it.
+            self.standing.reindex(world, id, false, cell_m);
             let now_entity = world.entity(id);
-            if now_entity.is_some() {
-                self.standing.set(world, id, false, cell_m);
-            } else if self.standing.cell_of(id).is_some() {
-                self.standing.remove(id);
-            }
             if now_entity != self.shown.entity(id) {
                 entities.push((id, now_entity.cloned()));
             }
@@ -1692,10 +1693,18 @@ impl NetServer {
                 .filter(|id| !wanted.contains(*id) || world.entity(**id).is_none())
                 .copied()
                 .collect();
-            for id in gone_movers {
-                seat.records.remove(&id);
-                changes.insert(id, None);
-                count(&mut seat.stats.records_dropped, 1);
+            if !gone_movers.is_empty() {
+                // One that stopped moving is not dropped over the record of its cell: the
+                // edit brought it as it is, to the seats that keep it.
+                let movers = moving(world);
+                for id in gone_movers {
+                    seat.records.remove(&id);
+                    if world.entity(id).is_some_and(|e| !movers.contains(&e.id)) {
+                        continue;
+                    }
+                    changes.insert(id, None);
+                    count(&mut seat.stats.records_dropped, 1);
+                }
             }
             // (3) What the seat holds of the entities that do not move, as it was told.
             for (id, entity) in &changes {
