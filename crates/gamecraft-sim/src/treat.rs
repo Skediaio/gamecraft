@@ -954,13 +954,42 @@ impl Sim {
                         "`treat.zone` is {name:?}: the {name} has no `limb` to splint"
                     )));
                 };
-                let now = self.limbs_of(target).of(limb);
+                let limbs = self.limbs_of(target);
+                // A limb lost to ischaemia is gone for good: nothing splints it.
+                if limbs.is_lost(limb) {
+                    let lost_after_s = self
+                        .world
+                        .entity(target)
+                        .and_then(Entity::hit_zones)
+                        .and_then(|h| h.zones.iter().find(|z| z.name == name))
+                        .and_then(|z| z.ischaemia.as_ref())
+                        .map_or(0.0, |block| block.lost_after_s);
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: the {} of entity {target} is lost: it was \
+                         without blood under a tourniquet for as long as hit zone {name} says a \
+                         limb may be ({lost_after_s} s), and nothing splints it any more",
+                        limb.name()
+                    )));
+                }
+                // What its wounds leave it, before what a tourniquet on it takes: a splint
+                // mends none of that.
+                let now = limbs.wound_function(limb);
                 let share = data.function_share.unwrap_or(0.0);
                 if now >= share {
+                    let taken = limbs.ischaemia_share(limb);
+                    let note = if taken < 1.0 {
+                        format!(
+                            " (it works at {} with the tourniquet on it: take that off \
+                             first)",
+                            taken * now
+                        )
+                    } else {
+                        String::new()
+                    };
                     return Err(bad(format!(
-                        "`treat.zone` is {name:?}: the {} of entity {target} works at {now:.2}, \
-                         at or above the {share:.2} this splint raises it to; there is nothing \
-                         to splint",
+                        "`treat.zone` is {name:?}: the {} of entity {target} works at {now:.2} \
+                         by its wounds{note}, at or above the {share:.2} this splint raises it \
+                         to; there is nothing to splint",
                         limb.name()
                     )));
                 }

@@ -778,6 +778,21 @@ pub enum EventKind {
         /// Where the round met the bone, world metres.
         point: [f64; 3],
     },
+    /// The limb `limb` of the character `target` is lost for good: it had been
+    /// `without_blood_s` seconds without blood under a tourniquet on the zone `zone` of its
+    /// body, as long as that zone's `ischaemia.lost_after_s` says ([`crate::ischaemia`]). From
+    /// this tick the limb works at 0, whatever is done to it; a lost leg puts the character
+    /// on the ground. Said once per limb.
+    LimbLost {
+        /// The character (`$target`).
+        target: EntityId,
+        /// The limb, as its zone names it (`leg_right`).
+        limb: Limb,
+        /// The zone of its body the tourniquet that starved it is on.
+        zone: String,
+        /// How long it had been without blood, added up over the tourniquets on it.
+        without_blood_s: f64,
+    },
     /// The action `name` a pack declares turned on or off for the character `who`
     /// ([`crate::actions`]): `on` says which, `value` is what it is on with (1 for a button,
     /// a held axis's value, a relative axis's change) or what it last was when it went off.
@@ -1138,6 +1153,7 @@ impl EventKind {
             EventKind::PutDown { .. } => "put_down",
             EventKind::Thrown { .. } => "thrown",
             EventKind::Fracture { .. } => "fracture",
+            EventKind::LimbLost { .. } => "limb_lost",
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
             EventKind::Weapon { .. } => "weapon",
@@ -1225,7 +1241,7 @@ impl EventKind {
             // A splash: the shooter of the round, or the character that landed.
             EventKind::Splash { who, .. } => Some(*who),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
-            EventKind::Fracture { .. } => None,
+            EventKind::Fracture { .. } | EventKind::LimbLost { .. } => None,
         }
     }
 
@@ -1250,7 +1266,8 @@ impl EventKind {
             | EventKind::Thrown { target, .. }
             | EventKind::Fragment { target, .. }
             | EventKind::Spall { target, .. }
-            | EventKind::Fracture { target, .. } => Some(*target),
+            | EventKind::Fracture { target, .. }
+            | EventKind::LimbLost { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
                 Some(*target)
             }
