@@ -227,6 +227,11 @@ pub struct Limbs {
     /// Which limbs are lost for good ([`Limb::index`]): they were without blood as long as
     /// their zone's `lost_after_s` says, under a tourniquet.
     lost: [bool; 4],
+    /// The whole ticks each limb has been without blood since the blood last came back to it
+    /// ([`Limb::index`]), counted while the block that starves it says what a release costs
+    /// ([`crate::ischaemia`]): what a release makes the body pay for. It starts over at every
+    /// release, where the limb's own count ([`Limbs::without_blood_ticks`]) is kept.
+    load: [u64; 4],
 }
 
 impl Default for Limbs {
@@ -243,6 +248,7 @@ impl Default for Limbs {
             without_blood: [0; 4],
             ischaemia: [1.0; 4],
             lost: [false; 4],
+            load: [0; 4],
         }
     }
 }
@@ -468,6 +474,46 @@ impl Limbs {
     /// hash writes what it remembers.
     pub(crate) fn remembers_starvation(&self) -> bool {
         self.without_blood.iter().any(|t| *t > 0) || self.lost.iter().any(|l| *l)
+    }
+
+    /// The whole ticks `limb` has been without blood since the blood last came back to it,
+    /// while the block that starves it said what a release costs ([`crate::ischaemia`]): 0
+    /// until it carries a load, and from every release on.
+    pub fn load_ticks(&self, limb: Limb) -> u64 {
+        self.load.get(limb.index()).copied().unwrap_or(0)
+    }
+
+    /// Whether `limb` carries a load: a release of it now would be judged by its zone's
+    /// `reperfusion` block (it may cost nothing yet).
+    pub fn carries_a_load(&self, limb: Limb) -> bool {
+        self.load_ticks(limb) > 0
+    }
+
+    /// Whether any limb carries a load: what [`crate::ischaemia`] goes on looking at, and the
+    /// state hash writes.
+    pub(crate) fn carrying_a_load(&self) -> bool {
+        self.load.iter().any(|t| *t > 0)
+    }
+
+    /// The loads, as the state hash writes them ([`Limb::index`] order).
+    pub(crate) fn load_counts(&self) -> [u64; 4] {
+        self.load
+    }
+
+    /// One tick more without blood that the body will pay for ([`crate::ischaemia`]): the
+    /// block that starves `limb` says what a release costs.
+    pub(crate) fn carry(&mut self, limb: Limb) {
+        if let Some(slot) = self.load.get_mut(limb.index()) {
+            *slot = slot.saturating_add(1);
+        }
+    }
+
+    /// The blood is back in `limb` and the body has paid, or had nothing to pay: its load
+    /// starts over.
+    pub(crate) fn unload(&mut self, limb: Limb) {
+        if let Some(slot) = self.load.get_mut(limb.index()) {
+            *slot = 0;
+        }
     }
 
     /// One tick without blood ([`crate::ischaemia`]): the limb has now been `ticks` whole
