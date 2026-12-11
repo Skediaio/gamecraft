@@ -57,8 +57,8 @@ fn fixture() -> Vec<u8> {
     .unwrap()
 }
 
-/// The test clip under another name: a clip file is played as it is, under the name its own
-/// clip has.
+/// The test clip with its own `name` field set to `clip` (a clip-list recipe renames the
+/// clip to the recipe's `name`, so this only makes the file's own name agree with it).
 fn fixture_named(clip: &str) -> Vec<u8> {
     let mut doc: Value = serde_json::from_slice(&fixture()).unwrap();
     doc["name"] = json!(clip);
