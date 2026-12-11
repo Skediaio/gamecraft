@@ -331,8 +331,6 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "net_hearthward"),
     ("gamecraft-cli", "net_mcp"),
     ("gamecraft-cli", "net_play"),
-    ("gamecraft-cli", "hearthward"),
-    ("gamecraft-cli", "net_hearthward"),
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
