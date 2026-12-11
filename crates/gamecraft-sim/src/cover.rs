@@ -34,7 +34,10 @@
 //!    any shape or model ([`ray::line_of_sight_in`], through the spatial index: the same rays
 //!    as the simulation's sight and its rounds). A place that hides only the chest (a post, a
 //!    wall to the neck, the gap of a lattice at eye height) is no cover: the threat sees the
-//!    character there and fires (2026-12-06).
+//!    character there and fires (2026-12-06). Where the terrain hides the place, the lines are
+//!    blocked from the highest ground within [`ARRIVAL_SLACK_M`] of it as well (2026-12-11): a
+//!    character stops that far from the place it was bound to, on a slope that raises or
+//!    lowers it, and dead ground by a hand's breadth is no cover to hold.
 //! 3. **Concealment**, 0 to 1: over the same threats, the mean of what the plants leave of
 //!    the threat's sight of the point: `1 - visibility`, the visibility of
 //!    [`vegetation::visibility`] on the best of the lines from the threat's point to the
@@ -51,7 +54,11 @@
 //!    to bound to that gain the most ground towards it, in steps of
 //!    [`crate::teams::BOUND_BAND_M`], of equal step the nearer (the best covers by score are
 //!    the nearest ones, and a row of cover ahead never was among them: a team could not bound
-//!    through two rows, 2026-12-07): clear at knee height ([`KNEE_HEIGHT_M`], against solids
+//!    through two rows, 2026-12-07), among the covers to bound to: behind a solid, or hidden
+//!    by the relief of the terrain ([`CoverPoint::hidden_by_the_relief`], 2026-12-11: where
+//!    more than eight candidates were hidden, the dead ground ahead was never among the eight
+//!    best by score, its way was never looked for, and a team could not bound along it): clear
+//!    at knee height ([`KNEE_HEIGHT_M`], against solids
 //!    only), straight or round one or two corners of the solid in the way; the distance is
 //!    then the length of that way, and a point it cannot reach scores [`UNREACHABLE_PENALTY`]
 //!    less.
@@ -129,6 +136,12 @@ pub const RING_SAMPLES: usize = 12;
 pub const MAX_COVER_CANDIDATES: usize = 64;
 /// Most threats one query weighs.
 pub const MAX_COVER_THREATS: usize = 4;
+/// How far from the place it was bound to a character may stop when it arrives there
+/// ([`crate::ai::COVER_ARRIVE_M`]). Where the relief of the terrain hides a place, the
+/// character must be hidden from the highest ground within this of the place too (2026-12-11):
+/// it does not stand on the point but within this of it, and on a slope that raises it. The
+/// dead ground a team bounds along is judged as the threat will see the soldier that arrives.
+pub const ARRIVAL_SLACK_M: f64 = crate::ai::COVER_ARRIVE_M;
 /// Most candidates whose way there one query checks.
 pub const MAX_PATH_CHECKS: usize = 8;
 /// Most candidates whose peek one query looks for.
@@ -293,6 +306,20 @@ pub struct CoverPoint {
     /// The solid the point was made around (`source: Solid`, and a trunk's: the trunk);
     /// `None` for every other source.
     pub around: Option<EntityId>,
+}
+
+impl CoverPoint {
+    /// Whether the relief of the terrain hides it (2026-12-11): it protects, and no solid
+    /// blocks the lines of the threats it is hidden from, the most of them at least
+    /// (`protected_by` is null: what `query.cover` calls the relief of the terrain). The
+    /// height field blocks the lines to the eyes and to the chest as the threat sees it, by
+    /// the rays the query casts for every candidate, from the place and from the highest
+    /// ground within [`ARRIVAL_SLACK_M`] of it: dead ground behind a rise, and a cover to
+    /// bound to where no solid is, where the bound closes on the threat ([`crate::teams`],
+    /// *Teams*).
+    pub fn hidden_by_the_relief(&self) -> bool {
+        self.protection > 0.0 && self.protected_by.is_none()
+    }
 }
 
 /// The unit bearing on the ground from `from` to `to`; `None` for a `to` that is not finite
@@ -713,24 +740,30 @@ impl Picker<'_> {
         }
     }
 
-    /// Whether a candidate is a cover to bound to: it rings a solid and lies at least
-    /// [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it (that it
-    /// is protected is asked in the score, and by the member that chooses). A point on the
-    /// enemy's side of a wall is protected too where a further row shades it, and by progress
-    /// it comes first: a bound there is a bound past the row, into the open.
+    /// Whether a candidate is a cover to bound to: a place that rings a solid and lies at
+    /// least [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it
+    /// (that it is protected is asked in the score, and by the member that chooses), or a
+    /// place the relief hides ([`CoverPoint::hidden_by_the_relief`], 2026-12-11: before, only
+    /// a solid's places had their way looked for for a bound, and where more than eight
+    /// candidates were hidden the dead ground ahead was never among the eight best by score,
+    /// so it could not be reached). A point on the enemy's side of a wall is protected too
+    /// where a further row shades it, and by progress it comes first: a bound there is a
+    /// bound past the row, into the open.
     fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
-        c.around.is_some()
-            && shelter_m(self.world, self.solids, c, threat)
-                .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
+        c.hidden_by_the_relief()
+            || (c.around.is_some()
+                && shelter_m(self.world, self.solids, c, threat)
+                    .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M))
     }
 
     /// The candidates whose way is checked (and whose peek is looked for when they can be
     /// reached): the [`MAX_PATH_CHECKS`] best by score, and, when the ask names a `towards`
     /// (the next cover of a team's bound), as many more among the covers to bound to
-    /// ([`Picker::a_bound_cover`]) that gain the most ground towards it: by step of
-    /// [`crate::teams::BOUND_BAND_M`] of progress, of equal step the nearer, then the order
-    /// they were made in. The best by score are the nearest: with cover in depth, the row
-    /// ahead was never among them, and its way was never checked (2026-12-07).
+    /// ([`Picker::a_bound_cover`]: behind a solid, or hidden by the relief) that gain the
+    /// most ground towards it: by step of [`crate::teams::BOUND_BAND_M`] of progress, of
+    /// equal step the nearer, then the order they were made in. The best by score are the
+    /// nearest: with cover in depth, the row ahead was never among them, and its way was
+    /// never checked (2026-12-07).
     fn checked(&self, points: &[CoverPoint]) -> Vec<usize> {
         let mut checked: Vec<usize> = (0..points.len().min(MAX_PATH_CHECKS)).collect();
         let Some(towards) = self.ask.towards.filter(|p| p.iter().all(|v| v.is_finite())) else {
@@ -1046,6 +1079,28 @@ impl Picker<'_> {
         [x, y, z]
     }
 
+    /// The highest ground on the ring of `within` around `feet`, eight points, when it is
+    /// higher than the ground `feet` stands on: where a character that stops short of a place
+    /// may stand instead. `None` on ground as high or lower, and without a terrain.
+    fn highest_ground_within(&self, feet: [f64; 3], within: f64) -> Option<[f64; 3]> {
+        let heights = self.heights?;
+        let mut highest = feet;
+        for step in 1..8 {
+            let angle = f64::from(step) * (core::f64::consts::FRAC_PI_2 / 2.0);
+            let (dx, dz) = (within * angle.pcos(), within * angle.psin());
+            let at = [feet[0] + dx, feet[2] + dz];
+            if at.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            if let Some(y) = heights.height_at(at[0], at[1])
+                && y > highest[1]
+            {
+                highest = [at[0], y, at[1]];
+            }
+        }
+        (highest[1] > feet[1]).then_some(highest)
+    }
+
     /// Whether a character `height_m` tall standing at `feet` overlaps a solid.
     fn blocked(&self, feet: [f64; 3], height_m: f64) -> bool {
         self.solids.with_owners().any(|(_, s)| {
@@ -1135,8 +1190,10 @@ impl Picker<'_> {
 
     /// A candidate with its stance, protection, the shape that gives it, crowding and first
     /// score, the character's body being `body`; `None` where it cannot stand. Two lines are
-    /// cast per threat (eyes and chest), twice the rays of the chest alone: a query stays well
-    /// within its budget ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
+    /// cast per threat (eyes and chest), twice the rays of the chest alone, and two more per
+    /// threat the relief hides it from, from the highest ground within [`ARRIVAL_SLACK_M`]
+    /// when that is higher than the place: a query stays well within its budget
+    /// ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
     fn weigh(
         &self,
         xz: [f64; 2],
@@ -1158,7 +1215,9 @@ impl Picker<'_> {
         // chest.
         let mut hidden = 0usize;
         let mut blockers: BTreeMap<EntityId, usize> = BTreeMap::new();
-        for t in self.threats {
+        // The threats the relief hides it from (no solid in the way), one bit each.
+        let mut by_relief = 0u32;
+        for (i, t) in self.threats.iter().enumerate() {
             let to_eyes = self.sight(t, eyes);
             let to_chest = self.sight(t, chest);
             // Hidden as `sees` is false: blocked by a solid or by the relief, or a line too
@@ -1178,6 +1237,25 @@ impl Picker<'_> {
                 .and_then(|found| found.entity);
             if let Some(id) = blocker {
                 *blockers.entry(id).or_default() += 1;
+            } else if let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) {
+                by_relief |= bit;
+            }
+        }
+        // Dead ground is where the arriving character is hidden, not the point alone: from
+        // the highest ground within the arrival slack, the lines the relief blocked must be
+        // blocked still (2026-12-11).
+        if by_relief != 0
+            && let Some(short) = self.highest_ground_within(feet, ARRIVAL_SLACK_M)
+        {
+            let eyes_short = body.eyes(short, face);
+            let chest_short = body.chest(short, face);
+            for (i, t) in self.threats.iter().enumerate() {
+                let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) else {
+                    continue;
+                };
+                if by_relief & bit != 0 && (self.sees(t, eyes_short) || self.sees(t, chest_short)) {
+                    hidden = hidden.saturating_sub(1);
+                }
             }
         }
         let protection = hidden as f64 / self.threats.len().max(1) as f64;
