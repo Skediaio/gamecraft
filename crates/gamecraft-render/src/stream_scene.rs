@@ -385,6 +385,9 @@ impl PlantMeshes {
 pub(crate) struct ChunkPart {
     pub mesh: vc::MeshId,
     pub item: vc::ItemId,
+    /// What the chunk holds on the GPU: its mesh with the layers' weights, and the instance of
+    /// its item. Counted, for a memory budget's report of what the resident cells hold.
+    pub bytes: u64,
 }
 
 #[cfg(test)]

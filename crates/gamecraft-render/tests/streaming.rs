@@ -2,7 +2,9 @@
 //! of a small project is the same with cells streamed and not; a picture keeps the cells round
 //! its eye and leaves the rest out, exactly as a world holding only those entities draws; a
 //! live frame brings cells in by its budget, along a camera path, with the resident set of the
-//! closed form; and a picture finds the cells round an eye that was not said before the sync.
+//! closed form; a picture finds the cells round an eye that was not said before the sync; a
+//! memory budget keeps what the resident cells hold on the GPU within it as the view moves,
+//! and chooses the radius in force at every view.
 //! The tests skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`. The stills
 //! go to `GAMECRAFT_OUT_DIR/streaming/`.
 
@@ -102,6 +104,7 @@ fn settings(radius_m: f64, band_m: f64, cell_m: f64, cells_per_frame: u32) -> St
         cells_per_frame,
         budget_bytes: DEFAULT_BUDGET_BYTES,
         cell_m,
+        memory_bytes: None,
     }
 }
 
@@ -440,6 +443,7 @@ fn a_live_frame_brings_the_cells_in_by_its_budget_along_a_path() {
     let (radius, band, cell, budget) = (128.0, 32.0, 32.0, 8_u32);
     renderer
         .set_streaming(StreamingSettings {
+            memory_bytes: None,
             radius_m: radius,
             band_m: band,
             cells_per_frame: budget,
@@ -600,6 +604,7 @@ fn a_change_of_one_cell_uploads_that_cells_bytes_and_the_report_says_so() {
     let (world, heights) = yard(size, spacing, |_, _| true);
     renderer
         .set_streaming(StreamingSettings {
+            memory_bytes: None,
             radius_m: 100.0,
             band_m: 0.0,
             cells_per_frame: 1,
@@ -645,6 +650,7 @@ fn a_frame_keeps_within_its_budget_in_bytes_except_for_its_first_cell() {
     let budget = 300_u64;
     renderer
         .set_streaming(StreamingSettings {
+            memory_bytes: None,
             radius_m: 100.0,
             band_m: 0.0,
             cells_per_frame: 16,
@@ -1003,4 +1009,223 @@ fn post(world: &mut World, name: &str, x: f64) -> EntityId {
         })
         .unwrap();
     pole
+}
+
+/// What the resident cells hold on the GPU, by the report, against a memory budget: at most
+/// the budget and the largest a cell was told to hold, for the frame's own cell that comes in
+/// whatever it holds. Nothing of it is timed.
+fn within_memory(report: &gamecraft_project::streaming::StreamingReport, memory: u64) -> bool {
+    let largest = report
+        .memory
+        .as_ref()
+        .map_or(0, |memory| memory.largest_cell_bytes);
+    report.resident_bytes <= memory.saturating_add(largest)
+}
+
+/// A memory budget keeps what the resident cells hold on the GPU within it, counted at every
+/// frame of a walk: a cell's part and the chunks it was the first to touch. A frame that
+/// moves brings its own cell in whatever it holds and nothing more until cells leave, so the
+/// resident set passes the budget by at most the largest a cell was told to hold; the radius
+/// in force is chosen again at every view, and grows with the budget.
+#[test]
+fn a_memory_budget_keeps_the_resident_bytes_within_it_as_the_view_moves() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (size, spacing) = (512.0, 8);
+    let (world, heights) = yard(size, spacing, |_, _| true);
+    let (cap, band, cell) = (256.0, 32.0, 32.0);
+    let mut widest = Vec::new();
+    for memory in [1_u64 << 20, 16_u64 << 20, 1_u64 << 30] {
+        renderer
+            .set_streaming(StreamingSettings {
+                memory_bytes: Some(memory),
+                radius_m: cap,
+                band_m: band,
+                cells_per_frame: 256,
+                budget_bytes: DEFAULT_BUDGET_BYTES,
+                cell_m: cell,
+            })
+            .unwrap();
+        let mut time_s = 0.0;
+        let (mut frames, mut over, mut radius) = (0_usize, 0_usize, 0.0_f64);
+        for step in 0..6 {
+            let eye = [
+                -200.0 + 80.0 * f64::from(step),
+                60.0,
+                -120.0 + 48.0 * f64::from(step),
+            ];
+            let camera = camera(eye, [eye[0] + 30.0, 0.0, eye[2] + 60.0]);
+            let view = CameraView::from(camera);
+            // As the window does: the streamer stands at the first eye before the first sync,
+            // so the whole world is never built in parts.
+            if step == 0 {
+                renderer.set_view_point(eye);
+            }
+            for frame in 0..8 {
+                let problems = renderer.sync(&world, Some(&heights));
+                assert!(problems.is_empty(), "{problems:?}");
+                let report = renderer.streaming().unwrap();
+                assert!(
+                    within_memory(&report, memory),
+                    "memory {memory}, step {step}, frame {frame}: {} resident cells hold \
+                     {} bytes, the largest a cell was told to hold {}",
+                    report.resident.len(),
+                    report.resident_bytes,
+                    report.memory.as_ref().map_or(0, |m| m.largest_cell_bytes),
+                );
+                assert!(
+                    (cell..=cap).contains(&report.radius_m),
+                    "memory {memory}: the radius in force is {}",
+                    report.radius_m
+                );
+                assert_eq!(
+                    report.memory.as_ref().map(|m| m.fits),
+                    Some(
+                        report
+                            .memory
+                            .as_ref()
+                            .is_some_and(|m| m.round_bytes <= memory)
+                    )
+                );
+                over += usize::from(report.resident_bytes > memory);
+                radius = radius.max(report.radius_m);
+                renderer.advance_view(&view, time_s).unwrap();
+                time_s += 0.05;
+                frames += 1;
+            }
+        }
+        println!(
+            "memory {memory} bytes: radius up to {radius} m, over the budget in {over} of \
+             {frames} frames"
+        );
+        assert!(
+            over * 4 <= frames,
+            "memory {memory}: over the budget in {over} of {frames} frames"
+        );
+        widest.push(radius);
+    }
+    assert_eq!(
+        widest[0], cell,
+        "a budget of one chunk's round keeps one cell"
+    );
+    assert!(
+        widest[0] < widest[1] && widest[1] < widest[2] && widest[2] == cap,
+        "the radius grows with the budget and never passes the cap: {widest:?}"
+    );
+}
+
+/// The radius in force is chosen from the budget at the view. A budget that holds no round
+/// leaves one cell in force, and within it the view's own cell, which comes in whatever it
+/// holds, with as many more as fit; a budget that holds every round makes the cap in force,
+/// every cell resident and nothing left out, as without a budget.
+#[test]
+fn the_radius_in_force_is_one_cell_or_the_cap_as_the_budget_has_room() {
+    let (size, spacing) = (512.0, 8);
+    let (world, heights) = yard(size, spacing, |_, _| true);
+    // The cap reaches past the terrain's far corner from the eye.
+    let (cap, band, cell) = (512.0, 32.0, 32.0);
+    let eye = [-8.0, 60.0, 12.0];
+    let camera = camera(eye, [eye[0] + 30.0, 0.0, eye[2] + 60.0]);
+    let view = CameraView::from(camera);
+    let own = Cell::of(eye[0], eye[2], cell);
+    let mut held = Vec::new();
+    for memory in [1_u64, 1 << 20, 1_u64 << 30] {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        renderer
+            .set_streaming(StreamingSettings {
+                memory_bytes: Some(memory),
+                radius_m: cap,
+                band_m: band,
+                cells_per_frame: 4_096,
+                budget_bytes: gamecraft_project::streaming::MAX_BUDGET_BYTES,
+                cell_m: cell,
+            })
+            .unwrap();
+        renderer.set_view_point(eye);
+        let mut time_s = 0.0;
+        for _ in 0..3 {
+            let problems = renderer.sync(&world, Some(&heights));
+            assert!(problems.is_empty(), "{problems:?}");
+            renderer.advance_view(&view, time_s).unwrap();
+            time_s += 0.05;
+        }
+        let problems = renderer.sync(&world, Some(&heights));
+        assert!(problems.is_empty(), "{problems:?}");
+        let report = renderer.streaming().unwrap();
+        let memory_report = report.memory.unwrap();
+        println!(
+            "memory {memory}: radius {}, {} resident cells, {} bytes on the GPU, a round of \
+             {} cells and {} bytes, the largest a cell was told to hold {}",
+            report.radius_m,
+            report.resident.len(),
+            report.resident_bytes,
+            memory_report.round_cells,
+            memory_report.round_bytes,
+            memory_report.largest_cell_bytes,
+        );
+        assert!(within_memory(&report, memory));
+        assert_eq!(memory_report.bytes, memory);
+        assert!(memory_report.known_cells >= report.resident.len());
+        assert!(report.resident.contains(&own), "the view's own cell");
+        held.push((
+            report.radius_m,
+            report.resident_bytes,
+            report.resident.len(),
+        ));
+        if memory == 1 << 30 {
+            assert!(memory_report.fits, "{memory_report:?}");
+            assert_eq!(report.radius_m, cap, "the cap is in force");
+            assert_eq!(
+                report.resident.len(),
+                within(cap, cell, eye[0], eye[2]).len(),
+                "every cell within the cap is resident"
+            );
+            assert_eq!(
+                (report.entities, report.entities_left_out),
+                (world.entity_count(), 0),
+                "nothing is left out"
+            );
+            assert!(report.pending.is_empty());
+        } else {
+            // A cell is told to hold a third of a megabyte (its cubes and the chunk it was
+            // the first to touch): no round of even one cell fits, the radius in force is one
+            // cell, and within it the own cell and as many more as fit come in.
+            assert_eq!(report.radius_m, cell, "no round fits: one cell");
+            assert!(!memory_report.fits, "{memory_report:?}");
+            assert!(memory_report.round_bytes > memory);
+            assert!(report.resident.len() < within(cell, cell, eye[0], eye[2]).len());
+            if memory == 1 {
+                assert_eq!(
+                    report.resident,
+                    vec![own],
+                    "only the view's own cell, whatever it holds"
+                );
+                assert!(
+                    report.resident_bytes > memory,
+                    "the own cell comes in over the budget"
+                );
+            } else {
+                assert!(report.resident.len() > 1, "room for more than the own cell");
+                assert!(report.resident_bytes <= memory);
+                assert!(
+                    report.resident_bytes + memory_report.largest_cell_bytes > memory,
+                    "the next cell would not fit: {} + {}",
+                    report.resident_bytes,
+                    memory_report.largest_cell_bytes
+                );
+            }
+            assert!(report.entities < world.entity_count());
+        }
+    }
+    assert!(
+        held[0].0 == cell
+            && held[0].0 == held[1].0
+            && held[1].0 < held[2].0
+            && held[0].1 < held[1].1
+            && held[1].1 < held[2].1,
+        "the radius and what it holds grow with the budget: {held:?}"
+    );
 }

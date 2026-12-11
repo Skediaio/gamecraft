@@ -4189,6 +4189,16 @@ impl WorldRenderer {
     pub fn set_streaming(&mut self, settings: StreamingSettings) -> Result<(), String> {
         let point = self.streaming.as_ref().and_then(Streamer::point);
         let mut streamer = Streamer::new(settings).map_err(|e| e.to_string())?;
+        // What a memory budget was told of the cells is the cells', not the settings': a new
+        // rule with a budget starts knowing what the one before did.
+        if let (Some(before), Some(after)) = (
+            self.streaming
+                .as_mut()
+                .and_then(Streamer::memory_budget_mut),
+            streamer.memory_budget_mut(),
+        ) {
+            after.remember(before);
+        }
         if let Some(point) = point {
             streamer.update(point, None);
         }
@@ -4230,17 +4240,37 @@ impl WorldRenderer {
     /// while streaming is off.
     pub fn streaming(&self) -> Option<StreamingReport> {
         let streamer = self.streaming.as_ref()?;
-        Some(StreamingReport {
-            settings: *streamer.settings(),
-            point: streamer.point(),
-            resident: streamer.resident().iter().copied().collect(),
-            pending: streamer.pending().to_vec(),
-            entities: self.stream_counts.entities,
-            entities_left_out: self.stream_counts.entities_left_out,
-            chunks: self.stream_counts.chunks,
-            chunks_left_out: self.stream_counts.chunks_left_out,
-            last_change: self.stream_cost,
-        })
+        let mut report = streamer.report();
+        report.entities = self.stream_counts.entities;
+        report.entities_left_out = self.stream_counts.entities_left_out;
+        report.chunks = self.stream_counts.chunks;
+        report.chunks_left_out = self.stream_counts.chunks_left_out;
+        report.resident_bytes = self.resident_bytes();
+        report.last_change = self.stream_cost;
+        Some(report)
+    }
+
+    /// What the resident cells hold on the GPU, counted: the uploaded bytes of every resident
+    /// cell's part and of every terrain chunk a resident cell touches (the apron of the
+    /// terrain's border with them, when the whole field is resident). What a cell's leaving
+    /// frees; what is whole over the view and the models' files, kept from one build to the
+    /// next, are not in it. 0 while the scene is not in parts.
+    pub fn resident_bytes(&self) -> u64 {
+        let Some(parts) = self.stream_parts.as_ref() else {
+            return 0;
+        };
+        let mut bytes = parts
+            .cells
+            .values()
+            .fold(0_u64, |sum, part| sum.saturating_add(part.built.uploaded));
+        bytes = parts
+            .chunks
+            .values()
+            .fold(bytes, |sum, chunk| sum.saturating_add(chunk.bytes));
+        parts
+            .apron
+            .as_ref()
+            .map_or(bytes, |apron| bytes.saturating_add(apron.bytes))
     }
 
     /// Whether the scene is not the resident cells' as the streamer has them now: streaming
@@ -12224,7 +12254,11 @@ impl Scene<'_> {
                 self.built.uploaded = self.built.uploaded.saturating_add(bytes);
                 self.built.meshes.push(mesh);
                 let item = self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
-                Some(ChunkPart { mesh, item })
+                Some(ChunkPart {
+                    mesh,
+                    item,
+                    bytes: bytes.saturating_add(INSTANCE_BYTES),
+                })
             }
             Err(e) => {
                 self.problems.push(format!(

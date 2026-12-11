@@ -180,6 +180,7 @@ mod tests {
             cells_per_frame: 16,
             budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: 32.0,
+            memory_bytes: None,
         })
         .unwrap();
         streamer.update([0.0, 0.0, 0.0], None);

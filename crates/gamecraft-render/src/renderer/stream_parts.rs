@@ -674,9 +674,10 @@ impl WorldRenderer {
                 self.ground = None;
             }
         }
-        // The chunks the entering cells touch.
-        let mut cells_bytes = self.stream_chunks(&prepared, &resident, &entering, &mut problems);
-        cells_bytes = cells_bytes.saturating_add(prepared.assets);
+        // The chunks the entering cells touch, and what each of them brought.
+        let (chunks_bytes, brought) =
+            self.stream_chunks(&prepared, &resident, &entering, &mut problems);
+        let mut cells_bytes = chunks_bytes.saturating_add(prepared.assets);
         // The parts of the entering cells, in cell order.
         let added = entering.len();
         let mut made: Vec<(StreamCell, CellPart)> = Vec::new();
@@ -732,6 +733,14 @@ impl WorldRenderer {
                 );
             }
             cells_bytes = cells_bytes.saturating_add(built.uploaded);
+            // What the cell holds on the GPU: its part, and the chunks it brought. Told to a
+            // memory budget, which takes a cell never told of to hold the largest told of.
+            let holds = built
+                .uploaded
+                .saturating_add(brought.get(&cell).copied().unwrap_or(0));
+            if let Some(streamer) = self.streaming.as_mut() {
+                streamer.held(cell, holds);
+            }
             made.push((
                 cell,
                 CellPart {
@@ -908,20 +917,22 @@ impl WorldRenderer {
 
     /// The terrain chunks of the resident cells: those no resident cell touches go; those an
     /// entering cell touches and none drew are made and uploaded, and the apron when the whole
-    /// field is resident. Says how many bytes they uploaded.
+    /// field is resident. Says how many bytes they uploaded, and what each entering cell
+    /// brought: the chunks it was the first to touch, counted before they are made as a live
+    /// frame counts them, for what the cell is told to hold ([`WorldRenderer::held`]).
     fn stream_chunks(
         &mut self,
         prepared: &Prepared<'_>,
         resident: &BTreeSet<StreamCell>,
         entering: &[StreamCell],
         problems: &mut Vec<String>,
-    ) -> u64 {
+    ) -> (u64, BTreeMap<StreamCell, u64>) {
         let Some(parts) = self.stream_parts.as_mut() else {
-            return 0;
+            return (0, BTreeMap::new());
         };
         let cell_m = parts.cell_m;
         let Some(field) = prepared.field.as_deref() else {
-            return 0;
+            return (0, BTreeMap::new());
         };
         parts.shape = Some(FieldShape::of(field));
         let touches = |min: [f64; 2], max: [f64; 2]| {
@@ -948,13 +959,18 @@ impl WorldRenderer {
                 self.renderer.remove_mesh(chunk.mesh);
             }
         }
-        // The chunks the entering cells touch and none drew.
+        // The chunks the entering cells touch and none drew, each the first cell to touch
+        // it brought: its mesh and the instance of its item.
         let mut wanted: BTreeSet<[usize; 2]> = BTreeSet::new();
+        let mut brought: BTreeMap<StreamCell, u64> = BTreeMap::new();
         for cell in entering {
             let [[x0, z0], [x1, z1]] = cell_rect(*cell, cell_m);
             for key in mesh::terrain_chunks_in(field, [x0, z0], [x1, z1]) {
-                if !parts.chunks.contains_key(&key) {
-                    wanted.insert(key);
+                if !parts.chunks.contains_key(&key) && wanted.insert(key) {
+                    let bytes = mesh::chunk_bytes_of(field.cols(), field.rows(), key[0], key[1])
+                        .saturating_add(INSTANCE_BYTES);
+                    let of_cell = brought.entry(*cell).or_insert(0);
+                    *of_cell = of_cell.saturating_add(bytes);
                 }
             }
         }
@@ -1003,7 +1019,7 @@ impl WorldRenderer {
         }
         self.stream_counts.chunks = parts.chunks.len();
         self.stream_counts.chunks_left_out = total.saturating_sub(parts.chunks.len());
-        built.uploaded
+        (built.uploaded, brought)
     }
 
     /// Builds again what is whole over the view: the entities that walk and what hangs on

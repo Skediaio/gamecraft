@@ -4242,17 +4242,7 @@ impl crate::control::Window for StandIn {
         let Some(streamer) = borrow.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(gamecraft_render::StreamingReport {
-            settings: *streamer.settings(),
-            point: streamer.point(),
-            resident: streamer.resident().iter().copied().collect(),
-            pending: streamer.pending().to_vec(),
-            entities: 0,
-            entities_left_out: 0,
-            chunks: 0,
-            chunks_left_out: 0,
-            last_change: None,
-        }))
+        Ok(Some(streamer.report()))
     }
 
     fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
