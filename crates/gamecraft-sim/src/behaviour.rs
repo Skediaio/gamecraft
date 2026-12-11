@@ -2628,12 +2628,13 @@ impl Mind<'_> {
         }
     }
 
-    /// Makes `input` ask for the crouch while a patrol with `crouch_when_wary` is wary or
-    /// alert (`docs/design/ai.md`, *A stance from alertness*): the stance is its mode's
-    /// (`patrol::PatrolMode`), from the alertness after this tick's knowledge, in whatever
-    /// state it is. A behaviour in any other mode, a calm patrol and one without the flag
-    /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`); so
-    /// does a body whose cover names a stance ([`Mind::hide_stance`], behind a fallen
+    /// Makes `input` ask for the crouch while a patrol or a guard with `crouch_when_wary`
+    /// is wary or alert (`docs/design/ai.md`, *A stance from alertness*; for a guard too
+    /// since 2026-12-11): the stance is its mode's (`patrol::PatrolMode`), a patrol's as it
+    /// remembers and knows, a guard's as its alertness is ([`patrol::stance_mode`]), in
+    /// whatever state it is. A behaviour in any other mode, a calm one and one without the
+    /// flag keep the stance it chose, and so does one ordered to stand or lie (`gm.order`);
+    /// so does a body whose cover names a stance ([`Mind::hide_stance`], behind a fallen
     /// trunk or a low wall): the cover's stance is the body's, down to hide and up to fire.
     fn in_its_stance(&self, brain: &Brain, mut input: Input) -> Input {
         let Some(ai) = brain.ai.as_ref() else {
@@ -2642,7 +2643,7 @@ impl Mind<'_> {
         // A cover that names a stance owns the body's: it goes down into it to hide and up
         // from it to fire (a low wall, a fallen trunk), whatever the flag asks.
         if !self.behaviour.crouch_when_wary
-            || !patrol::of_a_route(true, self.behaviour.mode)
+            || !patrol::takes_a_stance(true, self.behaviour.mode)
             || input.stance != Stance::Stand
             || ordered_stance(self.me).is_some_and(|s| s != Stance::Crouch)
             || ai
@@ -2652,7 +2653,7 @@ impl Mind<'_> {
         {
             return input;
         }
-        if ai.patrol.mode(ai, self.behaviour) != patrol::PatrolMode::Calm {
+        if patrol::stance_mode(&ai.patrol, ai, self.behaviour) != patrol::PatrolMode::Calm {
             input.stance = Stance::Crouch;
         }
         input
