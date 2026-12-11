@@ -529,7 +529,8 @@ by the engine from its skeleton, as the pose of a seat is; no asset of its own i
   seconds) no longer moves a corpse. A world without the block, where 0 is dead at once, says
   nothing of it: the host's `up` is read as dead while the world shows the character down.
 - **Getting up takes `GET_UP_S` (1.5 s)**, eased in and out, from the tick the simulation says
-  the character came back up in (a revive, or a command that gave a character down and alive
+  the character came back up in, unless its file names a get-up clip (*Getting up from a
+  clip*, 2026-12-11, below): (a revive, or a command that gave a character down and alive
   its health again; `sim.state` lists `up_since_tick` while it is up again and for half a
   minute). The renderer keeps the pose each body down and alive was last drawn lying in, and
   blends: every joint's local transform from the lying pose to the stance the character is in
@@ -592,6 +593,84 @@ nowhere, and a revived body is between lying and standing three quarters of a se
 came up. The stills: `down-dead.png`, `down-alive-breath-bottom.png`,
 `down-alive-breath-top.png`, `down-get-up-halfway.png`.
 
+### Getting up from a clip (2026-12-11)
+
+Roadmap M6, *getting up as it really goes, from a pack's clip*. A character's file names its
+get-up **by name**, as it names `down` and `idle`: `get_up`, for a body that lies face down or
+on its side (as one that fell), and `get_up_supine`, for a body on its back. The clip is the
+pack's: it has its length (its keys) and two moments in its `extras.gamecraft`, seconds from
+its start:
+
+- `interruptible_s`: from when what the character *does* may cut the get-up short. Before it
+  the clip holds the body, whatever the input (the simulation has it up from the tick of its
+  revive; the picture lags behind it on purpose). Absent: never (the clip's length).
+- `weight_bearing_s`: from when the body is on its own feet again: the corrections of a
+  stance (the feet on the ground, the weapon held) are made over the clip's pose. Before it
+  the clip is shown as it was made: a hand on the ground is not corrected. Absent: the clip's
+  length.
+
+A value of another kind than a number from 0 is as good as one that is absent; one beyond the
+clip is its length. A clip of a clip list beside a model (`mocap.md`) declares the same two
+numbers in its recipe. `asset.list` says of a get-up clip what the file says of it (`get_up:
+{from, interruptible_s, weight_bearing_s}`, a key only a clip named a get-up has;
+`control-protocol.md`).
+
+**The picture** (`getup.rs`; nothing of it is in the world document or in a hash):
+
+- **The rig reads the clips once** (`CharacterRig::get_up`): the prone one and the supine one,
+  each with its length and its moments. A clip of one key is a still pose, not a get-up.
+- **When it plays:** a body that comes back up gets up with the clip when it comes up *to its
+  feet*: standing after the revive (the locomotion's band is standing), not in a seat, not in
+  the water, and from a picture it lay in (as the blend above needs). Which clip: by where the
+  belly turns in that picture, read from the shoulder line. To the ground, or level (a body on
+  its side, lifted a little off the ground: as the engine's own fall lays it): `get_up`; more
+  than 30 degrees towards the sky (`SUPINE_ABOVE`): `get_up_supine`.
+- **Its phases** (`getup::phase`), on the picture's clock, from the tick the simulation says
+  it came up (`since_s`):
+  - *In*, the first `GET_UP_BLEND_S` (0.2 s, at most half the clip): from the lying picture to
+    the clip's pose at its time, by the blend of the engine's own get-up (`Skeleton::rises`:
+    the joints on the line, the pelvis on the screw). At 0 it is the picture it lay in, to
+    the bit.
+  - *The clip:* its pose at its time, sampled once as the locomotion samples, in the model's
+    frame at the standing instance, the model scaled to the character's height and nothing
+    shifted (as a locomotion clip stands: a get-up is in place). The head takes the look.
+  - *Out*, the last `GET_UP_BLEND_S` of the clip: a crossfade from the clip's pose to the
+    stance as the corrections left it. Over, nothing of the clip is drawn and the picture it
+    lay in is let go.
+  - *A cut:* from `interruptible_s`, when the character acts (its locomotion is not the
+    standing idle, it aims or reloads, or it plays a clip by name), the clip stops where the
+    picture has it and the same crossfade takes the body to the stance. The renderer keeps the
+    moment per body; a host that first sees the body rise with the action already under way
+    cannot know when it began and takes the earliest, `interruptible_s` itself. A cut is the
+    one thing here that depends on the frames a host drew, not on the clock alone.
+- While the clip holds the body (in it, and in the clip's own phases) **a clip played by name
+  is hidden**; it shows again with the crossfade of the way out.
+- **Without a clip** the engine's own get-up plays as above, unchanged to the bit: the file
+  names none, the body comes up crouched or prone, is seated, or is in the water.
+
+**Checked** (`crates/gamecraft-render/tests/get_up.rs`), red before green. On the CPU, on the
+engine's mannequin with a test clip (`tests/fixtures/get-up.clip.json`, made by
+`tools/characters/get_up_clip.py`: all fours, up on both knees, rising over the feet, standing
+tall over 2.4 s): the rig holds its clips by name, with the moments resolved (said in the
+file's extras and in a recipe; a moment beyond the clip is its length, one of another kind is
+absent, a clip of one key is no get-up); the posture of a lying picture by where the belly
+turns (on its side either way and lifted: prone; on its back: supine; not finite: nothing);
+the phases on the clock (in, the clip, out, over; a short clip's blends at most half of it; a
+clock or a clip that is not a number is over); a cut from its moment at the first picture of
+the action and never before, the earliest one on the first picture of the rise, standing once
+made; the pose at 0 is the picture it lay in to the bit, in the clip's phases the clip's
+sampled pose to the bit, counted where the clip's own key poses put the body (the pelvis at
+0.30 m and back at all fours, both hands on the ground, the toes on the ground; at 0.42 m on
+both knees with the head at 1.07 m; at 0.76 m rising over the feet), the head turning by the
+look's angle about the model's up; the way out blending as the engine's own does, from where
+the clip stands; nothing drawn for a picture or a stance that is not finite. Drawn (llvmpipe):
+three bodies side by side, one with the clip, one without, one with the clip and walking:
+with the clip the pelvis is where the key poses put it at 0.45, 1.0 and 1.6 s; before its
+moment the clip holds the body, to the bit the same pose as the still one's while it walks;
+at its moment it is cut where the clip stands and 0.1 s later is well on its way to standing;
+at the end the body with the clip and the body without one stand in the same idle pose, to
+the bit. The stills: `get-up-0-lying.png` to `get-up-7-stand.png`.
+
 ### Not yet
 
 - Captures under a licence the engine may ship, with directional variants, turns in place,
@@ -607,10 +686,11 @@ came up. The stills: `down-dead.png`, `down-alive-breath-bottom.png`,
   new play cut; a clip's root travel is not taken out and it does not steer the character (a
   clip that turns or travels shows in place); and a play on a character that the far level of
   a cell merges is not seen.
-- Getting up as it really goes (a roll on to a knee, a push off a hand): today's is one swing
-  up about the feet, the fall run back (*Down and alive, and getting up*, 2026-12-09); a
-  `get_up` clip or a sequence of poses is for a pack to bring. A `down` clip is read by name
-  only.
+- A get-up clip under a licence the engine may ship, for the default character: the mechanism
+  is built (*Getting up from a clip*, 2026-12-11), the engine's mannequin names none and its
+  tests use a clip made for them, so the mannequin itself still gets up by the swing of
+  2026-12-09. A sequence of poses, for a pack that has no clip, and a get-up that ends in a
+  crouch are not built. A `down` clip is read by name only.
 
 ## Playing a clip by name
 

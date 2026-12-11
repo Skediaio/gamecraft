@@ -97,7 +97,9 @@ its joint map from `<model>.joints.json`:
     {"name": "walk", "source": "motions/walk.bvh", "scheme": "cmu"},
     {"name": "idle", "source": "motions/idle.glb", "animation": "idle", "speed_mps": 0,
      "loop": true},
-    {"name": "nod", "clip": "clips/nod.clip.json"}
+    {"name": "nod", "clip": "clips/nod.clip.json"},
+    {"name": "get_up", "clip": "clips/get-up.clip.json", "interruptible_s": 0.9,
+     "weight_bearing_s": 1.4}
   ]
 }
 ```
@@ -106,13 +108,14 @@ its joint map from `<model>.joints.json`:
 |---|---|
 | `name` | the clip's name, as the locomotion graph and a host name it |
 | `source` | a motion file to retarget: BVH, GLB, or `.gltf` with embedded buffers |
-| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), what `anim.get` gives as `file` under `full: true`, edited or not, saved as `.clip.json` |
+| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), what `anim.get` gives as `file` under `full: true`, edited or not, saved as `.clip.json`; played under the name its own clip has (a clip named `get_up` in its file is `get_up` in the model, whatever the recipe's `name` says) |
 | `animation` | which animation of a glTF `source`: its name, or its number from 0 (the first when left out) |
 | `unit_m` | the length of a BVH file's unit in metres (0.01) |
 | `fps` | the frame rate a glTF animation is sampled at, 1 to 240 (30) |
 | `scheme`, `map` | the bone map, as above; `anim.import` writes the scheme it read with |
 | `facing_deg`, `scale`, `speed_mps`, `loop` | the numbers of step 3, when they are given and not found |
 | `contact_speed_mps`, `contact_height_m` | what a contact is, written only when not the default |
+| `interruptible_s`, `weight_bearing_s` | the moments of a get-up clip, seconds from its start, 0 to 3600 (`animation.md`, *Getting up from a clip*): from when what the character does may cut it short, and from when the body bears its weight again. For a clip the file names `get_up` or `get_up_supine`; written only when given. A moment the list does not give is the clip's length, one beyond it is its length too |
 
 - A path is relative to the model's folder, with `..` where the file lies in a folder beside
   the model's, as a stored `.gltf` refers to `../textures/`: in a pack the models lie in
