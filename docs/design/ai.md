@@ -892,7 +892,10 @@ last press of `fire`. A world without rules keeps every hash.
   by key, shown to its recipients in each language; a script relays `event.key` and
   `event.args`; `trigger.add` refuses `$report` in a trigger on another event, in another
   parameter and nested; `ai.reports` lists by character and by team and refuses an unknown
-  entity naming the parameter.
+  entity naming the parameter. The wasmcheck scenario `ai-report` pins it natively and in
+  wasm: the report of one enemy at tick 2 and the one that counts two at tick 5, their words
+  in English and in Flemish, a radio trigger that is not `once` relaying both to the player
+  as notices, its count, and 60 ticks of the world.
 - `gamecraft-sim/tests/it/patrol.rs` and `gamecraft-sim/src/patrol.rs`: a patrol that hears
   a shot is wary (stands and looks, walks at its pace, pauses once at a corner, remembers
   the shot for `wary_s`); without the numbers it searches as before; the thresholds and the
@@ -917,7 +920,11 @@ last press of `fire`. A world without rules keeps every hash.
   enemies every tick, all four behind the last fold within 180 s, nobody down, no round of a
   friend hitting home, then nobody leaves the last fold and in the last five seconds nobody
   moves a metre; the same run gives the same hash. Before 2026-12-11 a member without a
-  solid ahead held behind the cover it had.
+  solid ahead held behind the cover it had. The wasmcheck scenario `ai-relief-bound` pins a
+  bound over three crests natively and in wasm: every soldier down behind the folds south of
+  the first crest, in both valleys and under the plateau's edge, all four behind the last
+  within 120 s, nobody seen at its cover by either enemy, the halves swapping four times at
+  least, and the cover queries' work of the 150 s.
 - `gamecraft-sim/tests/it/teams.rs::a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line`
   (2026-12-07): a friend walking across the line 10 m ahead is fired over before and after,
   and not on while its chest is within the cone or the clearance; a friend beyond the target
@@ -947,7 +954,10 @@ last press of `fire`. A world without rules keeps every hash.
   standing behind the tall one). A guard 3 m behind a low wall takes it from the alert, is
   out of a standing enemy's sight while it is down, stands up at the place to fire and hits,
   the same fight the same hash; behind a taller wall it hides standing, every tick of twelve
-  seconds.
+  seconds. The wasmcheck scenario `ai-low-wall` pins it natively and in wasm: the place on the
+  document, and 20 s of the cycle hashed every half second with the guard's stance at each,
+  fifteen half-seconds down and out of sight behind the wall and fifteen up at its peek and
+  seen, the wall taken within the first half second, and the cover queries' work of the run.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
