@@ -130,6 +130,35 @@ pub struct Ischaemia {
     /// [`suffers_after_s`](Self::suffers_after_s) and at most [`ZONE_ISCHAEMIA_MAX_S`]: whole
     /// ticks, rounded up. A lost limb works never again, whatever is done to it.
     pub lost_after_s: f64,
+    /// What taking the tourniquet off costs the body once the limb was long without blood
+    /// ([`Reperfusion`]). Left out: a release costs nothing, as in every world before it. Not
+    /// written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reperfusion: Option<Reperfusion>,
+}
+
+/// What it costs the body when the blood comes back to a limb that was long without it
+/// (`docs/design/ballistics.md`, *Reperfusion*): the `reperfusion` block of an `ischaemia`
+/// block. The blood that returns washes out what the limb built up without oxygen (potassium,
+/// acid, myoglobin), and a casualty can go down or die of it at the moment of the release. The
+/// simulation counts, per limb, the whole ticks it has been without blood since the blood last
+/// came back to it; when the last tourniquet that starves the limb comes off, the body loses
+/// at once a share of its `max` health that is 0 up to `above_s`, a straight line up to `takes`
+/// at `worst_at_s`, and no more after. The engine has the rule; a pack has the numbers: the
+/// literature gives bands of time and outcomes of treated casualties, no dose.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reperfusion {
+    /// How long the limb is without blood, since the blood last came back to it, before a
+    /// release costs the body anything, seconds, above 0 and at most [`ZONE_ISCHAEMIA_MAX_S`]:
+    /// whole ticks, rounded up.
+    pub above_s: f64,
+    /// From when a release costs all it can, seconds, at least [`above_s`](Self::above_s) and
+    /// at most [`ZONE_ISCHAEMIA_MAX_S`]: whole ticks, rounded up.
+    pub worst_at_s: f64,
+    /// The share of the body's `max` health a release takes from `worst_at_s` on, above 0 and
+    /// at most 1.
+    pub takes: f64,
 }
 
 /// One zone of a body: a capsule in the body's own frame.
@@ -517,6 +546,46 @@ impl Ischaemia {
                      `ischaemia.suffers_after_s` {}",
                     self.suffers_after_s
                 ),
+            ));
+        }
+        if let Some(reperfusion) = &self.reperfusion {
+            reperfusion.validate(ctx, at)?;
+        }
+        Ok(())
+    }
+}
+
+impl Reperfusion {
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        for (field, seconds) in [("above_s", self.above_s), ("worst_at_s", self.worst_at_s)] {
+            if !(seconds.is_finite() && seconds > 0.0 && seconds <= ZONE_ISCHAEMIA_MAX_S) {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia.reperfusion.{field}"),
+                    seconds,
+                    format!(
+                        "it must be a finite number above 0 and at most {ZONE_ISCHAEMIA_MAX_S} \
+                         seconds (how long the limb is without blood)"
+                    ),
+                ));
+            }
+        }
+        if self.worst_at_s < self.above_s {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.reperfusion.worst_at_s"),
+                self.worst_at_s,
+                format!(
+                    "a release costs no less for a limb that was longer without blood: \
+                     `worst_at_s` must be at least `ischaemia.reperfusion.above_s` {}",
+                    self.above_s
+                ),
+            ));
+        }
+        if !(self.takes.is_finite() && self.takes > 0.0 && self.takes <= 1.0) {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.reperfusion.takes"),
+                self.takes,
+                "it must be above 0 and at most 1 (the share of the body's `max` health the \
+                 release takes at the worst)",
             ));
         }
         Ok(())

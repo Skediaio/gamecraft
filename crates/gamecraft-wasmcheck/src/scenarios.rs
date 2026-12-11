@@ -7281,6 +7281,7 @@ pub fn limb_ischaemia(hashes: &mut Hashes) -> Result<(), String> {
         ischaemia: Some(gamecraft_world::Ischaemia {
             suffers_after_s: 60.0,
             lost_after_s: 180.0,
+            reperfusion: None,
         }),
         ..gamecraft_world::HitZone::default()
     };

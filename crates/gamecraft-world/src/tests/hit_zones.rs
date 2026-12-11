@@ -5,7 +5,7 @@
 use super::EXAMPLE_PRETTY;
 use crate::{
     Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Ischaemia, Launcher, Limb,
-    Material, Plate, PlateFacing, PlateSides, Plates, World,
+    Material, Plate, PlateFacing, PlateSides, Plates, Reperfusion, World,
 };
 
 /// A plate of `sheet_steel` `thickness_m` thick on `zone`, facing `facing`, over the whole
@@ -1384,6 +1384,7 @@ fn an_ischaemia_block_round_trips_and_every_world_without_it_writes_what_it_did(
         ischaemia: Some(Ischaemia {
             suffers_after_s: 7200.0,
             lost_after_s: 21600.0,
+            reperfusion: None,
         }),
         ..zone("leg_right", 0.05, 0.47, 0.40)
     };
@@ -1419,6 +1420,7 @@ fn bad_ischaemia_names_the_field() {
         ischaemia: Some(Ischaemia {
             suffers_after_s,
             lost_after_s,
+            reperfusion: None,
         }),
         ..zone("leg_right", 0.05, 0.47, 0.40)
     };
@@ -1462,6 +1464,7 @@ fn bad_ischaemia_names_the_field() {
             ischaemia: Some(Ischaemia {
                 suffers_after_s: 7200.0,
                 lost_after_s: 21600.0,
+                reperfusion: None,
             }),
             ..zone("thorax", 0.7, 0.86, 0.63)
         }],
@@ -1492,6 +1495,142 @@ fn bad_ischaemia_names_the_field() {
     .to_string();
     assert!(
         e.contains("ischaemia.lost_after_s") && e.contains("3600"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_reperfusion_block_round_trips_and_a_block_without_it_writes_what_it_did() {
+    // An `ischaemia` block without `reperfusion` writes what it did this morning.
+    let plain = Ischaemia {
+        suffers_after_s: 7200.0,
+        lost_after_s: 21600.0,
+        reperfusion: None,
+    };
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("reperfusion")
+    );
+    // ... and one that says what a release costs the body writes the three numbers.
+    let thigh = HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+            reperfusion: Some(Reperfusion {
+                above_s: 5400.0,
+                worst_at_s: 18000.0,
+                takes: 0.4,
+            }),
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    assert_eq!(
+        serde_json::to_string(&thigh).unwrap(),
+        r#"{"name":"leg_right","from":0.05,"to":0.47,"radius":0.4,"limb":"leg_right","ischaemia":{"suffers_after_s":7200.0,"lost_after_s":21600.0,"reperfusion":{"above_s":5400.0,"worst_at_s":18000.0,"takes":0.4}}}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&thigh).unwrap()).unwrap();
+    assert_eq!(back, thigh);
+    let mut w = world();
+    let zones = HitZones { zones: vec![thigh] };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    let flat = flat(&text);
+    assert!(
+        flat.contains(r#""reperfusion""#)
+            && flat.contains(r#""above_s": 5400.0"#)
+            && flat.contains(r#""worst_at_s": 18000.0"#)
+            && flat.contains(r#""takes": 0.4"#),
+        "{flat}"
+    );
+    assert_eq!(text.matches("reperfusion").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_reperfusion_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |reperfusion| HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+            reperfusion: Some(reperfusion),
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    let block = |above_s, worst_at_s, takes| Reperfusion {
+        above_s,
+        worst_at_s,
+        takes,
+    };
+    // Times above 0 and at most a day, and numbers.
+    for (field, bad, shown) in [
+        ("above_s", -3.0, "-3"),
+        ("above_s", 0.0, "0"),
+        ("above_s", f64::NAN, "NaN"),
+        ("above_s", 90000.0, "90000"),
+        ("worst_at_s", -3.0, "-3"),
+        ("worst_at_s", f64::NAN, "NaN"),
+        ("worst_at_s", 90000.0, "90000"),
+    ] {
+        let m = msg(vec![if field == "worst_at_s" {
+            with(block(100.0, bad, 0.5))
+        } else {
+            with(block(bad, 100.0, 0.5))
+        }]);
+        assert!(
+            m.contains(&format!("zones[0].ischaemia.reperfusion.{field}"))
+                && m.contains(shown)
+                && m.contains("86400"),
+            "{field}: {m}"
+        );
+    }
+    // The share of the body's health: above 0, at most 1, and a number.
+    for (bad, shown) in [(-0.5, "-0.5"), (0.0, "0"), (1.5, "1.5"), (f64::NAN, "NaN")] {
+        let m = msg(vec![with(block(3600.0, 7200.0, bad))]);
+        assert!(
+            m.contains("zones[0].ischaemia.reperfusion.takes") && m.contains(shown),
+            "{m}"
+        );
+    }
+    // A release costs no less for a limb that was longer without blood.
+    let m = msg(vec![with(block(7200.0, 3600.0, 0.5))]);
+    assert!(
+        m.contains("zones[0].ischaemia.reperfusion.worst_at_s")
+            && m.contains("3600")
+            && m.contains("above_s")
+            && m.contains("7200"),
+        "{m}"
+    );
+    accepted(with(block(3600.0, 3600.0, 1.0)));
+    accepted(with(block(0.001, 86400.0, 0.001)));
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(block(10.0, 5.0, 0.5))],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].ischaemia.reperfusion.worst_at_s") && m.contains("5"),
+        "{m}"
+    );
+    // A field the block does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.40, "limb": "leg_right", "ischaemia": {"suffers_after_s": 7200, "lost_after_s": 21600, "reperfusion": {"above_s": 3600, "worst_at_s": 7200, "takes": 0.5, "per_hour": 1}}}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("unknown field `per_hour`") && e.contains("`worst_at_s`"),
         "{e}"
     );
 }

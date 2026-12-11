@@ -133,6 +133,7 @@ fn ischaemic_thigh(suffers_s: f64, lost_s: f64) -> HitZone {
         z.ischaemia = Some(Ischaemia {
             suffers_after_s: suffers_s,
             lost_after_s: lost_s,
+            reperfusion: None,
         });
     })
 }
@@ -390,6 +391,7 @@ fn the_wound_s_function_is_kept_apart_from_the_ischaemia_s() {
         z.ischaemia = Some(Ischaemia {
             suffers_after_s: 60.0,
             lost_after_s: 180.0,
+            reperfusion: None,
         });
     });
     let target = someone(
@@ -530,6 +532,7 @@ fn without_the_block_a_tied_limb_loses_nothing_and_a_block_on_a_limb_no_tourniqu
     let block = Ischaemia {
         suffers_after_s: 60.0,
         lost_after_s: 180.0,
+        reperfusion: None,
     };
     let zones: Vec<HitZone> = ["leg_right", "leg_left", "arm_right", "arm_left"]
         .into_iter()
