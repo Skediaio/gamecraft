@@ -155,6 +155,9 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-width",
             "centre-of-mass",
             "surface-dries",
+            "ai-low-wall",
+            "ai-relief-bound",
+            "ai-report",
         ]
     );
 }
@@ -1186,6 +1189,508 @@ fn the_centre_of_mass_scenario_hashes_its_ticks_the_change_and_the_bodies() {
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
+/// The native hashes of `ai-low-wall` (`docs/design/ai.md`, *A low wall*), pinned on
+/// 2026-12-11: the place on the document, 20 s of the cover cycle every half second, the
+/// cycle's stance at each checkpoint, and the cover queries' work. They move when the
+/// simulation changes on purpose (`docs/decisions.md`): re-pin them then, natively and in
+/// CI's `wasm-hash` job.
+const AI_LOW_WALL_HASHES: [&str; 51] = [
+    "db4d593ddd73c2df",
+    "529a1ddc8ff51a2f",
+    "e4b2768105b1de70",
+    "ec423971f91d768d",
+    "b47a7074e00e0b91",
+    "11bd3a9115ed3c73",
+    "dcc23c8877409605",
+    "42910c5c0bd66e79",
+    "a725d60599ba75ac",
+    "d77e99a28ed0ae94",
+    "e6e9f8692dddcbd0",
+    "7b61f5ea143af6c9",
+    "86ffd6f75a57fdca",
+    "9921906df9f47c20",
+    "65121e5dd199cfeb",
+    "e12c0f5d1b7b401c",
+    "aa1901b18a22112c",
+    "20414df79cdf97f5",
+    "084c4c7d65a0b9b5",
+    "bb2861887816bd43",
+    "9835c0b2125dc752",
+    "25ea813371bc0afa",
+    "67bcf1bd76d23c26",
+    "19a555fac3fa6f76",
+    "2a675442d27461ba",
+    "5a5656575867994c",
+    "78db91450f9c1e16",
+    "0d21fa6b7be6e7e7",
+    "72676e593f15f3ce",
+    "8518b5e034772454",
+    "df33ed73042b8f8e",
+    "4f421c3285fe6778",
+    "184518cf10ed5400",
+    "0dcfb8c37ad8d72e",
+    "b88e6607e617b139",
+    "b250c0c4589b196e",
+    "f9380bfdad0b52a2",
+    "dc40751b0607c0ad",
+    "1e048a9855aa759c",
+    "6899e1d00d7566f5",
+    "c399a143c92a1e9d",
+    "0bf2488cbb59aa1c",
+    "111a7dc5009f2a6d",
+    "4a49de9280148805",
+    "9bb647d328193d84",
+    "9bbd38d3281f42b5",
+    "9bbd38d3281f42b5",
+    "529a1cdc8ff5187c",
+    "9bbd34d3281f3be9",
+    "f0d0590231557fd0",
+    "bc4b28d40225e1a2",
+];
+
+/// The native hashes of `ai-relief-bound` (`docs/design/ai.md`, *Teams*), pinned on
+/// 2026-12-11: 150 s of a bound over three crests every half second, the folds of every
+/// soldier, and the cover queries' work. They move when the simulation changes on purpose
+/// (`docs/decisions.md`): re-pin them then, natively and in CI's `wasm-hash` job.
+const AI_RELIEF_BOUND_HASHES: [&str; 314] = [
+    "61b9c7c304a03df9",
+    "f8920ed63cdcf1b9",
+    "068983c0eb5869ae",
+    "ca41215789a82fb5",
+    "696ed3ba86d2f871",
+    "b1cacde2116464e6",
+    "2c18efe259da1a59",
+    "eb4cab64335f9c74",
+    "ecc9c2532171e0d4",
+    "9baa53de36b554bb",
+    "d1a3343541cb4b31",
+    "5c7ec82685192c85",
+    "f9647feb4a60e025",
+    "5624223e4b90035e",
+    "1c5b8a5e2d0f6899",
+    "167b28febb32e806",
+    "e2899e9f84c27f83",
+    "f17a1c02baa91fb1",
+    "617eb90ba4938b5f",
+    "de2b9b7458242031",
+    "a23fff604a52622e",
+    "988006a85d9fc974",
+    "15971cb20f329ae2",
+    "109931b95dc4eaa5",
+    "833376666ca5de16",
+    "92b40a54f7d58a69",
+    "df46c9d897e2ec0b",
+    "67927dcacfdaea26",
+    "c60ec7117f76104d",
+    "305329354aee336a",
+    "1c0fb7832955b3cc",
+    "b1e386cd26410742",
+    "8811bf7f8a9db2dd",
+    "730b1540c367d4a7",
+    "b87c8f2876ea2e8b",
+    "78b63a7ceba6d848",
+    "056e24c076401d1e",
+    "ca5b9eed6c3022a5",
+    "fff1c36d5568c534",
+    "73949efd6eca3ae4",
+    "010a314bd79dc45e",
+    "b080dc427c645fba",
+    "a290e747717de97a",
+    "19c06f3052d609bd",
+    "6c12f189dbc1ccab",
+    "99331b2646782fe0",
+    "819f6820299b0218",
+    "365506b769e102e3",
+    "fedf28afe9888199",
+    "fe31ce9af1abb8db",
+    "8268a840b5011cf0",
+    "8ce33ae93554e5b3",
+    "66c1ddcf56c17e67",
+    "188504e4f5d971a0",
+    "6b22953c5f2d1af2",
+    "c2d72458b024463b",
+    "e2d4956e1b04cff4",
+    "8c9ed05c6a11705b",
+    "60e5f606e6d35316",
+    "e9a741c5c02a9563",
+    "61132d6671fee0b7",
+    "39d456b7c5908a32",
+    "91f01848bdd7bf3b",
+    "8af039acfc776564",
+    "37867d7adfe46a65",
+    "949da55dca688662",
+    "0f45201c06edb7c1",
+    "34807bb2182c0139",
+    "00b2943890c7fb97",
+    "98f73da43945db03",
+    "f3a57236b39ca9a3",
+    "31d2650c35fbc13c",
+    "ab3fe1f67467c0bf",
+    "33331859b54ce35d",
+    "3e07576d5dca6c41",
+    "08828942d47a0ec1",
+    "b170e14524ac101d",
+    "bd667ff198452a5a",
+    "3f3b248479e5f3e6",
+    "3b443139cf2ba06b",
+    "50deca037c54cd85",
+    "4bee84ec56530064",
+    "6595407369e92a33",
+    "ecaf971c1d031185",
+    "ee1d8c75402f7cc9",
+    "daff92fa42a5d26a",
+    "c6462ecace1b02c5",
+    "938fb16f7f22c922",
+    "e49b328b2684a949",
+    "3731d4909122f03b",
+    "8b083928d3c80ec5",
+    "2fa6a8afb26b8874",
+    "bc494a242cf88d37",
+    "5ae6fc9a9e826a7c",
+    "2f7d610a18fa9827",
+    "bbaad5ff29a9d18d",
+    "4e5a5a86bcc9e471",
+    "f779fdaa3785b749",
+    "e610607a4cf2dad7",
+    "a2e2797e4c3b0ede",
+    "e8e3b1055af481a3",
+    "1d554aa9adb0fda3",
+    "53d9c5251dc3f78b",
+    "c1dba39c9ab255f6",
+    "4528631a1a803d10",
+    "f77558a111a00b6e",
+    "8bcd57bbd68bccfe",
+    "3b5d917840fe310a",
+    "f3f7492e52818e4a",
+    "aab8f7c73319ebe7",
+    "763818cffcf79ef8",
+    "0241aba16c779780",
+    "e4a7cec741c9a6ce",
+    "a9f2600a55815f3f",
+    "8e6f0481f2fa2cfc",
+    "365ccc16fe57c7ea",
+    "5344e1ff9352db01",
+    "fcc40c23aad41894",
+    "8fc02744af4d4753",
+    "c205e0dd2b78567c",
+    "22cfcf32f5ccc9dc",
+    "6a3ed8ba4391a268",
+    "2a6f6bdb4028cea3",
+    "49ae1983ea120edc",
+    "bb92f7b8020887fb",
+    "39727c036cd73da1",
+    "b3e0c3325a184a8f",
+    "add1e4a678cf84b7",
+    "9edd89affc9868da",
+    "d8d9ba26df54fe03",
+    "c0a5109f1da5aab8",
+    "cf260f4c131f003c",
+    "2b182679dbc33127",
+    "0d4f81f0e7a0a44b",
+    "39f5877f2f338799",
+    "f324941e1ffdcff2",
+    "181ffe580951574d",
+    "d22d450b4fcca675",
+    "2815cab89e9b0640",
+    "b54026afdd71aacc",
+    "7ea866355adb1cfd",
+    "9ddc032a25d31dff",
+    "8634320b80eaa593",
+    "bc5c7010c1dbb275",
+    "72165d5b101c0af5",
+    "cc1c737c5e783cae",
+    "1e734179f6fc501c",
+    "c128da67ec347e72",
+    "8d262925be91e81d",
+    "334673ee1f911a46",
+    "3cce4996adfc252a",
+    "68f654cf8b282296",
+    "7dac051dc691b005",
+    "514a020276e0c6cf",
+    "0617cd53734ca1a8",
+    "31c1e05b3777b792",
+    "10859b0072b5e658",
+    "d3264b2c8292a078",
+    "3100caab2c6f3eb8",
+    "088e0c42235931ea",
+    "3e5a165192b3c7c3",
+    "023ec9c82e8d3054",
+    "c4e23fbba68d8512",
+    "30ae7650f4fd5501",
+    "4d3adc5f3735eaff",
+    "0bca2f31c404b26b",
+    "7fc90630b83f1698",
+    "05cff3a9359c5109",
+    "60246f43ae91c096",
+    "931575c61459d6e2",
+    "4bcf217214ffbf5e",
+    "f4aa2d24cc2e2ad2",
+    "861620e061c60cb9",
+    "6e02afe051c45559",
+    "ca14f91f5f6b0da7",
+    "ff9b7b35be923176",
+    "1340d1885e5f1bdc",
+    "cdf9ff066ddec352",
+    "6d49da1bd733afbf",
+    "e0062738b9ac1479",
+    "da966ea4c109582b",
+    "13707063da721875",
+    "9627bb0732278515",
+    "cc89efa0cfb3e07a",
+    "25998cfa122a4d18",
+    "c840621984242be6",
+    "2a53d1dd90b92d6f",
+    "496838c7f6b2cd42",
+    "e6ad36c0e2a6837f",
+    "1cf9aa300036b16c",
+    "eb7aaecab1f1e9c3",
+    "0fd9c651521e0159",
+    "30f08e772b14d2e4",
+    "656314ee7f91b531",
+    "b4f274b1b4efa745",
+    "2033df7520c002ad",
+    "d9b4397a3f4fe145",
+    "eca23ecb864abaeb",
+    "99c399766da592ce",
+    "128ca3389394fca1",
+    "42f3a45a72d3bb1a",
+    "04bc1ffa98321782",
+    "e1ace5285ecbeb8a",
+    "ee6c5440a33d2069",
+    "c4f0e26c8e478898",
+    "fd65d5bbcc935431",
+    "c6e390b8b7d1d858",
+    "e37e95f781e6e3a1",
+    "51f9e09b2d8b6139",
+    "162382482d392ed4",
+    "915232c0dae6cf5e",
+    "87b12429badfd4bd",
+    "867bcb96b7bb7a45",
+    "38dc6d32dcf32f62",
+    "c0716480c4c2a2fa",
+    "8c0aa5eb70ffdded",
+    "772ddbd0403eeeae",
+    "6521b88cbab06ffd",
+    "5818e3142857e6e0",
+    "1cc13a6680f1dc63",
+    "02f701e2833d290d",
+    "d0b8b773ca9117a6",
+    "1047d029ce633759",
+    "d23358b7b56859f6",
+    "54d277a9c7336548",
+    "c5e1633b805f8b2a",
+    "da32e2f03693d271",
+    "76d7ea257feb236f",
+    "7b206fc13a08899a",
+    "24b00485a022d49a",
+    "c80b401ac57fff99",
+    "f92fdfc175b29bf1",
+    "bdb36d2caa9c5a9d",
+    "066aebfe00ed02d5",
+    "b6c1c3b92083e427",
+    "d10bd81178a85bf6",
+    "931a99f23d3406c4",
+    "4ba3348a51803309",
+    "b3b4ddc95031cb20",
+    "89921a20546797c7",
+    "6c9f995dc033a042",
+    "6349df98c9399d22",
+    "6055ac9cd5946f0d",
+    "f82b635bdb70549e",
+    "5e83314849be35b2",
+    "a429d0769ba923c3",
+    "adea4f8b1ed1cc86",
+    "6d596fede7ea3d4f",
+    "d1e62665c28d790e",
+    "a04c384157231f6b",
+    "1eb92ead2b259e5a",
+    "2c2d823928441c10",
+    "4e64141d3b04f878",
+    "1efc9e6645c5a21d",
+    "a8efb7cde9aa3edf",
+    "b2cf091ffe0886c9",
+    "a48ba05aea220f3a",
+    "a06d7476e9a48c43",
+    "45288006edf633c3",
+    "a7e39355faa4b759",
+    "52e211b62782042a",
+    "42b150eb99bc4505",
+    "84dd210c85a35541",
+    "c803eddc730011b5",
+    "9c4b1db0e34e8c64",
+    "4d2a0980b3b15805",
+    "904b7a8502bd56d9",
+    "5b79b8289d8fe292",
+    "11cdf3de70e40b9f",
+    "d3c703b257c40a3e",
+    "44fb7921ae66b1b7",
+    "86389b1f72ce9f13",
+    "72a433a111b278fc",
+    "54e2cffa1454268b",
+    "d4669dfaf0ff014d",
+    "5ee418bd242a45b9",
+    "853674f65b9c6045",
+    "98d23ef4cc41bf7d",
+    "dc91cf7f3412aa97",
+    "edf4f0a0afce6e7e",
+    "5bff9b628203fb44",
+    "ae45c6d3b1f52200",
+    "99b1f66b7a637459",
+    "45321401c027f141",
+    "271591ab278732ec",
+    "cc5a6a769d7786af",
+    "304ee4a425d39222",
+    "67aa333d678afab8",
+    "01851c37a25e80cf",
+    "f2a44dee9f91b719",
+    "a42af5e28a84cdc1",
+    "0e3817d25b020a13",
+    "db835c9934deaf50",
+    "89891eac41c75739",
+    "37e499298657f44f",
+    "8bfac4bec9a4fce3",
+    "68a44f2d272e536b",
+    "8a417f0e6195e6f7",
+    "71f7c4d0b0000c82",
+    "9b71cc0527a101f5",
+    "27bc944cab7b6602",
+    "37410ac5eededfb2",
+    "7b0bc3e0dea9ee27",
+    "37410ac5eededfb2",
+    "3c1978f93e817631",
+    "37410ac5eededfb2",
+    "7b0bc3e0dea9ee27",
+    "37410ac5eededfb2",
+    "3c1978f93e817631",
+    "529a24dc8ff52614",
+    "529a1cdc8ff5187c",
+    "ca0251c1ce08e1f7",
+    "2f677889c1b4ba4e",
+    "d7bae0022361a453",
+];
+
+/// The native hashes of `ai-report` (`docs/design/ai.md`, *Telling the others*), pinned on
+/// 2026-12-11. They move when the simulation or the words change on purpose
+/// (`docs/decisions.md`): re-pin them then, natively and in CI's `wasm-hash` job.
+const AI_REPORT_HASHES: [&str; 18] = [
+    "74daa5339ba2a755",
+    "a8a5791d5ab922a6",
+    "7d4f47c5e9856f26",
+    "a8c89f0e7d16ff2f",
+    "60d087c93c7a0d85",
+    "e28d90bb4b794225",
+    "78c02711f64c286a",
+    "9a602c987d09bca0",
+    "9bf91f90d128a01e",
+    "14913e9d1a08e36b",
+    "700236ca9c25a402",
+    "de0084c3c2f4b93e",
+    "de0084c3c2f4b93e",
+    "4d32f12573100c5b",
+    "4d32f12573100c5b",
+    "529a1edc8ff51be2",
+    "1d95001f8062509b",
+    "d3d979fef049cb41",
+];
+
+/// A guard behind a low wall (`ai-low-wall`): the place on the document and the crouched
+/// places, the hash every 30 ticks for 20 s, then the guard's stance at every checkpoint, the
+/// checkpoint it had the wall by, the half-seconds down and hidden, up at its peek and on its
+/// way, its rounds that reached its enemy, and the cover queries' rays and weighs.
+#[test]
+fn the_ai_low_wall_scenario_hashes_the_place_the_cycle_and_the_cover_work() {
+    let o = outcome("ai-low-wall");
+    let mut expected: Vec<String> = [
+        "the low wall's place on the document",
+        "the crouched places on the document",
+    ]
+    .iter()
+    .map(|label| (*label).to_owned())
+    .collect();
+    expected.extend((0..=40).map(|i| format!("tick {}", i * 30)));
+    expected.extend(
+        [
+            "the guard's stance every half second",
+            "the guard has the wall by tick",
+            "the half-seconds down and hidden behind the wall",
+            "the half-seconds up at its peek and seen",
+            "the half-seconds on its way",
+            "the guard's rounds that reached its blue",
+            "the cover queries' rays",
+            "the places they weighed",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    assert_eq!(labels(&o), expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, AI_LOW_WALL_HASHES, "golden hash changed: {o:?}");
+}
+
+/// A team bounds along the relief (`ai-relief-bound`): the hash every 30 ticks for 150 s,
+/// then for every soldier the folds it was down behind and the checkpoint it was down behind
+/// the last one by, the steps of the bound, that nobody was seen at its cover and that no
+/// round of a friend hit home, and the cover queries' rays and weighs.
+#[test]
+fn the_ai_relief_bound_scenario_hashes_the_folds_the_steps_and_the_cover_work() {
+    let o = outcome("ai-relief-bound");
+    let mut expected: Vec<String> = (0..=300).map(|i| format!("tick {}", i * 30)).collect();
+    for i in 0..4 {
+        expected.push(format!("red {i} down behind the folds"));
+        expected.push(format!("red {i} behind the last fold by tick"));
+    }
+    expected.extend(
+        [
+            "the bounds' steps",
+            "the times a soldier was seen at its cover",
+            "no round of a friend hit home",
+            "the cover queries' rays",
+            "the places they weighed",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    assert_eq!(labels(&o), expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, AI_RELIEF_BOUND_HASHES, "golden hash changed: {o:?}");
+}
+
+/// A report in words (`ai-report`): the hash at ticks 0 to 3, the first report and its
+/// words, ticks 4 to 6, the second report and its words, the reports and the radio's notices
+/// in Flemish and in English, the trigger's count, and ticks 30 and 60. The reports' labels
+/// name the tick each came at.
+#[test]
+fn the_ai_report_scenario_hashes_the_reports_their_words_and_the_notices() {
+    let o = outcome("ai-report");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, AI_REPORT_HASHES, "golden hash changed: {o:?}");
+    // The reports' labels name the ticks they came at: the second and the fifth.
+    assert_eq!(labels(&o)[4], "the report at tick 2");
+    assert_eq!(labels(&o)[9], "the second report at tick 5");
+    let mut expected: Vec<String> = (0..=3).map(|i| format!("tick {i}")).collect();
+    expected.extend(
+        [
+            "the report at tick 2",
+            "the report's words in English",
+            "tick 4",
+            "tick 5",
+            "tick 6",
+            "the second report at tick 5",
+            "the second report's words in English",
+            "the reports in Flemish",
+            "the radio's notices in Flemish",
+            "the reports in English",
+            "the radio's notices in English",
+            "the trigger's count",
+            "tick 30",
+            "tick 60",
+        ]
+        .iter()
+        .map(|label| (*label).to_owned()),
+    );
+    assert_eq!(labels(&o), expected);
+}
+
 #[test]
 fn the_physics_scene_records_a_hash_every_60_ticks() {
     let o = outcome("physics-600-ticks");
@@ -1728,12 +2233,15 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 /// the state hash at every second is what it was. Repinned 2026-12-09 for the `decomposed`
 /// collider: `sim.state` lists each body with how many colliders its own shape is made of
 /// (`parts`), so the text of the answer changed once more; the state hash at every second is
-/// what it was.
+/// what it was. Repinned 2026-12-11: `work` in `sim.state` counts the cover queries of the
+/// tick (`cover_rays`, `cover_weighs`), so the text of the answer changed once more; the state
+/// hash at every second is what it was, and of the 92 scenarios of before this is the only
+/// hash that moved.
 /// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
 /// and the state hash when the second one's order failed at the gate: the finding, the tries
 /// and the failure are the same on every target (the browser's half is `cargo xtask
 /// wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "a4659d7838b5948d";
+const HELD_BACK_ARRIVED: &str = "f4d760dfcd9938cf";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]

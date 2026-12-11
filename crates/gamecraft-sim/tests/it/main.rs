@@ -25,6 +25,7 @@ mod convex;
 mod cover;
 mod cover_lines;
 mod cover_plants;
+mod cover_work;
 mod decomposed;
 mod determinism;
 mod dive;

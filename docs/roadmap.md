@@ -1781,7 +1781,10 @@ hidden, up to fire, hitting, the same fight the same hash; behind a wall of 2.2 
 standing), `gamecraft-sim/tests/it/contact.rs` (a guard with the flag crouches from the shot
 it hears and in its fight; without the flag, or ordered to stand, it does not) and
 `gamecraft-engine/tests/it/ai_cmds.rs` (`ai.set` takes the flag for a guard, on the document
-and while playing, and refuses a value that is not a boolean by name).
+and while playing, and refuses a value that is not a boolean by name); and the wasmcheck
+scenario `ai-low-wall` pins the wall of 1 m natively and in wasm (the place on the document,
+20 s of the cycle hashed every half second with the guard's stance at each, down and out of
+sight fifteen half-seconds, up at its peek and seen fifteen).
 
 **A bound along the relief where there is no cover** is done (2026-12-11, `design/ai.md`,
 *The query* and *Teams*; `decisions.md` of that date): a place the relief of the terrain
@@ -1806,8 +1809,10 @@ beyond; the query's candidates agree with the closed form, the dead ground 15 m 
 way looked for when asked for a bound, and the team bounds from valley to valley, every
 cover dead ground, hidden at each of them every tick, all behind the last fold within 180 s,
 no round of a friend hitting home, then nobody leaves the last fold and in the last five
-seconds nobody moves a metre; the same run the same hash. Not here: a look over a crest
-(`design/ai.md`, *What is not here yet*).
+seconds nobody moves a metre; the same run the same hash; and the wasmcheck scenario
+`ai-relief-bound` pins a bound over three crests natively and in wasm (every soldier down
+behind both valleys and behind the last fold within 120 s, nobody seen at its cover). Not
+here: a look over a crest (`design/ai.md`, *What is not here yet*).
 
 **Reporting what was seen, in words** is done (2026-12-11, `design/ai.md`, *Teams*,
 *Reporting what was seen*; `decisions.md` of that date): the tick a member of a team, or a
@@ -1826,8 +1831,30 @@ files override them). A trigger waits for `{"event": "report", "who"?, "target"?
 relays it with a `message.show` whose `text` is `$report` (refused by `trigger.add` anywhere
 else), a script reads `event.key` and `event.args`, and `ai.reports {entity?}` lists the
 reports of the run, by character or by team. Oracles: `gamecraft-sim/tests/it/reports.rs`
-and `gamecraft-engine/tests/it/reports.rs`. Not here: what the enemy is and does, and the
-words as sound (`design/ai.md`, *What is not here yet*).
+and `gamecraft-engine/tests/it/reports.rs`; the wasmcheck scenario `ai-report` pins a report
+of one enemy and the one that counts two natively and in wasm, with the words in English and
+in Flemish, a radio trigger that is not `once` relaying both, and its count. Not here: what
+the enemy is and does, and the words as sound (`design/ai.md`, *What is not here yet*).
+
+**The work of the cover queries is counted** is done (2026-12-11, AGENTS.md rule 18;
+`design/ai.md`, *The query*): a cover query says how many places it weighed and how many rays
+it cast (`cover::CoverWork`): a weigh is a place weighed for one body, a ray a line the query
+casts through the spatial index (of sight to the eyes and the chest of a threat, from the
+highest ground within the arrival slack, through the leaves, of the way and of a peek). What
+the behaviours' queries did in a tick is the tick's work (`TickWork::cover_rays`,
+`TickWork::cover_weighs`; `sim.state`'s `work` lists both) and the sums of the run are
+`Sim::cover_rays` and `Sim::cover_weighs`; `Sim::cover_counted` gives a query's own work,
+and a caller's `query.cover` is a read that counts nowhere. Nothing of it is in a hash. One
+pinned hash moved on purpose: `held-back`'s `scout arrived` is the text of `sim.state`'s
+answer, which lists the two counts now (repinned; the state hash at every second is what it
+was). Measured on `ai-bound-depth` (four guards bounding through three rows of walls, 50 s):
+before the low wall and the relief bound (`local/batch4`, the counters ported) 30 657 rays
+and 3 253 weighs, after 43 137 and 4 835 (14.4 rays and 1.6 weighs a tick), for five per
+cent more wall time; the counting itself costs nothing measurable (the same scenario with and
+without the counters, interleaved: medians 0.76 s and 0.78 s). Oracles:
+`gamecraft-sim/tests/it/cover_work.rs` (one query's counts by a closed form on a bare field;
+a tick's work and the sums of the run) and `gamecraft-engine/tests/it/play_cmds.rs`
+(`sim.state` lists both counts, 0 before the first tick).
 
 **Held back by what the mesh does not know** is done (2026-12-06,
 `design/navigation.md`, *Held back by what the mesh does not know*; `decisions.md` of that

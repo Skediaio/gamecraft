@@ -11,9 +11,9 @@ use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
-    Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls,
-    ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Terrain, TerrainSource,
-    TriMesh, Vehicle, VehicleZone, Wheel, World,
+    GridHeights, Health, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider,
+    ModelHull, ModelHulls, ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Tags,
+    Team, Terrain, TerrainSource, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -14380,5 +14380,998 @@ pub fn centre_of_mass(hashes: &mut Hashes) -> Result<(), String> {
         return Err(format!("the world holds {} bodies, not 4", bodies.len()));
     }
     play.note("the bodies", &Value::Array(bodies).to_string());
+    Ok(())
+}
+
+/// A guard behind a low wall (`docs/design/ai.md`, *A low wall*, 2026-12-11): a wall 8 m long
+/// and 1 m high 3 m north of a red guard with the AI numbers and a rifle, and a blue soldier
+/// 30 m north of the wall with a rifle and no behaviour (it fires only when told) that takes a
+/// thousand hits. On the document `query.cover` offers the place straight behind the wall for
+/// a crouched body: protected by the wall, with the peek at the place itself (it stands up
+/// there to fire), and the only cover around the wall. Then the world plays for 20 s: the
+/// hash every 30 ticks; the guard's stance and place at every checkpoint as a letter (`c`
+/// crouched at its cover, `s` standing there, `m` on its way, `-` no cover yet); how many
+/// checkpoints it was down behind the wall and out of the blue soldier's sight (the line from
+/// the blue's eyes to the guard's is blocked, by the wall), how many it stood at its peek and
+/// was seen, and how many it was on its way (counted at a checkpoint only where its cover
+/// phase is the one of the checkpoint before: a body takes half a second to rise or sink);
+/// the first checkpoint it had the wall by (it stops unless that is the first); its rounds
+/// that reached the blue soldier; and what the cover queries of the run did, as counts
+/// (AGENTS.md rule 18).
+pub fn ai_low_wall(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 1200;
+    /// It takes the wall at once: it has the wall's crouched place as its cover at the
+    /// first checkpoint, half a second in.
+    const HAS_WALL_BY_TICK: u64 = 30;
+    /// Down and hidden for four seconds at least, up at its peek for one at least, in the
+    /// 20 s: the cycle of `low_wall.rs` (two seconds and one), by half-seconds.
+    const HIDDEN_AT_LEAST: u64 = 8;
+    const EXPOSED_AT_LEAST: u64 = 2;
+    /// How far from its cover's point a character is at it (`ai::COVER_ARRIVE_M`).
+    const AT_COVER_M: f64 = gamecraft_sim::ai::COVER_ARRIVE_M;
+    let mut session = Session::new(World::new("ai-low-wall", 5));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let tough = json!({"type": "health", "max": 1000000, "current": 1000000});
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [12, 0], "components": [
+            {"type": "character"}, {"type": "health"}, rifle.clone(),
+            {"type": "behaviour", "mode": "guard", "team": "red", "view_range_m": 100,
+             "reaction_s": 0, "spot_time_s": 0.5, "cover_search_m": 12, "engage_range_m": 200,
+             "calm_s": 600},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Blue", "at": [12, -30], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, tough, rifle,
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    // A shape's position is its base: the wall stands on the ground, 1 m high.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wall", "at": [12, -3], "components": [
+            {"type": "shape", "kind": "box", "size": [8, 1, 0.5], "solid": true}]}),
+    )?;
+    let named = |name: &str| -> Result<u64, String> {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (guard, blue, wall) = (named("Guard")?, named("Blue")?, named("Wall")?);
+    // Three decimals of a number, as text.
+    let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
+    // On the document: the place straight behind the wall, for a crouched body.
+    let v = run(
+        &mut session,
+        "query.cover",
+        &json!({"position": [12, 0, 0], "threat": "Blue", "radius_m": 10}),
+    )?;
+    let candidates = v
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("query.cover lists no candidates: {v}"))?;
+    let best = candidates
+        .first()
+        .ok_or_else(|| format!("query.cover offers no place: {v}"))?;
+    let word = |key: &str| {
+        best.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the best candidate says no {key}: {best}"))
+    };
+    if (word("source")?, word("stance")?) != ("solid", "crouch")
+        || best.get("protection") != Some(&json!(1.0))
+        || best.get("protected_by") != Some(&json!(wall))
+    {
+        return Err(format!(
+            "on the document the best cover at the wall is not the crouched place behind it: \
+             {best}"
+        ));
+    }
+    let point = coordinates(best.get("point").unwrap_or(&Value::Null))
+        .ok_or_else(|| format!("the best candidate says where it lies: {best}"))?;
+    if (point[0] - 12.0).abs() > 1e-6 || (point[2] + 2.15).abs() > 1e-6 || point[1] != 0.0 {
+        return Err(format!(
+            "on the document the place behind the wall is {point:?}, not 0.6 m behind it, \
+             straight ahead"
+        ));
+    }
+    if best.get("peek") != best.get("point") {
+        return Err(format!(
+            "on the document the guard would not stand up where it hides: {best}"
+        ));
+    }
+    let crouched = candidates
+        .iter()
+        .filter(|c| c.get("stance") == Some(&json!("crouch")))
+        .count();
+    if crouched != 1 {
+        return Err(format!(
+            "on the document {crouched} places around the wall are offered crouched, not the \
+             one: {v}"
+        ));
+    }
+    if candidates.iter().any(|c| {
+        c.get("protection")
+            .and_then(Value::as_f64)
+            .is_some_and(|p| p > 0.0)
+            && c.get("stance") != Some(&json!("crouch"))
+    }) {
+        return Err(format!(
+            "on the document another place than the crouched one is cover: {v}"
+        ));
+    }
+    hashes.push((
+        "the low wall's place on the document".to_owned(),
+        hash_text(&format!(
+            "solid,crouch,{wall},{},{},{}",
+            millis(point[0]),
+            millis(point[1]),
+            millis(point[2])
+        )),
+    ));
+    hashes.push((
+        "the crouched places on the document".to_owned(),
+        hash_text(&crouched.to_string()),
+    ));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // The guard's stance and place, a letter a checkpoint.
+    let mut stances = String::new();
+    let (mut hidden, mut exposed, mut on_the_way): (u64, u64, u64) = (0, 0, 0);
+    let mut took: Option<u64> = None;
+    let mut hits = 0usize;
+    // The cover phase at the checkpoint before, and whether the guard was at its cover's
+    // point: a phase it has been in for half a second is one its body has followed.
+    let mut before: Option<(String, bool)> = None;
+    // Whether the blue soldier's eyes have a clear line to the guard's.
+    let seen = |play: &mut Session, state: &Value| -> Result<bool, String> {
+        let from = coordinates(who(state, "Blue")?.get("eye").unwrap_or(&Value::Null))
+            .ok_or("no eye for Blue")?;
+        let to = coordinates(who(state, "Guard")?.get("eye").unwrap_or(&Value::Null))
+            .ok_or("no eye for Guard")?;
+        let v = run(
+            play,
+            "query.line_of_sight",
+            &json!({"from": from, "to": to}),
+        )?;
+        v.get("clear")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("query.line_of_sight says no `clear`: {v}").to_owned())
+    };
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let hit = event.get("event").and_then(Value::as_str) == Some("hit")
+                && event.get("shooter").and_then(Value::as_u64) == Some(guard)
+                && event.get("target").and_then(Value::as_u64) == Some(blue);
+            hits += usize::from(hit);
+        }
+        checkpoint(&play, hashes)?;
+        let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+        let v = run(&mut play, "ai.inspect", &json!({"entity": "Guard"}))?;
+        let seen = seen(&mut play, &state)?;
+        let Some(cover) = v.get("cover").filter(|c| !c.is_null()) else {
+            stances.push('-');
+            before = None;
+            continue;
+        };
+        if took.is_none() && cover.get("stance") == Some(&json!("crouch")) {
+            took = Some(tick);
+        }
+        let phase = cover
+            .get("phase")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the guard's cover says no phase: {cover}"))?
+            .to_owned();
+        let at = coordinates(cover.get("point").unwrap_or(&Value::Null))
+            .ok_or_else(|| format!("the guard's cover says no point: {cover}"))?;
+        let feet = coordinates(
+            who(&state, "Guard")?
+                .get("position")
+                .unwrap_or(&Value::Null),
+        )
+        .ok_or("no position for Guard")?;
+        let there = horizontal3(feet, at) <= AT_COVER_M;
+        let stance = who(&state, "Guard")?
+            .get("stance")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        stances.push(if !there {
+            'm'
+        } else {
+            match stance {
+                "crouch" => 'c',
+                "stand" => 's',
+                _ => 'p',
+            }
+        });
+        let settled = before
+            .as_ref()
+            .is_some_and(|(p, at_before)| p == &phase && *at_before == there);
+        if settled {
+            match (phase.as_str(), there) {
+                ("hide", true) => {
+                    if stance != "crouch" {
+                        return Err(format!(
+                            "tick {tick}: hiding behind the wall the guard is {stance}"
+                        ));
+                    }
+                    if seen {
+                        return Err(format!(
+                            "tick {tick}: the blue soldier sees the guard down behind the wall"
+                        ));
+                    }
+                    hidden += 1;
+                }
+                ("peek", true) => {
+                    if stance != "stand" {
+                        return Err(format!(
+                            "tick {tick}: at its peek behind the wall the guard is {stance}"
+                        ));
+                    }
+                    if !seen {
+                        return Err(format!(
+                            "tick {tick}: standing at its peek the guard is not seen"
+                        ));
+                    }
+                    exposed += 1;
+                }
+                ("move", false) => on_the_way += 1,
+                _ => {}
+            }
+        }
+        before = Some((phase, there));
+    }
+    let took = took.ok_or_else(|| "the guard never took the wall".to_owned())?;
+    if took > HAS_WALL_BY_TICK {
+        return Err(format!("the guard took the wall only at tick {took}"));
+    }
+    if hidden < HIDDEN_AT_LEAST {
+        return Err(format!(
+            "down and hidden behind the wall for {hidden} half-seconds only, in 20 s \
+             ({stances})"
+        ));
+    }
+    if exposed < EXPOSED_AT_LEAST {
+        return Err(format!(
+            "up at its peek for {exposed} half-seconds only, in 20 s ({stances})"
+        ));
+    }
+    if hits == 0 {
+        return Err("no round of the guard reached the blue soldier in 20 s".to_owned());
+    }
+    hashes.push((
+        "the guard's stance every half second".to_owned(),
+        hash_text(&stances),
+    ));
+    hashes.push((
+        "the guard has the wall by tick".to_owned(),
+        hash_text(&took.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds down and hidden behind the wall".to_owned(),
+        hash_text(&hidden.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds up at its peek and seen".to_owned(),
+        hash_text(&exposed.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds on its way".to_owned(),
+        hash_text(&on_the_way.to_string()),
+    ));
+    hashes.push((
+        "the guard's rounds that reached its blue".to_owned(),
+        hash_text(&hits.to_string()),
+    ));
+    let sim = play
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push((
+        "the cover queries' rays".to_owned(),
+        hash_text(&sim.cover_rays().to_string()),
+    ));
+    hashes.push((
+        "the places they weighed".to_owned(),
+        hash_text(&sim.cover_weighs().to_string()),
+    ));
+    Ok(())
+}
+
+/// The ground plane's distance between two points, metres.
+fn horizontal3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// The period of the rolling land of `ai-relief-bound` along `z`: a crest every so many
+/// metres, north being `-z`.
+const RELIEF_PERIOD_M: f64 = 20.0;
+/// How high a crest stands above the valleys between them, metres.
+const RELIEF_CREST_M: f64 = 6.0;
+/// Where the first crest stands (`z`): the team starts on it, in the open.
+const RELIEF_FIRST_CREST_Z: f64 = -6.0;
+/// How many crests the rolling ground counts from the first one northwards: three, so the
+/// team bounds over two valleys to the last fold below the plateau.
+const RELIEF_CRESTS: i32 = 3;
+/// The height of the plateau the enemy stands on, beyond the last crest's northern foot.
+const RELIEF_PLATEAU_M: f64 = 5.5;
+/// Where the enemy stands, `z`, on the plateau: ten metres beyond the rolling ground.
+const RELIEF_ENEMY_Z: f64 = -66.0;
+/// The terrain, a square of this many metres with cells of [`RELIEF_CELL_M`]: every break of
+/// the profile is a node, so the built field is the profile to the bit.
+const RELIEF_SIZE_M: f64 = 160.0;
+const RELIEF_CELL_M: f64 = 1.0;
+/// The search for cover of the team's soldiers, metres.
+const RELIEF_SEARCH_M: f64 = 15.0;
+/// Where the team starts: on the first crest, 4 m apart.
+const RELIEF_START_XS: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
+/// `z` of the last crest.
+const RELIEF_LAST_CREST_Z: f64 =
+    RELIEF_FIRST_CREST_Z - RELIEF_PERIOD_M * (RELIEF_CRESTS - 1) as f64;
+/// The fold north of the last crest, below the plateau's edge: where the team ends up.
+const RELIEF_LAST_FOLD: i32 = RELIEF_CRESTS - 1;
+
+/// The ground at `z` of the rolling land of `ai-relief-bound`: level 0 south of it, the plateau
+/// north of it, and in between a crest of [`RELIEF_CREST_M`] every [`RELIEF_PERIOD_M`] (a
+/// triangle wave). Level along `x`.
+fn relief_ground(z: f64) -> f64 {
+    let half = RELIEF_PERIOD_M / 2.0;
+    let south = RELIEF_FIRST_CREST_Z + half;
+    let north = RELIEF_FIRST_CREST_Z - RELIEF_PERIOD_M * (RELIEF_CRESTS - 1) as f64 - half;
+    if z > south {
+        return 0.0;
+    }
+    if z < north {
+        return RELIEF_PLATEAU_M;
+    }
+    let to_crest = ((z - RELIEF_FIRST_CREST_Z + half).rem_euclid(RELIEF_PERIOD_M) - half).abs();
+    (RELIEF_CREST_M - RELIEF_CREST_M / half * to_crest).max(0.0)
+}
+
+/// The fold a place at `z` lies in: the dead ground the enemy cannot see into, between two
+/// crests. `-1` for the level ground south of the first crest, 0 up for the valleys, and
+/// [`RELIEF_LAST_FOLD`] for the last fold, north of the last crest and below the plateau's
+/// edge.
+fn relief_fold_of(z: f64) -> i32 {
+    if z > RELIEF_FIRST_CREST_Z {
+        return -1;
+    }
+    if z < RELIEF_LAST_CREST_Z {
+        return RELIEF_LAST_FOLD;
+    }
+    ((RELIEF_FIRST_CREST_Z - z) / RELIEF_PERIOD_M).floor() as i32
+}
+
+/// A team bounds along the relief where there is no cover (`docs/design/ai.md`, *Teams*,
+/// 2026-12-11): the rolling land of `relief_bound.rs`, with three crests: a control grid
+/// whose profile is a triangle wave along `z` (a crest 6 m high every 20 m), level along `x`,
+/// and a plateau 5.5 m high beyond the last crest's northern foot. No solid anywhere. Four
+/// red soldiers with the cover numbers and rifles start on the first crest, in the open, 4 m
+/// apart, as a team; two blue characters on the plateau, ten metres beyond the rolling ground,
+/// carry nothing and take a thousand hits. Seen from the plateau, the team takes cover behind
+/// the military crest and bounds from fold to fold, one half at a time, to the last fold under
+/// the plateau's edge, and holds there: nothing lies ahead.
+/// The hash every 30 ticks for 150 s; for every soldier the folds it was down behind, in
+/// order, and the first checkpoint it was down behind the last (it stops unless that is
+/// within 120 s, unless the folds only rise, or if a soldier went down or a round of a friend
+/// hit home); how many
+/// steps of the bound passed; how many half-seconds a soldier was seen at its cover (none:
+/// the relief hides it there); and what the cover queries of the run did, as counts
+/// (AGENTS.md rule 18).
+pub fn ai_relief_bound(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 9000;
+    /// Taking cover (15 s at most), then four bounds of 20 s, a half at a time.
+    const LAST_FOLD_BY_TICK: u64 = 7200;
+    /// How far from its cover's point a character is at it: twice the arrival slack, as
+    /// `relief_bound.rs` counts it down at its cover.
+    const AT_COVER_M: f64 = 2.0 * gamecraft_sim::ai::COVER_ARRIVE_M;
+    const STEPS_AT_LEAST: u64 = 4;
+    let mut world = World::new("ai-relief-bound", 17);
+    let nodes = (RELIEF_SIZE_M / RELIEF_CELL_M) as usize + 1;
+    let half = RELIEF_SIZE_M / 2.0;
+    let mut heights = Vec::with_capacity(nodes * nodes);
+    for row in 0..nodes {
+        let h = relief_ground(-half + row as f64 * RELIEF_CELL_M);
+        for _col in 0..nodes {
+            heights.push(h);
+        }
+    }
+    world.terrain = Some(Terrain {
+        size_m: RELIEF_SIZE_M,
+        cell_m: RELIEF_CELL_M,
+        source: TerrainSource::Grid {
+            cols: nodes as u32,
+            rows: nodes as u32,
+            heights: GridHeights::from(heights),
+        },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 12.0;
+    world.environment.wind_speed_mps = 0.0;
+    let rifle = Launcher {
+        muzzle_velocity_mps: 800.0,
+        mass_kg: 0.0109,
+        ballistic_coefficient: 200.0,
+        dispersion_mrad: 0.0,
+        rate_s: 1.0,
+        magazine: 250,
+        reload_s: 2.0,
+        damage_per_joule: 0.05,
+        muzzle_height_m: 1.5,
+        max_flight_s: 60.0,
+        sound_range_m: 400.0,
+        ..Launcher::default()
+    };
+    let behaviour = gamecraft_world::Behaviour {
+        mode: gamecraft_world::BehaviourMode::Guard,
+        team: "red".into(),
+        reaction_s: 0.0,
+        spot_time_s: 0.0,
+        cover_search_m: RELIEF_SEARCH_M,
+        view_range_m: 200.0,
+        engage_range_m: 200.0,
+        calm_s: 600.0,
+        ..gamecraft_world::Behaviour::default()
+    };
+    let mut red: Vec<EntityId> = Vec::new();
+    for (i, &x) in RELIEF_START_XS.iter().enumerate() {
+        let id = world
+            .add_entity(EntityDraft {
+                name: format!("red {i}"),
+                position: [x, relief_ground(RELIEF_FIRST_CREST_Z), RELIEF_FIRST_CREST_Z],
+                rotation_y_deg: 0.0,
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Health(Health::default()),
+                    Component::Launcher(rifle.clone()),
+                    Component::Behaviour(behaviour.clone()),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("red {i} is not added: {e}"))?;
+        red.push(id);
+    }
+    let mut blue: Vec<EntityId> = Vec::new();
+    for (i, &x) in RELIEF_START_XS.iter().skip(1).take(2).enumerate() {
+        let id = world
+            .add_entity(EntityDraft {
+                name: format!("blue {i}"),
+                position: [x, relief_ground(RELIEF_ENEMY_Z), RELIEF_ENEMY_Z],
+                rotation_y_deg: 180.0,
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Tags(Tags {
+                        tags: vec!["team:blue".into()],
+                    }),
+                    Component::Health(Health {
+                        max: 1e6,
+                        current: 1e6,
+                        ..Health::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("blue {i} is not added: {e}"))?;
+        blue.push(id);
+    }
+    let team = world
+        .add_entity(EntityDraft {
+            name: "red".into(),
+            position: [0.0; 3],
+            components: vec![Component::Team(Team {
+                bound_s: gamecraft_world::limits::TEAM_BOUND_DEFAULT_S,
+                ..Team::of(red.clone())
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the team is not added: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let (mut folds, mut last_fold_at): (Vec<Vec<i32>>, Vec<Option<u64>>) =
+        (vec![Vec::new(); red.len()], vec![None; red.len()]);
+    let mut steps = 0u64;
+    let mut last_step: Option<u64> = None;
+    let mut seen_at_cover = 0u64;
+    // The cover phase at the checkpoint before, and whether the soldier was at its cover:
+    // a phase it has been in for half a second is one its body has followed.
+    let mut before: Vec<Option<(String, bool)>> = vec![None; red.len()];
+    let squad = |play: &mut Session| -> Result<Value, String> {
+        let t = run(play, "team.inspect", &json!({"team": team.0}))?;
+        t.get("teams")
+            .and_then(Value::as_array)
+            .and_then(|teams| teams.first())
+            .cloned()
+            .ok_or_else(|| format!("no team in {t}"))
+    };
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let friendly = event.get("event").and_then(Value::as_str) == Some("hit")
+                && event
+                    .get("shooter")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|s| red.iter().any(|r| r.0 == s))
+                && event
+                    .get("target")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|t| red.iter().any(|r| r.0 == t));
+            if friendly {
+                return Err(format!(
+                    "tick {tick}: a round of a friend hit home: {event}"
+                ));
+            }
+        }
+        play.checkpoint()?;
+        let squad = squad(&mut play.session)?;
+        if squad.get("overwatch").and_then(|o| o.get("phase")) == Some(&json!("bound")) {
+            let step = squad
+                .get("overwatch")
+                .and_then(|o| o.get("step"))
+                .and_then(Value::as_u64);
+            if step.is_some() && last_step != step {
+                last_step = step;
+                steps += 1;
+            }
+        }
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let mut eyes = Vec::new();
+        for i in 0..blue.len() {
+            let name = format!("blue {i}");
+            eyes.push(
+                coordinates(who(&state, &name)?.get("eye").unwrap_or(&Value::Null))
+                    .ok_or_else(|| format!("no eye for {name}"))?,
+            );
+        }
+        for (i, r) in red.iter().enumerate() {
+            let name = format!("red {i}");
+            let v = run(&mut play.session, "ai.inspect", &json!({"entity": r.0}))?;
+            let before_here = before.get_mut(i).ok_or("no soldier")?;
+            let Some(cover) = v.get("cover").filter(|c| !c.is_null()) else {
+                *before_here = None;
+                continue;
+            };
+            let at = coordinates(cover.get("point").unwrap_or(&Value::Null))
+                .ok_or_else(|| format!("{name}'s cover says no point: {cover}"))?;
+            let down = matches!(
+                cover.get("phase").and_then(Value::as_str),
+                Some("hide") | Some("peek")
+            );
+            let feet = coordinates(who(&state, &name)?.get("position").unwrap_or(&Value::Null))
+                .ok_or_else(|| format!("no position for {name}"))?;
+            let there = horizontal3(feet, at) <= AT_COVER_M;
+            if down {
+                let fold = relief_fold_of(at[2]);
+                let gone = folds.get_mut(i).ok_or("no soldier")?;
+                if gone.last() != Some(&fold) {
+                    gone.push(fold);
+                }
+                let at_tick = last_fold_at.get_mut(i).ok_or("no soldier")?;
+                if fold == RELIEF_LAST_FOLD && at_tick.is_none() {
+                    *at_tick = Some(tick);
+                }
+            }
+            let phase = cover
+                .get("phase")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if down
+                && there
+                && before_here
+                    .as_ref()
+                    .is_some_and(|(p, was_there)| p == &phase && *was_there)
+            {
+                // Down at its cover for half a second: the relief hides it from both enemies.
+                let eye = coordinates(who(&state, &name)?.get("eye").unwrap_or(&Value::Null))
+                    .ok_or_else(|| format!("no eye for {name}"))?;
+                for from in &eyes {
+                    let v = run(
+                        &mut play.session,
+                        "query.line_of_sight",
+                        &json!({"from": from, "to": eye}),
+                    )?;
+                    if v.get("clear") == Some(&json!(true)) {
+                        seen_at_cover += 1;
+                    }
+                }
+            }
+            *before_here = Some((phase, there));
+        }
+    }
+    let squad = squad(&mut play.session)?;
+    for (i, (gone, at)) in folds.iter().zip(last_fold_at.iter()).enumerate() {
+        let down = squad
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members.iter().any(|m| {
+                    m.get("id").and_then(Value::as_u64) == red.get(i).map(|r| r.0)
+                        && m.get("down").is_some_and(|d| d == &json!(true))
+                })
+            });
+        if down {
+            return Err(format!("tick {END_TICK}: red {i} went down"));
+        }
+        let gone: String = gone
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        play.note(&format!("red {i} down behind the folds"), &gone);
+        for pair in folds.get(i).ok_or("no soldier")?.windows(2) {
+            let [a, b] = pair else {
+                continue;
+            };
+            if b <= a {
+                return Err(format!("red {i} goes back from fold {a} to {b}"));
+            }
+        }
+        if folds.get(i).ok_or("no soldier")?.last() != Some(&RELIEF_LAST_FOLD) {
+            return Err(format!(
+                "tick {END_TICK}: red {i} was down behind the folds {:?}, not up to the last",
+                folds.get(i).ok_or("no soldier")?
+            ));
+        }
+        let at = at.ok_or_else(|| format!("red {i} never was behind the last fold"))?;
+        if at > LAST_FOLD_BY_TICK {
+            return Err(format!(
+                "red {i} reached the last fold at tick {at}, later than {LAST_FOLD_BY_TICK}"
+            ));
+        }
+        play.note(
+            &format!("red {i} behind the last fold by tick"),
+            &at.to_string(),
+        );
+    }
+    // The team takes cover first, south of the first crest, and bounds over both valleys.
+    if !folds
+        .iter()
+        .all(|f| f.contains(&-1) && f.contains(&0) && f.contains(&1))
+    {
+        return Err(format!(
+            "not every soldier went from fold to fold: {folds:?}"
+        ));
+    }
+    if steps < STEPS_AT_LEAST {
+        return Err(format!(
+            "the halves swapped {steps} times: the team did not bound"
+        ));
+    }
+    if seen_at_cover != 0 {
+        return Err(format!(
+            "a soldier was seen at its cover {seen_at_cover} times"
+        ));
+    }
+    if squad.get("contact") != Some(&json!(true)) {
+        return Err(format!(
+            "the fight is over at the end: they hold because nothing lies ahead, not \
+             because they forgot: {squad}"
+        ));
+    }
+    play.note("the bounds' steps", &steps.to_string());
+    play.note(
+        "the times a soldier was seen at its cover",
+        &seen_at_cover.to_string(),
+    );
+    play.note("no round of a friend hit home", "none");
+    let (rays, weighs) = play
+        .session
+        .live()
+        .map(|sim| (sim.cover_rays(), sim.cover_weighs()))
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    play.note("the cover queries' rays", &rays.to_string());
+    play.note("the places they weighed", &weighs.to_string());
+    Ok(())
+}
+
+/// A report, in words (`docs/design/ai.md`, *Telling the others*, 2026-12-11): a blue player
+/// 40 m north of a red guard in a yard it has a name for, and the guard in a team; a radio
+/// trigger (not `once`: it relays every report) shows the player what the guard reports, as a
+/// friend. Seen, the guard reports the
+/// player in its first ticks. The hash at ticks 0 to 3; the report's answer at the tick it came
+/// (what it says of the enemy, the team, the count, the direction, the place, the bearing and
+/// the distance), and its words in English. A second blue soldier walks in, 15 m from the
+/// guard, in the yard too: the report of it counts both. The hash at ticks 4 to 6; that
+/// report's answer and its words. With the language Flemish the list of `ai.reports` and the
+/// player's radio's notices say the two reports in Flemish words (the enemy counted in plural
+/// too); with English again, in English. The trigger's count. The hash at ticks 30 and 60.
+pub fn ai_report(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 60;
+    /// The guard's eye falls on the enemy in its first ticks: reaction and spot time are the
+    /// lowest, and the enemy is in the open, in its cone, within 40 m.
+    const FIRST_REPORT_BY_TICK: u64 = 3;
+    const SECOND_REPORT_BY_TICK: u64 = 6;
+    let mut session = Session::new(World::new("ai-report", 11));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Player", "at": [0, 20], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["player", "team:blue"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Yard", "at": [0, 20], "components": [
+            {"type": "zone", "shape": "circle", "radius_m": 30}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [0, -20], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5,
+             "view_range_m": 100, "spot_time_s": 0, "precision": 0.5}]}),
+    )?;
+    let squad = run(
+        &mut session,
+        "team.add",
+        &json!({"name": "Squad", "members": ["Guard"]}),
+    )?;
+    let squad = squad
+        .get("team")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("team.add says no id: {squad}"))?;
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "radio", "when": {"event": "report", "who": "Guard"}, "once": false,
+                 "do": [
+            {"command": "var.set", "params": {"name": "heard", "add": 1}},
+            {"command": "message.show", "params": {"to": "tag:player", "role": "friend",
+                                                   "text": "$report", "seconds": 8}}]}),
+    )?;
+    let named = |name: &str| -> Result<u64, String> {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (player, yard, guard) = (named("Player")?, named("Yard")?, named("Guard")?);
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    // Tick by tick to the report.
+    let mut first: Option<(u64, Value)> = None;
+    for tick in 1..=FIRST_REPORT_BY_TICK {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        play.checkpoint()?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event") == Some(&json!("report")) && first.is_none() {
+                first = Some((tick, event.clone()));
+            }
+        }
+    }
+    let (tick, r) = first.ok_or_else(|| "the guard reported nothing in three ticks".to_owned())?;
+    if r.get("entity") != Some(&json!(guard))
+        || r.get("enemy") != Some(&json!(player))
+        || r.get("team") != Some(&json!(squad))
+        || r.get("count") != Some(&json!(1))
+        || r.get("direction") != Some(&json!("south"))
+        || r.get("key") != Some(&json!("report.sighting_at.south"))
+        || r.get("args")
+            != Some(&json!({"who": "Guard", "count": 1, "distance": 40, "place": "Yard"}))
+        || r.get("text") != Some(&json!("Guard: 1 enemy at Yard, 40 m, south"))
+        || r.get("place") != Some(&json!({"entity": yard, "name": "Yard"}))
+        || r.get("bearing_deg")
+            .and_then(Value::as_f64)
+            .is_none_or(|b| (b - 180.0).abs() > 1e-9)
+        || r.get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 40.0).abs() > 1e-6)
+    {
+        return Err(format!(
+            "tick {tick}: the report is not the sighting at the yard: {r}"
+        ));
+    }
+    play.note(&format!("the report at tick {tick}"), &r.to_string());
+    play.note(
+        "the report's words in English",
+        r.get("text")
+            .and_then(Value::as_str)
+            .ok_or("the report says no text")?,
+    );
+    // A second enemy, in the yard too and nearer: one report says both.
+    run(
+        &mut play.session,
+        "entity.add",
+        &json!({"name": "Mate", "at": [0, -5], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    let mate = play
+        .session
+        .current_world()
+        .entities()
+        .find(|e| e.name == "Mate")
+        .map(|e| e.id.0)
+        .ok_or_else(|| "Mate is not added".to_owned())?;
+    let mut second: Option<(u64, Value)> = None;
+    for tick in FIRST_REPORT_BY_TICK + 1..=SECOND_REPORT_BY_TICK {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        play.checkpoint()?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event") == Some(&json!("report"))
+                && event.get("enemy") == Some(&json!(mate))
+            {
+                second = Some((tick, event.clone()));
+            }
+        }
+    }
+    let (tick, r) = second
+        .ok_or_else(|| "the guard did not report the second enemy in three ticks".to_owned())?;
+    if r.get("count") != Some(&json!(2))
+        || r.get("args").and_then(|a| a.get("distance")) != Some(&json!(20))
+        || r.get("key") != Some(&json!("report.sighting_at.south"))
+        || r.get("text") != Some(&json!("Guard: 2 enemies at Yard, 20 m, south"))
+        || r.get("place").and_then(|a| a.get("entity")) != Some(&json!(yard))
+        || r.get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 15.0).abs() > 1e-6)
+    {
+        return Err(format!(
+            "tick {tick}: the second report does not count both: {r}"
+        ));
+    }
+    play.note(&format!("the second report at tick {tick}"), &r.to_string());
+    play.note(
+        "the second report's words in English",
+        r.get("text")
+            .and_then(Value::as_str)
+            .ok_or("the report says no text")?,
+    );
+    // The words in Flemish, then in English again.
+    let reports = |play: &mut Session| -> Result<Vec<String>, String> {
+        let v = run(play, "ai.reports", &json!({}))?;
+        v.get("reports")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("ai.reports lists no reports: {v}"))?
+            .iter()
+            .map(|r| {
+                r.get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a report says no text: {r}"))
+            })
+            .collect()
+    };
+    let notices = |play: &mut Session| -> Result<Vec<String>, String> {
+        let v = run(play, "hud.state", &json!({"for": "Player"}))?;
+        v.get("notices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("hud.state lists no notices: {v}"))?
+            .iter()
+            .map(|n| {
+                n.get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a notice says no text: {n}"))
+            })
+            .collect()
+    };
+    let said = |got: Vec<String>, want: [&str; 2], what: &str| -> Result<String, String> {
+        if got.iter().map(String::as_str).ne(want) {
+            return Err(format!("{what} say {got:?}, not {want:?}"));
+        }
+        Ok(got.join(" | "))
+    };
+    run(&mut play.session, "ui.setting", &json!({"lang": "nl-BE"}))?;
+    let flemish = said(
+        reports(&mut play.session)?,
+        [
+            "Guard: 1 vijand bij Yard, 40 m, zuid",
+            "Guard: 2 vijanden bij Yard, 20 m, zuid",
+        ],
+        "the reports in Flemish",
+    )?;
+    play.note("the reports in Flemish", &flemish);
+    let state = run(
+        &mut play.session,
+        "sim.state",
+        &json!({"hash": false, "for": "Player"}),
+    )?;
+    let messages = state
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("sim.state lists no messages: {state}"))?;
+    if messages.iter().any(|m| {
+        m.get("role") != Some(&json!("friend"))
+            || m.get("key") != Some(&json!("report.sighting_at.south"))
+    }) {
+        return Err(format!(
+            "the radio's messages are not the reports: {messages:?}"
+        ));
+    }
+    let flemish = said(
+        notices(&mut play.session)?,
+        [
+            "Guard: 1 vijand bij Yard, 40 m, zuid",
+            "Guard: 2 vijanden bij Yard, 20 m, zuid",
+        ],
+        "the radio's notices in Flemish",
+    )?;
+    play.note("the radio's notices in Flemish", &flemish);
+    run(&mut play.session, "ui.setting", &json!({"lang": "en"}))?;
+    let english = said(
+        reports(&mut play.session)?,
+        [
+            "Guard: 1 enemy at Yard, 40 m, south",
+            "Guard: 2 enemies at Yard, 20 m, south",
+        ],
+        "the reports in English",
+    )?;
+    play.note("the reports in English", &english);
+    let english = said(
+        notices(&mut play.session)?,
+        [
+            "Guard: 1 enemy at Yard, 40 m, south",
+            "Guard: 2 enemies at Yard, 20 m, south",
+        ],
+        "the radio's notices in English",
+    )?;
+    play.note("the radio's notices in English", &english);
+    let heard = match play.session.current_world().vars.get("heard") {
+        Some(VarValue::Number(n)) => *n,
+        _ => return Err("the trigger did not count the reports".to_owned()),
+    };
+    if heard != 2.0 {
+        return Err(format!("the trigger counted {heard}, not the two reports"));
+    }
+    play.note("the trigger's count", &format!("{}", heard as u64));
+    run(&mut play.session, "sim.step", &json!({"ticks": 24}))?;
+    play.checkpoint()?;
+    play.play_to(END_TICK)?;
     Ok(())
 }

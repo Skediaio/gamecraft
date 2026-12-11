@@ -158,6 +158,20 @@
 //! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
 //! the two orders, the state at the arrival and at the failure.
 //!
+//! A guard behind a low wall (`ai-low-wall`, 2026-12-11): the place behind the wall as
+//! `query.cover` offers it on the document, then the cover cycle itself, hashed every half
+//! second with the guard's stance at each, the checkpoints down and hidden, up at its peek
+//! and on its way, and the work of the cover queries of the run.
+//!
+//! A bound along the relief (`ai-relief-bound`, 2026-12-11): a team of four bounds over three
+//! crests from fold to fold, under the eyes of an enemy on a plateau, hashed every half second
+//! for 150 s, with the folds every soldier was down behind, when it reached the last one, and
+//! that none was seen at its cover.
+//!
+//! A report in words (`ai-report`, 2026-12-11): a guard's `report` of one enemy and then of
+//! two, its words in English and in Flemish, the radio's notices and a trigger's count, hashed
+//! tick by tick to the reports and then every second.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -559,6 +573,18 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "surface-dries",
         run: scenarios::surface_dries,
+    },
+    Scenario {
+        name: "ai-low-wall",
+        run: scenarios::ai_low_wall,
+    },
+    Scenario {
+        name: "ai-relief-bound",
+        run: scenarios::ai_relief_bound,
+    },
+    Scenario {
+        name: "ai-report",
+        run: scenarios::ai_report,
     },
 ];
 

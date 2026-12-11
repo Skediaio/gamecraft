@@ -826,6 +826,9 @@ pub(crate) struct Mind<'a> {
     /// of them ([`crate::teams`]).
     pub(crate) teams: &'a [TeamView],
     pub(crate) minds: &'a BTreeMap<EntityId, TeamMind>,
+    /// What the cover queries of this decision did ([`cover::CoverWork`]): counted where the
+    /// query casts and weighs, read by the simulation when the decision is made.
+    pub(crate) work: core::cell::Cell<cover::CoverWork>,
 }
 
 /// The team `me` is a member of this tick: the team as the simulation sees it, its overwatch,
@@ -1335,14 +1338,18 @@ impl Mind<'_> {
             // In a seat that says where its eyes are, where it sits is weighed as it sits.
             seated: crate::seats::seated_body_of(self.world, self.bodies, self.me.id),
         };
-        cover::evaluate(
+        let mut work = cover::CoverWork::ZERO;
+        let found = cover::evaluate(
             self.world,
             self.heights,
             Some(self.index),
             self.solids,
             self.plants,
             &ask,
-        )
+            &mut work,
+        );
+        self.work.set(self.work.get().plus(work));
+        found
     }
 
     /// Whether a member on its way to the cover of its bound keeps it: while that cover

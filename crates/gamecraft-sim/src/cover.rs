@@ -108,6 +108,10 @@
 //! sees from where the simulation has its eyes, seated or not (`Sim::eye`), and a behaviour
 //! adds a seated enemy's rise to where it last knew it (`Sim::eye_rise`).
 //!
+//! **The work is counted** ([`CoverWork`], 2026-12-11): a query says how many places it
+//! weighed and how many rays it cast; what the behaviours' queries did is the tick's work
+//! (`sim.state`, `work.cover_rays` and `work.cover_weighs`).
+//!
 //! The candidates come back best first (equal scores keep the order they were made in). A
 //! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
 //! the best reachable candidate that protects from any threat, and only without one the best
@@ -115,6 +119,7 @@
 //! them by what bounding needs ([`crate::behaviour`], *Teams*). A read: nothing of it is in
 //! the state hash.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::Portable;
@@ -423,6 +428,48 @@ fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
+/// The work of a cover query (AGENTS.md rule 18): what one query did, as counts a machine
+/// can check on every target.
+///
+/// A **weigh** is a place weighed for one body ([`Picker::weigh`] that got as far as the
+/// threats): one a candidate, and up to two more a place around a low wall (crouched where a
+/// standing body is seen; standing first where a body that is down is asked for), three a
+/// fallen trunk's. A **ray** is one line the query casts through the spatial index: of sight
+/// to the eyes and to the chest of every threat a place is weighed against, again from the
+/// highest ground within [`ARRIVAL_SLACK_M`] where the relief hides it, through the leaves
+/// for concealment, the way to a place at knee height, and a peek.
+///
+/// What the behaviours' queries did in the ticks is the tick's work
+/// ([`crate::TickWork::cover_rays`], [`crate::TickWork::cover_weighs`]) and the sums of the
+/// run ([`crate::Sim::cover_rays`], [`crate::Sim::cover_weighs`]); a query of a caller's
+/// ([`crate::Sim::cover_counted`]) is a read and counts nowhere. In no hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoverWork {
+    /// The lines cast.
+    pub rays: u64,
+    /// The places weighed.
+    pub weighs: u64,
+}
+
+impl CoverWork {
+    /// The work of nothing.
+    pub const ZERO: CoverWork = CoverWork { rays: 0, weighs: 0 };
+
+    /// One ray.
+    const RAY: CoverWork = CoverWork { rays: 1, weighs: 0 };
+
+    /// One weigh.
+    const WEIGH: CoverWork = CoverWork { rays: 0, weighs: 1 };
+
+    /// The two added, count by count (saturating: a query never overflows).
+    pub fn plus(self, other: CoverWork) -> CoverWork {
+        CoverWork {
+            rays: self.rays.saturating_add(other.rays),
+            weighs: self.weighs.saturating_add(other.weighs),
+        }
+    }
+}
+
 /// The whole query (see the module docs) on a world that is not running: the shapes and
 /// models of `world`, an index built for it with the plants of `plants` (a session's table of
 /// species: what a simulation is handed), and the concealment they give.
@@ -437,12 +484,22 @@ pub fn evaluate_world(
         solids.add(world, entity);
     }
     let index = SpatialIndex::build_with_plants(world, std::sync::Arc::new(plants.clone()));
-    evaluate(world, heights, Some(&index), &solids, plants, ask)
+    let mut work = CoverWork::ZERO;
+    evaluate(
+        world,
+        heights,
+        Some(&index),
+        &solids,
+        plants,
+        ask,
+        &mut work,
+    )
 }
 
 /// The whole query (see the module docs) with the shapes and models `solids` of the world, its
-/// index and the plant species `plants` the engine handed over (empty: nothing conceals).
-/// Empty without threats or with a position or sizes that are not finite.
+/// index and the plant species `plants` the engine handed over (empty: nothing conceals),
+/// adding what it did to `work` ([`CoverWork`]). Empty without threats or with a position or
+/// sizes that are not finite.
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
@@ -450,6 +507,7 @@ pub(crate) fn evaluate(
     solids: &Solids,
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
+    work: &mut CoverWork,
 ) -> Vec<CoverPoint> {
     let threats: Vec<Threat> = ask
         .threats
@@ -487,8 +545,11 @@ pub(crate) fn evaluate(
         threats: &threats,
         solid_ids,
         seated,
+        work: Cell::new(CoverWork::ZERO),
     };
-    picker.run()
+    let found = picker.run();
+    *work = work.plus(picker.work.get());
+    found
 }
 
 struct Picker<'a> {
@@ -502,6 +563,9 @@ struct Picker<'a> {
     solid_ids: BTreeSet<EntityId>,
     /// The character's body where it sits, for the candidate where it is ([`CoverAsk::seated`]).
     seated: Option<SeatedBody>,
+    /// What the query did so far ([`CoverWork`]); the picker only reads its world, so the
+    /// counts are kept apart from it.
+    work: Cell<CoverWork>,
 }
 
 /// A candidate before it is weighed: a point to stand at, or the place along a lying trunk
@@ -618,6 +682,11 @@ impl Body {
 }
 
 impl Picker<'_> {
+    /// Adds `done` to the query's work ([`CoverWork`]).
+    fn count(&self, done: CoverWork) {
+        self.work.set(self.work.get().plus(done));
+    }
+
     fn run(&self) -> Vec<CoverPoint> {
         let mut points: Vec<CoverPoint> = self
             .candidates()
@@ -1205,6 +1274,7 @@ impl Picker<'_> {
         if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet, body.height_m) {
             return None;
         }
+        self.count(CoverWork::WEIGH);
         // A lying body lies along the way to the threat: its head end towards it.
         let face = self.facing(xz).unwrap_or([0.0; 2]);
         let chest = body.chest(feet, face);
@@ -1303,6 +1373,7 @@ impl Picker<'_> {
     /// The threat's line of sight to `to` ([`ray::line_of_sight_in`]): the solid in the way,
     /// if a shape or model blocks it. The threat and the character itself block nothing.
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
+        self.count(CoverWork::RAY);
         let me = self.ask.me;
         ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
             Some(id) == me || Some(id) == t.entity
@@ -1337,6 +1408,7 @@ impl Picker<'_> {
                 let seen = [eyes, chest]
                     .into_iter()
                     .map(|to| {
+                        self.count(CoverWork::RAY);
                         vegetation::visibility(self.world, self.index, self.plants, t.point, to)
                     })
                     .fold(0.0, f64::max);
@@ -1358,6 +1430,7 @@ impl Picker<'_> {
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
         let solids = &self.solid_ids;
+        self.count(CoverWork::RAY);
         match ray::line_of_sight_in(self.world, None, self.index, from, to, |id| {
             Some(id) == me || !solids.contains(&id)
         }) {

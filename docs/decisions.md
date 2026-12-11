@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: The work of the cover queries is counted in a tick's work, in no hash, and a caller's query counts nowhere
+
+AGENTS.md rule 18 (performance is a feature: count work where a test can, and record before
+and after when a hot path changes) for the cover query, whose rays and weighs the low wall
+and the relief bound made more. Decisions:
+
+- **A weigh is a place weighed for one body; a ray is one line the query casts through the
+  spatial index.** Counted where the query does it (`cover::CoverWork`): at the threats of a
+  weigh, at each line of sight (to the eyes and to the chest, again from the highest ground
+  within the arrival slack), through the leaves, of the way and of a peek. Chosen over timing
+  the query: a time is a machine's, a count is the query's own, the same on every target for
+  the same ticks, and it says what to make cheaper.
+- **The behaviours' queries are the tick's work; a caller's `query.cover` is a read.** What
+  the minds' cover searches did in a tick is `TickWork`'s (`cover_rays`, `cover_weighs`, in
+  `sim.state`'s `work` beside `solid_tests` and `task_looks`) and the sums of the run are
+  `Sim::cover_rays` and `Sim::cover_weighs`; `Sim::cover_counted` hands a query's own work to
+  whoever asks, and the command's query adds to nothing. Why: the work of a tick is what the
+  simulation did to the world (rule 4: whatever the engine knows, an agent can ask for), not
+  what somebody asked about it.
+- **In no hash** (rule 3), like the rest of `work`.
+
+No state hash moved (`cargo xtask wasm-hash`, 95 scenarios native = wasm; the native
+wasmcheck report of the base byte-identical but for one). One pinned hash moved on purpose:
+`held-back`'s `scout arrived` is the hash of the text of `sim.state`'s answer, which lists
+the two counts now; repinned with the reason. Measured on `ai-bound-depth` (four guards
+through three rows of walls, 50 s): 30 657 rays and 3 253 weighs before the low wall and the
+relief bound (`local/batch4` with the counters ported), 43 137 and 4 835 after, for five per
+cent more wall time; the counting itself costs nothing measurable. Oracles:
+`gamecraft-sim/tests/it/cover_work.rs`, `gamecraft-engine/tests/it/play_cmds.rs`, and the
+counts the scenarios `ai-low-wall` and `ai-relief-bound` pin.
+
 ### 2026-12-11: What was seen is an event with its words by key: the simulation says who, how many and where, the language files give the words, and nothing of it is in a hash
 
 Roadmap M7, the item *reporting* of `design/ai.md` (*What is not here yet*). Decisions:

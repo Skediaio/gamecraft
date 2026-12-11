@@ -1602,7 +1602,8 @@ character: 200 characters that each dropped one cost 3.9 ms a tick while they fa
 as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
 
 ```json
-"work": {"solid_tests": 0, "character_tests": 0,
+"work": {"solid_tests": 0, "character_tests": 0, "task_looks": 0, "cover_rays": 0,
+         "cover_weighs": 0,
          "physics": {"awake_bodies": 1000, "sleeping_bodies": 0, "contact_pairs": 1000,
                      "touching_pairs": 1000, "joints": 0, "wheel_casts": 0}}
 ```
@@ -1613,7 +1614,9 @@ as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
 the other dynamic bodies (the two are every body); `contact_pairs` the pairs the narrow phase
 holds and `touching_pairs` those of them that touch; `joints` every joint, solved or not;
 `wheel_casts` the down casts of the vehicles' wheels over the tick (four for a car), counted
-where the vehicle step makes them. No order is involved, so the counts are the same on every
+where the vehicle step makes them. `task_looks` counts the tasks the workers looked at
+(`tasks.md`, *Choosing at scale*); `cover_rays` and `cover_weighs` (2026-12-11) the lines the
+cover queries of the behaviours cast and the places they weighed (`ai.md`, *The query*). No order is involved, so the counts are the same on every
 run of the same ticks, natively and in wasm, and the tests hold them to piles of a known
 shape: a lattice of 1,000 boxes is 1,000 awake and 1,000 contact pairs a tick from the moment
 it lands until it sleeps, and 1,000 asleep after; the same pile twice gives the same counts
