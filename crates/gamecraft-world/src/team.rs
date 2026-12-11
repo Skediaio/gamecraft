@@ -21,6 +21,8 @@
 use crate::error::Ctx;
 use crate::limits::{
     BEHAVIOUR_TIME_MAX_S, TEAM_BOUND_DEFAULT_S, TEAM_BOUND_MIN_S, TEAM_MEMBERS_MAX,
+    TEAM_REPORT_DEFAULT_DOWN, TEAM_REPORT_EVERY_DEFAULT_S, TEAM_REPORT_EVERY_MIN_S,
+    TEAM_REPORT_MOVED_DEFAULT_M, TEAM_REPORT_MOVED_MAX_M, TEAM_REPORT_MOVED_MIN_M,
     TEAM_SHARE_DELAY_DEFAULT_S, TEAM_SHARE_LOSS_DEFAULT, TEAM_SPACING_DEFAULT_M,
     TEAM_SPACING_MAX_M, TEAM_SPACING_MIN_M,
 };
@@ -66,6 +68,34 @@ fn is_default_share_loss(v: &f64) -> bool {
 
 fn is_default_bound(v: &f64) -> bool {
     is(v, TEAM_BOUND_DEFAULT_S)
+}
+
+/// The default of [`Team::report_moved_m`], metres.
+fn default_report_moved() -> f64 {
+    TEAM_REPORT_MOVED_DEFAULT_M
+}
+
+/// The default of [`Team::report_every_s`], seconds.
+fn default_report_every() -> f64 {
+    TEAM_REPORT_EVERY_DEFAULT_S
+}
+
+fn is_default_report_moved(v: &f64) -> bool {
+    is(v, TEAM_REPORT_MOVED_DEFAULT_M)
+}
+
+fn is_default_report_every(v: &f64) -> bool {
+    is(v, TEAM_REPORT_EVERY_DEFAULT_S)
+}
+
+/// The default of [`Team::report_down`]: on.
+fn default_report_down() -> bool {
+    TEAM_REPORT_DEFAULT_DOWN
+}
+
+/// Whether a flag is on (`Team::report_down` is written only when it is off).
+fn is_on(v: &bool) -> bool {
+    *v
 }
 
 /// The shape the members of a [`Team`] keep out of contact (`docs/design/ai.md`, *Teams*,
@@ -157,6 +187,27 @@ pub struct Team {
     /// written only when it is not the file.
     #[serde(default, skip_serializing_if = "Formation::is_file")]
     pub formation: Formation,
+    /// How far from where it was reported an enemy must stand for a member to report it
+    /// again, metres, 1 to 1000 (`docs/design/ai.md`, *Teams*, *Reporting what was seen*):
+    /// a move of at least this is news, said at most every `report_every_s`. Default
+    /// [`TEAM_REPORT_MOVED_DEFAULT_M`].
+    #[serde(
+        default = "default_report_moved",
+        skip_serializing_if = "is_default_report_moved"
+    )]
+    pub report_moved_m: f64,
+    /// The least time between two reports of the team, seconds, 0.1 to 3600: a move, a
+    /// changed count or an enemy down is said when the time is up, once, and only what still
+    /// holds then; a new enemy does not wait. Default [`TEAM_REPORT_EVERY_DEFAULT_S`].
+    #[serde(
+        default = "default_report_every",
+        skip_serializing_if = "is_default_report_every"
+    )]
+    pub report_every_s: f64,
+    /// Whether a member reports that an enemy the team reported went down. Default true;
+    /// written only when it is off.
+    #[serde(default = "default_report_down", skip_serializing_if = "is_on")]
+    pub report_down: bool,
 }
 
 impl Team {
@@ -171,6 +222,20 @@ impl Team {
             share_loss: TEAM_SHARE_LOSS_DEFAULT,
             bound_s: TEAM_BOUND_DEFAULT_S,
             formation: Formation::File,
+            report_moved_m: TEAM_REPORT_MOVED_DEFAULT_M,
+            report_every_s: TEAM_REPORT_EVERY_DEFAULT_S,
+            report_down: TEAM_REPORT_DEFAULT_DOWN,
+        }
+    }
+
+    /// How the team reports its contact again ([`Team::report_moved_m`],
+    /// [`Team::report_every_s`], [`Team::report_down`]): the numbers of its component, as
+    /// the simulation reads them each tick (the tick rate is the simulation's).
+    pub fn report_rule(&self) -> ReportRule {
+        ReportRule {
+            moved_m: self.report_moved_m,
+            every_s: self.report_every_s,
+            down: self.report_down,
         }
     }
 
@@ -306,8 +371,45 @@ impl Team {
             BEHAVIOUR_TIME_MAX_S,
             " seconds",
         )?;
+        ctx.range(
+            "team.report_moved_m",
+            self.report_moved_m,
+            TEAM_REPORT_MOVED_MIN_M,
+            TEAM_REPORT_MOVED_MAX_M,
+            " metres",
+        )?;
+        ctx.range(
+            "team.report_every_s",
+            self.report_every_s,
+            TEAM_REPORT_EVERY_MIN_S,
+            BEHAVIOUR_TIME_MAX_S,
+            " seconds",
+        )?;
         Ok(())
     }
+}
+
+/// How a `team` reports its contact again: the numbers of its component, as the simulation
+/// reads them each tick ([`Team::report_rule`]), or the engine's defaults for a behaviour on
+/// its own ([`ReportRule::DEFAULT`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReportRule {
+    /// How far from where it was reported an enemy must stand to be reported again, metres.
+    pub moved_m: f64,
+    /// The least time between two reports of the team, seconds.
+    pub every_s: f64,
+    /// Whether an enemy that went down is reported.
+    pub down: bool,
+}
+
+impl ReportRule {
+    /// The engine's defaults: a move of [`TEAM_REPORT_MOVED_DEFAULT_M`], a report every
+    /// [`TEAM_REPORT_EVERY_DEFAULT_S`] and a down said.
+    pub const DEFAULT: ReportRule = ReportRule {
+        moved_m: TEAM_REPORT_MOVED_DEFAULT_M,
+        every_s: TEAM_REPORT_EVERY_DEFAULT_S,
+        down: TEAM_REPORT_DEFAULT_DOWN,
+    };
 }
 
 /// The ids of `members` as a sentence lists them: `3, 4 and 5`.
