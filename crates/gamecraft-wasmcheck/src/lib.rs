@@ -98,6 +98,12 @@
 //! takes it off a tick too late; the hash after each, the checkpoints every second, every
 //! event and the `sim.state` of the limb's count.
 //!
+//! Reperfusion (`limb-reperfusion`, 2026-12-11): the same thigh says a release costs the body
+//! nothing for 30 s and half its health from 60 s on; the medic takes the tourniquet off at
+//! 45 s (a quarter of the health), off again after ten seconds (nothing: the load started
+//! over) and off after a minute and a half (half); the hash after each, the checkpoints
+//! every second, every event and the `sim.state` of what a release would cost.
+//!
 //! Recoil and the sway of the sight line (`recoil-and-sway`, 2026-12-06): a rifleman whose
 //! rifle kicks 2 mrad a shot, back over 0.25 s, fires fifteen rounds, a shot every six ticks,
 //! with the sight line every standing character has; the state hash and what `sim.state` reads
@@ -594,6 +600,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "limb-ischaemia",
         run: scenarios::limb_ischaemia,
+    },
+    Scenario {
+        name: "limb-reperfusion",
+        run: scenarios::limb_reperfusion,
     },
 ];
 

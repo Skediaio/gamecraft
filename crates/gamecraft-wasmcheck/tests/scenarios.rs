@@ -159,6 +159,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-relief-bound",
             "ai-report",
             "limb-ischaemia",
+            "limb-reperfusion",
         ]
     );
 }
@@ -2706,6 +2707,66 @@ fn the_limb_ischaemia_scenario_hashes_as_pinned() {
         ("tick 10860", "6d2d57264530a306"),
         ("5 events", "96ae7c96509b8023"),
         ("ischaemia", "1fc723dbc610c60e"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
+}
+
+/// Reperfusion (`limb-reperfusion`) tells its story in order: tick 0, the tourniquet on, the
+/// checkpoints of every second with a mark at the ones that matter (forty-five seconds, the
+/// load listed, released, ten seconds on with a load that costs nothing, released for
+/// nothing, released for half), then the events and the soldier.
+#[test]
+fn the_limb_reperfusion_scenario_charges_the_body_what_the_zone_says_at_each_release() {
+    let o = outcome("limb-reperfusion");
+    let labels = labels(&o);
+    let mut told: Vec<String> = vec!["tick 0".to_owned(), "tourniquet on".to_owned()];
+    told.extend((1..=45).map(|i| format!("tick {}", i * 60)));
+    told.extend(
+        ["forty-five seconds", "the load", "released"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    told.extend((46..=55).map(|i| format!("tick {}", i * 60)));
+    told.extend(
+        ["ten seconds on", "released for nothing"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    told.extend((56..=145).map(|i| format!("tick {}", i * 60)));
+    told.extend(
+        ["released for half", "tick 8760", "14 events", "the soldier"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    assert_eq!(labels, told, "{labels:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the reperfusion are pinned: what the blood coming back costs the body at
+/// each release, and what is hashed of it (the load before it costs anything, the health
+/// paid, the load that started over), moves them on purpose, natively and in wasm alike. The
+/// texts (the two loads and the soldier's state) are hashed as texts, not state hashes.
+#[test]
+fn the_limb_reperfusion_scenario_hashes_as_pinned() {
+    let o = outcome("limb-reperfusion");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 8760")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 10] = [
+        ("tourniquet on", "88a5f39d733d1ec9"),
+        ("forty-five seconds", "7b4f755d04321294"),
+        ("the load", "21be65b8ff3c29af"),
+        ("released", "ad3f1328b4cd497c"),
+        ("ten seconds on", "cf35a3b0f0e1e5d7"),
+        ("released for nothing", "b6fbc3e149e88917"),
+        ("released for half", "e4963b662d9102b4"),
+        ("tick 8760", "5837782baf3f038c"),
+        ("14 events", "e99d90dd1117d2bb"),
+        // The soldier's state at the end: 25 of 100 left, no load, 145 s counted.
+        ("the soldier", "8fcfd404fe08c277"),
     ];
     assert_eq!(got, pinned, "{got:?}");
 }
