@@ -222,7 +222,7 @@ pub use barrel::velocity_at_barrel;
 pub use bed::Cutter;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
-    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateBand,
+    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Ischaemia, Limb, PLATE_SIDE_EPSILON, Plate, PlateBand,
     PlateFacing, PlateSides, Plates,
 };
 pub use cable::{Cable, PlacedCable};

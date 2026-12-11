@@ -281,6 +281,9 @@ pub const ZONE_DOWN_AFTER_MAX_S: f64 = 3600.0;
 pub const ZONE_FRACTURE_MAX_J: f64 = 1e9;
 /// Largest rate at which a hit zone bleeds (`bleed_ml_per_min`), millilitres per minute.
 pub const ZONE_BLEED_MAX_ML_PER_MIN: f64 = 2000.0;
+/// Longest a limb is without blood before it is lost (`ischaemia.lost_after_s` of a hit
+/// zone), seconds: a day.
+pub const ZONE_ISCHAEMIA_MAX_S: f64 = 86_400.0;
 /// Largest blood volume of a character (`health.blood_volume_ml`), millilitres.
 pub const BLOOD_VOLUME_MAX_ML: f64 = 1.0e6;
 /// Smallest share of its blood a character loses before it goes down
