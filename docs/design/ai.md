@@ -602,7 +602,7 @@ enemy too little to report one) **first sees, by its own eyes, an enemy it has n
 (knowledge `REACT_KNOWLEDGE`, 0.25) **that nobody of its team reported in this contact**, it
 says once what it sees as a `report` event of `sim.step`:
 `{tick, event: "report", team, entity, enemy, position, count, bearing_deg, distance_m,
-place}`:
+place, again?}`:
 
 - **Who**: `entity` (`$who`), the member that reports: of the members with something to
   report, the lowest id. A member that is only told of an enemy never reports it: `seen` is
@@ -619,6 +619,47 @@ Each enemy is reported once a contact; a lost contact arms the reports again; a 
 at most one report a tick, and one report covers every enemy its reporter is the first to
 tell of. A behaviour on its own reports too, with `team` left out.
 
+**Reported again when it changed** (2026-12-11). One report per enemy a contact is too
+little for a fight that moves and too much is noise, so the contact is reported **again when
+it changed**, and never more often than the team's numbers allow. The numbers are data of
+the `team` component, written only when they differ from their defaults and refused naming
+the field:
+
+| Field | Range | Default | What it says |
+|---|---|---|---|
+| `report_moved_m` | 1 to 1000 m | 50 | How far from where it was reported last an enemy must stand to be reported again |
+| `report_every_s` | 0.1 to 3600 s | 5 | The least time between two reports of the team |
+| `report_down` | on or off | on | Whether an enemy the team reported going down is reported |
+
+A behaviour on its own goes by the defaults. The event is the same `report` event, with the
+same words by key, and says why it was said again in `again` (left out for a first sighting,
+so that the JSON of a first sighting is as it was):
+
+- **`moved`**: an enemy the team reported in this contact is seen `report_moved_m` or farther
+  from where it was reported last, by a member that sees it: the report says where it is
+  now, and the move is measured from that report the next time (a soldier working his way
+  along a wall is a report every 50 m, not every second).
+- **`count`**: a member sees a number of enemies that differs from the `count` it said last
+  (from the team's last report, for a member that said nothing yet): said about the nearest
+  enemy it sees, with how many it sees now. A count is what the reporter sees, so one that
+  changed and changed back says nothing; and it is judged per member, so two members with a
+  different view (one behind a wall) do not answer each other for ever.
+- **`down`**: an enemy the team reported in this contact went down, and `report_down` is on:
+  said by the member that saw it go down (else the first by id with the numbers), where it
+  lies, once; nothing more is said of that enemy. With `report_down` off the count, which
+  changed, is still said, but the enemy that went down is not named.
+
+What keeps it bounded, so a reader is never flooded: a repeat is said only when the team's
+last report is `report_every_s` old, at most one a tick and one a `report_every_s`, and only
+what still holds then (an enemy that moved and moved back before the clock was up says
+nothing: a report of the state, not of a history); a move is said once per place and a down
+once; at most 64 enemies of a contact are kept as reported (the lowest id is forgotten
+first). And **a new enemy is news**: it never waits for the clock, and its report starts the
+clock over. So a member says at most one report a tick, a repeat never comes in the tick of
+news, and besides its news a team says at most one repeat every `report_every_s`, however
+many members and enemies there are. A team that wants it all sets `report_every_s` to a tenth; a game master who wants
+quiet sets it to an hour and hears only the news.
+
 **The words.** The engine holds no English: the event carries its words by key and the
 language files give them ([`locale.md`](locale.md)). `direction` is the point of the compass
 the bearing lies in (eight of 45°, each centred on its own bearing); `key` is
@@ -633,7 +674,9 @@ so that every player reads them in their own language; elsewhere `$report` is re
 the run, oldest first, for a character, for a team or for all.
 
 Everything of it is what the simulation already knew, kept beside the contact's own report
-and in no hash: nothing of a decision depends on whether a report was said.
+and in no hash (the book of what was said is a report of the state too: the same world steps
+to the same hash with the repeats said or hushed): nothing of a decision depends on whether a
+report was said.
 
 **Contact and the bounding overwatch.** A team is in contact while any member that decides
 reacts to an enemy (alert, engaging, or searching for one it lost) or knows one well enough
@@ -884,12 +927,24 @@ last press of `fire`. A world without rules keeps every hash.
   holds again, and fires within 20 m; a heard shot draws a character out of cover but not out
   of concealment, and it goes to look once what it knew faded.
 - `gamecraft-sim/tests/it/reports.rs` and `gamecraft-sim/src/reports.rs` (2026-12-11): a
+  contact is reported again when an enemy moved farther than the team's `report_moved_m`,
+  measured from the last reported place; a repeat waits for `report_every_s` and a new enemy
+  does not; a count that changed is said once the clock is up if it still holds, and two
+  members with a different view do not answer each other for ever; an enemy that went down is
+  reported once, and not named with `report_down` off; a behaviour on its own goes by the
+  defaults; and the same world steps to the same state hash with the repeats said or hushed
+  (`src`, a unit test). And a
   member reports once what it sees, by a bearing and a distance, the tick after it first saw
   and noticed the enemy, and not again; it waits until the enemy is noticed; the place is the
   smallest named zone the enemy stands in; a member that is only told reports nothing and one
   without the numbers never does; the bearing is clockwise from north, each point of the
   compass is 45° wide, a zone holds the point in its footprint, turned and to scale, and the
   distance of the words is rounded to ten metres.
+- `gamecraft-engine/tests/it/teams.rs` and `tests/it/reports.rs` (2026-12-11): the numbers of
+  the reports are taken by `team.add` and `team.set`, written only when they differ from the
+  defaults, refused out of range naming the field, shown by `team.inspect` and documented by
+  `component.list`; a repeat reaches `sim.step` and `ai.reports` as the same `report` event
+  with `again` and its words in English and in Flemish.
 - `gamecraft-engine/tests/it/reports.rs` (2026-12-11): the event carries `direction`, `key`,
   `args` and `text` in the language in use, in English and in Flemish, with the plural for two
   enemies; a named place is in the words; a trigger on `report` relays `$report` as a message
@@ -1002,9 +1057,11 @@ last press of `fire`. A world without rules keeps every hash.
   Formations and a leader that waits are built (2026-12-08, *Teams*), and a bound along the
   relief where there is no cover (2026-12-11, *Teams*).
 - **Reporting**: what was seen in words is built (2026-12-11, *Teams*, *Reporting what was
-  seen*): who, how many, and where as a bearing, a distance and a named place, by key. Not
-  here: what the enemy is and carries, what it does (moving, loading, a casualty), the words
-  as sound (a voice on the radio), and a report by a member without the AI numbers.
+  seen*): who, how many, and where as a bearing, a distance and a named place, by key; and a
+  contact is reported again when it changed (*Reported again when it changed*): an enemy that
+  moved, a count that differs, an enemy down, by the team's numbers. Not here: what the enemy
+  is and carries, what it does (moving, loading, a casualty, beyond a down), the words as
+  sound (a voice on the radio), and a report by a member without the AI numbers.
 - **Firing from behind a low wall without standing up**: crouching behind a wall is built
   (2026-12-11, *A low wall*), and the soldier stands up over it to fire, in the enemy's sight
   for the length of its peek. Not here: a knee, a rest for the weapon on the wall, and a

@@ -833,7 +833,7 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   what it was fed (`design/state-machines.md`, *A behaviour's graph*).
 - **A squad that acts together** is a `team` component on an entity of its own:
   `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
-  bound_s?, formation?}`. Out of contact the members keep their places `spacing_m` apart
+  bound_s?, report_moved_m?, report_every_s?, report_down?, formation?}`. Out of contact the members keep their places `spacing_m` apart
   behind their leader (the first member, or `leader`), in a `file` (the default), a `wedge` or
   a `line` abreast, over the navigation mesh when their behaviour walks it, and the leader
   waits for a follower more than 15 m behind its place until it is within 5 m (for at most
@@ -842,7 +842,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
   moves from cover to cover for `bound_s` while the other holds its cover and fires
   from its peeks, and they swap. A patrol, or a guard, crouches while it is wary or alert
-  when its behaviour sets `crouch_when_wary` (`ai.set`).
+  when its behaviour sets `crouch_when_wary` (`ai.set`). A contact is reported again when it
+  changed: an enemy `report_moved_m` (default 50 m) from where it was reported, a count that
+  differs, or an enemy down (`report_down`), at most once every `report_every_s` (default 5 s);
+  a new enemy never waits.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
 - **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
@@ -856,11 +859,12 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `heard`, `contact` and `contact_lost` (a team, or a behaviour on its own, first reacts to an
   enemy, and knows none any more for ten seconds: once each; `$who` the member, `$target` the
   enemy), `report` (a member with the AI numbers sees an enemy nobody of its team reported in
-  that contact: once per enemy; the event says who, how many and where, a bearing, a distance
-  and the named place, with its words by key in the language in use, `ai.reports` lists the
-  reports of the run, and a trigger's `message.show` with `"text": "$report"` relays the
-  words to the players in their own languages; `design/ai.md`, *Teams*, *Reporting what was
-  seen*), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
+  that contact: once per enemy, and again when it changed (`again` is `moved`, `count` or
+  `down`; at most once every `report_every_s` of its team); the event says who, how many and
+  where, a bearing, a distance and the named place, with its words by key in the language in
+  use, `ai.reports` lists the reports of the run, and a trigger's `message.show` with
+  `"text": "$report"` relays the words to the players in their own languages; `design/ai.md`,
+  *Teams*, *Reporting what was seen*), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
   in water deep enough to swim in: `$who` is the character, and the event says the speed and
