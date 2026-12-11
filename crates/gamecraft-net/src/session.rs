@@ -30,6 +30,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gamecraft_math::Rng;
+use gamecraft_project::cells::Cell;
+use gamecraft_project::streaming::{
+    DEFAULT_BAND_M, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_RADIUS_M, Residency, StreamingSettings,
+};
 use gamecraft_sim::Sim;
 use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Map, Value, json};
@@ -43,7 +47,7 @@ use crate::echo::Echo;
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
-use crate::message::{DocEdit, Message, Notice, ScenarioState, SeatChange};
+use crate::message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange};
 use crate::packet::{
     TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
     packet_type,
@@ -51,6 +55,7 @@ use crate::packet::{
 use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
 use crate::replica::Replica;
+use crate::resident::{Standing, check_agreement, resident_cells, standing_cell};
 use crate::server::{ClientId, MAX_OWNED, PeerStats, Server, ServerConfig};
 use crate::view::{INTERP_TICKS, Timeline};
 
@@ -70,6 +75,11 @@ pub const MAX_EDIT_LOG: usize = 4096;
 
 /// How many input packets a client remembers the newest tick of, for the acknowledgement.
 const SENT_INPUTS_KEPT: usize = 1024;
+
+/// The most records in one message of the reliable channel: a cell with many entities (plants
+/// are entities) travels in several messages, each far under the channel's caps
+/// (`reliable::MAX_MESSAGE_BYTES`, and the units a sender may run ahead).
+const RECORDS_PER_MESSAGE: usize = 256;
 
 /// How the session runs. Every number is data (AGENTS.md rule 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -384,6 +394,14 @@ pub struct SeatStats {
     pub hidden: u64,
     /// Replies too big for the channel, answered with a sentence instead.
     pub oversized_replies: u64,
+    /// Cells that came into the seat's resident set (`crate::resident`).
+    pub cells_entered: u64,
+    /// Cells that left it.
+    pub cells_left: u64,
+    /// Records of entities that do not move, sent as a cell of the seat's resident set came in.
+    pub static_records_sent: u64,
+    /// Records of entities that do not move, dropped as their cell left.
+    pub static_records_dropped: u64,
 }
 
 /// What the server counted besides its seats.
@@ -441,6 +459,12 @@ struct Seat {
     first_input: Option<u64>,
     /// The record of each moving entity the client holds, as it was sent.
     records: BTreeMap<EntityId, Entity>,
+    /// The seat's resident cells, by the streamer's rule round its view points
+    /// ([`crate::resident`]): `None` while it looked at nothing, when it holds everything.
+    residency: Option<Residency>,
+    /// The entities that do not move whose records the client holds, each with the cell it
+    /// stood in when it was sent.
+    statics: BTreeMap<EntityId, Cell>,
     /// The interest check sent last and not yet answered.
     check: Option<Check>,
     /// Checks in a row whose answer differed.
@@ -604,6 +628,17 @@ pub struct NetServer {
     /// Shots asked for by inputs that said which tick their client showed: seat, entity, the
     /// tick the input is for, the tick shown.
     fires: Vec<(u32, EntityId, u64, u64)>,
+    /// The rule of the seats' resident cells: the streamer's settings, `radius_m`, `band_m`
+    /// and `cell_m` ([`NetServer::with_residency`]).
+    residency: StreamingSettings,
+    /// The same settings, checked, as an unplaced residency each seat starts from.
+    unplaced: Residency,
+    /// The entities that do not move by the cell they stand in, as the document the stream
+    /// last described it ([`Standing`]).
+    standing: Standing,
+    /// The same, of the document every client opened ([`NetServer::base`]): what a client
+    /// keeps of it at its join, by its resident cells.
+    standing_base: Standing,
     /// The absent rule and keep followed now: the world's `network` rules where it gives
     /// them, else the configuration's ([`NetServer::follow`]).
     absent: (AbsentRule, u64),
@@ -620,7 +655,23 @@ impl NetServer {
         world: &World,
     ) -> Result<NetServer, NetError> {
         config.validate()?;
+        // The seats' resident cells are at least as wide as the relevancy, so that a mover
+        // a seat is shown stands on ground it holds (`crate::resident`): the streamer's
+        // defaults, widened to `enter_m` and `leave_m` when those reach further.
+        let radius_m = DEFAULT_RADIUS_M.max(replication.enter_m).min(MAX_RADIUS_M);
+        let band_m = DEFAULT_BAND_M
+            .max(replication.leave_m - radius_m)
+            .min(MAX_BAND_M);
+        let residency = StreamingSettings {
+            radius_m,
+            band_m,
+            ..StreamingSettings::default()
+        };
+        let unplaced = Self::checked(residency)?;
+        check_agreement(&replication, &residency)?;
         let rng = Rng::new(config.seed);
+        let movers = moving(world);
+        let standing = Standing::of(world, &movers, residency.cell_m);
         Ok(NetServer {
             absent: (config.absent, config.absent_keep_ticks),
             config,
@@ -640,6 +691,10 @@ impl NetServer {
             showing: Vec::new(),
             history: PoseHistory::new(),
             fires: Vec::new(),
+            residency,
+            unplaced,
+            standing_base: standing.clone(),
+            standing,
             next_input_tick: 0,
             events: Vec::new(),
             direct: Vec::new(),
@@ -650,6 +705,35 @@ impl NetServer {
     /// The configuration.
     pub fn config(&self) -> &SessionConfig {
         &self.config
+    }
+
+    /// The rule of the seats' resident cells (`docs/design/streaming.md`, *A client's
+    /// resident set*): the streamer's settings. `radius_m`, `band_m` and `cell_m` decide
+    /// which cells' records a seat is sent; the frame budgets are not used here, nothing is
+    /// drawn. A server made with [`NetServer::new`] starts from the streamer's defaults,
+    /// widened to the replication's `enter_m` and `leave_m` when those reach further.
+    pub fn residency(&self) -> &StreamingSettings {
+        &self.residency
+    }
+
+    /// The same server, keeping its seats the records of the cells round their views by
+    /// `settings`. The settings are checked, and so is their agreement with the replication's
+    /// relevancy ([`crate::resident`]): `enter_m` within `radius_m` and `leave_m` within
+    /// `radius_m + band_m`, else a relevant mover would stand in a cell its client does not
+    /// hold; the error names both and what to use.
+    pub fn with_residency(mut self, settings: StreamingSettings) -> Result<NetServer, NetError> {
+        self.unplaced = Self::checked(settings)?;
+        check_agreement(self.replication.config(), &settings)?;
+        self.standing = Standing::of(&self.shown, &moving(&self.shown), settings.cell_m);
+        self.standing_base = Standing::of(&self.base, &moving(&self.base), settings.cell_m);
+        self.residency = settings;
+        Ok(self)
+    }
+
+    /// The settings checked, as a residency that was given no view yet.
+    fn checked(settings: StreamingSettings) -> Result<Residency, NetError> {
+        Residency::new(settings)
+            .map_err(|e| NetError::Session(format!("the resident cells' settings: {e}")))
     }
 
     /// The replication core, for its counts and relevant sets.
@@ -696,6 +780,9 @@ impl NetServer {
         seat.state = SeatState::Absent;
         seat.inputs.clear();
         seat.records.clear();
+        // A client that returns is sent the document afresh: its cells are placed again then.
+        seat.statics.clear();
+        seat.residency = None;
         if let Some(conn) = seat.conn.take() {
             // The replication forgets the client whole, so a client that never acknowledged
             // leaves nothing behind (its list of entities to tell it left among them).
@@ -946,6 +1033,8 @@ impl NetServer {
                     newest_input: None,
                     first_input: None,
                     records: BTreeMap::new(),
+                    residency: None,
+                    statics: BTreeMap::new(),
                     check: None,
                     check_misses: 0,
                     echo: Echo::default(),
@@ -954,7 +1043,48 @@ impl NetServer {
             );
             seat_id
         };
-        let join = self.join_edit()?;
+        // The seat's resident cells: round the characters it plays, as the world has them
+        // now (the replication looks from their replicas from its next packet). A seat that
+        // plays nothing looked at nothing yet, and holds everything (`crate::resident`).
+        let views: Vec<[f64; 3]> = self
+            .seats
+            .get(&seat_id)
+            .map(|seat| {
+                seat.owned
+                    .iter()
+                    .filter_map(|id| world.entity(*id))
+                    .map(|entity| entity.position)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut residency = None;
+        if !views.is_empty() {
+            let mut placed = self.unplaced.clone();
+            placed.update(&views);
+            residency = Some(placed);
+        }
+        let statics: BTreeMap<EntityId, Cell> = residency
+            .as_ref()
+            .map(|placed| {
+                placed
+                    .resident()
+                    .iter()
+                    .flat_map(|cell| {
+                        self.standing
+                            .in_cell(*cell)
+                            .iter()
+                            .map(move |id| (*id, *cell))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let join = self.join_edit(residency.as_ref(), &statics)?;
+        // The cells come first, so the client makes its document a view of them before the
+        // edit tells it what differs within them.
+        let cells = residency
+            .as_ref()
+            .map(|placed| Message::Resident(resident_cells(placed, true)).encode())
+            .transpose()?;
         // The messages still showing, as a player who is there sees them: after the document
         // the seat is sent those it is for.
         let still: Vec<(Vec<u8>, Notice)> = self
@@ -979,11 +1109,23 @@ impl NetServer {
         seat.outbox = Outbox::new();
         seat.inbox = Inbox::new();
         seat.records.clear();
+        seat.residency = residency;
+        seat.statics = statics;
+        // The cells it starts with came in, as later ones do.
+        if let Some(placed) = &seat.residency {
+            count(
+                &mut seat.stats.cells_entered,
+                placed.resident().len() as u64,
+            );
+        }
         seat.inputs.clear();
         seat.newest_input = None;
         seat.first_input = None;
         seat.check = None;
         seat.check_misses = 0;
+        if let Some(bytes) = &cells {
+            seat.outbox.push(bytes)?;
+        }
         seat.outbox.push(&join)?;
         count(&mut seat.stats.doc_edits, 1);
         for (bytes, notice) in &still {
@@ -1023,25 +1165,77 @@ impl NetServer {
     /// from the one both opened, for the entities that do not move, and the moving entities
     /// of the opened document to drop (they come with their replicas, when relevant). Nothing
     /// is replayed: the cost is the difference, not the hours played.
-    fn join_edit(&self) -> Result<Vec<u8>, NetError> {
+    ///
+    /// For a seat with resident cells (`placed`, and `statics`, what it will hold) the edit
+    /// is cut to them: the client keeps of the document it opened what stands in those cells
+    /// (`crate::resident::standing_cell`), so the edit drops the movers among those, brings
+    /// the records of the cells as the server has them now where the client's own copy is
+    /// not that, and drops what the client kept and is gone or moved out of the cells since.
+    fn join_edit(
+        &self,
+        placed: Option<&Residency>,
+        statics: &BTreeMap<EntityId, Cell>,
+    ) -> Result<Vec<u8>, NetError> {
         let mut movers = moving(&self.base);
         movers.extend(moving(&self.shown));
         let mut ids: BTreeSet<EntityId> = self.base.entities().map(|e| e.id).collect();
         ids.extend(self.shown.entities().map(|e| e.id));
-        let mut entities: Vec<(EntityId, Option<Entity>)> = movers
-            .iter()
-            .filter(|id| self.base.entity(**id).is_some())
-            .map(|id| (*id, None))
-            .collect();
-        for id in ids {
-            if movers.contains(&id) {
-                continue;
+        let mut entities: Vec<(EntityId, Option<Entity>)> = Vec::new();
+        match placed {
+            // A seat that looked at nothing holds the whole document, as before.
+            None => {
+                entities.extend(
+                    movers
+                        .iter()
+                        .filter(|id| self.base.entity(**id).is_some())
+                        .map(|id| (*id, None)),
+                );
+                for id in ids {
+                    if movers.contains(&id) {
+                        continue;
+                    }
+                    let now = self.shown.entity(id);
+                    if now != self.base.entity(id) {
+                        entities.push((id, now.cloned()));
+                    }
+                }
             }
-            let now = self.shown.entity(id);
-            if now != self.base.entity(id) {
-                entities.push((id, now.cloned()));
+            Some(placed) => {
+                let cell_m = placed.settings().cell_m;
+                // What the client keeps of the document it opened once it made it a view: the
+                // entities standing (by their root) in a resident cell.
+                let keeps =
+                    |entity: &Entity| placed.contains(standing_cell(&self.base, entity, cell_m));
+                entities.extend(
+                    movers
+                        .iter()
+                        .filter(|id| self.base.entity(**id).is_some_and(keeps))
+                        .map(|id| (*id, None)),
+                );
+                for id in ids {
+                    if movers.contains(&id) {
+                        continue;
+                    }
+                    let own = self.base.entity(id).filter(|entity| keeps(entity));
+                    match statics.get(&id) {
+                        // In a resident cell now: the server's record where the client's own is
+                        // not already that.
+                        Some(_) => {
+                            if own != self.shown.entity(id) {
+                                entities.push((id, self.shown.entity(id).cloned()));
+                            }
+                        }
+                        // Out of every resident cell now: a record the client kept goes.
+                        None => {
+                            if own.is_some() {
+                                entities.push((id, None));
+                            }
+                        }
+                    }
+                }
             }
         }
+        entities.sort_by_key(|(id, _)| *id);
         let environment = (self.shown.environment != self.base.environment)
             .then(|| self.shown.environment.clone());
         let scenario = (!ScenarioState::of(&self.shown).held_by(&self.base))
@@ -1262,7 +1456,8 @@ impl NetServer {
         let check_environment = command.is_some()
             || now.saturating_sub(self.last_environment_check)
                 >= self.config.environment_every_ticks;
-        let mut movers = moving(world);
+        let now_movers = moving(world);
+        let mut movers = now_movers.clone();
         movers.extend(moving(&self.shown));
         let candidates: Vec<EntityId> = match world.changes_since(&self.shown) {
             Some(changes) => changes.touched(),
@@ -1272,16 +1467,30 @@ impl NetServer {
                 ids.into_iter().collect()
             }
         };
+        let cell_m = self.residency.cell_m;
         let mut entities = Vec::new();
+        // Entities that stood in a cell and move now: out of the index of the standing, and
+        // dropped by every seat that held their record (they come back by relevancy).
+        let mut crossed: Vec<EntityId> = Vec::new();
         for id in candidates {
             if movers.contains(&id) {
+                if now_movers.contains(&id) && self.standing.cell_of(id).is_some() {
+                    self.standing.remove(id);
+                    crossed.push(id);
+                }
                 continue;
             }
             let now_entity = world.entity(id);
+            if now_entity.is_some() {
+                self.standing.set(world, id, false, cell_m);
+            } else if self.standing.cell_of(id).is_some() {
+                self.standing.remove(id);
+            }
             if now_entity != self.shown.entity(id) {
                 entities.push((id, now_entity.cloned()));
             }
         }
+        entities.extend(crossed.iter().map(|id| (*id, None)));
         let environment = if check_environment {
             self.last_environment_check = now;
             (world.environment != self.shown.environment).then(|| world.environment.clone())
@@ -1302,22 +1511,71 @@ impl NetServer {
         if entities.is_empty() && environment.is_none() && scenario.is_none() && !next_changed {
             return Ok(());
         }
-        let bytes = Message::Document(Box::new(DocEdit {
-            journal: self.journal,
-            command: command.map(str::to_string),
-            next_entity_id: world.next_entity_id().0,
-            entities,
-            environment,
-            scenario,
-        }))
-        .encode()?;
         count(&mut self.stats.doc_edits, 1);
+        let (journal, command, next_entity_id) = (
+            self.journal,
+            command.map(str::to_string),
+            world.next_entity_id().0,
+        );
+        let edit = move |entities: Vec<(EntityId, Option<Entity>)>| {
+            Message::Document(Box::new(DocEdit {
+                journal,
+                command: command.clone(),
+                next_entity_id,
+                entities,
+                environment: environment.clone(),
+                scenario: scenario.clone(),
+            }))
+            .encode()
+        };
+        // A seat that looked at nothing gets the whole edit; one with resident cells gets
+        // what changed within them, and a drop for what it held and left them.
+        let whole = self
+            .seats
+            .values()
+            .any(|seat| seat.state == SeatState::Connected && seat.residency.is_none());
+        let common = if whole {
+            Some(edit(entities.clone())?)
+        } else {
+            None
+        };
         let mut overflowing = Vec::new();
         for (seat_id, seat) in &mut self.seats {
             if seat.state != SeatState::Connected {
                 continue;
             }
-            match seat.outbox.push(&bytes) {
+            let pushed = match &seat.residency {
+                None => match &common {
+                    Some(bytes) => seat.outbox.push(bytes),
+                    None => continue,
+                },
+                Some(_) => {
+                    let mut list = Vec::new();
+                    for (id, entity) in &entities {
+                        match entity {
+                            None => {
+                                if seat.statics.remove(id).is_some() {
+                                    list.push((*id, None));
+                                    count(&mut seat.stats.static_records_dropped, 1);
+                                }
+                            }
+                            Some(entity) => {
+                                let cell = standing_cell(world, entity, cell_m);
+                                if seat.residency.as_ref().is_some_and(|r| r.contains(cell)) {
+                                    seat.statics.insert(*id, cell);
+                                    list.push((*id, Some(entity.clone())));
+                                    count(&mut seat.stats.static_records_sent, 1);
+                                } else if seat.statics.remove(id).is_some() {
+                                    list.push((*id, None));
+                                    count(&mut seat.stats.static_records_dropped, 1);
+                                }
+                            }
+                        }
+                    }
+                    seat.outbox.push(&edit(list)?)
+                }
+            };
+            match pushed {
                 Ok(()) => count(&mut seat.stats.doc_edits, 1),
                 Err(_) => overflowing.push(*seat_id),
             }
@@ -1330,8 +1588,13 @@ impl NetServer {
         Ok(())
     }
 
-    /// The records of the moving entities each client should hold: those relevant to it and
-    /// what hangs on them, sent when they enter or change, and dropped when they leave.
+    /// The records each client should hold, sent when they come and dropped when they go:
+    /// those of the moving entities relevant to it and what hangs on them, and, for a seat
+    /// with view points, those of the entities that do not move and stand in the cells that
+    /// came into its resident set or left it (`crate::resident`). The resident cells are
+    /// updated first, from the view points the replication used for this packet, so the
+    /// records of the cells and of the movers follow one rule; a seat is told its cells
+    /// whenever they change.
     fn sync_records(&mut self, world: &World) {
         let mut children: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         for entity in world.entities() {
@@ -1341,6 +1604,7 @@ impl NetServer {
         }
         let mut stripped: BTreeMap<EntityId, Option<Entity>> = BTreeMap::new();
         let mut overflowing = Vec::new();
+        let cell_m = self.residency.cell_m;
         for (seat_id, seat) in &mut self.seats {
             let Some(conn) = seat.conn else {
                 continue;
@@ -1348,8 +1612,67 @@ impl NetServer {
             let Ok(relevant) = self.replication.relevant(conn) else {
                 continue;
             };
+            let views = self.replication.view_points(conn);
+            let mut changes: BTreeMap<EntityId, Option<Entity>> = BTreeMap::new();
+            // (1) The resident cells, by the views the replication just used. A seat that
+            //     looked at nothing held everything: its first views make its document a view.
+            let mut cells: Option<ResidentCells> = None;
+            if !views.is_empty() {
+                if seat.residency.is_none() {
+                    let mut placed = self.unplaced.clone();
+                    placed.update(&views);
+                    seat.statics = placed
+                        .resident()
+                        .iter()
+                        .flat_map(|cell| {
+                            self.standing
+                                .in_cell(*cell)
+                                .iter()
+                                .map(move |id| (*id, *cell))
+                        })
+                        .collect();
+                    cells = Some(resident_cells(&placed, true));
+                    count(
+                        &mut seat.stats.cells_entered,
+                        placed.resident().len() as u64,
+                    );
+                    seat.residency = Some(placed);
+                } else if let Some(placed) = seat.residency.as_mut()
+                    && placed.update(&views)
+                {
+                    count(&mut seat.stats.cells_entered, placed.entered().len() as u64);
+                    count(&mut seat.stats.cells_left, placed.left().len() as u64);
+                    cells = Some(resident_cells(placed, false));
+                }
+            }
+            if let Some(placed) = seat.residency.as_ref() {
+                // The records of the cells that came in.
+                for cell in placed.entered() {
+                    for id in self.standing.in_cell(*cell) {
+                        if !seat.statics.contains_key(id)
+                            && let Some(entity) = world.entity(*id)
+                        {
+                            changes.insert(*id, Some(entity.clone()));
+                            count(&mut seat.stats.static_records_sent, 1);
+                        }
+                    }
+                }
+                // Those of the cells that left: each goes as a drop.
+                let mut gone = Vec::new();
+                for cell in placed.left() {
+                    for (id, stood) in &seat.statics {
+                        if *stood == *cell {
+                            gone.push(*id);
+                        }
+                    }
+                }
+                for id in gone {
+                    changes.insert(id, None);
+                    count(&mut seat.stats.static_records_dropped, 1);
+                }
+            }
+            // (2) The entities that move.
             let wanted = family(&children, relevant);
-            let mut changes: Vec<(EntityId, Option<Entity>)> = Vec::new();
             for id in &wanted {
                 let now = stripped
                     .entry(*id)
@@ -1359,31 +1682,53 @@ impl NetServer {
                 };
                 if seat.records.get(id) != Some(now) {
                     seat.records.insert(*id, now.clone());
-                    changes.push((*id, Some(now.clone())));
+                    changes.insert(*id, Some(now.clone()));
+                    count(&mut seat.stats.records_sent, 1);
                 }
             }
-            let gone: Vec<EntityId> = seat
+            let gone_movers: Vec<EntityId> = seat
                 .records
                 .keys()
-                .filter(|id| !wanted.contains(id) || world.entity(**id).is_none())
+                .filter(|id| !wanted.contains(*id) || world.entity(**id).is_none())
                 .copied()
                 .collect();
-            for id in gone {
+            for id in gone_movers {
                 seat.records.remove(&id);
-                changes.push((id, None));
+                changes.insert(id, None);
+                count(&mut seat.stats.records_dropped, 1);
             }
-            if changes.is_empty() {
+            // (3) What the seat holds of the entities that do not move, as it was told.
+            for (id, entity) in &changes {
+                match entity {
+                    None => {
+                        seat.statics.remove(id);
+                    }
+                    Some(entity) => {
+                        if !wanted.contains(id) {
+                            seat.statics
+                                .insert(*id, standing_cell(world, entity, cell_m));
+                        }
+                    }
+                }
+            }
+            if changes.is_empty() && cells.is_none() {
                 continue;
             }
-            let sent = changes.iter().filter(|(_, e)| e.is_some()).count() as u64;
-            count(&mut seat.stats.records_sent, sent);
-            count(
-                &mut seat.stats.records_dropped,
-                (changes.len() as u64).saturating_sub(sent),
-            );
-            let pushed = Message::Records(changes)
-                .encode()
-                .and_then(|bytes| seat.outbox.push(&bytes));
+            let mut pushed = Ok(());
+            if let Some(cells) = cells {
+                pushed = Message::Resident(cells)
+                    .encode()
+                    .and_then(|bytes| seat.outbox.push(&bytes));
+            }
+            let list: Vec<(EntityId, Option<Entity>)> = changes.into_iter().collect();
+            for chunk in list.chunks(RECORDS_PER_MESSAGE) {
+                if pushed.is_err() {
+                    break;
+                }
+                pushed = Message::Records(chunk.to_vec())
+                    .encode()
+                    .and_then(|bytes| seat.outbox.push(&bytes));
+            }
             if pushed.is_err() {
                 overflowing.push(*seat_id);
             }
@@ -1463,8 +1808,8 @@ impl NetServer {
             let journal = self.journal;
             // Only a message too large for the channel fails here, and then the edit is
             // dropped; the next one carries the state of then.
-            let _ = self.sync_document(now, world, None, journal);
             out.extend(self.replication.send(now, replicas));
+            let _ = self.sync_document(now, world, None, journal);
             self.sync_records(world);
         }
         let resend = self.config.resend_ticks;
@@ -2142,6 +2487,24 @@ impl NetServer {
                         "records_sent": s.records_sent,
                         "records_dropped": s.records_dropped,
                         "records_held": seat.records.len(),
+                        "static_records_sent": s.static_records_sent,
+                        "static_records_dropped": s.static_records_dropped,
+                    },
+                    "residency": match &seat.residency {
+                        Some(placed) => json!({
+                            "whole": false,
+                            "cells": placed.resident().len(),
+                            "records": seat.statics.len(),
+                            "entered": s.cells_entered,
+                            "left": s.cells_left,
+                        }),
+                        None => json!({
+                            "whole": true,
+                            "cells": Value::Null,
+                            "records": Value::Null,
+                            "entered": s.cells_entered,
+                            "left": s.cells_left,
+                        }),
                     },
                     "interest": {
                         "checks_sent": s.checks_sent,
@@ -2176,6 +2539,11 @@ impl NetServer {
             "document_edits": self.stats.doc_edits,
             "absent_rule": self.absent.0.name(),
             "absent_keep_ticks": self.absent.1,
+            "residency": {
+                "radius_m": self.residency.radius_m,
+                "band_m": self.residency.band_m,
+                "cell_m": self.residency.cell_m,
+            },
             "seats_given_up": self.stats.seats_given_up,
             "absent_commands": self.stats.absent_commands,
             "check_ticks": self.config.check_ticks,
@@ -2260,6 +2628,9 @@ pub struct NetClientStats {
     pub notices_received: u64,
     /// Roles the host gave this seat, as its messages told it.
     pub role_changes: u64,
+    /// Times the client made its whole document a view of the cells the server said
+    /// resident: at its join, and when a seat that looked at nothing first was given a view.
+    pub views_made: u64,
 }
 
 /// A client's side of a session.
@@ -2313,6 +2684,11 @@ pub struct NetClient {
     /// The server's echo requests, to send back with the next packet.
     echo_answers: Vec<Vec<u8>>,
     stats: NetClientStats,
+
+    /// The cells whose records the client keeps, as the server last said
+    /// ([`crate::resident`]): `None` until it was told (a seat that looked at nothing holds
+    /// everything).
+    resident: Option<ResidentCells>,
 }
 
 impl NetClient {
@@ -2350,8 +2726,15 @@ impl NetClient {
             echo: Echo::default(),
             now: 0,
             echo_answers: Vec::new(),
+            resident: None,
             stats: NetClientStats::default(),
         })
+    }
+
+    /// The cells whose records the client keeps, as the server last said them; `None` until
+    /// the server said (a seat that looked at nothing holds the whole document).
+    pub fn resident(&self) -> Option<&ResidentCells> {
+        self.resident.as_ref()
     }
 
     /// Shows the others `ticks` behind the newest state received (default
@@ -2700,6 +3083,7 @@ impl NetClient {
                 self.keep_notice(*notice);
                 Ok(())
             }
+            Message::Resident(cells) => self.apply_resident(cells),
             Message::Seat(change) => {
                 let welcome = self.welcome.as_mut().ok_or_else(|| NetError::Malformed {
                     what: "reliable message",
@@ -2720,6 +3104,29 @@ impl NetClient {
                 Ok(())
             }
         }
+    }
+
+    /// Takes the cells the server says are resident. With `drop_rest` the document the
+    /// client holds becomes a view of them first: every entity that does not stand in one of
+    /// them goes, as [`World::remove_entities`] takes entities out (with what belongs to
+    /// them, and no list, joint or key left naming one). At the join that is the document the
+    /// client opened; when a seat that looked at nothing is first given a view, what it held.
+    fn apply_resident(&mut self, cells: ResidentCells) -> Result<(), NetError> {
+        if cells.drop_rest {
+            let kept: std::collections::BTreeSet<Cell> = cells.cells.iter().copied().collect();
+            let cell_m = cells.cell_m;
+            let gone: Vec<EntityId> = self
+                .world
+                .entities()
+                .filter(|entity| !kept.contains(&standing_cell(&self.world, entity, cell_m)))
+                .map(|entity| entity.id)
+                .collect();
+            self.world.remove_entities(&gone);
+            count(&mut self.stats.views_made, 1);
+            self.world_version = self.world_version.wrapping_add(1);
+        }
+        self.resident = Some(cells);
+        Ok(())
     }
 
     /// Keeps a notice that arrived: among those showing while the server's clock says it
@@ -2894,6 +3301,9 @@ impl NetClient {
             "interp_ticks": self.interp_ticks,
             "document": {
                 "entities": self.world.entity_count(),
+                "cells": self.resident.as_ref().map(|r| r.cells.len()),
+                "cell_m": self.resident.as_ref().map(|r| r.cell_m),
+                "views_made": self.stats.views_made,
                 "edits": self.stats.doc_edits,
                 "journal": self.edits.back().map(|(journal, _)| *journal),
                 "records_applied": self.stats.records_applied,
