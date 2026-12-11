@@ -368,9 +368,13 @@ within the radius. The renderer draws a view of the world holding only the entit
 are entities) of the resident cells and only the terrain chunks they touch, from the command
 line's pictures and the window; the followed character, the environment, the lights, the sea
 and the endless ground stay whole; `view.streaming` sets and reports it, and a small project's
-picture is the same streamed and not. Open: step 2, a client's resident set (the cells' files
-round the view, and a network client's records in step with the relevancy of
-`design/networking.md`), incremental builds and a budget in bytes (`design/streaming.md`;
+picture is the same streamed and not. Since 2026-12-11 the scene is built in parts: a cell that
+enters adds its own (the items of the entities that stand in it and the terrain chunks it
+touches), a cell that leaves drops it, what moves or is whole over the view is built again at
+each change, and a live frame's budget is in bytes (`budget_bytes`), counted before anything is
+uploaded; the report says what the last change cost. Open: step 2, a client's resident set (the
+cells' files round the view, and a network client's records in step with the relevancy of
+`design/networking.md`) (`design/streaming.md`;
 `decisions.md`, *Streaming keeps the picture resident, never the simulation*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned

@@ -21,7 +21,7 @@ use gamecraft_render::{
     headless_gpu,
 };
 use gamecraft_world::{
-    Cable, Character, Component, EntityDraft, EntityId, HeightField, Light, Shape, ShapeKind,
+    Cable, Character, Component, EntityDraft, EntityId, HeightField, Light, Road, Shape, ShapeKind,
     Terrain, TerrainSource, World, entity_walks,
 };
 use std::collections::BTreeSet;
@@ -240,6 +240,140 @@ fn a_small_projects_picture_is_the_same_with_cells_streamed_and_not() {
     );
     assert!(!again.stats.streaming.on);
     assert_eq!(again.rgba, whole.rgba, "the whole world again");
+}
+
+/// A world drawn in parts from its first sync, streaming on before anything was built, draws
+/// the endless ground beyond its terrain as a whole build does.
+#[test]
+fn the_ground_beyond_the_terrain_is_drawn_when_cells_are_streamed_from_the_first_sync() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (world, heights) = yard(64.0, 16, |_, _| true);
+    // From the south-west, low over the terrain's corner: the ground runs on beyond it.
+    let camera = camera([-50.0, 6.0, -50.0], [0.0, 2.0, 0.0]);
+    renderer
+        .set_streaming(settings(100.0, 0.0, 16.0, 4))
+        .unwrap();
+    let streamed = take(
+        &mut renderer,
+        &world,
+        &heights,
+        camera,
+        "ground-streamed.png",
+    );
+    assert!(streamed.stats.streaming.on);
+    renderer.stop_streaming();
+    let whole = take(&mut renderer, &world, &heights, camera, "ground-whole.png");
+    assert_eq!(streamed.rgba, whole.rgba, "the same picture, bit for bit");
+}
+
+/// A change of the terrain, with no entity changed, is drawn at once: the scene in parts is
+/// built whole for it, as its chunks were made from other ground.
+#[test]
+fn a_change_of_the_terrain_rebuilds_a_streamed_scene_whole() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (world, heights) = yard(64.0, 16, |_, _| true);
+    let camera = camera([-24.0, 18.0, -24.0], [0.0, 0.0, 0.0]);
+    renderer
+        .set_streaming(settings(100.0, 0.0, 16.0, 4))
+        .unwrap();
+    let before = take(
+        &mut renderer,
+        &world,
+        &heights,
+        camera,
+        "terrain-before.png",
+    );
+    assert!(before.stats.streaming.on);
+    // The same world, a metre higher.
+    let mut raised = world.clone();
+    let terrain = raised.terrain.as_mut().unwrap();
+    terrain.source = TerrainSource::Flat { height_m: 1.0 };
+    let raised_heights = terrain.build().unwrap();
+    let after = take(
+        &mut renderer,
+        &raised,
+        &raised_heights,
+        camera,
+        "terrain-after.png",
+    );
+    assert!(after.stats.streaming.on);
+    assert_ne!(after.rgba, before.rgba, "the terrain is a metre higher");
+    renderer.stop_streaming();
+    let whole = take(
+        &mut renderer,
+        &raised,
+        &raised_heights,
+        camera,
+        "terrain-whole.png",
+    );
+    assert_eq!(
+        after.rgba, whole.rgba,
+        "the streamed picture of the changed terrain"
+    );
+}
+
+/// A road stays drawn over changes of the resident cells: the road chunks a change keeps are
+/// the parts' and are not freed with what the change built over the view. At every place the
+/// picture is that of the world that holds only the cubes of the resident cells.
+#[test]
+fn a_road_stays_drawn_over_changes_of_the_cells() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (mut world, heights) = yard(64.0, 16, |_, _| true);
+    // A road along x, through the yard: its entity stands at the origin, in a cell that
+    // stays resident at both places.
+    world
+        .add_entity(EntityDraft {
+            name: "The road".to_string(),
+            components: vec![Component::Road(Road::new(vec![[-32.0, 4.0], [32.0, 4.0]]))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let a = camera([-24.0, 18.0, -24.0], [0.0, 0.0, 0.0]);
+    let b = camera([24.0, 18.0, 24.0], [0.0, 0.0, 0.0]);
+    let (radius, band, cell) = (40.0, 0.0, 16.0);
+    renderer
+        .set_streaming(settings(radius, band, cell, 16))
+        .unwrap();
+    let resident = within(radius, cell, a.position[0], a.position[2]);
+    assert_ne!(
+        resident,
+        within(radius, cell, b.position[0], b.position[2]),
+        "other cells are resident at the other place"
+    );
+    let first = take(&mut renderer, &world, &heights, a, "road-a.png");
+    let second = take(&mut renderer, &world, &heights, b, "road-b.png");
+    let _ = second;
+    let third = take(&mut renderer, &world, &heights, a, "road-c.png");
+    renderer.stop_streaming();
+    let (mut oracle, oracle_heights) = yard(64.0, 16, in_cells(&resident, cell, 64.0, 16));
+    oracle
+        .add_entity(EntityDraft {
+            name: "The road".to_string(),
+            components: vec![Component::Road(Road::new(vec![[-32.0, 4.0], [32.0, 4.0]]))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let whole = take(
+        &mut renderer,
+        &oracle,
+        &oracle_heights,
+        a,
+        "road-oracle.png",
+    );
+    assert_eq!(
+        first.rgba, whole.rgba,
+        "the picture of the resident cells' world, road included"
+    );
+    assert_eq!(
+        third.rgba, first.rgba,
+        "back at the first place the road is drawn as it was"
+    );
 }
 
 /// A picture keeps the cells round its eye and leaves the rest out: it is the picture of a
@@ -496,6 +630,48 @@ fn a_walking_character_costs_a_streamed_sync_no_walk_of_the_world() {
     assert!(problems.is_empty(), "{problems:?}");
     assert!(entity_walks() > walks, "the view was not made again");
     assert_eq!(renderer.rebuild_count(), builds + 1);
+}
+
+/// An entity that stood in a cell and comes to walk (a character now, without its shape)
+/// leaves the cell's part: the scene is built whole for it, and nothing of what it was stays
+/// behind where it stood.
+#[test]
+fn an_entity_that_comes_to_walk_leaves_its_cells_part() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (mut world, heights) = yard(64.0, 16, |_, _| false);
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Later a walker".into(),
+            components: vec![Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [1.0; 3],
+                color: [0.9, 0.1, 0.1],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let camera = camera([-6.0, 3.0, -6.0], [0.0, 1.0, 0.0]);
+    renderer
+        .set_streaming(settings(100.0, 0.0, 16.0, 4))
+        .unwrap();
+    let shape = take(&mut renderer, &world, &heights, camera, "walker-shape.png");
+    assert_eq!(shape.stats.streaming.entities, 1);
+    // It comes to walk: a character now, without its shape, a few metres on.
+    let later = world.entity_mut(id).unwrap();
+    later.components = vec![Component::Character(Character::default())];
+    later.position = [3.0, 0.0, 3.0];
+    let streamed = take(&mut renderer, &world, &heights, camera, "walker-after.png");
+    renderer.stop_streaming();
+    let whole = take(&mut renderer, &world, &heights, camera, "walker-whole.png");
+    assert_eq!(
+        streamed.rgba, whole.rgba,
+        "the walker as a whole build draws it: its shape stayed behind"
+    );
 }
 
 /// A cable hangs between two posts, one beyond the radius: the cable is left out whole, with

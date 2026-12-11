@@ -219,7 +219,12 @@ pub const GPU_VERTEX_BYTES: u64 = 44;
 /// The bytes a mesh uploads as ([`terrain_chunk_bytes`] for a terrain chunk): its vertices,
 /// packed by the renderer, and its indices.
 pub fn mesh_bytes(mesh: &MeshData) -> u64 {
-    mesh.positions.len() as u64 * GPU_VERTEX_BYTES + mesh.indices.len() as u64 * 4
+    packed_bytes(mesh.positions.len(), mesh.indices.len())
+}
+
+/// The bytes `vertices` vertices and `indices` indices upload as ([`mesh_bytes`]).
+pub fn packed_bytes(vertices: usize, indices: usize) -> u64 {
+    vertices as u64 * GPU_VERTEX_BYTES + indices as u64 * 4
 }
 
 /// The bytes a terrain chunk uploads as: its vertices with the layers' weights (eight bytes a
@@ -232,6 +237,20 @@ pub fn terrain_chunk_bytes(chunk: &TerrainChunkMesh) -> u64 {
 pub fn chunk_bytes(nx: usize, nz: usize) -> u64 {
     let vertices = (nx + 1) * (nz + 1);
     vertices as u64 * (GPU_VERTEX_BYTES + 8) + (nx * nz * 6) as u64 * 4
+}
+
+/// The bytes the chunk that starts at sample (`first_col`, `first_row`) of a field of `cols` by
+/// `rows` samples uploads as, before it is made.
+pub fn chunk_bytes_of(cols: usize, rows: usize, first_col: usize, first_row: usize) -> u64 {
+    let nx = TERRAIN_CHUNK_CELLS.min(cols.saturating_sub(1).saturating_sub(first_col));
+    let nz = TERRAIN_CHUNK_CELLS.min(rows.saturating_sub(1).saturating_sub(first_row));
+    chunk_bytes(nx, nz)
+}
+
+/// The bytes the chunk that starts at sample (`first_col`, `first_row`) uploads as, before it
+/// is made.
+pub fn chunk_cost(heights: &HeightField, first_col: usize, first_row: usize) -> u64 {
+    chunk_bytes_of(heights.cols(), heights.rows(), first_col, first_row)
 }
 
 /// The cells along x of the chunk that starts at column `first_col`.
@@ -265,17 +284,22 @@ pub fn terrain_chunk_at(
 
 /// The chunks of the grid of [`terrain_chunks`] whose square meets the rectangle from `min`
 /// to `max` on the ground (`[x, z]`, metres, the corners in either order), as the column and
-/// row of the sample each starts at, in (column, row) order. For a host that streams cells and
-/// keeps a chunk while a resident cell touches it (`docs/design/streaming.md`).
-pub fn terrain_chunks_in(heights: &HeightField, min: [f64; 2], max: [f64; 2]) -> Vec<[usize; 2]> {
-    let (cols, rows) = (heights.cols(), heights.rows());
+/// row of the sample each starts at, in (column, row) order: over a field of `cols` by `rows`
+/// samples, `cell_m` metres apart, whose first sample is at `origin`. For a host that streams
+/// cells and keeps a chunk while a resident cell touches it (`docs/design/streaming.md`).
+pub fn chunk_starts(
+    cols: usize,
+    rows: usize,
+    cell_m: f64,
+    origin: [f64; 2],
+    min: [f64; 2],
+    max: [f64; 2],
+) -> Vec<[usize; 2]> {
     if cols < 2 || rows < 2 {
         return Vec::new();
     }
     let (cells_x, cells_z) = (cols - 1, rows - 1);
-    let [x0, z0] = heights.min();
-    let cell = heights.cell_m();
-    if !cell.is_finite() || cell <= 0.0 {
+    if !cell_m.is_finite() || cell_m <= 0.0 {
         return Vec::new();
     }
     // The chunks along an axis that meet the rectangle from `lo` to `hi`: by the chunk of
@@ -286,7 +310,7 @@ pub fn terrain_chunks_in(heights: &HeightField, min: [f64; 2], max: [f64; 2]) ->
             let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
             let most = (cells - 1) / TERRAIN_CHUNK_CELLS;
             let chunk_of =
-                |metres: f64| ((metres - start) / cell / TERRAIN_CHUNK_CELLS as f64).floor();
+                |metres: f64| ((metres - start) / cell_m / TERRAIN_CHUNK_CELLS as f64).floor();
             let (first, last) = (chunk_of(lo), chunk_of(hi));
             if !first.is_finite() || !last.is_finite() || last < 0.0 || first > most as f64 {
                 return None;
@@ -298,16 +322,30 @@ pub fn terrain_chunks_in(heights: &HeightField, min: [f64; 2], max: [f64; 2]) ->
             Some(first..=last)
         };
     let mut out = Vec::new();
-    if let Some(cols) = span(min[0], max[0], x0, cells_x)
-        && let Some(rows) = span(min[1], max[1], z0, cells_z)
+    if let Some(cols) = span(min[0], max[0], origin[0], cells_x)
+        && let Some(rows) = span(min[1], max[1], origin[1], cells_z)
     {
         for col in cols {
             for row in rows.clone() {
-                out.push([col, row]);
+                // The sample each starts at ([`terrain_chunk_at`]), in (column, row) order.
+                out.push([col * TERRAIN_CHUNK_CELLS, row * TERRAIN_CHUNK_CELLS]);
             }
         }
     }
     out
+}
+
+/// The chunks of the grid of [`terrain_chunks`] whose square meets the rectangle from `min`
+/// to `max` on the ground: [`chunk_starts`] over `heights`.
+pub fn terrain_chunks_in(heights: &HeightField, min: [f64; 2], max: [f64; 2]) -> Vec<[usize; 2]> {
+    chunk_starts(
+        heights.cols(),
+        heights.rows(),
+        heights.cell_m(),
+        heights.min(),
+        min,
+        max,
+    )
 }
 
 /// How many chunks [`terrain_chunks`] cuts `heights` into, however many are kept.
@@ -1510,18 +1548,18 @@ mod tests {
         // axis: four, as the cell's edge at x = 0 is sample 75, in the second chunk.
         assert_eq!(
             terrain_chunks_in(&heights, [-64.0, -64.0], [64.0, 64.0]),
-            vec![[0, 0], [0, 1], [1, 0], [1, 1]]
+            vec![[0, 0], [0, 64], [64, 0], [64, 64]]
         );
         // A rectangle off the field touches nothing.
         assert!(terrain_chunks_in(&heights, [400.0, 400.0], [500.0, 500.0]).is_empty());
         // Two chunks along x and one along z, whichever corner comes first: in column order.
         assert_eq!(
             terrain_chunks_in(&heights, [100.0, 100.0], [106.0, 102.0]),
-            vec![[1, 1], [2, 1]]
+            vec![[64, 64], [128, 64]]
         );
         assert_eq!(
             terrain_chunks_in(&heights, [106.0, 102.0], [100.0, 100.0]),
-            vec![[1, 1], [2, 1]]
+            vec![[64, 64], [128, 64]]
         );
         // One chunk, made alone, is the one the walk makes.
         let alone = terrain_chunk_at(&heights, 64, 128).unwrap();
