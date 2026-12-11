@@ -55,6 +55,7 @@ mod hud_scripts;
 mod impact_marks;
 mod inspect;
 mod inventory;
+mod ischaemia;
 mod joints;
 mod journal;
 mod lantern;

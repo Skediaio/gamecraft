@@ -709,6 +709,14 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A limb of a character was lost for good: it had been without blood under a tourniquet
+    /// as long as the `ischaemia` block of its zone says (`docs/design/ballistics.md`,
+    /// *Treatment and healing*). `target` the character; the event has no `who`.
+    LimbLost {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// An action a pack declares turned on or off for a character
     /// (`docs/design/controls.md`, *A pack's own actions*). `who` is the character; the
     /// event has no `target`. The expressions `action` and `action_went_on` read what is on.
@@ -866,6 +874,7 @@ impl When {
             When::TreatmentInterrupted { .. } => "treatment_interrupted",
             When::Died { .. } => "died",
             When::Revived { .. } => "revived",
+            When::LimbLost { .. } => "limb_lost",
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
             When::Weapon { .. } => "weapon",
@@ -937,14 +946,17 @@ impl When {
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
     /// An `action`, a `weapon`, a `clip_ended` or a `fall` event is about its character alone.
     pub fn has_target(&self) -> bool {
-        self.has_who()
-            && !matches!(
-                self,
-                When::Action { .. }
-                    | When::Weapon { .. }
-                    | When::ClipEnded { .. }
-                    | When::Fall { .. }
-            )
+        // `limb_lost` is about a character and has nobody acting: the one with a `$target`
+        // and no `$who`.
+        matches!(self, When::LimbLost { .. })
+            || (self.has_who()
+                && !matches!(
+                    self,
+                    When::Action { .. }
+                        | When::Weapon { .. }
+                        | When::ClipEnded { .. }
+                        | When::Fall { .. }
+                ))
     }
 
     fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
@@ -1001,6 +1013,11 @@ impl When {
             When::Fall { who } => {
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::LimbLost { target } => {
+                if let Some(target) = target {
+                    target.validate(ctx, &field("target"))?;
                 }
             }
             When::Lamp { target, who, .. } => {

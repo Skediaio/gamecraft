@@ -452,6 +452,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
             | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
+            | (Happening::Sim(EventKind::LimbLost { .. }), When::LimbLost { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
             | (Happening::Sim(EventKind::Contact { .. }), When::Contact { .. })
@@ -1127,6 +1128,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Weapon { who, .. }
         | When::ClipEnded { who, .. }
         | When::Fall { who } => (None, who.as_ref(), "who"),
+        // About a character, with nobody acting.
+        When::LimbLost { target } => (target.as_ref(), None, "target"),
         When::Interact { target, who }
         | When::Entered { who, target }
         | When::Exited { who, target }
