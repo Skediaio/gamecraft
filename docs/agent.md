@@ -130,10 +130,12 @@ true}` makes it the document, as one undo step.
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **What a tick did.** `sim.state` also answers `work`: `{solid_tests, character_tests,
-  task_looks, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
-  wheel_casts}}`, the counts of the last tick: the pushes the characters' steps needed against
-  solids and against other characters' capsules, the tasks the workers looked at to find
-  work (`design/tasks.md`, *Choosing at scale*), the rigid bodies the physics stepped and
+  task_looks, cover_rays, cover_weighs, physics: {awake_bodies, sleeping_bodies,
+  contact_pairs, touching_pairs, joints, wheel_casts}}`, the counts of the last tick: the
+  pushes the characters' steps needed against solids and against other characters' capsules,
+  the tasks the workers looked at to find work (`design/tasks.md`, *Choosing at scale*), the
+  rays the cover searches of the behaviours cast and the places they weighed
+  (`design/ai.md`, *The query*; since 2026-12-11), the rigid bodies the physics stepped and
   those it left asleep, the pairs of colliders it kept and those of them that touch, the
   joints, and the wheels it cast down (four for a car). The same ticks give the same counts
   on every machine. They say what a world costs: a tick is as long as what is awake, a

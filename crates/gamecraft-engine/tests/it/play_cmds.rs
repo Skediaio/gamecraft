@@ -614,6 +614,84 @@ fn start_on_a_world_without_characters() {
     );
 }
 
+#[test]
+fn sim_state_counts_the_cover_queries_of_the_tick() {
+    // The work of a tick (AGENTS.md rule 18) says too what the cover queries of the behaviours
+    // cost: `cover_rays` and `cover_weighs` (2026-12-11), 0 before the first tick and in a
+    // tick nobody looked for cover in. A guard behind a low wall, as `low_wall.rs` stages it.
+    let mut s = Session::new(World::new("Low wall", 17));
+    s.run(
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )
+    .unwrap();
+    s.run(
+        "environment.set",
+        &json!({"time_of_day_h": 12, "wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )
+    .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Wall", "at": [12, -3], "components": [
+            {"type": "shape", "kind": "box", "size": [8, 1, 0.5], "solid": true}]}),
+    )
+    .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Guard", "at": [12, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+             "dispersion_mrad": 0.5, "magazine": 30},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0,
+             "spot_time_s": 0.5, "cover_search_m": 12, "engage_range_m": 200,
+             "view_range_m": 100, "calm_s": 600},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )
+    .unwrap();
+    s.run(
+        "entity.add",
+        &json!({"name": "Blue", "at": [12, -30], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+             "dispersion_mrad": 0.5, "magazine": 30},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let work =
+        |s: &mut Session| s.run("sim.state", &json!({"hash": false})).unwrap()["work"].clone();
+    let counts = |w: &Value| {
+        (
+            w["cover_rays"].as_u64().unwrap(),
+            w["cover_weighs"].as_u64().unwrap(),
+        )
+    };
+    // Before the first tick nothing was done.
+    assert_eq!(counts(&work(&mut s)), (0, 0), "{}", work(&mut s));
+    let (mut rays, mut weighs, mut ticks_that_looked) = (0, 0, 0);
+    for _ in 0..120 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let w = work(&mut s);
+        let (r, g) = counts(&w);
+        // Two rays a weigh at least: the eyes and the chest of a threat.
+        assert!(r >= 2 * g, "{w}");
+        rays += r;
+        weighs += g;
+        ticks_that_looked += usize::from(g > 0);
+    }
+    assert!(ticks_that_looked > 0, "the guard looks for cover");
+    assert!(rays > 0 && weighs > 0);
+    let sim = s.live().unwrap();
+    assert_eq!((sim.cover_rays(), sim.cover_weighs()), (rays, weighs));
+    // A tick nobody looks for cover in counts none: the world of `field()` has no behaviour.
+    let mut plain = field();
+    plain.run("sim.step", &json!({"ticks": 30})).unwrap();
+    assert_eq!(
+        counts(&plain.run("sim.state", &json!({"hash": false})).unwrap()["work"]),
+        (0, 0)
+    );
+}
+
 /// A flat field: `Player` at the origin, `Other` 20 m east, `Shooter` (with a rifle) 20 m west.
 fn field() -> Session {
     let mut s = Session::new(World::new("Field", 4));

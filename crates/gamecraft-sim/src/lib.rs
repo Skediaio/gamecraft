@@ -1314,6 +1314,13 @@ pub struct TickWork {
     /// How many tasks the workers looked at to find work in the tick ([`tasks`]): the work
     /// of choosing. Nothing in a world without a worker looking.
     pub task_looks: u64,
+    /// The lines the cover queries of the behaviours cast in the tick
+    /// ([`cover::CoverWork::rays`]): of sight, of the way and of a peek. Nothing in a tick
+    /// nobody looked for cover in (2026-12-11).
+    pub cover_rays: u64,
+    /// The places those queries weighed in the tick ([`cover::CoverWork::weighs`]): a
+    /// candidate each, and more for a low wall's or a trunk's places.
+    pub cover_weighs: u64,
 }
 
 impl TickWork {
@@ -1323,6 +1330,8 @@ impl TickWork {
         character_tests: 0,
         physics: physics::Work::ZERO,
         task_looks: 0,
+        cover_rays: 0,
+        cover_weighs: 0,
     };
 }
 
@@ -1395,6 +1404,11 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// The lines the cover queries of the behaviours have cast in the ticks so far: the work
+    /// ([`Sim::cover_rays`]). A query of a caller's is a read and is not counted.
+    cover_rays: u64,
+    /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
+    cover_weighs: u64,
     /// The work of the last tick stepped ([`Sim::tick_work`]).
     tick_work: TickWork,
     /// The work of the physics of every tick since the start, summed tick by tick
@@ -1907,6 +1921,8 @@ impl Sim {
             team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
+            cover_rays: 0,
+            cover_weighs: 0,
             tick_work: TickWork::ZERO,
             physics_work: physics::Work::ZERO,
             layers_crossed: 0,
@@ -3420,14 +3436,28 @@ impl Sim {
     /// standing at `ask.feet`) can take cover from `ask.threats`, best first. A read: nothing
     /// changes, the hash included.
     pub fn cover(&self, ask: &cover::CoverAsk<'_>) -> Vec<cover::CoverPoint> {
-        cover::evaluate(
+        self.cover_counted(ask).0
+    }
+
+    /// [`Sim::cover`], and what the query did ([`cover::CoverWork`]): how many places it
+    /// weighed and how many rays it cast. A query of a caller's is a read: its work is not
+    /// added to the run's ([`Sim::cover_rays`], [`Sim::cover_weighs`]), which count what the
+    /// behaviours' queries did in the ticks.
+    pub fn cover_counted(
+        &self,
+        ask: &cover::CoverAsk<'_>,
+    ) -> (Vec<cover::CoverPoint>, cover::CoverWork) {
+        let mut work = cover::CoverWork::ZERO;
+        let found = cover::evaluate(
             &self.world,
             self.heights.as_deref(),
             Some(&self.index),
             &self.solids,
             &self.plants,
             ask,
-        )
+            &mut work,
+        );
+        (found, work)
     }
 
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
@@ -3759,11 +3789,27 @@ impl Sim {
     }
 
     /// The work of the last tick stepped ([`TickWork`]): the solids the characters' steps
-    /// tested and the characters the projectiles' substeps tested in that tick, and what the
-    /// physics' step of it did. All zero before the first tick. The same for two runs that
-    /// agree, as the hash is (AGENTS.md rule 18).
+    /// tested, the characters the projectiles' substeps tested, the tasks the workers looked
+    /// at, the rays the cover queries cast and the places they weighed in that tick, and what
+    /// the physics' step of it did. All zero before the first tick. The same for two runs
+    /// that agree, as the hash is (AGENTS.md rule 18).
     pub fn tick_work(&self) -> TickWork {
         self.tick_work
+    }
+
+    /// The lines the cover queries of the behaviours have cast in the ticks since the start
+    /// ([`cover::CoverWork::rays`]): the work of a run, for a test that divides by its
+    /// ticks, as [`Sim::solid_tests`] is read. The ticks' [`TickWork::cover_rays`] added up;
+    /// a query of a caller's ([`Sim::cover`], `query.cover`) is a read and counts nowhere.
+    pub fn cover_rays(&self) -> u64 {
+        self.cover_rays
+    }
+
+    /// The places the cover queries of the behaviours have weighed in the ticks since the
+    /// start ([`cover::CoverWork::weighs`]): the work of a run. The ticks'
+    /// [`TickWork::cover_weighs`] added up.
+    pub fn cover_weighs(&self) -> u64 {
+        self.cover_weighs
     }
 
     /// The physics' work of every tick since the start, summed tick by tick
@@ -4555,6 +4601,9 @@ impl Sim {
             *claims.entry(held.target).or_default() += 1;
         }
         let default_behaviour = gamecraft_world::Behaviour::default();
+        // What the decisions' cover queries do ([`cover::CoverWork`]): read after the loop,
+        // while no decision borrows the world any more.
+        let mut cover_work = cover::CoverWork::ZERO;
         let mut ids: Vec<EntityId> = self
             .brains
             .keys()
@@ -4628,6 +4677,7 @@ impl Sim {
                 tick: self.tick,
                 teams: &teams,
                 minds: &self.teams,
+                work: core::cell::Cell::new(cover::CoverWork::ZERO),
             };
             let mut next = brain.cloned();
             let walk = self.walks.get_mut(&id);
@@ -4650,8 +4700,12 @@ impl Sim {
             } else {
                 continue;
             };
+            cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
+        // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
+        self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
+        self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);
         // Asked for, giving way and climbing again from this tick on: what the last tick
         // asked is gone.
         self.wanted.clear();
@@ -5431,6 +5485,7 @@ impl Sim {
             // stood at when it began.
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
             let looks_before = self.task_looks;
+            let (rays_before, weighs_before) = (self.cover_rays, self.cover_weighs);
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -6032,6 +6087,8 @@ impl Sim {
                 character_tests: self.character_tests.saturating_sub(characters_before),
                 physics: self.physics.last_work(),
                 task_looks: self.task_looks.saturating_sub(looks_before),
+                cover_rays: self.cover_rays.saturating_sub(rays_before),
+                cover_weighs: self.cover_weighs.saturating_sub(weighs_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }

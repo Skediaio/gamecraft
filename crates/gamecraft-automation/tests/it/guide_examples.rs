@@ -147,6 +147,8 @@ fn the_crate_yard_example_runs() {
             "solid_tests": 0,
             "character_tests": 0,
             "task_looks": 0,
+            "cover_rays": 0,
+            "cover_weighs": 0,
             "physics": {
                 "awake_bodies": 0,
                 "sleeping_bodies": 0,

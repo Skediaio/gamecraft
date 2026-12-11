@@ -2278,9 +2278,10 @@ fn state_spec() -> CommandSpec {
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
-             physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
-             wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
-             time_scale}}, wetness?, turns?, move_pending?}}"
+             task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
+             contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
+             evicted}}, clock: {{date, time_of_day_h, time_scale}}, wetness?, turns?, \
+             move_pending?}}"
         ),
         json!({}),
     )
@@ -2355,7 +2356,9 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// What the simulation did in its last tick, as counts (AGENTS.md rule 18): the solids the
-/// characters' steps tested, the characters the projectiles tested, and the physics' own work
+/// characters' steps tested, the characters the projectiles tested, the tasks the workers
+/// looked at, the rays the cover queries of the behaviours cast and the places they weighed
+/// (`gamecraft_sim::cover::CoverWork`; 2026-12-11), and the physics' own work
 /// (`gamecraft_sim::physics::Work`): the dynamic bodies awake and asleep as the step left
 /// them, the contact pairs the narrow phase holds and those that touch, the joints solved and
 /// the wheel casts made. `sim.state` lists it, so an agent sees what a tick costs without a
@@ -2366,6 +2369,8 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
         "task_looks": work.task_looks,
+        "cover_rays": work.cover_rays,
+        "cover_weighs": work.cover_weighs,
         "physics": {
             "awake_bodies": work.physics.awake_bodies,
             "sleeping_bodies": work.physics.sleeping_bodies,

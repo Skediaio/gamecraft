@@ -289,6 +289,23 @@ of the query is in the state hash. A character on its own takes the best reachab
 protects (*The cycle*); a member of a team that bounds chooses by what bounding needs
 (*Teams*).
 
+**The work of the query is counted** (2026-12-11, AGENTS.md rule 18). A **weigh** is a place
+weighed for one body: a candidate each, one more for every place around a low wall that a
+standing body is seen at (crouched; and standing first where a body that is down is asked
+for), and up to three a fallen trunk's. A **ray** is one line the query casts through the
+spatial index: of sight to the eyes and to the chest of every threat a place is weighed
+against, again from the highest ground within the arrival slack where the relief hides it,
+through the leaves for concealment (two a threat, where a table of species is handed over),
+the way to a place at knee height (one when it is straight; one, four, four and up to twelve
+more round the corners of the solid in the way) and a peek (one, and up to twelve more for one
+that steps sideways). What the behaviours' queries did in the ticks is the tick's work
+(`sim.state`'s `work`: `cover_rays` and `cover_weighs`) and the sums of the run
+(`Sim::cover_rays`, `Sim::cover_weighs`); a `query.cover` of a caller's is a read and counts
+nowhere. The counts are in no hash, and the same on every machine for the same ticks. A bare
+field with one low wall and one threat, searched 10 m around, is 41 weighs: 33 candidates, and
+the wall's eight places weighed again crouched; and 82 rays of sight besides those of the ways
+and the peeks (`cover_work.rs`).
+
 ### A hedge is a wall
 
 Plants of a species the library grows as a hedge (`species.list` says the category `hedge`;
