@@ -101,6 +101,9 @@ const LAYER_COLORS: [[f32; 4]; mesh::TERRAIN_LAYERS] = [
 const GROUND_COLOR: [f32; 3] = [0.065, 0.11, 0.03];
 /// With painted layers the ground plane is the first layer's colour times this (far land).
 const GROUND_SHADE: f32 = 0.87;
+/// What one instance of an item uploads as (VisionCraft's instance: a model matrix). Counted
+/// with what a build in parts uploads, as a cell's cost is ([`WorldRenderer::streaming_cell_cost`]).
+const INSTANCE_BYTES: u64 = 64;
 /// The endless ground's colour: the first painted layer's, shaded ([`GROUND_SHADE`]), or the
 /// one ground where nothing is painted.
 fn ground_color(layers: &[TerrainLayer]) -> [f32; 3] {
@@ -2893,6 +2896,9 @@ pub struct WorldRenderer {
     /// ([`gamecraft_project::streaming::StreamCost`]), for the report
     /// ([`WorldRenderer::streaming`]); `None` before any.
     stream_cost: Option<StreamCost>,
+    /// Whether the streamer's cells changed by a live frame's budgets and the change was not
+    /// built yet: the next build says so in its cost ([`StreamCost::budgeted`]).
+    stream_budgeted: bool,
     /// The scene in parts, while cells are streamed ([`WorldRenderer::rebuild_parts`]):
     /// `None` while the whole world is drawn from one build, before the streamer's first
     /// update and when streaming is off.
@@ -3832,6 +3838,7 @@ impl WorldRenderer {
             stream_view: None,
             stream_counts: StreamingCounts::default(),
             stream_cost: None,
+            stream_budgeted: false,
             synced: None,
             last_world: None,
             light_spots: None,
@@ -4098,6 +4105,9 @@ impl WorldRenderer {
             // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
             // resident cells with the world as it was adds the parts of the cells that came
             // in and drops those of the cells that left.
+            // The cells a live frame brought in by its budgets, built by the sync after the
+            // frame ([`Self::stream_at`]): its change is the frame's.
+            let budgeted = budgeted || self.stream_budgeted;
             let in_parts = self.in_parts();
             let standing = before.and_then(|b| source.changed_entities_since(b));
             let stale = in_parts && (self.stream_parts.is_none() || self.stale_models(source));
@@ -4124,6 +4134,7 @@ impl WorldRenderer {
                 ),
             }
             self.rebuilds += 1;
+            self.stream_budgeted = false;
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
@@ -4207,8 +4218,10 @@ impl WorldRenderer {
     /// cells; a frame or a picture finds the eye itself. A point that is not a number
     /// changes nothing.
     pub fn set_view_point(&mut self, eye: [f64; 3]) {
-        if let Some(streamer) = self.streaming.as_mut() {
-            streamer.update(eye, None);
+        if let Some(streamer) = self.streaming.as_mut()
+            && streamer.update(eye, None)
+        {
+            self.stream_budgeted = false;
         }
     }
 
@@ -4252,7 +4265,9 @@ impl WorldRenderer {
     fn stream_at(&mut self, eye: [f64; 3], settled: bool, field: Option<&HeightField>) -> bool {
         if let Some(streamer) = self.streaming.as_mut() {
             if settled {
-                streamer.update(eye, None);
+                if streamer.update(eye, None) {
+                    self.stream_budgeted = false;
+                }
             } else {
                 // A live frame: by both budgets, counting what each cell would upload before
                 // anything is.
@@ -4267,7 +4282,7 @@ impl WorldRenderer {
                     room_atlases,
                     ..
                 } = self;
-                streamer.update_budgeted(eye, cells, bytes, &mut |cell| {
+                if streamer.update_budgeted(eye, cells, bytes, &mut |cell| {
                     cell_cost_of(
                         last_world.as_ref(),
                         stream_parts.as_ref(),
@@ -4277,7 +4292,9 @@ impl WorldRenderer {
                         room_atlases,
                         cell,
                     )
-                });
+                }) {
+                    self.stream_budgeted = true;
+                }
             }
         }
         if !self.stream_outdated() {
@@ -12111,7 +12128,16 @@ impl Scene<'_> {
             .collect();
         let id = self.r.add_lod_item(&lods, instances);
         self.built.items.push(id);
+        self.count_instances(instances.len());
         id
+    }
+
+    /// What the `n` instances an item is made with upload as ([`INSTANCE_BYTES`]).
+    fn count_instances(&mut self, n: usize) {
+        self.built.uploaded = self
+            .built
+            .uploaded
+            .saturating_add(n as u64 * INSTANCE_BYTES);
     }
 
     /// The material of a plain linear colour: the world's, made the first time a build asks
@@ -12432,6 +12458,7 @@ impl Scene<'_> {
                     .add_lod_item(&[(units.of(kind), material, until as f32)], &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.built.items.push(item);
+                self.count_instances(instances.len());
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
             }
@@ -13386,6 +13413,7 @@ impl Scene<'_> {
         let item = self.r.add_lod_item(parts, instances);
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
+        self.count_instances(instances.len());
         RowItem {
             item,
             mover,
@@ -13652,6 +13680,7 @@ impl Scene<'_> {
                 let item = self.r.add_lod_item(&lods, &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.built.items.push(item);
+                self.count_instances(instances.len());
             } else {
                 self.add_item(&parts, &instances);
             }
@@ -13936,6 +13965,7 @@ impl Scene<'_> {
             // A glow casts no shadow: an opaque quad in front of a wall would shade the wall.
             self.r.set_item_shadow_cascades(item, u8::MAX);
             self.built.items.push(item);
+            self.count_instances(instances.len());
             self.built.glows.push(GlowItem {
                 item,
                 placed: group.placed.into_iter().map(|(p, _)| p).collect(),

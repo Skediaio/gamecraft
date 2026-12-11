@@ -512,6 +512,194 @@ fn a_live_frame_brings_the_cells_in_by_its_budget_along_a_path() {
     }
 }
 
+/// Brings every cell within the radius in by live frames at `camera`, from a scene that was
+/// not built for that place, and says what each change cost, in order.
+fn changes_by_frames(
+    renderer: &mut WorldRenderer,
+    world: &World,
+    heights: &HeightField,
+    camera: Camera,
+) -> Vec<gamecraft_project::streaming::StreamCost> {
+    let view = CameraView::from(camera);
+    let mut time_s = 0.0;
+    let mut changes = Vec::new();
+    loop {
+        let problems = renderer.sync(world, Some(heights));
+        assert!(problems.is_empty(), "{problems:?}");
+        renderer.advance_view(&view, time_s).unwrap();
+        time_s += 0.05;
+        let report = renderer.streaming().unwrap();
+        if let Some(cost) = report.last_change {
+            changes.push(cost);
+        }
+        assert!(
+            changes.len() < 400,
+            "it never settled: {} resident, {} pending",
+            report.resident.len(),
+            report.pending.len()
+        );
+        if report.pending.is_empty() && report.point == Some(camera.position) {
+            // The cells the last frame brought in are built by the sync of the next frame.
+            let problems = renderer.sync(world, Some(heights));
+            assert!(problems.is_empty(), "{problems:?}");
+            let report = renderer.streaming().unwrap();
+            assert!(report.pending.is_empty());
+            if let Some(cost) = report.last_change {
+                changes.push(cost);
+            }
+            return changes;
+        }
+    }
+}
+
+/// What a cube of the yards below uploads as it comes in: one instance of a unit mesh.
+const CUBE_BYTES: u64 = 64;
+
+/// What a terrain chunk of the yards below (128 m squares, 64 cells of 2 m) uploads as: its
+/// mesh with its layers' weights, and the instance of its item.
+fn chunk_upload() -> u64 {
+    gamecraft_render::mesh::chunk_bytes(64, 64) + CUBE_BYTES
+}
+
+/// What the apron under the yards below uploads as: its mesh and the instance of its item.
+fn apron_upload(heights: &HeightField) -> u64 {
+    let apron = gamecraft_render::mesh::terrain_apron(heights, 0.0);
+    gamecraft_render::mesh::terrain_chunk_bytes(&apron) + CUBE_BYTES
+}
+
+/// What a change of the yards below uploaded, from what it says: the chunks its cells were
+/// the first of, and whether it brought the apron (the whole field became resident).
+fn what_a_change_uploaded(
+    cost: &gamecraft_project::streaming::StreamCost,
+    heights: &HeightField,
+) -> (u64, bool) {
+    let over = cost
+        .cells_bytes
+        .saturating_sub(CUBE_BYTES * cost.cells_added as u64);
+    let (chunk, apron) = (chunk_upload(), apron_upload(heights));
+    for chunks in 0..=2 {
+        for with_apron in [false, true] {
+            if chunk * chunks + u64::from(with_apron) * apron == over {
+                return (chunks, with_apron);
+            }
+        }
+    }
+    panic!("nothing but cubes' instances, chunks and the apron: {cost:?} ({over} bytes over)");
+}
+
+/// A cell a frame: a change uploads that cell's own bytes, counted before anything is, never
+/// the scene's: a cube's instance, a terrain chunk where the cell is the first of its chunk,
+/// and the apron where the last chunk came in. Every cube, every chunk and the apron are
+/// uploaded once over the walk.
+#[test]
+fn a_change_of_one_cell_uploads_that_cells_bytes_and_the_report_says_so() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (size, spacing) = (256.0, 32);
+    let (world, heights) = yard(size, spacing, |_, _| true);
+    renderer
+        .set_streaming(StreamingSettings {
+            radius_m: 100.0,
+            band_m: 0.0,
+            cells_per_frame: 1,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
+            cell_m: 32.0,
+        })
+        .unwrap();
+    let camera = camera([0.0, 60.0, 0.0], [30.0, 0.0, 60.0]);
+    let changes = changes_by_frames(&mut renderer, &world, &heights, camera);
+    let chunks = gamecraft_render::mesh::terrain_chunk_count(&heights) as u64;
+    assert_eq!(
+        changes.len(),
+        within(100.0, 32.0, 0.0, 0.0).len(),
+        "a change for every cell within the radius"
+    );
+    let (mut brought, mut aprons) = (0, 0);
+    for cost in &changes {
+        assert_eq!((cost.cells_added, cost.cells_dropped), (1, 0));
+        assert!(cost.budgeted, "a live frame's change: {cost:?}");
+        assert!(cost.scene_bytes > 0, "the far levels were built: {cost:?}");
+        let (chunks_here, apron_here) = what_a_change_uploaded(cost, &heights);
+        brought += chunks_here;
+        aprons += usize::from(apron_here);
+    }
+    assert_eq!(
+        (brought, aprons),
+        (chunks, 1),
+        "every chunk came in once, and the apron with the last: {changes:?}"
+    );
+}
+
+/// With a small budget in bytes a frame brings cells in until the first that would pass it,
+/// nearest first: a frame that brings no chunk uploads as many cubes as fit the budget, and
+/// one whose first cell brings a chunk uploads that chunk and as many cubes more. A frame
+/// brings one cell in at the least, whatever it weighs.
+#[test]
+fn a_frame_keeps_within_its_budget_in_bytes_except_for_its_first_cell() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (size, spacing) = (256.0, 32);
+    let (world, heights) = yard(size, spacing, |_, _| true);
+    let budget = 300_u64;
+    renderer
+        .set_streaming(StreamingSettings {
+            radius_m: 100.0,
+            band_m: 0.0,
+            cells_per_frame: 16,
+            budget_bytes: budget,
+            cell_m: 32.0,
+        })
+        .unwrap();
+    let camera = camera([0.0, 60.0, 0.0], [30.0, 0.0, 60.0]);
+    let changes = changes_by_frames(&mut renderer, &world, &heights, camera);
+    let chunks = gamecraft_render::mesh::terrain_chunk_count(&heights) as u64;
+    assert!(changes.len() >= 4, "{} frames", changes.len());
+    let fits = budget / CUBE_BYTES;
+    let mut many = 0;
+    let mut chunk_frames = 0;
+    let mut brought = 0;
+    for (i, cost) in changes.iter().enumerate() {
+        assert!(
+            cost.budgeted,
+            "the cells came in by a live frame's budgets: {cost:?}"
+        );
+        assert!(
+            cost.cells_added >= 1,
+            "a frame brings one cell in at the least"
+        );
+        let (chunks_here, _) = what_a_change_uploaded(cost, &heights);
+        assert!(chunks_here <= 2, "{cost:?}");
+        brought += chunks_here;
+        if cost.cells_added > 1 {
+            many += 1;
+        }
+        if chunks_here > 0 {
+            chunk_frames += 1;
+            continue;
+        }
+        // Cubes only: as many as fit the budget, and more while cells were waiting.
+        assert!(
+            cost.cells_added as u64 <= fits,
+            "within the budget: {cost:?}"
+        );
+        if i + 1 < changes.len() {
+            assert_eq!(
+                cost.cells_added as u64, fits,
+                "the next cube would have passed the budget: {cost:?}"
+            );
+        }
+    }
+    assert_eq!(brought, chunks, "every chunk brought once");
+    assert!(chunk_frames >= 1, "the first frame brings a chunk");
+    assert!(many >= 2, "frames bring several cells in: {changes:?}");
+    assert!(
+        changes.iter().all(|cost| cost.cells_dropped == 0),
+        "nothing leaves at a place that stands"
+    );
+}
+
 /// A picture is built for its eye when the sync did not know it: the host hands the height
 /// field. Without it the picture is drawn as the scene is and says so in its problems.
 #[test]

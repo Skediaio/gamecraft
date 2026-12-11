@@ -432,6 +432,14 @@ fn entity_cost(
     if e.water().is_some() {
         return EntityCost::Unknown;
     }
+    // An instance of an item per thing the entity shows in its cell: its shape, its model,
+    // its plant, a decal's quad, a glow's quad.
+    let instances = usize::from(e.visible_shape().is_some())
+        + usize::from(e.visible_model().is_some())
+        + usize::from(e.plant().is_some())
+        + usize::from(e.decal().is_some())
+        + usize::from(e.visible_glow().is_some());
+    bytes = bytes.saturating_add(instances as u64 * INSTANCE_BYTES);
     EntityCost::Bytes(bytes)
 }
 
@@ -569,7 +577,10 @@ impl WorldRenderer {
         let mut parts = StreamParts::new(cell_m);
         parts.index = CellIndex::of(source, cell_m);
         self.stream_parts = Some(parts);
-        self.build_parts(source, view, heights, &cells, 0, false);
+        // The cells came in by a live frame's budgets when the frame moved the streamer
+        // ([`WorldRenderer::stream_at`]); a picture's and a view point's come in at once.
+        let budgeted = self.stream_budgeted;
+        self.build_parts(source, view, heights, &cells, 0, budgeted);
     }
 
     /// A change of the resident cells with the world as it was: the cells that left drop their
@@ -914,9 +925,11 @@ impl WorldRenderer {
         };
         parts.shape = Some(FieldShape::of(field));
         let touches = |min: [f64; 2], max: [f64; 2]| {
+            // A cell is half-open ([`mesh::chunk_starts`]): its far edge, on a chunk's first
+            // sample, does not keep that chunk.
             resident.iter().any(|cell| {
                 let [[x0, z0], [x1, z1]] = cell_rect(*cell, cell_m);
-                x0 <= max[0] && min[0] <= x1 && z0 <= max[1] && min[1] <= z1
+                x0 < max[0] && min[0] < x1 && z0 < max[1] && min[1] < z1
             })
         };
         // The chunks nothing touches go.
@@ -1234,8 +1247,10 @@ pub(super) fn cell_cost_of(
             [x1, z1],
         ) {
             if !parts.chunks.contains_key(&key) {
+                // The chunk's mesh, and the instance of its item.
                 bytes = bytes
-                    .saturating_add(mesh::chunk_bytes_of(shape.cols, shape.rows, key[0], key[1]));
+                    .saturating_add(mesh::chunk_bytes_of(shape.cols, shape.rows, key[0], key[1]))
+                    .saturating_add(INSTANCE_BYTES);
             }
         }
     }

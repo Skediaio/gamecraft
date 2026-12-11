@@ -311,7 +311,16 @@ pub fn chunk_starts(
             let most = (cells - 1) / TERRAIN_CHUNK_CELLS;
             let chunk_of =
                 |metres: f64| ((metres - start) / cell_m / TERRAIN_CHUNK_CELLS as f64).floor();
-            let (first, last) = (chunk_of(lo), chunk_of(hi));
+            let (first, mut last) = (chunk_of(lo), chunk_of(hi));
+            // The far edge is the first sample outside the rectangle: where it is a chunk's
+            // first sample, exactly (a number, not a hair off it), that chunk is not reached.
+            let samples = (hi - start) / cell_m;
+            if hi > lo
+                && samples.fract() == 0.0
+                && (samples / TERRAIN_CHUNK_CELLS as f64).fract() == 0.0
+            {
+                last -= 1.0;
+            }
             if !first.is_finite() || !last.is_finite() || last < 0.0 || first > most as f64 {
                 return None;
             }
@@ -1545,20 +1554,32 @@ mod tests {
             9
         );
         // A cell of 128 m at the origin: the chunks of samples 0..64 and 64..128 along each
-        // axis: four, as the cell's edge at x = 0 is sample 75, in the second chunk.
+        // axis: four, as the cell's edge at x = 0 is sample 75, in the second chunk. A cell
+        // whose far edge is a chunk's first sample reaches that chunk's neighbour only.
         assert_eq!(
             terrain_chunks_in(&heights, [-64.0, -64.0], [64.0, 64.0]),
             vec![[0, 0], [0, 64], [64, 0], [64, 64]]
         );
+        assert_eq!(
+            terrain_chunks_in(&heights, [-22.0, -22.0], [106.0, 106.0]),
+            vec![[64, 64]]
+        );
         // A rectangle off the field touches nothing.
         assert!(terrain_chunks_in(&heights, [400.0, 400.0], [500.0, 500.0]).is_empty());
-        // Two chunks along x and one along z, whichever corner comes first: in column order.
+        // One chunk along x and one along z, whichever corner comes first: the far edge, x =
+        // 106, is the second chunk's first sample (the field starts at -150), and a chunk is
+        // not reached by its first sample alone.
         assert_eq!(
             terrain_chunks_in(&heights, [100.0, 100.0], [106.0, 102.0]),
-            vec![[64, 64], [128, 64]]
+            vec![[64, 64]]
         );
         assert_eq!(
             terrain_chunks_in(&heights, [106.0, 102.0], [100.0, 100.0]),
+            vec![[64, 64]]
+        );
+        // A hair past that sample reaches it.
+        assert_eq!(
+            terrain_chunks_in(&heights, [100.0, 100.0], [106.001, 102.0]),
             vec![[64, 64], [128, 64]]
         );
         // One chunk, made alone, is the one the walk makes.

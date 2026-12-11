@@ -126,10 +126,10 @@ largest radius that fits. A view never walks a grid of millions.
 - A live frame's budget is **in cells and in bytes** (`budget_bytes`, 8 MiB by default): a
   frame brings in at most `cells_per_frame` cells, and stops before the first that would
   bring what the frame uploaded past the bytes. What a cell costs is counted before anything
-  is uploaded: its entities' geometry and the terrain chunks it brings (44 bytes a vertex, 4
-  an index, 8 a vertex more for a terrain chunk's layer weights), the textures of the models
-  and images it shows that are not read yet, and the far level of its cell; what stands
-  already costs nothing. A cell whose cost is not known (a file is not read yet) comes in
+  is uploaded: its entities' geometry (44 bytes a vertex, 4 an index, 64 an instance of an
+  item) and the terrain chunks it brings (8 bytes a vertex more for their layer weights), the
+  textures of the models and images it shows that are not read yet; what stands already
+  costs nothing. A cell whose cost is not known (a file is not read yet) comes in
   only as a frame's first cell. A frame brings one cell in at the least, whatever it weighs,
   so that nothing starves: the budget bounds a frame, it never blocks.
 
