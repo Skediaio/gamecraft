@@ -7254,6 +7254,188 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Ischaemia (`docs/design/ballistics.md`, *Treatment and healing*): a soldier's right
+/// thigh says its limb suffers after 60 s without blood and is lost after 180 s. A medic
+/// within reach ties a tourniquet on it in no time, from the second tick; at half past two
+/// minutes the leg works at one half, at the tick it has been 180 s without blood it is lost
+/// for good, and the tourniquet comes off a tick later, to no effect. The hash after each,
+/// the checkpoints every second, every event and the `sim.state` of what the limb remembers:
+/// the same natively and in wasm.
+pub fn limb_ischaemia(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("limb-ischaemia", 46);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        ischaemia: Some(gamecraft_world::Ischaemia {
+            suffers_after_s: 60.0,
+            lost_after_s: 180.0,
+        }),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 100.0,
+                    current: 100.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    let keep = |answer: &Value, events: &mut Vec<String>| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+    };
+    // One tick for the bodies to settle; the tourniquet is asked for in tick 1 and goes on
+    // in no time: on from the start of tick 2. By the end of tick t the limb was t - 1
+    // ticks without blood: 3600 at tick 3601, 7200 at 7201, 10800 at 10801.
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "kind": "tourniquet", "duration_s": 0}}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("tourniquet on")?;
+    // Tick 3601: one second short of what the limb bears, sound still.
+    play.step(3_599)?;
+    play.mark("sixty seconds")?;
+    // Tick 7201: two minutes without blood, one minute of them on the line: one half.
+    play.step(3_600)?;
+    play.mark("half")?;
+    // Tick 10801: three minutes without blood. Lost, for good.
+    play.step(3_599)?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("lost")?;
+    // Off a tick later: nothing comes back.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "kind": "tourniquet", "duration_s": 0, "remove": true}}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("tourniquet off")?;
+    play.step(58)?;
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            ["treating", "treated", "limb_lost"]
+                .iter()
+                .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+                .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = ["treating", "treated", "limb_lost", "treating", "treated"];
+    if story != told {
+        return Err(format!(
+            "the ischaemia did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let mut lost = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"limb_lost\""));
+    let as_told = lost.next().is_some_and(|e| {
+        e.contains("\"tick\":10801")
+            && e.contains("\"limb\":\"leg_right\"")
+            && e.contains("\"without_blood_s\":180.0")
+    });
+    if !as_told || lost.next().is_some() {
+        return Err(format!("the limb lost is not told as it was: {events:?}"));
+    }
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let target = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| cs.iter().find(|c| c["name"] == "Target").cloned())
+        .ok_or("the target is not listed")?;
+    let ischaemia = target.get("ischaemia");
+    let limbs = target.get("limbs");
+    if ischaemia
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 180.0, "function": 0.0, "lost": true}]))
+        || limbs
+            != Some(&json!({"arm_left": 1.0, "arm_right": 1.0, "leg_left": 1.0,
+            "leg_right": 0.0, "lost": ["leg_right"]}))
+        || target.get("tourniquets").is_some()
+    {
+        return Err(format!("the target's state is not as told: {target}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("ischaemia".to_owned(), hash_text(&target.to_string())));
+    Ok(())
+}
+
 /// Down, revive and die (`docs/design/ballistics.md`, *Down, revive and die*): two soldiers
 /// whose `health` has its `incapacitation` block on (ten seconds, back with three tenths) are
 /// shot down in the first tick, one with a thigh that bleeds; a medic within reach puts a

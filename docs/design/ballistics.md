@@ -1290,7 +1290,9 @@ pack's, and applying any of them takes time during which the treater is busy.
 4. **A splint** raises the limb's function to its share; a limb that works at the share already
    keeps what it has (nothing to splint). The bone is not mended: `broken` still names it. But
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
-   unsplinted broken leg keeps it prone (*A broken bone*).
+   unsplinted broken leg keeps it prone (*A broken bone*). Since 2026-12-11 the share is judged
+   on what the limb's wounds leave it: a tourniquet on the limb goes on taking its share of
+   that (*Ischaemia*), and a limb lost to one is refused, naming it.
 5. **A heal** needs no zone. From the tick after it is asked for (after the item is out of its
    slot, for an item in a slot that has an `access_s`) to its last it restores a
    tick's worth at a time: health by a closed form from where the heal started (so the cap is
@@ -1350,6 +1352,67 @@ pack's, and applying any of them takes time during which the treater is busy.
    nothing new and hashes as it did (*Determinism, hash and cost*), and so does a world where
    no slot says `access_s`: the tick the item is out is written only where there is one to get
    out.
+
+### Ischaemia
+
+Built 2026-12-11 (roadmap M5; in *Open* until then as "a limb under a tourniquet does not
+suffer (about two hours, then the limb is lost)"). A tourniquet stops the bleeding of a limb
+and stops its blood with it. The engine has the rule and a pack has the numbers: how long a
+limb bears that is **data of the limb's zone**, as what treating with an item does is data of
+the item (AGENTS.md rule 16).
+
+1. **The data.** An optional `ischaemia` block on a hit zone that has a `limb`:
+   `{suffers_after_s, lost_after_s}`, seconds above 0 and at most a day (whole ticks, rounded
+   up), the second at least the first. Written only when given, so no world's text moves.
+   Refused, naming the field: a number that is not finite, not above 0 or over a day; a
+   `lost_after_s` under `suffers_after_s`; and the block on a zone without a `limb` (a junction,
+   the trunk: a tourniquet there is on no limb to starve). `component.list` documents it. Left
+   out, as in every world before it, a limb under a tourniquet loses nothing.
+2. **The count.** While a tourniquet is on a zone of the limb and that zone has the block, the
+   simulation counts the limb's whole ticks without blood, in whole numbers: the tick the
+   tourniquet goes on in counts as a whole one. The count of a limb is added up over the
+   tourniquets on it and kept when one comes off, so one on the same limb again goes on where
+   it was: off and on again does not give the limb its time back. Two zones of one limb tied,
+   each with a block: the block of the first tied counts.
+3. **The line.** The limb keeps a share of what its wounds leave it: 1 until the count reaches
+   `suffers_after_s`, then a straight line down to 0 at `lost_after_s`. What a round cost it
+   and what a splint gives it are **kept apart** from that share: the function the simulation
+   uses (walking, aiming, standing) is the one times the other. So a splint on a starved limb
+   raises what the wounds left and no more, a tourniquet taken off gives the limb all of what
+   its wounds leave it back at once, and a round into a starved limb costs it its share of
+   what was left.
+4. **Lost for good.** At `lost_after_s` the limb is lost: it works at 0 from then on, whatever
+   comes off or goes on, and a lost leg carries no weight: from that tick the body is on the
+   ground, as a broken leg puts it, and asked to stand it stays there. Nothing splints a lost
+   limb: refused, naming the zone, the limb and the time it was without blood. Said once, with
+   `limb_lost`.
+5. **The state.** `sim.state` lists, per character, `ischaemia:
+   [{limb, zone, without_blood_s, function, lost}]`, one per limb that was ever without blood
+   under a tourniquet, in `arm_left, arm_right, leg_left, leg_right` order: the limb; the
+   first zone of it with a block; how long it has been, to the end of the last tick; the share
+   of its function the ischaemia leaves it (0 once it is lost); and whether it is lost. Under
+   `limbs`, `lost` names the limbs lost (while any); the four functions there are what the
+   simulation uses, wounds and ischaemia together. Both only while there is any, so every
+   other report reads as it did. A character down and alive goes on starving while it lies
+   there.
+6. **The event.** `limb_lost`: `{tick, event: "limb_lost", target, limb, zone,
+   without_blood_s}` when a limb is lost: `target` the character (`$target`), `limb` as its
+   zone names it (`leg_right`), `zone` the zone the tourniquet that starved it is on,
+   `without_blood_s` how long it had been. It has no `who`. A trigger waits for it with
+   `{"event": "limb_lost", "target"?}`.
+7. **The arithmetic** of the tests (`gamecraft-sim/tests/it/ischaemia.rs`). A block of 60 s and
+   180 s (3600 and 10800 ticks), a tourniquet that takes no time, on from the start of tick 1:
+   by the end of tick t the limb was t ticks without blood. 1.0 at 3600, `1 - 1/7200` at 3601,
+   0.5 at 7200, 0.25 at 9000, `1/7200` at 10799, lost at 10800. Taken off at 7200: the whole
+   of what its wounds leave it in 7201, the count kept at 7200; on again at 9001:
+   `1 - 3601/7200`, 0.25 at 10800, lost at 12600, not at 19800. With a femur broken in tick 11
+   (the leg at 0) and a splint of the whole done at the start of 7211: 0 at 7210 (nothing of
+   nothing), 0.5 at 7211 (the splint's 1 times the line's 0.5), 1.0 once the tourniquet is
+   off, the bone still broken. A block of 2 s and 6 s: lost at 360, the body on the ground
+   from that tick, the splint refused. Without a block, 21000 ticks under a tourniquet cost
+   the leg nothing.
+8. **The same inputs give the same events and hashes**; a world where no limb ever starves
+   writes nothing new and hashes as it did (*Determinism, hash and cost*).
 
 ### Down, revive and die
 
@@ -1645,6 +1708,10 @@ fortieth of what a stopped rifle round leaves in a body):
   in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
   before the round's final `hit`, with the other events of the body, and before the
   `penetrate` of the zone it left. It has no `who`: the shooter is the `hit`'s.
+- `limb_lost` (2026-12-11): `{tick, event: "limb_lost", target, limb, zone,
+  without_blood_s}` when a limb of `target` is lost for good, having been that long without
+  blood under a tourniquet on `zone` (*Ischaemia*). It has no `who`. Said once a limb. A
+  trigger waits for it with `{"event": "limb_lost", "target"?}`.
 - `ricochet` off a plate has the character as `target` and the plate's `material`.
 - `fragment` (2026-12-01): a round broke up in a body. `projectile`, `shooter` (`$who`),
   `target` (the character, `$target`), `point` (where it broke), `zone` (the zone it broke
@@ -1706,10 +1773,14 @@ their health and limbs before the final `hit` is listed; their `down` events com
   where there is any, and (2026-12-03)
   the wear of every plate whose material declares it (per plate: the share set everywhere, the
   hits, the energy, whether it failed, and per spot where it landed and what it took off
-  there). The
-  zone, plate, fragmentation and bone data is document data (in the text of the world). So
+  there), and (2026-12-11) the whole ticks each limb was without blood under a tourniquet and
+  the limbs lost to that (per character: four counts, four flags), under a mark written only
+  where any limb remembers: a count that cost nothing yet is state all the same, and what it
+  cost is in the limbs' function. The
+  zone, plate, fragmentation, bone and ischaemia data is document data (in the text of the
+  world). So
   every world that sets no clock, declares no bone, sets no rate, fires no round that breaks
-  up and ties no tourniquet hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
+  up, ties no tourniquet and starves no limb hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
   every tick then, as positions do.
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
@@ -1732,6 +1803,18 @@ their health and limbs before the final `hit` is listed; their `down` events com
   haemostatic kind nearer 1), a splint (`function_share` 0.5), a medkit (`health_per_s`,
   `blood_ml_per_s`, `up_to`); and `junctional: true` on the zones that are a junction (the
   defaults' `pelvis` stands in for the groin until a pack splits it).
+- `ischaemia` on the zones of the limbs (*Ischaemia*): `suffers_after_s` 3600 to 7200 and
+  `lost_after_s` 10800 to 21600 (one to two hours before the limb loses function, three to
+  six before it is lost); `{"suffers_after_s": 7200, "lost_after_s": 10800}` is the
+  "about two hours, then the limb is lost" of the old open item. Why these bands: under 2 h
+  of warm ischaemia is low risk, 2 to 6 h intermediate and over 6 h a high risk of a limb
+  that will not survive and of systemic complications, with muscle necrosis described from
+  the third hour (Lammers et al., *Prolonged tourniquet use in extremity trauma: what you
+  need to know*, J Trauma Acute Care Surg 2026;101(5):711–722, doi:10.1097/TA.0000000000005108),
+  and nerve palsy is the most prevalent complication of prolonged use (Xacur-Trabulce et
+  al., *Tourniquet-related complications in extremity injuries: a scoping review of the
+  literature*, World J Emerg Surg 2025, doi:10.1186/s13017-025-00625-3). The defaults declare
+  none: a world that does not ask for it plays as it did. No example pack sets it yet.
 - `spall` on the materials of the plates that throw fragments off their back (a steel plate
   without a catching backing), and on no other (*Spall*): `ceramic_plate` and `sheet_steel`
   of the starting table declare none.
@@ -1915,10 +1998,18 @@ is the source of what a helmet and a plate cover.
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
-- A bone is not mended over time, and a limb under a tourniquet does not suffer (about two
-  hours, then the limb is lost): a splint raises a broken limb and a tourniquet comes off
-  (*Treatment and healing*, 2026-12-05), nothing more. The window has no key for a treatment:
-  it is a command only.
+- A bone is not mended over time: a splint raises a broken limb (*Treatment and healing*,
+  2026-12-05), nothing more. The window has no key for a treatment: it is a command only.
+- ~~A limb under a tourniquet does not suffer (about two hours, then the limb is lost)~~
+  (done 2026-12-11: the `ischaemia` block of a limb's zone, the count, the line and the limb
+  lost for good, *Ischaemia*; *As built: ischaemia*). What it leaves open: the straight line
+  between `suffers_after_s` and `lost_after_s` is an **estimate**, for the literature gives
+  bands (under 2 h, 2 to 6 h, over 6 h) and no measured function against time; a lost limb
+  is lost with certainty where a limb after hours is sometimes saved; and the limb pays
+  only, not the body: taking a tourniquet off after hours can kill by reperfusion
+  (hyperkalaemia, acute kidney injury; the same review), which costs nothing here. A
+  tourniquet conversion is a sequence of commands the engine has: dress under the tourniquet,
+  then take it off.
 - ~~What a character down and alive looks like (it lies as one that fell; nothing shows that
   it breathes, and getting up after a revive is a change of stance from one tick to the
   next): animation, M6.~~ (done 2026-12-09: `animation.md`, *Down and alive, and getting
@@ -2760,3 +2851,57 @@ The open item closed: `animation.md`, *Down and alive, and getting up*, has the 
   zone, so `Plate::worn_from_the_lower_end` asks it of every side the plate lies on, and of
   the sole of one `all` around, by the plate's own band there. No hash moved: a plate without
   `bands` is judged as it was, and no example or scenario wears one with.
+
+## As built: ischaemia (2026-12-11)
+
+The open item closed: *Ischaemia* above has the design. The rule is the engine's; the numbers
+are a pack's (AGENTS.md rule 16): the engine has no table of how long a limb bears a
+tourniquet, only the `ischaemia` block of a zone.
+
+- `gamecraft-world/src/body.rs`: `HitZone.ischaemia` (`Option<Ischaemia>`, written only when
+  given), `Ischaemia {suffers_after_s, lost_after_s}` validated field by field against
+  `ZONE_ISCHAEMIA_MAX_S` (a day: `limits.rs`), `lost_after_s` at least `suffers_after_s`, and
+  the block only on a zone with a `limb`. `When::LimbLost` (`scenario.rs`), the one event
+  about a character with no `$who`.
+- `gamecraft-sim/src/ischaemia.rs`: `Sim::starve_limbs`, once a tick after the applications
+  of the tick are applied: per character with a tourniquet on or a limb starved short of
+  lost, the block that starves each limb and one tick of its count; `share_of`, the line in
+  whole ticks. `zones.rs`: `Limbs` keeps what the wounds leave a limb (`wound`), the ticks
+  without blood, the share and the lost flags apart from the four functions it always had,
+  which stay what the simulation uses; `starve` and `feed` write them; `rise_ceiling` counts
+  a lost leg. `treat.rs`: a splint is judged on what the wounds leave the limb, and refused
+  on a lost one. `EventKind::LimbLost`; `HASH_MARK_ISCHAEMIA` in `Sim::hash_ischaemia`.
+- The engine: `ischaemia` and `limbs.lost` in `sim.state` (`play_cmds.rs`), `limb_lost` in
+  the triggers, the block in `component.list`.
+- Tests, red before green: `crates/gamecraft-world/src/tests/hit_zones.rs` (the round trip,
+  a world without the block writing what it did, every refusal naming the field),
+  `crates/gamecraft-sim/tests/it/ischaemia.rs` (the arithmetic of 7 above, the wound's
+  function kept apart from the ischaemia's, lost for good and a lost leg carrying no weight,
+  a junction starving no limb, a character down and alive starving on, the same inputs giving
+  the same events and hashes), `crates/gamecraft-engine/tests/it/ischaemia.rs` (the block
+  through `entity.add` and `entity.set_component`, `sim.state`, a trigger on `limb_lost`, a
+  journal replay to the same hash, every refusal naming the field) and the wasmcheck
+  scenario `limb-ischaemia`. No pinned hash of any other scenario moved: the native report
+  of the base and of this change are the same scenario for scenario (`treatment-report.md`,
+  in the handover briefs).
+- **The sources of the numbers, and what is missing.** A tourniquet in time is worth it:
+  applied before shock 90 % survived, after it 18 % (Kragh, *Recommended bands*), and the
+  Israeli Defence Forces' four years of them went on within 15 minutes in 88 % of 91 cases
+  with almost no complications (Lakstein et al., *Tourniquets for hemorrhage control on the
+  battlefield: a 4-year accumulated experience*, J Trauma 2003;54(5 Suppl):S221–S225). The
+  cost is paid by the one left on: of prehospital tourniquets 10 % to 75.4 % were
+  unnecessary, in one setting with long evacuations 75.4 %; under 2 h is low risk, 2 to 6 h
+  intermediate, over 6 h a high risk of nonviability, with muscle necrosis from the third
+  hour; and conversion is a slow release over 1 to 2 minutes with 2 minutes of direct
+  pressure on a dressed wound (Lammers et al., J Trauma Acute Care Surg 2026). Nerve palsy
+  is the most prevalent complication (Xacur-Trabulce et al., World J Emerg Surg 2025). In
+  Ukraine, 74 casualties with a tourniquet on for 4 hours or more (mean 7.1 ± 2.9 h) all had
+  a compartment syndrome, 36.3 % needed a delayed amputation, 70.8 % dialysis and 6.7 %
+  died of reperfusion (Lukiianchuk et al., *Morbidity and mortality associated with
+  ischemia-reperfusion injury after prolonged tourniquet use*, J Trauma Acute Care Surg
+  2025;99(3S):S79–S85). **What the literature does not give is a curve**: no measured
+  function of a limb against the time without blood. The engine's straight line between
+  `suffers_after_s` and `lost_after_s` is an estimate between the bands; so is losing the
+  limb with certainty at `lost_after_s`, where in that Ukrainian series 36.3 % lost the limb
+  after a mean of 7 hours and the rest kept it. A pack gives the bands it trusts; the engine
+  gives the rule.

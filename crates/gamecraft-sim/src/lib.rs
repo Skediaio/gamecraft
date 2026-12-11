@@ -284,6 +284,7 @@ pub mod held_back;
 mod hierarchy;
 mod incapacity;
 pub mod index;
+mod ischaemia;
 mod kit;
 pub mod loose;
 mod lower;
@@ -566,6 +567,10 @@ const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
 /// Marks the dressings on wounds and the splints on limbs in the state hash (only while any
 /// is, so every world without them hashes as it did).
 const HASH_MARK_DRESSED: u64 = 0xD8E5_5ED0_5B17_5B17;
+/// The mark of the ticks limbs were without blood under a tourniquet, and of the limbs lost
+/// to that ([`Sim::hash_ischaemia`]), written only while any limb remembers: ischaemia,
+/// `15CA`.
+const HASH_MARK_ISCHAEMIA: u64 = 0x15CA_E51A_15CA_E51A;
 /// Marks the actions a pack declares that are on for a character in the state hash (only
 /// while any is, so every world without them hashes as it did).
 const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
@@ -5505,6 +5510,9 @@ impl Sim {
             // is not treated; then what is done at the start of this tick is applied.
             let mut treatments = self.drop_broken_treatments(stepping);
             treatments.extend(self.finish_treatments(stepping));
+            // What a tourniquet left on costs the limb it is on, counted from the tick it
+            // went on ([`ischaemia`]), after the applications of this tick.
+            treatments.extend(self.starve_limbs());
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
             // The switches under way count down: the one that ends in this tick puts its slot
@@ -9165,6 +9173,7 @@ impl Sim {
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
         self.hash_splints(&mut hasher);
+        self.hash_ischaemia(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
@@ -9246,6 +9255,38 @@ impl Sim {
             hasher.write_u64(id.0);
             for v in limbs {
                 hasher.write_f64(v);
+            }
+        }
+    }
+
+    /// The whole ticks each limb was without blood under a tourniquet, and which limbs are
+    /// lost to that, of every character that remembers any, in id order, written only while
+    /// any does, so every world where no limb ever starves hashes as it did: what a limb works
+    /// at is written by `hash_limbs`, but a count that cost nothing yet is state all the same.
+    fn hash_ischaemia(&self, hasher: &mut StateHasher) {
+        let starved: Vec<(EntityId, [u64; 4], [bool; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                body.limbs.remembers_starvation().then_some((
+                    *id,
+                    body.limbs.without_blood_counts(),
+                    body.limbs.lost_flags(),
+                ))
+            })
+            .collect();
+        if starved.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_ISCHAEMIA);
+        hasher.write_u64(starved.len() as u64);
+        for (id, ticks, lost) in starved {
+            hasher.write_u64(id.0);
+            for t in ticks {
+                hasher.write_u64(t);
+            }
+            for l in lost {
+                hasher.write_bool(l);
             }
         }
     }

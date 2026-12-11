@@ -4,8 +4,8 @@
 
 use super::EXAMPLE_PRETTY;
 use crate::{
-    Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Launcher, Limb, Material,
-    Plate, PlateFacing, PlateSides, Plates, World,
+    Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Ischaemia, Launcher, Limb,
+    Material, Plate, PlateFacing, PlateSides, Plates, World,
 };
 
 /// A plate of `sheet_steel` `thickness_m` thick on `zone`, facing `facing`, over the whole
@@ -1368,4 +1368,130 @@ fn a_bad_width_or_band_per_side_names_the_field() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("start") && e.contains("from"), "{e}");
+}
+
+#[test]
+fn an_ischaemia_block_round_trips_and_every_world_without_it_writes_what_it_did() {
+    // The defaults say none of it, so every world that does not use it writes what it did.
+    for z in HitZone::defaults() {
+        assert_eq!(z.ischaemia, None);
+    }
+    let text = serde_json::to_string(&zone("thorax", 0.7, 0.86, 0.63)).unwrap();
+    assert!(!text.contains("ischaemia"), "{text}");
+    // A thigh whose limb loses function after two hours without blood and is lost after six.
+    let thigh = HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    assert_eq!(
+        serde_json::to_string(&thigh).unwrap(),
+        r#"{"name":"leg_right","from":0.05,"to":0.47,"radius":0.4,"limb":"leg_right","ischaemia":{"suffers_after_s":7200.0,"lost_after_s":21600.0}}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&thigh).unwrap()).unwrap();
+    assert_eq!(back, thigh);
+    let mut w = world();
+    let zones = HitZones { zones: vec![thigh] };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    let flat = flat(&text);
+    assert!(
+        flat.contains(r#""ischaemia""#)
+            && flat.contains(r#""suffers_after_s": 7200.0"#)
+            && flat.contains(r#""lost_after_s": 21600.0"#),
+        "{flat}"
+    );
+    assert_eq!(text.matches("ischaemia").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_ischaemia_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |suffers_after_s, lost_after_s| HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s,
+            lost_after_s,
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    // Both above 0 and at most a day, and numbers.
+    for (field, bad, shown) in [
+        ("suffers_after_s", -3.0, "-3"),
+        ("suffers_after_s", 0.0, "0"),
+        ("suffers_after_s", f64::NAN, "NaN"),
+        ("suffers_after_s", 90000.0, "90000"),
+        ("lost_after_s", -3.0, "-3"),
+        ("lost_after_s", f64::NAN, "NaN"),
+        ("lost_after_s", 90000.0, "90000"),
+    ] {
+        let m = msg(vec![if field == "lost_after_s" {
+            with(100.0, bad)
+        } else {
+            with(bad, 100.0)
+        }]);
+        assert!(
+            m.contains(&format!("zones[0].ischaemia.{field}"))
+                && m.contains(shown)
+                && m.contains("86400"),
+            "{field}: {m}"
+        );
+    }
+    // The limb is lost no sooner than it begins to suffer.
+    let m = msg(vec![with(7200.0, 3600.0)]);
+    assert!(
+        m.contains("zones[0].ischaemia.lost_after_s")
+            && m.contains("3600")
+            && m.contains("suffers_after_s")
+            && m.contains("7200"),
+        "{m}"
+    );
+    accepted(with(7200.0, 7200.0));
+    accepted(with(7200.0, 21600.0));
+    accepted(with(0.001, 86400.0));
+    // Only on a limb's zone: a tourniquet starves the limb it is tied to.
+    let m = refusing(vec![Component::HitZones(HitZones {
+        zones: vec![HitZone {
+            ischaemia: Some(Ischaemia {
+                suffers_after_s: 7200.0,
+                lost_after_s: 21600.0,
+            }),
+            ..zone("thorax", 0.7, 0.86, 0.63)
+        }],
+    })]);
+    assert!(
+        m.contains("zones[0].ischaemia") && m.contains("limb") && m.contains("thorax"),
+        "{m}"
+    );
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(-1.0, 10.0)],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].ischaemia.suffers_after_s") && m.contains("-1"),
+        "{m}"
+    );
+    // A field the block does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.40, "limb": "leg_right", "ischaemia": {"suffers_after_s": 7200, "lost_after_s": 3600}}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("ischaemia.lost_after_s") && e.contains("3600"),
+        "{e}"
+    );
 }

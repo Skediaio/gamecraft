@@ -192,6 +192,12 @@ fn chance_of(f: &Fragmentation, entry_speed: f64) -> f64 {
 /// raises a limb's function to a set share ([`Limbs::splint`], `treat` docs), a broken bone
 /// included: the bone stays broken, and a splinted leg carries weight again at that share.
 /// Nothing mends a bone yet.
+///
+/// What a tourniquet left on costs a limb is kept apart from all that ([`crate::ischaemia`]):
+/// the fields below are what the simulation uses, what the limb's wounds and splints leave it
+/// ([`Limbs::wound_function`]) times the share its ischaemia leaves it
+/// ([`Limbs::ischaemia_share`]); and a limb that was without blood for as long as its zone
+/// says is lost for good ([`Limbs::is_lost`]), at 0 whatever is splinted on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limbs {
     /// The left arm.
@@ -202,6 +208,8 @@ pub struct Limbs {
     pub leg_left: f64,
     /// The right leg.
     pub leg_right: f64,
+    /// What wounds and splints leave each limb ([`Limb::index`]): 1 sound.
+    wound: [f64; 4],
     /// Which limbs have a broken bone ([`Limb::index`]): a leg that is broken keeps the body
     /// prone ([`Limbs::rise_ceiling`]) after its function is back, when something mends it.
     broken: [bool; 4],
@@ -209,6 +217,16 @@ pub struct Limbs {
     /// share, and a broken leg with one carries weight again ([`Limbs::rise_ceiling`]). The
     /// bone is not mended: a later round costs the limb again, splint or not.
     splinted: [bool; 4],
+    /// The whole ticks each limb was without blood under a tourniquet ([`Limb::index`]),
+    /// counted on while one is on: kept when it comes off, so a tourniquet on the same limb
+    /// again goes on where it was ([`crate::ischaemia`]).
+    without_blood: [u64; 4],
+    /// The share of what its wounds leave it that each limb keeps under its ischaemia: 1 while
+    /// it is not starved, on its way down from the zone's `suffers_after_s`.
+    ischaemia: [f64; 4],
+    /// Which limbs are lost for good ([`Limb::index`]): they were without blood as long as
+    /// their zone's `lost_after_s` says, under a tourniquet.
+    lost: [bool; 4],
 }
 
 impl Default for Limbs {
@@ -219,13 +237,50 @@ impl Default for Limbs {
             arm_right: 1.0,
             leg_left: 1.0,
             leg_right: 1.0,
+            wound: [1.0; 4],
             broken: [false; 4],
             splinted: [false; 4],
+            without_blood: [0; 4],
+            ischaemia: [1.0; 4],
+            lost: [false; 4],
         }
     }
 }
 
 impl Limbs {
+    /// The field of `limb`: what the simulation uses.
+    fn field(&mut self, limb: Limb) -> &mut f64 {
+        match limb {
+            Limb::ArmLeft => &mut self.arm_left,
+            Limb::ArmRight => &mut self.arm_right,
+            Limb::LegLeft => &mut self.leg_left,
+            Limb::LegRight => &mut self.leg_right,
+        }
+    }
+
+    /// Writes the field of `limb` again from what is kept apart: 0 for a lost limb, else what
+    /// its wounds leave it times what its ischaemia leaves of that. A share or a function
+    /// that is not a number costs the limb the part (0), never the world a non-finite number.
+    fn refresh(&mut self, limb: Limb) {
+        let kept = self
+            .wound
+            .get(limb.index())
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        let share = self
+            .ischaemia
+            .get(limb.index())
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        *self.field(limb) = if self.is_lost(limb) {
+            0.0
+        } else {
+            kept * share
+        };
+    }
+
     /// The function of `limb`.
     pub fn of(&self, limb: Limb) -> f64 {
         match limb {
@@ -238,19 +293,18 @@ impl Limbs {
 
     /// A round spent `lost` (0 to 1, at most all) of a body's depth in `limb`'s zone: the limb
     /// loses that much function, never below 0. A `lost` that is not a number costs the limb.
+    /// The loss is the wound's ([`Limbs::wound_function`]): a tourniquet on the limb goes on
+    /// taking its share of what is left.
     pub(crate) fn wound(&mut self, limb: Limb, lost: f64) {
         let lost = if lost.is_finite() {
             lost.clamp(0.0, 1.0)
         } else {
             1.0
         };
-        let left = (self.of(limb) - lost).max(0.0);
-        *match limb {
-            Limb::ArmLeft => &mut self.arm_left,
-            Limb::ArmRight => &mut self.arm_right,
-            Limb::LegLeft => &mut self.leg_left,
-            Limb::LegRight => &mut self.leg_right,
-        } = left;
+        if let Some(kept) = self.wound.get_mut(limb.index()) {
+            *kept = (*kept - lost).clamp(0.0, 1.0);
+        }
+        self.refresh(limb);
     }
 
     /// A round broke the bone of `limb`: the limb's function is gone at once, and the bone
@@ -266,21 +320,24 @@ impl Limbs {
     /// (0 to 1) when it works below that, never above 1, and it is marked. The bone stays
     /// broken. A `share` that is not a number, or out of range, splints the limb as it is.
     pub(crate) fn splint(&mut self, limb: Limb, share: f64) {
+        // A lost limb is gone: nothing holds it, and `treat` refuses to try.
+        if self.is_lost(limb) {
+            return;
+        }
+        let kept = self.wound_function(limb);
         let share = if share.is_finite() {
             share.clamp(0.0, 1.0)
         } else {
-            self.of(limb)
+            kept
         };
-        let raised = self.of(limb).max(share);
-        *match limb {
-            Limb::ArmLeft => &mut self.arm_left,
-            Limb::ArmRight => &mut self.arm_right,
-            Limb::LegLeft => &mut self.leg_left,
-            Limb::LegRight => &mut self.leg_right,
-        } = raised;
+        if let Some(slot) = self.wound.get_mut(limb.index()) {
+            *slot = kept.max(share);
+        }
         if let Some(slot) = self.splinted.get_mut(limb.index()) {
             *slot = true;
         }
+        // What a tourniquet on the limb takes of it is not the splint's to give back.
+        self.refresh(limb);
     }
 
     /// Whether a splint is on `limb`.
@@ -326,18 +383,126 @@ impl Limbs {
     }
 
     /// How far up the body these limbs let it rise: `None` while no leg is broken without a
-    /// splint; a broken leg carries no weight, so the body stays prone
+    /// splint or lost; a broken leg carries no weight, so the body stays prone
     /// ([`crate::stance::broken_leg_upright`]) whatever its input asks for. A splinted one
     /// carries weight again at its function: it holds the limb, though the bone is whole
-    /// only when something mends it.
+    /// only when something mends it. A leg lost to a tourniquet carries none again, splint
+    /// or not ([`Limbs::is_lost`]).
     pub fn rise_ceiling(&self) -> Option<f64> {
         (self.holds_no_weight(Limb::LegLeft) || self.holds_no_weight(Limb::LegRight))
             .then_some(crate::stance::broken_leg_upright())
     }
 
-    /// Whether `limb` is a broken leg without a splint.
+    /// Whether `limb` is a broken leg without a splint, or a leg lost to ischaemia.
     fn holds_no_weight(&self, limb: Limb) -> bool {
-        self.is_broken(limb) && !self.is_splinted(limb)
+        self.is_lost(limb) || (self.is_broken(limb) && !self.is_splinted(limb))
+    }
+
+    /// What the wounds and splints of `limb` leave it (1 sound), before what a tourniquet on
+    /// it takes: a splint raises this, a round lowers it, and the ischaemia takes its share
+    /// of it ([`Limbs::ischaemia_share`]).
+    pub fn wound_function(&self, limb: Limb) -> f64 {
+        self.wound.get(limb.index()).copied().unwrap_or(1.0)
+    }
+
+    /// Whether `limb` is lost for good: it was without blood as long as its zone's
+    /// `lost_after_s` says, under a tourniquet. It works at 0 from then on, whatever comes
+    /// off or goes on, and a lost leg carries no weight.
+    pub fn is_lost(&self, limb: Limb) -> bool {
+        self.lost.get(limb.index()).copied().unwrap_or(false)
+    }
+
+    /// The limbs that are lost, in [`Limb::ALL`] order.
+    pub fn lost(&self) -> Vec<Limb> {
+        Limb::ALL.into_iter().filter(|l| self.is_lost(*l)).collect()
+    }
+
+    /// Whether any limb is lost.
+    pub fn any_lost(&self) -> bool {
+        self.lost.iter().any(|l| *l)
+    }
+
+    /// The lost limbs, as the state hash writes them ([`Limb::index`] order).
+    pub(crate) fn lost_flags(&self) -> [bool; 4] {
+        self.lost
+    }
+
+    /// The whole ticks `limb` has been without blood under a tourniquet, added up over the
+    /// tourniquets on it ([`crate::ischaemia`]): 0 while it never was.
+    pub fn without_blood_ticks(&self, limb: Limb) -> u64 {
+        self.without_blood.get(limb.index()).copied().unwrap_or(0)
+    }
+
+    /// The ticks each limb was without blood, as the state hash writes them ([`Limb::index`]
+    /// order).
+    pub(crate) fn without_blood_counts(&self) -> [u64; 4] {
+        self.without_blood
+    }
+
+    /// The share of what its wounds leave it that `limb` keeps under its ischaemia: 1 while
+    /// it is not starved, on its way down from its zone's `suffers_after_s` to 0 at its
+    /// `lost_after_s`, 0 for a lost limb.
+    pub fn ischaemia_share(&self, limb: Limb) -> f64 {
+        if self.is_lost(limb) {
+            0.0
+        } else {
+            self.ischaemia.get(limb.index()).copied().unwrap_or(1.0)
+        }
+    }
+
+    /// Whether `limb` was ever without blood under a tourniquet, or is lost: it has a count.
+    pub fn was_starved(&self, limb: Limb) -> bool {
+        self.without_blood_ticks(limb) > 0 || self.is_lost(limb)
+    }
+
+    /// Whether any limb is starved now, short of lost: its count is below what loses it and
+    /// the ischaemia takes a share of its function. These are the limbs the tick goes on
+    /// counting, and the ones a tourniquet coming off gives back.
+    pub(crate) fn starving(&self) -> bool {
+        Limb::ALL
+            .into_iter()
+            .any(|l| !self.is_lost(l) && self.ischaemia_share(l) < 1.0)
+    }
+
+    /// Whether any limb was ever without blood under a tourniquet, or is lost: the state
+    /// hash writes what it remembers.
+    pub(crate) fn remembers_starvation(&self) -> bool {
+        self.without_blood.iter().any(|t| *t > 0) || self.lost.iter().any(|l| *l)
+    }
+
+    /// One tick without blood ([`crate::ischaemia`]): the limb has now been `ticks` whole
+    /// ticks without blood, and keeps `share` of what its wounds leave it. From the tick its
+    /// count reaches `lost_after` the limb is lost for good. Whether it was lost in this
+    /// tick.
+    pub(crate) fn starve(&mut self, limb: Limb, ticks: u64, share: f64, lost_after: u64) -> bool {
+        let just_lost = ticks >= lost_after && !self.is_lost(limb);
+        if let Some(slot) = self.without_blood.get_mut(limb.index()) {
+            *slot = ticks;
+        }
+        if let Some(slot) = self.ischaemia.get_mut(limb.index()) {
+            *slot = if ticks >= lost_after {
+                0.0
+            } else if share.is_finite() {
+                share.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
+        if just_lost && let Some(slot) = self.lost.get_mut(limb.index()) {
+            *slot = true;
+        }
+        self.refresh(limb);
+        just_lost
+    }
+
+    /// Blood is back in `limb` (the tourniquet came off, or none with a block is on it): it
+    /// has all of what its wounds leave it again, at once. The count is kept, and a lost limb
+    /// stays lost.
+    pub(crate) fn feed(&mut self, limb: Limb) {
+        if let Some(slot) = self.ischaemia.get_mut(limb.index()) {
+            *slot = 1.0;
+        }
+        self.refresh(limb);
     }
 
     /// Whether any limb is below 1.

@@ -8,6 +8,64 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-11: A tourniquet left on costs the limb it is on: the rule is the engine's, the times are a block on the limb's zone, the count is whole ticks, and the limb is lost for good at `lost_after_s`
+
+Roadmap M5, the open item *a limb under a tourniquet does not suffer (about two hours, then
+the limb is lost)* of `design/ballistics.md` (`*Ischaemia*`). Decisions:
+
+- **The rule is the engine's, the numbers are the limb's zone's.** A hit zone with a `limb`
+  takes an optional `ischaemia {suffers_after_s, lost_after_s}` block; the engine has no
+  table of how long a limb bears a tourniquet. Left out, as in every world before it, the
+  limb loses nothing. Why: starving under a tourniquet is a capability (AGENTS.md rule 16)
+  and how long a body bears it is a thing of the body, a pack's; and a block nobody sets
+  moves no hash and no world's text.
+- **The count is whole ticks, counted on and kept.** The tick a tourniquet goes on in counts
+  as a whole one; the count of a limb adds up over the tourniquets on it and is kept when one
+  comes off, so one on the same limb again goes on where it was. Why: rule 3, an integer has
+  no rounding to differ by platform; and a limb does not get its minutes back because the
+  tourniquet was off for a while (the literature counts the ischaemia, not the dressings).
+  Where two zones of one limb with a block are tied, the block of the first tied counts: one
+  rule, in the order the tourniquets went on.
+- **A straight line between two bands, and lost for good at the second.** The limb keeps 1 of
+  what its wounds leave it until `suffers_after_s`, a line down to 0 at `lost_after_s`, and
+  at 0 the limb is lost. Why: the literature gives bands (under 2 h of warm ischaemia is low
+  risk, 2 to 6 h intermediate, over 6 h a high risk of nonviability: Lammers et al., J Trauma
+  Acute Care Surg 2026) and no measured function against time. A cliff at
+  `suffers_after_s` would hide the cost until it is paid; a curve would claim a knowledge
+  nobody has; a line is the simplest estimate and a closed form a test checks against (rule
+  11). Lost for good, not a chance of salvage: the series that saved most limbs after a mean
+  of 7 hours did so with a protocol, dialysis and surgery (Lukiianchuk et al., J Trauma Acute
+  Care Surg 2025), none of it the simulation's; a pack that wants limbs to bear more sets
+  `lost_after_s` higher. The line being an estimate is written in the *Open* of
+  `ballistics.md`.
+- **The wound's function and the ischaemia's share are kept apart.** What the simulation uses
+  is what the wounds and splints leave the limb times the share the ischaemia leaves of
+  that. Why: a splint should give what it gives and a tourniquet take what it takes, and the
+  order of the two must not change the result: splinted while starved and then unstarved is
+  the same limb as unstarved and then splinted. So a splint is judged on what the wounds
+  leave, and nothing splints a lost limb.
+- **A limb, not the body.** A lost leg carries no weight, as a broken one, from the tick it
+  is lost; and the cost stops at the limb: the reperfusion that kills after hours
+  (hyperkalaemia, acute kidney injury) is not built, so taking a tourniquet off costs
+  nothing. Why: the engine models what a body's state can say with the components it has;
+  the systemic cost is a model of its own (blood chemistry), a decision for when a pack
+  asks for it. It stays in the *Open* of `ballistics.md`.
+- **In the state hash under a mark of its own, only while a limb remembers** (its ticks and
+  whether it is lost): what it costs is in the limbs' function already, and a count that
+  cost nothing yet is state all the same (a replay that unties a tick earlier must part
+  from one that does not). Why the mark and the guard: no pinned hash of any other world
+  moves (rule 3), as every mark since the first.
+- **`limb_lost` is an event about a character with nobody acting**: `$target` and no `$who`,
+  the first of its kind in the triggers, so `When::has_target` says so for it alone.
+
+No hash moved: the native wasmcheck report of this change is the base's for every other
+scenario, and `limb-ischaemia` is pinned natively (`treatment-report.md`, in the handover
+briefs). Oracles: `gamecraft-sim/tests/it/ischaemia.rs` (the line to the tick, the count kept
+and added up, the wound's function apart, lost for good, a junction starving no limb, a
+character down and alive starving on, the same inputs twice) and
+`gamecraft-engine/tests/it/ischaemia.rs` (the commands, the state, the trigger, a journal
+replay, every refusal).
+
 ### 2026-12-11: The work of the cover queries is counted in a tick's work, in no hash, and a caller's query counts nowhere
 
 AGENTS.md rule 18 (performance is a feature: count work where a test can, and record before

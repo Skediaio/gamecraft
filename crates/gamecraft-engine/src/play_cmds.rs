@@ -21,7 +21,7 @@ use gamecraft_sim::{
     EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
     Stance, TICK_HZ, Treat, TreatKind, Treating,
 };
-use gamecraft_world::{Entity, EntityId, Terrain, World};
+use gamecraft_world::{Entity, EntityId, Limb, Terrain, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -77,7 +77,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
      limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...], splinted?: \
-     [limb, ...]} (only while any is below 1), \
+     [limb, ...], lost?: [limb, ...]} (how much function each limb has left, 1 sound to 0 \
+     disabled, only while any is below 1; `lost`, only while a tourniquet left on cost a limb \
+     it for good: it works never again), \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
      one runs: `design/ballistics.md`, *Bodies*), down_since_tick?: number, downed_by?: id, \
      down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\"} (only while its \
@@ -94,6 +96,12 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}] (its bleeding \
      wounds, each with how fast it bleeds now and whether a tourniquet or a dressing is on it \
      and whether its limb is splinted: `splinted` only while it is), \
+     ischaemia?: [{limb, zone, without_blood_s, function, lost}] (what its limbs remember of \
+     the tourniquets on them, one per limb that was ever without blood: how long it has been, \
+     added up over the tourniquets on it, how much of what its wounds leave it the ischaemia \
+     leaves it (0 once it is lost), and whether it is lost for good; `zone`, the first zone of \
+     that limb with an `ischaemia` block; only while any limb remembers: design/ballistics.md, \
+     *Treatment and healing*), \
      tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
      {treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase, \
      remove?} (the treatment on it that will be done first; only while one is applied), \
@@ -540,6 +548,26 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     wound
                 })
                 .collect();
+            // What its limbs remember of the tourniquets on them, in `Limb::ALL` order.
+            let ischaemia: Vec<Value> = Limb::ALL
+                .iter()
+                .filter(|limb| body.limbs.was_starved(**limb))
+                .map(|limb| {
+                    let zone = e
+                        .zones()
+                        .iter()
+                        .find(|z| z.limb == Some(*limb) && z.ischaemia.is_some())
+                        .map_or(Value::Null, |z| json!(z.name));
+                    json!({
+                        "limb": limb.name(),
+                        "zone": zone,
+                        "without_blood_s": body.limbs.without_blood_ticks(*limb) as f64
+                            / f64::from(TICK_HZ),
+                        "function": body.limbs.ischaemia_share(*limb),
+                        "lost": body.limbs.is_lost(*limb),
+                    })
+                })
+                .collect();
             if let Value::Object(fields) = &mut listed {
                 if !tourniquets.is_empty() {
                     fields.insert("tourniquets".to_owned(), json!(tourniquets));
@@ -549,6 +577,10 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 }
                 if !wounds.is_empty() {
                     fields.insert("wounds".to_owned(), Value::Array(wounds));
+                }
+                // Only while any limb of its body was ever without blood under a tourniquet.
+                if !ischaemia.is_empty() {
+                    fields.insert("ischaemia".to_owned(), Value::Array(ischaemia));
                 }
                 if let Some(treating) = sim.treating(id) {
                     fields.insert(
@@ -573,7 +605,8 @@ fn characters(sim: &Sim) -> Vec<Value> {
 
 /// `{arm_left, arm_right, leg_left, leg_right}`: how much function each limb has left, 1
 /// sound to 0 disabled; `broken`, only while any bone is, the limbs whose bone a round broke
-/// (`leg_right`): a broken leg keeps the body prone.
+/// (`leg_right`): a broken leg keeps the body prone; `lost`, only while any is, the limbs a
+/// tourniquet left on cost for good: they work never again, and a lost leg carries no weight.
 fn limbs_json(limbs: Limbs) -> Value {
     let mut json = json!({
         "arm_left": limbs.arm_left,
@@ -593,6 +626,13 @@ fn limbs_json(limbs: Limbs) -> Value {
     {
         let splinted: Vec<&str> = limbs.splinted().iter().map(|l| l.name()).collect();
         fields.insert("splinted".to_owned(), json!(splinted));
+    }
+    // Only while a limb is lost to ischaemia: its function, 0, is the others' already.
+    if let Value::Object(fields) = &mut json
+        && limbs.any_lost()
+    {
+        let lost: Vec<&str> = limbs.lost().iter().map(|l| l.name()).collect();
+        fields.insert("lost".to_owned(), json!(lost));
     }
     json
 }

@@ -39,7 +39,7 @@ use crate::limits::{
     BODY_CENTRE_OFFSET_MAX_M, BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES,
     MAX_ZONE_NAME_CHARS, MAX_ZONES, PLATE_THICKNESS_MAX_M, PLATE_WIDTH_MAX_M,
     ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S,
-    ZONE_FRACTURE_MAX_J,
+    ZONE_FRACTURE_MAX_J, ZONE_ISCHAEMIA_MAX_S,
 };
 use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
@@ -109,6 +109,27 @@ impl Limb {
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|l| *l == self).unwrap_or(0)
     }
+}
+
+/// What a tourniquet on a limb's zone costs the limb (`docs/design/ballistics.md`, *Treatment
+/// and healing*): the `ischaemia` block of a zone with a `limb`. A tourniquet stops the blood
+/// reaching what lies below it, and a limb without blood loses its function and, after long
+/// enough, is lost. While a tourniquet is on the zone the simulation counts, in whole ticks,
+/// how long the limb has been without blood (the ticks add up over the tourniquets on it); the
+/// limb works at a share of its function that is 1 until `suffers_after_s` and falls in a
+/// straight line to 0 at `lost_after_s`, from where the limb is lost for good. Left out, as in
+/// every world before it, a limb under a tourniquet loses nothing. The engine has the rule; a
+/// pack has the numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ischaemia {
+    /// How long the limb is without blood before it begins to lose function, seconds, above 0
+    /// and at most [`lost_after_s`](Self::lost_after_s): whole ticks, rounded up.
+    pub suffers_after_s: f64,
+    /// How long the limb is without blood before it is lost for good, seconds, at least
+    /// [`suffers_after_s`](Self::suffers_after_s) and at most [`ZONE_ISCHAEMIA_MAX_S`]: whole
+    /// ticks, rounded up. A lost limb works never again, whatever is done to it.
+    pub lost_after_s: f64,
 }
 
 /// One zone of a body: a capsule in the body's own frame.
@@ -202,6 +223,11 @@ pub struct HitZone {
     /// only when it is true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub junctional: bool,
+    /// What a tourniquet on the zone costs its limb ([`Ischaemia`]): only on a zone with a
+    /// `limb`. Left out: the limb is without blood for as long as the tourniquet is on and
+    /// loses nothing. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ischaemia: Option<Ischaemia>,
 }
 
 impl Default for HitZone {
@@ -222,6 +248,7 @@ impl Default for HitZone {
             bleed_ml_per_min: None,
             bleed_above_j: None,
             junctional: false,
+            ischaemia: None,
         }
     }
 }
@@ -445,6 +472,53 @@ impl HitZone {
                 ));
             }
         }
+        if let Some(block) = &self.ischaemia {
+            block.validate(ctx, at)?;
+            if self.limb.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia"),
+                    "given",
+                    format!(
+                        "a tourniquet starves the limb it is tied to, and the zone {} has no \
+                         `limb` (arm_left, arm_right, leg_left, leg_right); add `limb` or \
+                         leave `ischaemia` out",
+                        self.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Ischaemia {
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        for (field, seconds) in [
+            ("suffers_after_s", self.suffers_after_s),
+            ("lost_after_s", self.lost_after_s),
+        ] {
+            if !(seconds.is_finite() && seconds > 0.0 && seconds <= ZONE_ISCHAEMIA_MAX_S) {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia.{field}"),
+                    seconds,
+                    format!(
+                        "it must be a finite number above 0 and at most {ZONE_ISCHAEMIA_MAX_S} \
+                         seconds (how long the limb is without blood)"
+                    ),
+                ));
+            }
+        }
+        if self.lost_after_s < self.suffers_after_s {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.lost_after_s"),
+                self.lost_after_s,
+                format!(
+                    "a limb is lost no sooner than it begins to suffer: it must be at least \
+                     `ischaemia.suffers_after_s` {}",
+                    self.suffers_after_s
+                ),
+            ));
+        }
         Ok(())
     }
 }
@@ -474,6 +548,7 @@ fn zone(
         bleed_ml_per_min: None,
         bleed_above_j: None,
         junctional: false,
+        ischaemia: None,
     }
 }
 

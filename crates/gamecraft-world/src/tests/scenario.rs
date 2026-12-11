@@ -1106,3 +1106,38 @@ fn an_expression_condition_is_refused_in_a_bad_shape_or_too_long() {
         assert!(e.contains(needle), "{text}\n -> {e}");
     }
 }
+
+#[test]
+fn a_limb_lost_trigger_is_about_a_character_with_nobody_acting() {
+    // The one event of a trigger about a character with no `$who`: a tourniquet and time act,
+    // and `$target` is the character whose limb was lost (`design/ballistics.md`, *Ischaemia*).
+    let text = r#"{"gamecraft": 1, "triggers": [{"id": "lost", "when": {"event": "limb_lost",
+        "target": "Target"}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    let when = w.triggers[0].when.clone();
+    assert_eq!(when.event(), "limb_lost");
+    assert!(!when.has_who(), "nobody acts in a limb lost");
+    assert!(when.has_target());
+    assert_eq!(
+        serde_json::to_value(&when).unwrap(),
+        serde_json::json!({"event": "limb_lost", "target": "Target"})
+    );
+    // Without a character: every limb lost.
+    let bare: When = serde_json::from_value(serde_json::json!({"event": "limb_lost"})).unwrap();
+    assert!(matches!(bare, When::LimbLost { target: None }));
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"event": "limb_lost"})
+    );
+    // A reference that is empty is refused, naming the field; an unknown one too.
+    for (target, needle) in [("", "empty"), ("tag:", "tag:")] {
+        let said = err(&format!(
+            r#"{{"gamecraft": 1, "triggers": [{{"id": "lost", "when": {{"event": "limb_lost",
+                "target": {target:?}}}, "do": []}}]}}"#
+        ));
+        assert!(
+            said.contains("when.target") && said.contains(needle),
+            "{said}"
+        );
+    }
+}

@@ -2985,7 +2985,7 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
     "zones",
     "[{name, from, to, radius, offset?, damage?, down_above_j?, down_after_s?, \
      down_after_above_j?, limb?, bone_radius?, fracture_above_j?, bleed_ml_per_min?, \
-     bleed_above_j?, junctional?}, ...]",
+     bleed_above_j?, junctional?, ischaemia?}, ...]",
     None,
     "The zones that replace a default of the same name or add one, at most 24 beside the \
      eight defaults. Each: `name` (a plain name, at most 32 characters: the events say it and \
@@ -3007,7 +3007,12 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
      (design/ballistics.md, Bodies, A wound's clock and Bleeding); `junctional`, true for a zone \
      of the body's junctions (the groin, the axilla, the neck) that a dressing made for them is \
      for: without a `limb` such a zone is truncal otherwise. Default false; written only when \
-     true (design/ballistics.md, Treatment and healing).",
+     true (design/ballistics.md, Treatment and healing); `ischaemia`, on a zone with a `limb` \
+     only, `{suffers_after_s, lost_after_s}`: how long the limb is without blood under a \
+     tourniquet before it loses function, in a straight line to 0, and before it is lost for \
+     good (seconds above 0 and at most a day, the second at least the first). Left out, a \
+     limb under a tourniquet loses nothing. Written only when given; refused on a zone without \
+     a `limb` (design/ballistics.md, Treatment and healing).",
 )];
 
 const TREATMENT_FIELDS: &[Field] = &[
