@@ -737,6 +737,7 @@ pub fn clip_infos(clips: &[Clip]) -> Vec<(String, ClipInfo)> {
             ClipInfo {
                 speed_mps: Some(speed),
                 looped: None,
+                ..ClipInfo::default()
             },
         ));
         if name == WALK {
@@ -749,6 +750,7 @@ pub fn clip_infos(clips: &[Clip]) -> Vec<(String, ClipInfo)> {
                     ClipInfo {
                         speed_mps: Some(speed),
                         looped: None,
+                        ..ClipInfo::default()
                     },
                 ));
             }

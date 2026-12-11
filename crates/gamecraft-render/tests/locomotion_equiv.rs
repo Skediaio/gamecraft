@@ -143,6 +143,7 @@ fn lines() -> String {
                 ClipInfo {
                     speed_mps: said.speed_mps,
                     looped: said.looped,
+                    ..ClipInfo::default()
                 },
             )
         })

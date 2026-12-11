@@ -94,6 +94,7 @@ pub mod decals;
 pub mod downpose;
 pub mod effects;
 pub mod foot_ik;
+pub mod getup;
 pub mod glow;
 pub mod held;
 pub mod held_item;

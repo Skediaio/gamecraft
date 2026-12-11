@@ -145,14 +145,16 @@ fn clips_are_found_by_name_and_the_fallbacks_are_reported() {
         full.info(WALK),
         Some(ClipInfo {
             speed_mps: Some(WALK_SPEED),
-            looped: Some(true)
+            looped: Some(true),
+            ..ClipInfo::default()
         })
     );
     assert_eq!(
         full.info(JUMP),
         Some(ClipInfo {
             speed_mps: None,
-            looped: Some(false)
+            looped: Some(false),
+            ..ClipInfo::default()
         }),
         "a jump plays once unless the file says otherwise"
     );
@@ -253,6 +255,7 @@ fn clips_are_found_by_name_and_the_fallbacks_are_reported() {
         ClipInfo {
             speed_mps: Some(-1.0),
             looped: None,
+            ..ClipInfo::default()
         },
     )];
     let (_, bad) = set_of(&[broken, idle()], &info);
@@ -285,6 +288,7 @@ fn clips_are_found_by_name_and_the_fallbacks_are_reported() {
         ClipInfo {
             speed_mps: Some(f32::NAN),
             looped: None,
+            ..ClipInfo::default()
         },
     )];
     let (_, bad) = set_of(&[travelling], &info);

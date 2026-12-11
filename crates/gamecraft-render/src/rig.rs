@@ -6,6 +6,7 @@
 //! body, as the host hands it over each frame ([`BodyMotion`]); any other skinned model is
 //! drawn in its bind pose, said once. Built 2026-12-01 (M6, the reader of roles by name).
 
+use crate::getup::GetUpClips;
 use crate::keyframes::{Clip, Rig};
 use crate::locomotion::{ClipInfo, LocomotionClips};
 use crate::model::SkinData;
@@ -151,6 +152,9 @@ pub struct CharacterRig {
     pub stance: StanceClips,
     /// The locomotion clips of the file, when it has any; `None` for a file with none.
     pub locomotion: Option<LocomotionClips>,
+    /// The get-up clips of the file ([`crate::getup`]): `get_up` and `get_up_supine`, when
+    /// it has them.
+    pub get_up: GetUpClips,
 }
 
 /// Whether the skin is worn on the canonical humanoid: every stance role's joint is there by
@@ -314,10 +318,12 @@ impl CharacterRig {
             }
         };
         warnings.extend(locomotion.sentences().iter().cloned());
+        let get_up = GetUpClips::of(clips, info);
         Ok(CharacterRig {
             skeleton,
             stance,
             locomotion: (!locomotion.is_empty()).then_some(locomotion),
+            get_up,
         })
     }
 }

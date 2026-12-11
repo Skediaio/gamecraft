@@ -125,6 +125,10 @@ pub struct ClipInfo {
     /// Whether the clip loops (`loop`). `None`: a locomotion clip loops, `jump` and `land`
     /// play once and hold their last key.
     pub looped: Option<bool>,
+    /// The moments of a get-up clip (`interruptible_s`, `weight_bearing_s`;
+    /// [`crate::getup`]): what the file or the recipe beside the model says of a clip named
+    /// `get_up` or `get_up_supine`. Nothing for any other clip.
+    pub get_up: crate::getup::Moments,
 }
 
 /// A band of the simulation's ladder: which clips a character's posture asks for.
@@ -603,6 +607,9 @@ impl LocomotionClips {
         Some(ClipInfo {
             speed_mps: self.speeds.get(i).copied().flatten(),
             looped: self.looped.get(i).copied(),
+            // The moments of a get-up are not the locomotion's: what the file said of them
+            // stays with the rig (`crate::getup::GetUpClips`).
+            get_up: Default::default(),
         })
     }
 

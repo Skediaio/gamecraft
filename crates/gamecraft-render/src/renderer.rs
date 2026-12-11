@@ -3102,7 +3102,7 @@ pub struct WorldRenderer {
     /// The characters that got up from lying in the frame or picture before, by entity: the
     /// first frame of getting up restarts a character's locomotion in its stance
     /// ([`LocomotionState::restart`]), the ones after step it as ever ([`crate::downpose`]).
-    rising: BTreeMap<EntityId, ()>,
+    rising: BTreeMap<EntityId, crate::getup::Rising>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
     /// and node ([`Self::reload_offsets`]).
     reload_offsets: BTreeMap<(EntityId, String), Vec3>,
@@ -6518,15 +6518,84 @@ impl WorldRenderer {
                 // plays on the step it is entered, so a host that drew no frame between (a
                 // still after the revive) blended the body to the prone pose it is leaving.
                 let starts_rising = showing == downpose::Showing::Rises && !rising.contains_key(id);
+                let mut stepped: Option<crate::locomotion::State> = None;
                 let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) if !seated => {
                         if starts_rising {
                             state.restart();
                         }
-                        state.step(set, &rig.skeleton, &motion, playing).drawn
+                        let pose = state.step(set, &rig.skeleton, &motion, playing);
+                        stepped = Some(pose.state);
+                        pose.drawn
                     }
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // The get-up as the pack's clip plays it ([`crate::getup`]): a body that comes
+                // up to its feet (the locomotion's band is standing), out of a seat and of the
+                // water, from a picture it lay in, and whose file names a clip for how it lies
+                // in it. The clip's phase is decided here, before the corrections: while it is
+                // shown, they are made on what is drawn only from `weight_bearing_s` (before
+                // it the clip is shown as it was made), and a clip played by name is hidden
+                // while the get-up holds the body.
+                let standing = stepped.is_some_and(|s| s.band == crate::locomotion::Band::Stand);
+                let get_up =
+                    if showing == downpose::Showing::Rises && !seated && !in_water && standing {
+                        lying.get(id).and_then(|from| {
+                            crate::getup::posture_of(from, &rig.skeleton)
+                                .and_then(|posture| rig.get_up.get(posture))
+                                .map(|get_up| (get_up, from))
+                        })
+                    } else {
+                        None
+                    };
+                let (phase, held_by_clip) = match get_up {
+                    Some((get_up, _)) => {
+                        let since_s = match life {
+                            downpose::Life::GettingUp { since_s } => since_s,
+                            _ => time_s,
+                        };
+                        // The character acts: its locomotion is not the standing idle, it
+                        // aims or reloads, or it plays a clip by name.
+                        let acts = stepped.is_some_and(|s| {
+                            s != crate::locomotion::State {
+                                band: crate::locomotion::Band::Stand,
+                                mode: crate::locomotion::Mode::Idle,
+                            }
+                        }) || body.aiming
+                            || reloads.contains_key(id)
+                            || plays.contains_key(id);
+                        let before = rising.get(id).copied().unwrap_or_default();
+                        let cut = crate::getup::cut_at(
+                            get_up,
+                            since_s,
+                            time_s,
+                            before,
+                            acts,
+                            starts_rising,
+                        );
+                        rising.insert(*id, crate::getup::Rising { cut_at_s: cut });
+                        let phase = crate::getup::phase(get_up, since_s, time_s, cut);
+                        (phase, phase.holds())
+                    }
+                    None => (crate::getup::Phase::Over, false),
+                };
+                let corrects = match get_up {
+                    Some((get_up, _)) => phase.bears_weight(get_up),
+                    None => true,
+                };
+                // The clip in its phases `In` and `Clip`: its pose is what is drawn, and the
+                // corrections below come over it from `weight_bearing_s`. (`Out` is blended
+                // after them, to the stance as they leave it; nothing is drawn of the clip
+                // once it is over.)
+                if let Some((get_up, from)) = &get_up
+                    && phase.holds()
+                    && let Some(into) = entity.map(|e| character_pose(e, group.body))
+                    && let Some(pose) = rig
+                        .skeleton
+                        .gets_up(from, into, &drawn, get_up, phase, &motion)
+                {
+                    drawn = pose;
+                }
                 // A clip the character plays by name comes over what follows: a foot on the
                 // ground and a hand on a weapon count for what its weight leaves.
                 let play = plays.get(id);
@@ -6535,6 +6604,7 @@ impl WorldRenderer {
                 // Not in the water: a body in it is turned about the level it floats at, and
                 // no foot of it stands on ground.
                 if let Some(ground) = feet_ground.get(id)
+                    && corrects
                     && !seated
                     && !in_water
                     && let Some(e) = world.and_then(|w| w.entity(*id))
@@ -6562,6 +6632,7 @@ impl WorldRenderer {
                 // on the camera: its arms follow it every frame.
                 if let Some(w) = world
                     && let Some(e) = w.entity(*id)
+                    && corrects
                     && !e.is_down()
                     && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
                 {
@@ -6629,7 +6700,7 @@ impl WorldRenderer {
                         held_now.insert(*id, report);
                     }
                 }
-                if let Some(play) = play {
+                if let Some(play) = play.filter(|_| !held_by_clip) {
                     let found = m
                         .animation
                         .as_ref()
@@ -6728,28 +6799,48 @@ impl WorldRenderer {
                             );
                         }
                     }
-                    downpose::Showing::Rises => {
-                        rising.insert(*id, ());
-                        let share = match life {
-                            downpose::Life::GettingUp { since_s } => {
-                                downpose::get_up_share(since_s, time_s)
+                    downpose::Showing::Rises => match get_up {
+                        // The pack's clip: drawn above, in its phases; the way out is a
+                        // crossfade from where the clip stands to the stance as the
+                        // corrections left it. Over, the picture it lay in is let go.
+                        Some((get_up, from)) => {
+                            if let crate::getup::Phase::Out { .. } = phase
+                                && let Some(into) = entity.map(|e| character_pose(e, group.body))
+                                && let Some(pose) = rig
+                                    .skeleton
+                                    .gets_up(from, into, &drawn, get_up, phase, &motion)
+                            {
+                                drawn = pose;
                             }
-                            _ => 1.0,
-                        };
-                        if let (Some(e), Some(from)) =
-                            (world.and_then(|w| w.entity(*id)), lying.get(id))
-                        {
-                            rig.skeleton.rises(
-                                from,
-                                character_pose(e, group.body),
-                                &mut drawn,
-                                share,
-                            );
+                            if phase == crate::getup::Phase::Over {
+                                lying.remove(id);
+                            }
                         }
-                        if share >= 1.0 {
-                            lying.remove(id);
+                        // Without a clip: the engine's own get-up, from the pose it was last
+                        // drawn lying in, over [`downpose::GET_UP_S`].
+                        None => {
+                            rising.insert(*id, crate::getup::Rising::default());
+                            let share = match life {
+                                downpose::Life::GettingUp { since_s } => {
+                                    downpose::get_up_share(since_s, time_s)
+                                }
+                                _ => 1.0,
+                            };
+                            if let (Some(e), Some(from)) =
+                                (world.and_then(|w| w.entity(*id)), lying.get(id))
+                            {
+                                rig.skeleton.rises(
+                                    from,
+                                    character_pose(e, group.body),
+                                    &mut drawn,
+                                    share,
+                                );
+                            }
+                            if share >= 1.0 {
+                                lying.remove(id);
+                            }
                         }
-                    }
+                    },
                     downpose::Showing::AsItIs => {
                         lying.remove(id);
                         rising.remove(id);
