@@ -184,20 +184,26 @@ fn click(game: &mut Game, button: Input, point: DVec3) {
     press(game, button);
 }
 
+/// A pixel of the body of `id` that the mode's own pick gives to it, or `None` when
+/// something stands in front of all of it.
+fn seen_at(game: &Game, id: EntityId) -> Option<[f64; 2]> {
+    let camera = game.camera(SIZE[0] / SIZE[1]);
+    let feet = position(game, id);
+    (2..18)
+        .map(|k| pixel(game, feet + DVec3::Y * (f64::from(k) * 0.1)))
+        .find(|at| {
+            gamecraft_gm::ray(&camera, *at, SIZE)
+                .and_then(|ray| gamecraft_gm::pick(game.session().current_world(), &ray, 500.0))
+                .is_some_and(|picked| picked.id == id)
+        })
+}
+
 /// Selects the characters `ids`: a click on the first, Shift and a click on the others.
 fn select(game: &mut Game, ids: &[EntityId]) {
     for (i, id) in ids.iter().enumerate() {
         // The valley's plants may stand between the camera and a soldier: the click goes to
         // a pixel of the body that the mode's own pick gives to that soldier.
-        let camera = game.camera(SIZE[0] / SIZE[1]);
-        let feet = position(game, *id);
-        let seen = (2..18)
-            .map(|k| pixel(game, feet + DVec3::Y * (f64::from(k) * 0.1)))
-            .find(|at| {
-                gamecraft_gm::ray(&camera, *at, SIZE)
-                    .and_then(|ray| gamecraft_gm::pick(game.session().current_world(), &ray, 500.0))
-                    .is_some_and(|picked| picked.id == *id)
-            })
+        let seen = seen_at(game, *id)
             .unwrap_or_else(|| panic!("entity {} is hidden from the camera", id.0));
         if i == 1 {
             game.input(Input::ShiftLeft, true);
@@ -244,6 +250,14 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     let scout = game.player().unwrap();
     frames(&mut game, 3);
     let home = position(&game, scout);
+    // F10: the free camera, south of them and above, looking north over where they will go.
+    game.input(Input::F10, true);
+    game.input(Input::F10, false);
+    assert_eq!(game.game_master().unwrap().state(), State::Camera);
+    let look = home + DVec3::new(0.0, 0.0, -8.0);
+    game.place_free_camera(look + DVec3::new(2.0, 24.0, 30.0), look);
+    frames(&mut game, 2);
+
     let mut soldiers = Vec::new();
     for (name, dx, dz, team) in [
         ("Alpha 1", 5.0, 2.0, "blue"),
@@ -260,7 +274,21 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
                     {"type": "behaviour", "mode": "idle", "team": team}]}),
             )
             .unwrap();
-        soldiers.push(EntityId(added["id"].as_u64().unwrap()));
+        let id = EntityId(added["id"].as_u64().unwrap());
+        // A soldier behind a plant of the valley steps south until the camera sees it.
+        for step in 1..12 {
+            if seen_at(&game, id).is_some() {
+                break;
+            }
+            let south = dz + 1.5 * f64::from(step);
+            game.session_mut()
+                .run(
+                    "entity.set",
+                    &json!({"id": id.0, "at": [home.x + dx, home.z + south]}),
+                )
+                .unwrap();
+        }
+        soldiers.push(id);
     }
     let run = |game: &mut Game, command: &str, params: serde_json::Value| {
         game.session_mut().run(command, &params).unwrap();
@@ -275,14 +303,6 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         "timer.add",
         json!({"id": "relief", "duration_s": 90}),
     );
-    frames(&mut game, 2);
-
-    // F10: the free camera, south of them and above, looking north over where they will go.
-    game.input(Input::F10, true);
-    game.input(Input::F10, false);
-    assert_eq!(game.game_master().unwrap().state(), State::Camera);
-    let look = home + DVec3::new(0.0, 0.0, -8.0);
-    game.place_free_camera(look + DVec3::new(2.0, 24.0, 30.0), look);
     frames(&mut game, 2);
 
     let draw = |game: &mut Game, view: &mut GameView| {
