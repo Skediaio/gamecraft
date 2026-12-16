@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: A world in cells records where it starts, and a window opens from the cells round that place
+
+A window that opens a project in cells should read the cells round its start view first
+(`design/streaming.md`, *A window opens at the world's start*), but the start view is found
+from entities, and the entities are in the cell files. **Decided by the orchestrator, as
+engine practice** (a start point in the part of a level that is always loaded, the rest
+streamed round it):
+
+- **What the start view is.** The player's character, which is the first character in id
+  order (whom a window follows); else the place of the camera the world names
+  (`view.camera.position`); else nothing. The world model has no spawn point, so there is no
+  third source, and a world with neither is opened whole. A spawn point, when a game needs
+  one, becomes the first source of this list.
+- **Where it is kept.** A save of a world in cells writes the place as `start: [x, z]` in the
+  root pack's `world.json`, a key of the project like `cell_size_m`: in no document and no
+  state hash, derived from the document at every save, left out for a world in one file per
+  layer. It decides the order files are read in and nothing else, so a stale one costs time
+  only: the player is found again from the whole document.
+- **How it is used.** `project.open {at_start: true}` is `near` at that place; the window
+  opens a project with it at the streamer's default radius and reads the rest before its
+  game starts, since a game plays the whole document.
+
+Rejected: reading cell files in id order until the first character is found (it reads an
+unknown share of the world before the first picture, all of it in a world without a
+character); asking the derived index (native only, and absent in a fresh checkout); a start
+the author must write by hand (forgotten, then stale).
+
+### 2026-12-16: A slow page never steers further ahead: the lead stays capped, and the server corrects
+
+Closes *Networking: how far ahead a slow page may steer* (open since 2026-12-11). A joined
+window's prediction runs a lead ahead of the server: two ticks, the round trip and its last
+frame, at most a hundred ticks (`MAX_LEAD_TICKS`, 1.67 s), and the server keeps a seat's
+inputs 120 ticks ahead. **Decided by the orchestrator, as engine practice: the lead stays
+capped at what it is.** A page whose frame takes longer than the cap steers the ticks of the
+lead and is corrected by the server for the rest; it never steers further ahead, and no
+client predicts or rewinds further for its sake. The options not taken were a higher cap
+with a longer look-ahead on the server (every client would predict and rewind further) and
+a script of inputs beyond the lead applied by the server tick by tick. A page that slow is
+not playable in any case, and the browser smoke test sizes its pictures so that its frames
+stay under the lead (`design/networking.md`, *As built: the example in two pages and a
+window*).
+
 ### 2026-12-16: GitHub runs only the light jobs on a pull request, and the full gate only for a release
 
 The owner does not want GitHub loaded any further: its runners are used as little as possible.
@@ -9238,26 +9280,6 @@ of the project shows the sentence: a web export is one world file and carried no
 The proposal was (a), the texts in the world file. **Closed 2026-12-11** (*An exported game
 carries its languages beside its world file*, above): (b), as the fonts and the sounds are
 carried, since nothing of a language is in the world document.
-
-### Networking: how far ahead a slow page may steer (open since 2026-12-11)
-
-A joined window's prediction runs a lead ahead of the server: two ticks, the round trip (at
-least its last frame) and that frame, at most a hundred (`MAX_LEAD_TICKS`), and the server
-keeps a seat's inputs 120 ticks ahead. An input arrives in time for its tick only from within
-that lead, so a page whose frame takes longer than the lead steers the ticks of the lead and
-leaves the rest to its last input. A frame of half a second plays Hearthward's round to its
-end in two browser pages, and one of a second does in the window's test; one of two seconds
-and more does not (the keepers overshoot their marks: `design/networking.md`, *As built: the
-example in two pages and a window*). A page on a software renderer in a browser's smoke test
-draws a frame every half second at 320x180 and every second or two at 640x360.
-
-**Options:** (a) leave it: a page slower than 1.7 s a frame is unplayable anyway, and the
-smoke test sizes its pictures (320x180) so its frames stay under the lead; (b) raise the cap of the lead
-and the server's look-ahead together (150 or 200 ticks), which makes every client predict
-further ahead and rewind further at a correction; (c) a seat sends, each frame, the inputs of
-the ticks beyond the lead as a script the server applies tick by tick until a newer one comes.
-**Proposal:** (a) now, (c) when a page of a game must play on a machine that slow. The
-developer decides.
 
 ### Brakes and tyres: the default brake locks the rear wheels
 

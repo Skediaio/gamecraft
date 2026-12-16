@@ -292,11 +292,48 @@ What follows from this:
   byte-identical to one opened whole; the town of `open_oracle.rs` opened round a view plays at
   the same pinned state hash.
 
-Not done here: the window does not open with `near` yet, because its start view is found from
-the document (the character it follows, or the world camera), which is not there before the
-cells are read; a start place in the world file, or the world camera, is a decision for the
-developer. Reading the rest on a thread while frames are drawn, and opening without replacing
-the document, come after that. The design keeps them possible: the part is only ever looked at.
+Not done here: reading the rest on a thread while frames are drawn, and opening without
+replacing the document. The design keeps them possible: the part is only ever looked at.
+
+## A window opens at the world's start (2026-12-16)
+
+A window opens a project where its world starts and reads outwards from there, as most
+engines do (a start point in the part of a level that is always loaded, the rest streamed
+round it). Decided 2026-12-16 (`decisions.md`, *A world in cells records where it starts*).
+
+- **The start view is found from the document** (`gamecraft_project::start_view`): the
+  player's character, which is the first character in id order, the one a window follows;
+  else the place of the camera the world names (`view.camera.position`); else nothing. The
+  document has no other start: there is no spawn point in the world model, so a world with
+  neither has no start view and is opened whole.
+- **A save records it.** The characters are in the cell files, so the start cannot be found
+  before a cell is read. `project.save` (and `project.new`) of a world in cells therefore
+  writes the place as `start: [x, z]` in the root pack's `world.json`, beside `cell_size_m`:
+  a key of the project, not of the world (it is in no document and no hash), rewritten by the
+  save after which it differs, and left out for a world in one file per layer, where there is
+  nothing to read first. It is derived, and it only ever decides the order files are read
+  in: a `start` that is stale or written by hand costs time and nothing else, because the
+  player is found again from the whole document.
+- **`project.open {at_start: true}`** opens in two steps as `near` does, round that place
+  (`Project::opening` gives it with the grid, from the small files alone), and says so
+  (`near: {at, from: "start", ...}`). A world that records no start opens whole, with a
+  warning that says to save it once or to give `near`. Not with `near` or `cells`.
+- **The window** (`Game::from_project`, natively) opens with `at_start` and the streamer's
+  default radius (2000 m), reads the rest (`Host::read_the_rest`: a game plays the whole
+  document, by the decision at the top of this file) and starts. Its line on stderr says how
+  many cell files round the start were read first and how many after them
+  (`StartTimings::near`). Told to follow another character (`--follow`), it opens whole.
+  What the view then brings in as it walks out is the scene's, by the streamer
+  (`view.streaming`), as before.
+
+Not done here, and why: the window's first frame is still drawn after the rest is read,
+because its game is built from the whole document before the first frame; drawing from the
+part while the rest is read is the thread item below. The page in a browser opens a world
+file an export wrote (one file, no cells), so there is nothing for it to read first: a page
+that fetches a project's cell files is not built. Tests: `open_cells.rs` of
+`gamecraft-automation` (the open at the start, the picture of the part, the rest, the view
+walking out; the save that records the start and the one after a move) and the window's
+`a_project_in_cells_opens_from_the_cells_round_its_start`.
 
 ## A client's resident set (step 2, 2026-12-11)
 
@@ -418,6 +455,9 @@ seat (`Residency`), which know no budget.
 - **A client's resident set**: built 2026-12-11, above. Open in it: a budget for what a cell
   costs as it comes in.
 - **The browser**: built 2026-12-11, above.
+- **A window opening at the world's start**: built 2026-12-16, above. Open in it: a frame
+  drawn from the part while the rest is read on a thread, and a page that fetches a
+  project's cells.
 - **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
   cells round the view point (the radius rule above): a picture from far above would then
   need no radius that reaches what it shows.
