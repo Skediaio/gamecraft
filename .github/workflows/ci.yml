@@ -27,7 +27,7 @@ permissions:
 
 # One run at a time for a pull request: its next push, or its being marked ready, cancels the
 # run before it. The gate the release pipeline calls is not such a run: it is known by the ref
-# the release passed in (only a workflow_call sets it), it has a group of its own, named after
+# the release passed in (a call is what fills `inputs`), it has a group of its own, named after
 # the tag, and it is never cancelled.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('release-{0}', inputs.ref || github.run_id) }}
@@ -96,9 +96,15 @@ jobs:
 
   # From here it is the full gate, which a pull request does not run on GitHub: before a merge it
   # is `cargo xtask ci` on the build server, and here only the release pipeline runs it, on the
-  # tagged commit (release.yml). Each job says so in its `if`.
+  # tagged commit (release.yml). Each job says so in its `if`, as "not a pull request". The event
+  # cannot say it for them: in a workflow that is called, the `github` context is the caller's
+  # (the event payload, `GITHUB_SHA` and `GITHUB_REF` are: GitHub docs, *Events that trigger
+  # workflows*, `workflow_call`), so `github.event_name` is `push` there for a tag and
+  # `workflow_dispatch` by hand, never `workflow_call`. With no trigger but a pull request and the
+  # call, and release.yml the one caller (a test of xtask keeps both), "not a pull request" is the
+  # call.
   check:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -130,7 +136,7 @@ jobs:
   # xtask is checked too: that job runs `cargo xtask export` on Windows. No tests and no
   # pictures.
   check-windows:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -150,7 +156,7 @@ jobs:
 
   # Compile the picture binaries once; the archive preserves executable permissions.
   gpu-build:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -199,7 +205,7 @@ jobs:
   # by the seconds each binary took on a hosted runner.
   gpu-tests:
     needs: gpu-build
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -241,7 +247,7 @@ jobs:
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
   wasm-hash:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       # The CLI must be the version of the `wasm-bindgen` crate the workspace pins.
@@ -276,7 +282,7 @@ jobs:
   # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
   # walks it in headless Chrome on WebGPU over SwiftShader, and its two pictures are kept.
   browser-smoke:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -343,7 +349,7 @@ jobs:
   # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
   # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.
   native-audio:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -362,7 +368,7 @@ jobs:
       - run: cargo test -p gamecraft --features native-audio
 
   deny:
-    if: github.event_name == 'workflow_call'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

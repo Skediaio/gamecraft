@@ -15,11 +15,16 @@ fn block<'a>(workflow: &'a str, indent: usize, key: &str) -> &'a str {
     block_of(workflow, indent, key).unwrap_or_else(|| panic!("no `{key}` in the workflow"))
 }
 
-/// [`block`] for a key that may be absent.
+/// [`block`] for a key that may be absent. The key is a line of its own: at the start of the
+/// slice (the first key of a block) or after a newline.
 fn block_of<'a>(workflow: &'a str, indent: usize, key: &str) -> Option<&'a str> {
     let spaces = " ".repeat(indent);
-    let head = format!("\n{spaces}{key}:\n");
-    let at = workflow.find(&head)?;
+    let head = format!("{spaces}{key}:\n");
+    let at = if workflow.starts_with(&head) {
+        0
+    } else {
+        workflow.find(&format!("\n{head}"))? + 1
+    };
     let rest = &workflow[at + head.len()..];
     let mut end = rest.len();
     let mut at = 0;
@@ -294,8 +299,11 @@ fn nothing_runs_on_a_push() {
 }
 
 /// On a pull request, draft or ready, only the two light jobs run. Every other job is the full
-/// gate's and runs only when the release workflow calls this one: a pull request never starts
-/// the GPU shards, the browser, the Windows check or any other heavy job on GitHub.
+/// gate's and runs when this is not a pull request: in a workflow that is called the `github`
+/// context is the caller's, so its event cannot say `workflow_call`
+/// (`a_run_that_is_not_a_pull_request_is_a_release`), and "not a pull request" is a release's
+/// call while nothing else can start ci.yml. A pull request never starts the GPU shards, the
+/// browser, the Windows check or any other heavy job on GitHub.
 #[test]
 fn only_the_quick_jobs_run_on_a_pull_request() {
     let jobs = block(CI, 0, "jobs");
@@ -312,14 +320,86 @@ fn only_the_quick_jobs_run_on_a_pull_request() {
         let expected = if ON_A_PULL_REQUEST.contains(&name) {
             "github.event_name == 'pull_request'"
         } else {
-            "github.event_name == 'workflow_call'"
+            "github.event_name != 'pull_request'"
         };
         assert_eq!(
             condition(job),
             Some(expected),
-            "ci.yml: `{name}` does not run only on `{expected}`:\n{job}"
+            "ci.yml: `{name}` does not run on `{expected}` only:\n{job}"
         );
     }
+}
+
+/// The jobs of the full gate run when this is not a pull request, since a call cannot be read
+/// from the event: in a workflow that is called the `github` context is the caller's (the event
+/// payload, `GITHUB_SHA` and `GITHUB_REF` are: GitHub docs, *Events that trigger workflows*,
+/// `workflow_call`), so `github.event_name` is `push` there for a tag and `workflow_dispatch` by
+/// hand, never `workflow_call`. "Not a pull request" means a release only while nothing else can
+/// start ci.yml, and this keeps it so: no trigger but a pull request and the call; one workflow
+/// calls it, release.yml, in its `gate` job; and release.yml starts from a pushed `v*` tag or by
+/// hand. The first version of 2026-12-16 read `workflow_call` there instead, which would have
+/// skipped every job of a release's gate and published a release ungated (the review of that
+/// day).
+#[test]
+fn a_run_that_is_not_a_pull_request_is_a_release() {
+    assert_eq!(
+        keys(block(CI, 0, "on"), 2),
+        ["pull_request", "workflow_call"],
+        "ci.yml: a trigger besides a pull request and the call makes `!= 'pull_request'` mean \
+         more than a release"
+    );
+    // release.yml starts from a pushed tag, or by hand: never from a branch.
+    let on = block(RELEASE, 0, "on");
+    assert_eq!(
+        keys(on, 2),
+        ["push", "workflow_dispatch"],
+        "release.yml: its triggers changed:\n{on}"
+    );
+    let push = block(on, 2, "push");
+    assert!(
+        push.contains("tags: [\"v*\"]") && !push.contains("branches"),
+        "release.yml: a release starts from another push than a tag:\n{push}"
+    );
+    // The gate of release.yml is the one job that calls ci.yml, and no other workflow of the
+    // repository calls it.
+    let uses = "uses: ./.github/workflows/ci.yml";
+    assert_eq!(
+        RELEASE.matches(uses).count(),
+        1,
+        "release.yml calls ci.yml {n} times, not once",
+        n = RELEASE.matches(uses).count()
+    );
+    assert!(
+        block(RELEASE, 2, "gate").contains(uses),
+        "the `gate` of release.yml is not what calls ci.yml"
+    );
+    let mut callers = Vec::new();
+    // One level up from xtask's manifest: the repository's `.github/workflows`. (The
+    // `include_str!` above is relative to this file, one level deeper.)
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/workflows");
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {dir}: {e}"));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("cannot list {dir}: {e}"))
+            .path();
+        let is_workflow = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e == "yml" || e == "yaml");
+        if !is_workflow {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        if text.contains(uses) {
+            callers.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    callers.sort();
+    assert_eq!(
+        callers,
+        ["release.yml"],
+        "another workflow calls ci.yml: `!= 'pull_request'` would be more than a release"
+    );
 }
 
 #[test]
@@ -331,10 +411,10 @@ fn a_pull_request_cancels_the_run_before_it_and_never_a_release() {
         "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
     ));
     assert!(concurrency.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
-    // The gate the release pipeline calls is known by the ref the release passed in (only a
-    // workflow_call sets `inputs`): a group of its own, named after the tag, and never
-    // cancelled. A called run that was given no ref has a group of its run alone: nothing
-    // shares it, so nothing cancels it either.
+    // The gate the release pipeline calls is known by the ref the release passed in (a call is
+    // what fills `inputs`): a group of its own, named after the tag, and never cancelled. A
+    // called run that was given no ref has a group of its run alone: nothing shares it, so
+    // nothing cancels it either.
     assert!(concurrency.contains("format('release-{0}', inputs.ref || github.run_id)"));
     // No push is left to cancel a run or to be cancelled by one.
     assert!(

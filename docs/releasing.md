@@ -45,8 +45,11 @@ as long as the longer of the gate and of `build` then `export-games` (the Window
 that time too), plus the minute of `publish`: not the sum of them.
 
 The `ci` workflow runs nothing on a push. A pull request's next push, or its being marked ready,
-cancels its run before it. The gate of a release is called by the `release` workflow and has a
-concurrency group of its own, named after the tag; it is never cancelled.
+cancels its run before it. In a workflow that is called the `github` context is the caller's, so
+the jobs of the full gate run on "not a pull request": `ci.yml` has no other trigger, and only
+the `gate` of the `release` workflow calls it, from a pushed tag or by hand (a test of `xtask`
+keeps both so). The gate of a release has a concurrency group of its own, named after the tag; it
+is never cancelled.
 
 ### Pull requests
 
