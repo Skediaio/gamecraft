@@ -121,6 +121,23 @@ fn save(name: &str, rgba: &[u8]) -> PathBuf {
     path
 }
 
+/// The ground point at (`x`, `z`), which the camera sees free: nothing a click could meet
+/// stands between the camera and it. The example world's oak stands at (8, -10) and its crown
+/// hides every mark behind it, so the picture would not change where the pixels are counted.
+fn clear_ground(game: &Game, x: f64, z: f64) -> DVec3 {
+    let point = ground(game, x, z);
+    let camera = game.camera(SIZE[0] / SIZE[1]);
+    let eye = DVec3::from_array(camera.position);
+    let reach = (point - eye).length() - 1.0;
+    let met = gamecraft_gm::ray(&camera, pixel(game, point), SIZE)
+        .and_then(|ray| gamecraft_gm::pick(game.session().current_world(), &ray, reach));
+    assert!(
+        met.is_none(),
+        "something stands between the camera and the ground at ({x}, {z}): {met:?}"
+    );
+    point
+}
+
 /// Pixels that differ clearly between two plates in the square of `radius` pixels round `at`.
 fn changed_near(a: &[u8], b: &[u8], at: [f64; 2], radius: usize) -> usize {
     let (w, h) = (WIDTH as usize, HEIGHT as usize);
@@ -317,17 +334,18 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     let before = read_back(&device, &queue, &texture);
     save("gm-direct-before.png", &before);
 
-    // Group alpha: selected, C, a move and two more that wait (Shift).
     let (alpha, bravo) = (soldiers[..2].to_vec(), soldiers[2..].to_vec());
-    let at = |game: &Game, dx: f64, dz: f64| ground(game, home.x + dx, home.z + dz);
+    let at = |game: &Game, dx: f64, dz: f64| clear_ground(game, home.x + dx, home.z + dz);
+    // Group alpha: selected, C, a move and two more that wait (Shift). The route runs east of
+    // the soldiers, away from the oak: each of its marks is on ground the camera sees free.
     select(&mut game, &alpha);
     press(&mut game, Input::KeyC);
-    let first = at(&game, 8.0, -6.0);
+    let first = at(&game, 20.0, 2.0);
     click(&mut game, Input::MouseRight, first);
     game.input(Input::ShiftLeft, true);
-    let second = at(&game, 14.0, -14.0);
+    let second = at(&game, 26.0, -8.0);
     click(&mut game, Input::MouseRight, second);
-    let third = at(&game, 6.0, -22.0);
+    let third = at(&game, 30.0, -18.0);
     click(&mut game, Input::MouseRight, third);
     game.input(Input::ShiftLeft, false);
     // Group bravo: a move, then a patrol round three points that waits behind it.
@@ -435,10 +453,12 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     let world_panel = read_back(&device, &queue, &texture);
     save("gm-direct-world.png", &world_panel);
 
-    // From high up: one mark a group. The panel closed, nothing selected.
+    // From high up: one mark a group. The panel closed, and a click on the open ground south
+    // of the soldiers, inside the first camera's picture, selects nothing.
     press(&mut game, Input::KeyI);
-    let nowhere = at(&game, 30.0, -30.0);
+    let nowhere = at(&game, 6.0, 8.0);
     click(&mut game, Input::MouseLeft, nowhere);
+    assert!(game.game_master().unwrap().selection().is_empty());
     game.place_free_camera(look + DVec3::new(0.0, 110.0, 40.0), look);
     frames(&mut game, 62);
     let text = game.hud_text();
