@@ -155,6 +155,48 @@ pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, Stri
     fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))
 }
 
+/// One file of a hand-over that was listed and not read yet ([`Host::wanted_assets`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetWant {
+    /// The asset the file belongs to, as the world names it (`models/crate.glb`): the files
+    /// of one asset follow each other in a hand-over. A graph's is its own path.
+    pub asset: String,
+    /// The path the renderer knows the file by, inside a pack's `assets/` folder (a graph's
+    /// in its pack).
+    pub path: String,
+    /// Where its bytes come from.
+    pub source: AssetSource,
+}
+
+/// Where the bytes of an [`AssetWant`] come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetSource {
+    /// A file of a pack: the pack's folder and the file's path in it.
+    File {
+        /// The pack's folder.
+        dir: std::path::PathBuf,
+        /// The file's path inside that folder.
+        file: String,
+    },
+    /// Bytes the host holds already (a state machine graph of the open project).
+    Bytes(Vec<u8>),
+}
+
+impl AssetWant {
+    /// Reads the file, as a hand-over does: the path and the bytes, or `None` for a file
+    /// that cannot be read (it lies outside its pack, is too large or is gone), which the
+    /// hand-over leaves out. It reads one file and touches nothing else, so any thread may
+    /// call it.
+    pub fn read(self) -> Option<(String, Vec<u8>)> {
+        match self.source {
+            AssetSource::File { dir, file } => read_pack_file(&dir, &file)
+                .ok()
+                .map(|bytes| (self.path, bytes)),
+            AssetSource::Bytes(bytes) => Some((self.path, bytes)),
+        }
+    }
+}
+
 /// Reads and checks the font file `path` (inside `assets/`) of the pack in `dir`.
 fn read_font(dir: &Path, path: &str) -> Result<fonts::FontInfo, String> {
     let bytes = read_pack_file(dir, &format!("{ASSETS_DIR}/{path}"))?;
@@ -1162,6 +1204,21 @@ impl Host {
     /// next picture. (Found on showcase.8: the first walk of the world had the attachments'
     /// models, the walk of the changed entities only the entities' own.)
     pub fn hand_over_assets(&mut self, give: &mut dyn FnMut(&str, Vec<u8>)) {
+        for want in self.wanted_assets() {
+            if let Some((path, bytes)) = want.read() {
+                give(&path, bytes);
+            }
+        }
+    }
+
+    /// What [`Host::hand_over_assets`] would hand over now, listed and not read: each file by
+    /// where it lies, in the order of the hand-over, and marked as handed over. A window
+    /// reads them on a thread of its own while it draws ([`AssetWant::read`] is the read of
+    /// the hand-over, and touches nothing of the host), and gives the renderer what was read
+    /// in this order, so that what is drawn never depends on which read finished first
+    /// (`docs/design/streaming.md`, *Reading off the frame*).
+    pub fn wanted_assets(&mut self) -> Vec<AssetWant> {
+        let mut wants: Vec<AssetWant> = Vec::new();
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
         // frame in which one character walked looks at that character, not at every entity.
@@ -1274,9 +1331,14 @@ impl Host {
                 let Some(inside) = file.strip_prefix(&format!("{ASSETS_DIR}/")) else {
                     continue;
                 };
-                if let Ok(bytes) = read_pack_file(&asset.dir, file) {
-                    give(inside, bytes);
-                }
+                wants.push(AssetWant {
+                    asset: path.clone(),
+                    path: inside.to_string(),
+                    source: AssetSource::File {
+                        dir: asset.dir.clone(),
+                        file: file.clone(),
+                    },
+                });
             }
         }
         // The state machine graphs of the open project (`docs/design/state-machines.md`), by
@@ -1291,9 +1353,14 @@ impl Host {
                     continue;
                 }
                 self.provided.insert(path.clone());
-                give(&path, graph.machine.to_text().into_bytes());
+                wants.push(AssetWant {
+                    asset: path.clone(),
+                    source: AssetSource::Bytes(graph.machine.to_text().into_bytes()),
+                    path,
+                });
             }
         }
+        wants
     }
 
     /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked
