@@ -26,11 +26,17 @@
 //!   force is chosen at every update, the largest whole number of cells whose round is taken to
 //!   hold at most the budget from what the host told of the cells ([`Streamer::held`]), and a
 //!   live frame brings no cell in that would take the resident bytes past it.
+//! - **The cells a camera's frustum meets** (2026-12-16): with
+//!   [`StreamingSettings::frustum_far_m`] and a look ([`Streamer::look`]) the cells of the
+//!   round ahead of the camera come in before those behind it, the cells the frustum meets
+//!   beyond the radius come in after the round, within the same budgets, and a resident cell
+//!   the frustum meets stays longer ([`crate::frustum`]). The round stays the floor.
 //! - **Before the first update** (no view yet) everything is resident: the whole world, as it
 //!   always was.
 
 use crate::ProjectError;
 use crate::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, DEFAULT_CELL_SIZE_M, MAX_AREA_CELLS};
+use crate::frustum::{ViewLook, Wedge};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How far from the view a cell still enters, metres: twice the distance a model's own items
@@ -69,6 +75,14 @@ pub const DEFAULT_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 pub const MIN_MEMORY_BYTES: u64 = 1;
 /// Largest memory budget, bytes: a tebibyte, more than any host holds for a scene.
 pub const MAX_MEMORY_BYTES: u64 = 1 << 40;
+/// How far the cells a camera's frustum meets are wanted when the host turns that on and says
+/// nothing more, metres: twice the default radius, about what a picture of a view on foot
+/// still shows of the ground.
+pub const DEFAULT_FRUSTUM_FAR_M: f64 = 4_000.0;
+/// Shortest far distance of the frustum, metres: a cell's smallest side.
+pub const MIN_FRUSTUM_FAR_M: f64 = CELL_SIZE_MIN_M;
+/// Longest far distance of the frustum, metres: the far plane of a view, as the radius's.
+pub const MAX_FRUSTUM_FAR_M: f64 = MAX_RADIUS_M;
 /// What a cell the host never told of is taken to hold until one is, bytes: a cell of the
 /// default side with its terrain at the finest ground (sixteen chunks of 318 KB) and the models
 /// of a hamlet. Taken large, as a guess that is wrong safely: a page that guesses low loses
@@ -104,6 +118,15 @@ pub struct StreamingSettings {
     /// may be; a live frame brings no cell in that would take the resident bytes past it. Not
     /// used by a server, which draws nothing.
     pub memory_bytes: Option<u64>,
+    /// How far the cells the camera's frustum meets are wanted, metres: the far distance the
+    /// picture draws. `None`: the round of the radius alone, as before. With one, and once
+    /// the host said where its camera looks ([`Streamer::look`]), the cells of the round that
+    /// the frustum meets come in ahead of those behind the camera, the cells it meets beyond
+    /// the radius, up to this distance, come in after the round, and a resident cell it meets
+    /// stays until it is beyond this distance and the band or out of the wider wedge. The
+    /// round of the radius stays the floor: nothing of it waits for a cell beyond it. Not
+    /// used by a server, which has no camera.
+    pub frustum_far_m: Option<f64>,
 }
 
 impl Default for StreamingSettings {
@@ -115,6 +138,7 @@ impl Default for StreamingSettings {
             budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: DEFAULT_CELL_SIZE_M,
             memory_bytes: None,
+            frustum_far_m: None,
         }
     }
 }
@@ -132,6 +156,7 @@ impl StreamingSettings {
             budget_bytes,
             cell_m,
             memory_bytes,
+            frustum_far_m,
         } = *self;
         if !radius_m.is_finite() || !(MIN_RADIUS_M..=MAX_RADIUS_M).contains(&radius_m) {
             return Err(ProjectError::new(format!(
@@ -170,6 +195,26 @@ impl StreamingSettings {
                 "`memory_bytes` {memory} is outside {MIN_MEMORY_BYTES} to {MAX_MEMORY_BYTES} \
                  bytes; use for example {DEFAULT_MEMORY_BYTES}, or leave it out"
             )));
+        }
+        if let Some(far) = frustum_far_m {
+            if !far.is_finite() || !(MIN_FRUSTUM_FAR_M..=MAX_FRUSTUM_FAR_M).contains(&far) {
+                return Err(ProjectError::new(format!(
+                    "`frustum_far_m` {far} is outside {MIN_FRUSTUM_FAR_M} to \
+                     {MAX_FRUSTUM_FAR_M} metres; use for example {DEFAULT_FRUSTUM_FAR_M}, or \
+                     leave it out"
+                )));
+            }
+            // The square an update looks at reaches the far distance too.
+            let side = cells_a_side(far.max(radius_m) + band_m, cell_m);
+            let looked = side.saturating_mul(side);
+            if far > radius_m && looked > MAX_AREA_CELLS {
+                let most = (f64::from(cells_a_side_cap()) - 1.0) * cell_m / 2.0 - band_m - 1.0;
+                return Err(ProjectError::new(format!(
+                    "`frustum_far_m` {far} with `band_m` {band_m} makes the streamer look at up \
+                     to {looked} cells of {cell_m} m at once, over the {MAX_AREA_CELLS} it may; \
+                     use at most {most} for `frustum_far_m`, or a larger `cell_m`"
+                )));
+            }
         }
         let side = cells_a_side(radius_m + band_m, cell_m);
         let looked = side.saturating_mul(side);
@@ -220,6 +265,8 @@ pub struct Streamer {
     pending: Vec<Cell>,
     /// The radius chosen from a memory budget ([`StreamingSettings::memory_bytes`]).
     memory: Option<MemoryBudget>,
+    /// Where the camera looks, as the host said last ([`Streamer::look`]).
+    look: Option<ViewLook>,
 }
 
 impl Streamer {
@@ -234,12 +281,71 @@ impl Streamer {
             resident: BTreeSet::new(),
             pending: Vec::new(),
             memory,
+            look: None,
         })
     }
 
     /// Its settings.
     pub fn settings(&self) -> &StreamingSettings {
         &self.settings
+    }
+
+    /// Where the camera looks from now on (`None`: nowhere known, the round alone): used by
+    /// the updates after, with [`StreamingSettings::frustum_far_m`]; nothing changes before
+    /// one. Turning the camera at the same place changes which cells are wanted first, and
+    /// which of those beyond the radius are wanted at all. A look that is not whole is
+    /// refused, naming what is wrong, and the look before stays.
+    pub fn look(&mut self, look: Option<ViewLook>) -> Result<(), ProjectError> {
+        if let Some(look) = look.as_ref() {
+            look.check()?;
+        }
+        self.look = look;
+        Ok(())
+    }
+
+    /// Where the camera looks, as the host said last.
+    pub fn looking(&self) -> Option<ViewLook> {
+        self.look
+    }
+
+    /// The wedge of the ground the frustum covers and its far distance, when the settings
+    /// ask for the frustum and the look has a direction on the ground.
+    fn wedge(&self) -> Option<(Wedge, f64)> {
+        let far = self.settings.frustum_far_m?;
+        let wedge = Wedge::of(self.look.as_ref()?)?;
+        Some((wedge, far))
+    }
+
+    /// What the frustum adds to the round, for a report; `None` while the settings do not
+    /// ask for it.
+    pub fn frustum_report(&self) -> Option<FrustumReport> {
+        let far_m = self.settings.frustum_far_m?;
+        let wedge = self.wedge().map(|(wedge, _)| wedge);
+        let (mut met, mut beyond) = (0_usize, 0_usize);
+        if let (Some(wedge), Some(point)) = (wedge.as_ref(), self.point) {
+            let cell_m = self.settings.cell_m;
+            let radius_m = self.radius_m();
+            let leave = radius_m + self.settings.band_m;
+            let keep = far_m + self.settings.band_m;
+            for cell in &self.resident {
+                if wedge
+                    .keep_sq(*cell, cell_m, point)
+                    .is_some_and(|near| near <= keep * keep)
+                {
+                    met += 1;
+                    if nearest_sq(*cell, cell_m, point) > leave * leave {
+                        beyond += 1;
+                    }
+                }
+            }
+        }
+        Some(FrustumReport {
+            far_m,
+            heading: wedge.map(|wedge| wedge.heading),
+            half_deg: wedge.map(|wedge| wedge.half_deg),
+            resident_met: met,
+            resident_beyond: beyond,
+        })
     }
 
     /// The radius in force, metres: the settings' [`StreamingSettings::radius_m`], or with a
@@ -278,6 +384,7 @@ impl Streamer {
             radius_m: self.radius_m(),
             resident_bytes: 0,
             memory: self.memory_report(),
+            frustum: self.frustum_report(),
             last_change: None,
         }
     }
@@ -314,7 +421,9 @@ impl Streamer {
         &self.resident
     }
 
-    /// The cells within the radius that wait for a frame's budget, nearest first.
+    /// The cells within the radius that wait for a frame's budget, nearest first; with a
+    /// frustum, in its order, and after them the cells it meets beyond the radius that wait
+    /// for a frame's budget or for room in the memory budget.
     pub fn pending(&self) -> &[Cell] {
         &self.pending
     }
@@ -424,14 +533,67 @@ impl Streamer {
             None => most_m,
         };
         let leave_sq = (radius_m + band_m) * (radius_m + band_m);
-        // Leaving: beyond the band, whatever the budget.
-        let before = self.resident.len();
-        self.resident
-            .retain(|cell| nearest_sq(*cell, cell_m, point) <= leave_sq);
-        let left = before - self.resident.len();
+        // The wedge of the ground the camera's frustum covers, when the settings ask for it
+        // and the host said where the camera looks.
+        let frustum = self.wedge();
+        // Leaving: beyond the band, whatever the budget; a cell the frustum meets only once
+        // it is beyond the far distance and the band, or out of the wider wedge.
+        let before: BTreeSet<Cell> = match frustum {
+            Some(_) => self.resident.clone(),
+            None => BTreeSet::new(),
+        };
+        let count_before = self.resident.len();
+        self.resident.retain(|cell| {
+            nearest_sq(*cell, cell_m, point) <= leave_sq
+                || frustum.as_ref().is_some_and(|(wedge, far)| {
+                    wedge
+                        .keep_sq(*cell, cell_m, point)
+                        .is_some_and(|near| near <= (far + band_m) * (far + band_m))
+                })
+        });
+        let mut left = count_before - self.resident.len();
         // Entering: every cell within the radius that is not resident, nearest first
-        // (`within`, the list a host reads a project's cells by).
-        let wanted: Vec<(Cell, f64)> = within(point, radius_m, cell_m, band_m)
+        // (`within`, the list a host reads a project's cells by). With a frustum, those of
+        // the round it meets first, then the rest of the round, then the cells it meets
+        // beyond the radius: the round is the floor, and nothing of it waits for them.
+        let wanted: Vec<(Cell, f64)> = match frustum.as_ref() {
+            None => within(point, radius_m, cell_m, band_m),
+            Some((wedge, far)) => within_frustum(point, radius_m, cell_m, band_m, wedge, *far),
+        };
+        // The floor comes before the frustum under a memory budget: when the cells of the
+        // round that are not resident would not fit, the cells kept for the frustum's sake
+        // alone (beyond the radius and the band) leave, farthest first, until they do.
+        if let (Some(_), Some(memory), Some(limit)) = (
+            frustum.as_ref(),
+            self.memory.as_ref(),
+            self.settings.memory_bytes,
+        ) {
+            let enter_sq = radius_m * radius_m;
+            let missing = wanted
+                .iter()
+                .filter(|(cell, near)| *near <= enter_sq && !self.resident.contains(cell))
+                .fold(0_u64, |sum, (cell, _)| {
+                    sum.saturating_add(memory.holds(*cell))
+                });
+            let mut held = memory.resident_bytes(&self.resident);
+            if missing > 0 && held.saturating_add(missing) > limit {
+                let mut extra: Vec<(Cell, f64)> = self
+                    .resident
+                    .iter()
+                    .map(|cell| (*cell, nearest_sq(*cell, cell_m, point)))
+                    .filter(|(_, near)| *near > leave_sq)
+                    .collect();
+                extra.sort_by(|p, q| q.1.total_cmp(&p.1).then(q.0.cmp(&p.0)));
+                for (cell, _) in extra {
+                    if held.saturating_add(missing) <= limit {
+                        break;
+                    }
+                    self.resident.remove(&cell);
+                    held = held.saturating_sub(memory.holds(cell));
+                }
+            }
+        }
+        let wanted: Vec<(Cell, f64)> = wanted
             .into_iter()
             .filter(|(cell, _)| !self.resident.contains(cell))
             .collect();
@@ -510,7 +672,12 @@ impl Streamer {
         let (now, later) = wanted.split_at(admitted);
         self.resident.extend(now.iter().map(|&(cell, _)| cell));
         self.pending = later.iter().map(|&(cell, _)| cell).collect();
-        let changed = left > 0 || admitted > 0;
+        // With a frustum a cell may leave for the floor and come back in the same update:
+        // what changed is the set, not the steps to it.
+        if frustum.is_some() {
+            left = usize::from(before != self.resident);
+        }
+        let changed = left > 0 || (frustum.is_none() && admitted > 0);
         debug_assert!(
             self.pending
                 .iter()
@@ -556,6 +723,14 @@ impl Residency {
                  hold; a server's residency draws nothing and would send seats more than the \
                  budget allows: leave `memory_bytes` out and set `radius_m` to what a seat may \
                  hold, for example {}",
+                settings.radius_m
+            )));
+        }
+        if let Some(far) = settings.frustum_far_m {
+            return Err(ProjectError::new(format!(
+                "`frustum_far_m` {far} is for a host with a camera; a server's residency has \
+                 none and keeps the round of every view: leave `frustum_far_m` out and set \
+                 `radius_m` to what a seat may hold, for example {}",
                 settings.radius_m
             )));
         }
@@ -702,6 +877,42 @@ fn within(point: [f64; 3], radius_m: f64, cell_m: f64, band_m: f64) -> Vec<(Cell
     });
     wanted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
     wanted
+}
+
+/// The cells wanted round the view at `point` with a camera's frustum (`wedge`, to `far_m`):
+/// the cells within `radius_m` that the frustum meets, nearest first; then the rest of the
+/// round, nearest first; then the cells the frustum meets beyond the radius, up to `far_m`,
+/// nearest first. As near as each other: by x, then z. Each with the square of the distance
+/// to the nearest of its points, as [`within`] gives it.
+fn within_frustum(
+    point: [f64; 3],
+    radius_m: f64,
+    cell_m: f64,
+    band_m: f64,
+    wedge: &Wedge,
+    far_m: f64,
+) -> Vec<(Cell, f64)> {
+    let enter_sq = radius_m * radius_m;
+    let far_sq = far_m * far_m;
+    let mut wanted: Vec<(u8, Cell, f64)> = Vec::new();
+    each_within(point, radius_m.max(far_m), cell_m, band_m, |cell, near| {
+        let met = wedge
+            .enter_sq(cell, cell_m, point)
+            .is_some_and(|within| within <= far_sq);
+        let round = near <= enter_sq;
+        let class = match (round, met) {
+            (true, true) => 0_u8,
+            (true, false) => 1,
+            (false, true) => 2,
+            (false, false) => return,
+        };
+        wanted.push((class, cell, near));
+    });
+    wanted.sort_by(|p, q| p.0.cmp(&q.0).then(p.2.total_cmp(&q.2)).then(p.1.cmp(&q.1)));
+    wanted
+        .into_iter()
+        .map(|(_, cell, near)| (cell, near))
+        .collect()
 }
 
 /// Calls `found` for every cell of the grid within `radius_m` of the view at `point`, with the
@@ -1038,6 +1249,26 @@ pub struct MemoryReport {
     pub known_cells: usize,
 }
 
+/// What the camera's frustum adds to the round, for a host's report
+/// ([`StreamingReport::frustum`]): plain numbers, nothing of a document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrustumReport {
+    /// How far the cells the frustum meets are wanted, metres.
+    pub far_m: f64,
+    /// The look's direction on the ground, `[x, z]` of length 1; `None` while the host said
+    /// no look, or one straight down or up: the round alone is kept then.
+    pub heading: Option<[f64; 2]>,
+    /// Half the angle of the wedge of the ground a cell enters in, degrees: wider than half
+    /// the field of view when the camera is pitched. `None` as `heading`.
+    pub half_deg: Option<f64>,
+    /// The resident cells the frustum meets (in the wider wedge a cell stays in, to the far
+    /// distance and the band).
+    pub resident_met: usize,
+    /// Those of them beyond the radius and the band: the cells that are resident for the
+    /// frustum's sake alone.
+    pub resident_beyond: usize,
+}
+
 /// What a renderer's streamer keeps, for a host and its commands (`view.streaming`): the
 /// settings, where the view stands, the resident cells and those that wait, and what the last
 /// build drew of the world and left out for the streamer's sake. Plain numbers and cells:
@@ -1071,6 +1302,9 @@ pub struct StreamingReport {
     pub resident_bytes: u64,
     /// What the memory budget knows and chose; `None` without one.
     pub memory: Option<MemoryReport>,
+    /// What the camera's frustum adds to the round; `None` while the settings do not ask for
+    /// it ([`StreamingSettings::frustum_far_m`]).
+    pub frustum: Option<FrustumReport>,
     /// What the last change of the resident cells cost ([`StreamCost`]); `None` before any,
     /// and while nothing is streamed.
     pub last_change: Option<StreamCost>,
@@ -1109,6 +1343,7 @@ impl StreamCost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_math::Portable;
 
     fn settings(radius_m: f64, band_m: f64, cell_m: f64) -> StreamingSettings {
         StreamingSettings {
@@ -1118,6 +1353,7 @@ mod tests {
             cells_per_frame: DEFAULT_CELLS_PER_FRAME,
             budget_bytes: DEFAULT_BUDGET_BYTES,
             memory_bytes: None,
+            frustum_far_m: None,
         }
     }
 
@@ -2382,5 +2618,282 @@ mod tests {
         assert!(error.to_string().contains("`memory_bytes`"), "{error}");
         assert!(error.to_string().contains("radius_m"), "{error}");
         assert!(Residency::new(settings(100.0, 0.0, 100.0)).is_ok());
+    }
+    // The cells a camera's frustum meets (`docs/design/streaming.md`).
+
+    /// Cells of 100 m, a round of 150 m with no band, the frustum to 600 m.
+    fn frustum_settings() -> StreamingSettings {
+        StreamingSettings {
+            frustum_far_m: Some(600.0),
+            ..settings(150.0, 0.0, 100.0)
+        }
+    }
+
+    fn look_along(forward: [f64; 3]) -> Option<ViewLook> {
+        // 100 degrees across: 50 to each side, so no cell of these tests lies on a side.
+        Some(ViewLook {
+            forward,
+            fov_deg: 100.0,
+        })
+    }
+
+    /// The middle of the cell (0, 0).
+    const EYE: [f64; 3] = [50.0, 1.7, 50.0];
+
+    #[test]
+    fn a_camera_along_x_wants_the_cells_ahead_and_not_those_behind() {
+        let mut round = Streamer::new(settings(150.0, 0.0, 100.0)).unwrap();
+        round.update(EYE, None);
+        assert_eq!(round.resident().len(), 13);
+
+        // Asked for, but no look said yet: the round alone.
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        streamer.update(EYE, None);
+        assert_eq!(streamer.resident(), round.resident());
+
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        assert!(streamer.update(EYE, None));
+        let resident = streamer.resident();
+        // The round is the floor: every cell of it, those behind the camera too.
+        assert!(round.resident().iter().all(|c| resident.contains(c)));
+        assert!(resident.contains(&cell(-2, 0)));
+        // Ahead, to the far distance: (6, 0) starts 550 m on, (7, 0) 650 m.
+        for x in 3..=6 {
+            assert!(resident.contains(&cell(x, 0)), "({x}, 0)");
+        }
+        assert!(!resident.contains(&cell(7, 0)));
+        // Within 50 degrees of the look: the nearest of (3, 3) within is 354 m on.
+        assert!(resident.contains(&cell(3, 3)));
+        assert!(resident.contains(&cell(3, -3)));
+        // Behind the camera and beside it, beyond the radius: not wanted.
+        for not in [
+            cell(-3, 0),
+            cell(-5, 0),
+            cell(0, 3),
+            cell(0, -4),
+            cell(-3, 3),
+            cell(1, 4),
+        ] {
+            assert!(!resident.contains(&not), "{not}");
+        }
+        assert!(streamer.pending().is_empty());
+        // Nothing behind the eye beyond the radius, by the rule's own arithmetic.
+        for c in resident {
+            let behind = f64::from(c.x + 1) * 100.0 <= EYE[0];
+            let near = near(f64::from(c.x), f64::from(c.z), 100.0, EYE[0], EYE[2]);
+            assert!(!behind || near <= 150.0, "{c}");
+            assert!(near <= 600.0, "{c}");
+        }
+        // The same settings without the frustum hold the round alone, with or without a look.
+        let mut plain = Streamer::new(settings(150.0, 0.0, 100.0)).unwrap();
+        plain.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        plain.update(EYE, None);
+        assert_eq!(plain.resident(), round.resident());
+        assert_eq!(plain.report().frustum, None);
+    }
+
+    #[test]
+    fn the_frustum_orders_the_round_ahead_first_and_the_cells_beyond_it_last() {
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for _ in 0..500 {
+            if !streamer.update(EYE, Some(1)) {
+                break;
+            }
+            let new: Vec<Cell> = streamer.resident().difference(&seen).copied().collect();
+            assert_eq!(new.len(), 1, "one cell a frame");
+            order.extend(new.iter().copied());
+            seen.extend(new);
+        }
+        assert!(streamer.pending().is_empty());
+        let at = |c: Cell| order.iter().position(|o| *o == c).unwrap();
+        // The view's own cell first.
+        assert_eq!(order.first(), Some(&cell(0, 0)));
+        // As near as each other, the one ahead before the one behind.
+        assert!(at(cell(1, 0)) < at(cell(-1, 0)));
+        assert!(at(cell(2, 0)) < at(cell(-1, 0)), "farther, but ahead");
+        assert!(at(cell(2, 0)) < at(cell(-2, 0)));
+        // The whole round before any cell beyond it.
+        let in_round =
+            |c: &Cell| near(f64::from(c.x), f64::from(c.z), 100.0, EYE[0], EYE[2]) <= 150.0;
+        let last_of_round = order.iter().rposition(in_round).unwrap();
+        let first_beyond = order.iter().position(|c| !in_round(c)).unwrap();
+        assert_eq!(last_of_round, 12);
+        assert_eq!(first_beyond, 13);
+        // Beyond the round: nearest first.
+        assert_eq!(order.get(13), Some(&cell(1, -2)));
+        // The same view gives the same order again.
+        let mut again = Streamer::new(frustum_settings()).unwrap();
+        again.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        again.update(EYE, Some(1));
+        let waiting: Vec<Cell> = again.pending().to_vec();
+        assert_eq!(waiting, order.get(1..).unwrap());
+    }
+
+    #[test]
+    fn turning_the_camera_changes_what_is_wanted_and_a_small_turn_keeps_its_cells() {
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        streamer.update(EYE, None);
+        assert!(streamer.resident().contains(&cell(5, 0)));
+        assert!(streamer.resident().contains(&cell(3, 3)));
+        // Twenty degrees towards -z: (3, 3) is out of the wedge a cell enters in (its lowest
+        // bearing is atan(250 / 350) = 35.5 degrees, the side is at 30), and stays, since a
+        // resident cell stays 15 degrees wider.
+        let (sin, cos) = gamecraft_math::deg_to_rad(20.0).psin_cos();
+        let turned = look_along([cos, 0.0, -sin]);
+        let mut fresh = Streamer::new(frustum_settings()).unwrap();
+        fresh.look(turned).unwrap();
+        fresh.update(EYE, None);
+        assert!(!fresh.resident().contains(&cell(3, 3)));
+        streamer.look(turned).unwrap();
+        streamer.update(EYE, None);
+        assert!(streamer.resident().contains(&cell(3, 3)));
+        // About face, at the same place: what was ahead leaves, what was behind comes.
+        streamer.look(look_along([-1.0, 0.0, 0.0])).unwrap();
+        assert!(streamer.update(EYE, None));
+        assert!(!streamer.resident().contains(&cell(5, 0)));
+        assert!(!streamer.resident().contains(&cell(3, 3)));
+        assert!(streamer.resident().contains(&cell(-5, 0)));
+        // The order turns with it.
+        let mut live = Streamer::new(frustum_settings()).unwrap();
+        live.look(look_along([-1.0, 0.0, 0.0])).unwrap();
+        live.update(EYE, Some(1));
+        assert_eq!(live.pending().first(), Some(&cell(-1, 0)));
+        live.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        live.update(EYE, Some(0));
+        assert_eq!(live.pending().first(), Some(&cell(0, -1)));
+        // The same look again changes nothing.
+        assert!(!streamer.update(EYE, None));
+        // No look any more: the round alone.
+        streamer.look(None).unwrap();
+        assert!(streamer.update(EYE, None));
+        assert_eq!(streamer.resident().len(), 13);
+    }
+
+    #[test]
+    fn the_frustum_stays_within_the_memory_budget_and_the_round_comes_first() {
+        // Twenty cells of the 8 MiB a cell is taken to hold: the round of 13 and seven more.
+        let limit = 20 * DEFAULT_CELL_BYTES;
+        let with_memory = StreamingSettings {
+            memory_bytes: Some(limit),
+            ..frustum_settings()
+        };
+        let mut streamer = Streamer::new(with_memory).unwrap();
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        streamer.update(EYE, None);
+        assert_eq!(streamer.radius_m(), 150.0);
+        let round_at = |eye: [f64; 3]| {
+            let mut round = Streamer::new(settings(150.0, 0.0, 100.0)).unwrap();
+            round.update(eye, None);
+            round.resident().clone()
+        };
+        let holds = |streamer: &Streamer| {
+            streamer
+                .memory_budget()
+                .unwrap()
+                .resident_bytes(streamer.resident())
+        };
+        assert_eq!(streamer.resident().len(), 20);
+        assert!(holds(&streamer) <= limit);
+        assert!(
+            round_at(EYE)
+                .iter()
+                .all(|c| streamer.resident().contains(c))
+        );
+        // The seven more are the nearest the frustum meets beyond the round; the rest wait.
+        assert!(streamer.resident().contains(&cell(3, 0)));
+        assert!(!streamer.pending().is_empty());
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(report.resident_beyond, 7);
+        // A step on, into the next cell: the round there comes in whole, and cells kept for
+        // the frustum's sake make room for it.
+        let next = [150.0, 1.7, 50.0];
+        streamer.update(next, None);
+        assert!(holds(&streamer) <= limit, "{}", streamer.resident().len());
+        assert!(
+            round_at(next)
+                .iter()
+                .all(|c| streamer.resident().contains(c))
+        );
+        // And by live frames, a cell at a time, never over the budget on the way.
+        let far = [2050.0, 1.7, 50.0];
+        for _ in 0..200 {
+            let changed = streamer.update(far, Some(1));
+            assert!(holds(&streamer) <= limit);
+            if !changed {
+                break;
+            }
+        }
+        assert!(
+            round_at(far)
+                .iter()
+                .all(|c| streamer.resident().contains(c))
+        );
+        assert_eq!(streamer.resident().len(), 20);
+    }
+
+    #[test]
+    fn the_frustum_is_reported() {
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(report.far_m, 600.0);
+        assert_eq!((report.heading, report.half_deg), (None, None));
+        streamer.look(look_along([2.0, 0.0, 0.0])).unwrap();
+        streamer.update(EYE, None);
+        let report = streamer.report().frustum.unwrap();
+        assert_eq!(report.heading, Some([1.0, 0.0]));
+        assert!((report.half_deg.unwrap() - 50.0).abs() < 1e-9);
+        let beyond = streamer.resident().len() - 13;
+        assert!(beyond > 0);
+        assert_eq!(report.resident_beyond, beyond);
+        assert!(report.resident_met > beyond);
+        // Straight down: no direction on the ground, the round alone.
+        streamer.look(look_along([0.0, -1.0, 0.0])).unwrap();
+        streamer.update(EYE, None);
+        assert_eq!(streamer.resident().len(), 13);
+        assert_eq!(streamer.report().frustum.unwrap().heading, None);
+    }
+
+    #[test]
+    fn a_bad_frustum_is_refused_by_name() {
+        for far in [0.0, 5.0, 30_000.0, f64::NAN, f64::INFINITY] {
+            let err = StreamingSettings {
+                frustum_far_m: Some(far),
+                ..StreamingSettings::default()
+            }
+            .check()
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("`frustum_far_m`"), "{err}");
+        }
+        // A far distance that would walk a grid of millions.
+        let err = StreamingSettings {
+            frustum_far_m: Some(20_000.0),
+            ..settings(100.0, 0.0, 16.0)
+        }
+        .check()
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("`frustum_far_m`") && err.contains("cells"),
+            "{err}"
+        );
+        // A look that is not whole: refused, and the look before stays.
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        let err = streamer.look(look_along([0.0; 3])).unwrap_err().to_string();
+        assert!(err.contains("`forward`"), "{err}");
+        assert_eq!(streamer.looking(), look_along([1.0, 0.0, 0.0]));
+        // A point that is not a number changes nothing, with a frustum as without.
+        streamer.update(EYE, None);
+        let before = streamer.resident().clone();
+        assert!(!streamer.update([f64::NAN, 0.0, 0.0], None));
+        assert_eq!(streamer.resident(), &before);
+        // A server has no camera.
+        let err = Residency::new(frustum_settings()).unwrap_err().to_string();
+        assert!(err.contains("`frustum_far_m`"), "{err}");
     }
 }
