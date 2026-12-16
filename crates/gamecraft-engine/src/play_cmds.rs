@@ -1102,6 +1102,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         triggers::run_pending(session, tick);
         triggers::ticking(session, tick);
         triggers::expire_messages(session, tick);
+        // A character whose order is done takes the next one of its queue.
+        crate::order_queue::sync(session, tick);
         // The ways towards what moves, asked for by this tick's decisions, are planned over
         // the mesh for the next one.
         crate::steer::sync(session);

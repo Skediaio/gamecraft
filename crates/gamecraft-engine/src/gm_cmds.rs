@@ -22,7 +22,8 @@ use gamecraft_sim::stance::look_yaw_deg;
 use gamecraft_sim::{BrainState, Sim, Walk, ray};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    Behaviour, BehaviourMode, Component, Entity, EntityId, TAG_PREFIX, Tags, WalkStyle, World,
+    Behaviour, BehaviourMode, Component, Entity, EntityId, MAX_QUEUED_ORDERS, QueuedOrder,
+    TAG_PREFIX, Tags, WalkStyle, World,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,7 +205,7 @@ fn area(p: &Params<'_>) -> Result<Option<([f64; 2], f64)>, CommandError> {
 /// of the document while editing. The same entities a search of the world gives, in the
 /// same order, without walking a large world for every answer of the game master (AGENTS.md
 /// rule 18).
-fn characters_of(session: &Session) -> Box<dyn Iterator<Item = &Entity> + '_> {
+pub(crate) fn characters_of(session: &Session) -> Box<dyn Iterator<Item = &Entity> + '_> {
     match session.live() {
         Some(sim) => Box::new(
             sim.bodies()
@@ -313,6 +314,18 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "blocked": steer.blocked,
             }),
         );
+    }
+    // The orders that wait behind the one it follows, and the group it is of.
+    if let Some(b) = e.behaviour().filter(|b| !b.queue.is_empty()) {
+        m.insert("queue".into(), queue_json(&b.queue));
+    }
+    for (key, prefix) in [
+        ("group", crate::gm_group_cmds::GROUP_TAG_PREFIX),
+        ("formation", crate::gm_group_cmds::FORMATION_TAG_PREFIX),
+    ] {
+        if let Some(value) = crate::gm_group_cmds::tagged(e, prefix) {
+            m.insert(key.into(), json!(value));
+        }
     }
     m.insert(
         "taken_over".into(),
@@ -728,8 +741,19 @@ fn order_spec() -> CommandSpec {
                  tick); \"stand\" takes such an order off. Left out, nothing changes.",
             )
             .allowed(&STANCES),
+            param(
+                "queue",
+                T::Boolean,
+                "true: the order waits behind the ones the character has instead of replacing \
+                 them (at most 32 wait), and starts when the one before it is done: a move is \
+                 done when the character stands within 1.5 m of its point; a hold, a guard and \
+                 a patrol have no end, so an order queued behind the one a character follows \
+                 replaces it at once, and nothing can be queued behind a queued one. Left out \
+                 or false, the order replaces what the character does and empties its queue.",
+            )
+            .default(json!(false)),
         ],
-        "{ordered: [{id, name, mode, route, path, stance?, walk?}]}",
+        "{ordered: [{id, name, mode, route, path, queue?, stance?, walk?}]}",
         json!({"entity": "Scout", "order": "move", "point": [10, -20]}),
     )
 }
@@ -943,6 +967,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let facing_deg = p.f64("facing_deg")?;
     let spacing_m = p.f64("spacing_m")?.unwrap_or(DEFAULT_SPACING_M);
     let stance = p.str("stance")?;
+    let queue = p.bool("queue")?.unwrap_or(false);
     if formation.is_none() && (p.has("spacing_m") || facing_deg.is_some()) {
         return Err(bad(
             "`spacing_m` and `facing_deg` describe a formation; give `formation` or leave them \
@@ -1026,6 +1051,10 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             .entity_mut(id)
             .ok_or_else(|| failed(format!("no entity {id}")))?;
         let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
+        let followed = QueuedOrder {
+            mode: b.mode,
+            route: b.route.clone(),
+        };
         match what {
             "patrol" => {
                 if formation.is_some() {
@@ -1075,7 +1104,46 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 )));
             }
         }
+        if queue {
+            // The order waits its turn: the behaviour keeps what it follows, unless that has
+            // no end and nothing waits, when the new order is the next at once.
+            let asked = QueuedOrder {
+                mode: b.mode,
+                route: std::mem::take(&mut b.route),
+            };
+            match b.queue.last() {
+                None if !followed.ends() => {
+                    b.mode = asked.mode;
+                    b.route = asked.route;
+                }
+                Some(last) if !last.ends() => {
+                    return Err(bad(format!(
+                        "`queue`: the last order waiting for entity {id} (\"{}\") is a {} \
+                         without an end, so nothing can wait behind it; send the order without \
+                         `queue` to replace its orders, or take that one off with gm.waypoint",
+                        entity.name,
+                        order_word(last),
+                    )));
+                }
+                _ if b.queue.len() >= MAX_QUEUED_ORDERS => {
+                    return Err(bad(format!(
+                        "`queue`: entity {id} (\"{}\") has {MAX_QUEUED_ORDERS} orders waiting \
+                         already, the most a queue holds; send the order without `queue` to \
+                         replace them",
+                        entity.name
+                    )));
+                }
+                _ => {
+                    b.mode = followed.mode;
+                    b.route = followed.route;
+                    b.queue.push(asked);
+                }
+            }
+        } else {
+            b.queue.clear();
+        }
         walked |= b.path == WalkStyle::Nav && b.mode == BehaviourMode::Patrol;
+        let waiting = (!b.queue.is_empty()).then(|| queue_json(&b.queue));
         let mut summary = json!({
             "id": id.0,
             "name": entity.name,
@@ -1083,6 +1151,9 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "route": b.route,
             "path": b.path.name(),
         });
+        if let (Some(waiting), Some(object)) = (waiting, summary.as_object_mut()) {
+            object.insert("queue".into(), waiting);
+        }
         entity.set_component(Component::Behaviour(b));
         if let Some(stance) = stance {
             // The order is a tag: `stance:crouch`, `stance:prone`; `stand` takes it off.
@@ -1115,6 +1186,26 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         edit.after(describe_walks);
     }
     Ok(json!({"ordered": ordered}))
+}
+
+/// What an order is called by the one who gave it: a patrol of one point is a move.
+pub(crate) fn order_word(order: &QueuedOrder) -> &'static str {
+    match order.mode {
+        BehaviourMode::Idle => "hold",
+        BehaviourMode::Guard => "guard",
+        BehaviourMode::Patrol if order.route.len() == 1 => "move",
+        BehaviourMode::Patrol => "patrol",
+    }
+}
+
+/// The orders that wait, as answers list them: `[{order, route}]`.
+pub(crate) fn queue_json(queue: &[QueuedOrder]) -> Value {
+    Value::Array(
+        queue
+            .iter()
+            .map(|q| json!({"order": order_word(q), "route": q.route}))
+            .collect(),
+    )
 }
 
 /// Adds `walk` to every ordered character that walks the mesh: what became of its way. While
