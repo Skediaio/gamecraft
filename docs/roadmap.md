@@ -391,8 +391,15 @@ what the host was told each cell holds, counted and never timed; the view's own 
 comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
 the choice. Open: the window opening with `near` (its start view is found from the document),
 reading the rest on a thread while frames are drawn, a budget for the records of the cells
-that come in and what a player may read under residency, and the cells a camera's frustum
-meets (`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+that come in and what a player may read under residency. Also 2026-12-16, the cells a
+camera's frustum meets: with `frustum_far_m` the streamer takes where the camera looks (the
+renderer says it at every frame and picture) and wants the cells of the round ahead of the
+camera before those behind it, then the cells the frustum meets beyond the radius up to that
+distance, within the same budgets in cells, bytes and memory; the round stays the floor, a
+cell the frustum meets stays until it is beyond the far distance and the band or out of a
+wedge 15 degrees wider, and `view.streaming` sets and reports it (`frustum`). Off by
+default; open in it: the footprint of a camera that looks steeply down, and the window
+turning it on by itself (`design/streaming.md`, *The cells a camera's frustum meets*; `decisions.md`, *Streaming keeps the picture resident, never the
 simulation*, *A client keeps the records of its resident cells*, *A page chooses its
 streaming radius from a memory budget*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the

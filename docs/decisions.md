@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: The cells a camera's frustum meets are wanted beside the round, never in its place, and the frustum is a wedge on the ground
+
+M3's open item was the cells a camera's frustum meets. Decided by the orchestrator's agent,
+as engines do it (a view-direction priority over a distance floor):
+
+- **Beside the round, not in its place.** `frustum_far_m` adds the cells the frustum meets
+  beyond the radius and orders the round by them; the round of the radius stays resident
+  whole and comes first. A viewer who turns round then never looks at ground that is not
+  there, and what a player may stand on and collide with in a client's document does not
+  depend on a camera. Not chosen: the frustum instead of the round (an about-face would show
+  empty ground for the frames the cells take to come in).
+- **The order is round ahead, round behind, then beyond.** Not chosen: every frustum cell
+  before the cells behind the camera (far cells would then take a frame's budget and a
+  memory budget before the ground a few metres behind the viewer).
+- **A wedge on the ground, not six planes.** Cells are squares on the ground and the
+  streamer never looks at height, so the frustum is taken as its footprint seen from above:
+  a wedge as wide as the picture's middle row and as long as the far distance. It needs one
+  tangent and one arc tangent a look, through `Portable`, and the clipping of a square by two
+  half planes; no matrix crosses into `gamecraft-project`. What it costs: a camera that looks
+  steeply down has no wedge and keeps the round alone.
+- **Under a memory budget the radius is chosen from the round alone**, as before, and the
+  cells beyond it use what is left; they leave, farthest first, when the round at a new view
+  needs their room.
+- **Off by default, and in no pinned hash**: a setting of the host's streamer, as the radius
+  is (`None` in `StreamingSettings::default`), so every picture and test of before is
+  unchanged. A server's `Residency` refuses it: it has no camera.
+
+Why: rule 3 (nothing of it is in a document or a hash; the order is `total_cmp` and
+coordinates), rule 4 (`view.streaming` reports the heading and what is resident for it),
+rule 9 (pure, in `gamecraft-project`). `design/streaming.md`, *The cells a camera's frustum
+meets*.
+
 ### 2026-12-16: GitHub runs only the light jobs on a pull request, and the full gate only for a release
 
 The owner does not want GitHub loaded any further: its runners are used as little as possible.
