@@ -232,6 +232,11 @@ pub struct Opening {
     pub cell_size_m: Option<f64>,
     /// The packs in load order, dependencies first and the root last.
     pub packs: Vec<String>,
+    /// Where the world's start view stands on the ground, `[x, z]` in metres, as the last
+    /// save of the world in cells recorded it (`start` in `world.json`;
+    /// [`crate::streaming::start_view`]); `None` when no file says. It decides only which
+    /// cells a host reads first: the start itself is found again from the whole document.
+    pub start: Option<[f64; 2]>,
 }
 
 impl Project {
@@ -295,6 +300,7 @@ impl Project {
             world: chosen,
             cell_size_m: fields.get("cell_size_m").and_then(Value::as_f64),
             packs: order,
+            start: fields.get("start").and_then(crate::fields::start_of),
         })
     }
 }
@@ -1259,15 +1265,24 @@ impl Project {
         let cell_key = self.cell_key();
         let cells_changed =
             own.fields.as_ref().and_then(|f| f.get("cell_size_m")) != cell_key.as_ref();
+        // Where the start view stands, for a world in cells: what a host reads first.
+        let start_key = self.start_key(world);
+        let start_changed = own.fields.as_ref().and_then(|f| f.get("start")) != start_key.as_ref();
         if saved_fields != self.saved_fields
             || (own.fields.is_none() && owns_world)
             || cells_changed
+            || start_changed
         {
             let mut patch = diff(&self.base.fields, &saved_fields);
             let mut keep = own.fields.clone().unwrap_or_default();
-            keep.retain(|k, _| PROJECT_KEYS.contains(&k.as_str()) && k != "cell_size_m");
+            keep.retain(|k, _| {
+                PROJECT_KEYS.contains(&k.as_str()) && k != "cell_size_m" && k != "start"
+            });
             if let Some(v) = cell_key {
                 keep.insert("cell_size_m".into(), v);
+            }
+            if let Some(v) = start_key {
+                keep.insert("start".into(), v);
             }
             if own.fields.is_none() && owns_world {
                 keep.insert(
@@ -1369,6 +1384,25 @@ impl Project {
         }
         self.cell_size = size_m;
         Ok(())
+    }
+
+    /// What the root pack's `world.json` holds as `start`: the place of the start view of
+    /// `world` ([`crate::streaming::start_view`]) when the world is saved in cells, so that a
+    /// host can read the cells round it first without reading any cell to find it; nothing
+    /// for a world in one file per layer (there is nothing to read first) or without a start
+    /// view, and `null` then to drop a dependency's.
+    fn start_key(&self, world: &World) -> Option<Value> {
+        let inherited = self.base.fields.get("start");
+        let found = self
+            .cell_size
+            .and_then(|_| crate::streaming::start_view(world))
+            .map(|start| json!([start.at[0], start.at[1]]));
+        match found {
+            Some(v) if inherited == Some(&v) => None,
+            Some(v) => Some(v),
+            None if inherited.is_some_and(|v| !v.is_null()) => Some(Value::Null),
+            None => None,
+        }
     }
 
     /// What the root pack's `world.json` holds as `cell_size_m`: nothing when the dependencies

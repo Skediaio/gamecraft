@@ -1587,6 +1587,15 @@ impl Host {
         })
     }
 
+    /// Reads the rest of the cells of a project opened round a view (`project.open` with
+    /// `near` or `at_start`) and makes the document whole, as the next command that is not a
+    /// picture would: for a host that reads the document itself before it runs one (a window
+    /// starting its game). Nothing to do, and no error, when nothing waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_the_rest(&mut self) -> Result<(), String> {
+        self.finish_open()
+    }
+
     /// The open project and its folder, if the document came from one on a native host.
     pub fn project(&self) -> Option<(&Project, &Path)> {
         #[cfg(not(target_arch = "wasm32"))]

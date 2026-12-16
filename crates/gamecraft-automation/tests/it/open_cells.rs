@@ -377,3 +377,172 @@ fn a_rest_that_does_not_read_keeps_the_part_until_its_file_is_fixed() {
     assert!(info["opened_in_parts"]["rest_ms"].is_number());
     ok(&mut h, "project.save", json!({}));
 }
+
+/// The blocks with a player's character at the centre of cell (1, 1), on disk in cells of
+/// 64 m as the project `game`: its save records where the start view stands.
+fn on_disk_with_a_player(dir: &TempDir) {
+    let mut world = blocks();
+    world
+        .add_entity(EntityDraft {
+            name: "Player".into(),
+            position: [96.0, 0.0, 96.0],
+            components: vec![Component::Character(Default::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let (_, saving) = Project::create_cells("game", "Game", "main", &world, Some(64.0)).unwrap();
+    for (path, text) in &saving.plan.writes {
+        let file = dir.join("game").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+}
+
+/// The 3 x 3 square of cells round cell (1, 1), nearest first.
+fn round_the_player() -> Vec<(i32, i32)> {
+    ROUND.iter().map(|(x, z)| (x + 1, z + 1)).collect()
+}
+
+/// What a window does: the project opens from the cells round the start view its world
+/// records, found without reading a cell; a picture is drawn from them; the rest is read
+/// before anything else, and the view walking out then brings the next cells in.
+#[test]
+fn a_project_opens_at_the_start_its_world_records_and_streams_outwards() {
+    let dir = TempDir::new("open-cells-start");
+    on_disk_with_a_player(&dir);
+    let world_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("game/worlds/main/world.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(world_json["start"], json!([96.0, 96.0]), "{world_json}");
+
+    let mut h = host_in(&dir);
+    let opened = ok(
+        &mut h,
+        "project.open",
+        json!({"path": "game", "at_start": true, "radius_m": 80}),
+    );
+    assert_eq!(opened["near"]["at"], json!([96.0, 96.0]));
+    assert_eq!(opened["near"]["from"], "start");
+    assert_eq!(cells_of(&opened["near"]["read_first"]), round_the_player());
+    // 9 of the 25 cell files were read, 16 wait: the records held are those 9 cells'.
+    assert_eq!(opened["near"]["unread"], 16);
+    assert_eq!(opened["entities"], 10, "nine blocks and the player");
+    assert_eq!(opened["warnings"], json!([]));
+
+    // A picture from the start view, of the part.
+    let (mut h, seen) = host_with_pictures(h);
+    let picture = ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": "Player"}}),
+    );
+    assert_eq!(seen.borrow()[0].world.entity_count(), 10);
+    assert_eq!(picture["near"]["unread"], 16);
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"on": true, "eye": [96, 0, 96], "radius_m": 80, "band_m": 0, "cell_m": 64}),
+    );
+    // The cells that are resident are the cells that were read (the report lists them by
+    // x then z).
+    let mut read_first = round_the_player();
+    read_first.sort_unstable();
+    assert_eq!(cells_of(&out["resident"]), read_first);
+    assert_eq!(
+        h.project()
+            .unwrap()
+            .0
+            .partial()
+            .map_or(0, |cells| cells.len()),
+        9,
+        "the rest is still unread"
+    );
+
+    // The game starts: the rest is read, and the world is the whole one.
+    ok(&mut h, "sim.start", json!({}));
+    assert_eq!(ok(&mut h, "project.info", json!({}))["entities"], 26);
+    // The view walks out to the far corner: the cells round it come in, none of which was
+    // read first.
+    let out = ok(&mut h, "view.streaming", json!({"eye": [-96, 0, -96]}));
+    let resident = cells_of(&out["resident"]);
+    assert!(resident.contains(&(-2, -2)), "{resident:?}");
+    assert!(
+        resident
+            .iter()
+            .all(|cell| !round_the_player().contains(cell)),
+        "{resident:?}"
+    );
+}
+
+#[test]
+fn the_start_is_recorded_by_a_save_and_a_world_without_one_opens_whole() {
+    // No character and no camera with a place: nothing is recorded, and the open is whole.
+    let dir = TempDir::new("open-cells-no-start");
+    on_disk(&dir, Some(64.0));
+    let text = std::fs::read_to_string(dir.join("game/worlds/main/world.json")).unwrap();
+    assert!(!text.contains("\"start\""), "{text}");
+    let mut h = host_in(&dir);
+    let opened = ok(
+        &mut h,
+        "project.open",
+        json!({"path": "game", "at_start": true}),
+    );
+    assert_eq!(opened["near"], Value::Null);
+    assert_eq!(opened["entities"], 25);
+    let warning = opened["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("records no start"), "{warning}");
+    assert!(warning.contains("opened whole"), "{warning}");
+
+    // `at_start` stands alone.
+    for with in [json!({"near": [0, 0]}), json!({"cells": [[0, 0]]})] {
+        let mut params = json!({"path": "game", "at_start": true});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(with.as_object().unwrap().clone());
+        let e = err(&mut h, "project.open", params);
+        assert!(e.contains("`at_start`"), "{e}");
+    }
+    let e = err(
+        &mut h,
+        "project.open",
+        json!({"path": "game", "at_start": "yes"}),
+    );
+    assert!(e.contains("at_start"), "{e}");
+
+    // A player that moves: the next save records the new start, and one more writes nothing.
+    let dir = TempDir::new("open-cells-start-moves");
+    on_disk_with_a_player(&dir);
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(
+        ok(&mut h, "project.save", json!({}))["written"],
+        json!([]),
+        "a save of what was opened writes nothing"
+    );
+    ok(
+        &mut h,
+        "entity.set",
+        json!({"id": "Player", "position": [-100, 0, -100]}),
+    );
+    let saved = ok(&mut h, "project.save", json!({}));
+    let written = saved["written"].as_array().unwrap();
+    assert!(
+        written.contains(&json!("worlds/main/world.json")),
+        "{saved}"
+    );
+    let world_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("game/worlds/main/world.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(world_json["start"], json!([-100.0, -100.0]));
+    assert_eq!(ok(&mut h, "project.save", json!({}))["written"], json!([]));
+
+    // A `start` that is no place is refused, naming the field.
+    let path = dir.join("game/worlds/main/world.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("-100.0,", "\"west\",")).unwrap();
+    let e = err(&mut h, "project.open", json!({"path": "game"}));
+    assert!(e.contains("`start`"), "{e}");
+}

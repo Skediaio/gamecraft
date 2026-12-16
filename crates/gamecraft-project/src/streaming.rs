@@ -647,6 +647,55 @@ impl Residency {
     }
 }
 
+/// What a world's start view is found from ([`start_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartFrom {
+    /// The player's character: the first character in id order, whom a window follows.
+    Character,
+    /// The camera the world names with a place of its own (`view.camera.position`).
+    Camera,
+}
+
+impl StartFrom {
+    /// `character` or `camera`, as a result says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            StartFrom::Character => "character",
+            StartFrom::Camera => "camera",
+        }
+    }
+}
+
+/// Where a world's start view stands on the ground ([`start_view`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartView {
+    /// `[x, z]` in metres.
+    pub at: [f64; 2],
+    /// What it was found from.
+    pub from: StartFrom,
+}
+
+/// Where the start view of `world` stands on the ground: where a window that opens the world
+/// looks first, and so the place whose cells a host reads first
+/// (`docs/design/streaming.md`, *A window opens at the world's start*). It is the player's
+/// character, the first character in id order (whom a window follows unless told otherwise);
+/// else the place of the camera the world names (`view.camera.position`); else nothing: the
+/// document has no other start, and such a world is opened whole. A place that is not
+/// finite is no place.
+pub fn start_view(world: &gamecraft_world::World) -> Option<StartView> {
+    let finite = |x: f64, z: f64, from| {
+        (x.is_finite() && z.is_finite()).then_some(StartView { at: [x, z], from })
+    };
+    if let Some(player) = world.entities().find(|e| e.character().is_some()) {
+        let [x, _, z] = player.position;
+        if let Some(start) = finite(x, z, StartFrom::Character) {
+            return Some(start);
+        }
+    }
+    let [x, _, z] = world.view.camera.as_ref()?.position?;
+    finite(x, z, StartFrom::Camera)
+}
+
 /// The cells within `radius_m` of the view at `point` on the ground, nearest first, and as
 /// near as each other by x then z: the order a picture brings them in, and so the order a
 /// host reads the files of a project's cells round a view (`Project::load_cells`;
