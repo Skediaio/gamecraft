@@ -26,6 +26,41 @@ impl Hud {
             .join("\n")
     }
 
+    /// Everything as lines of at most `chars` characters, broken between words (a line that
+    /// continues is indented), at most `most` lines: what a window draws as the mode's panel
+    /// in its picture.
+    pub fn wrapped(&self, chars: usize, most: usize) -> Vec<String> {
+        let chars = chars.max(8);
+        let mut out: Vec<String> = Vec::new();
+        for line in std::iter::once(&self.title).chain(self.lines.iter()) {
+            if line.is_empty() {
+                continue;
+            }
+            let lead: String = line.chars().take_while(|c| *c == ' ').collect();
+            let mut now = lead.clone();
+            let mut empty = true;
+            for word in line.split_whitespace() {
+                let fits =
+                    now.chars().count() + word.chars().count() + usize::from(!empty) <= chars;
+                if !fits && !empty {
+                    out.push(std::mem::replace(&mut now, format!("{lead}    ")));
+                    empty = true;
+                }
+                if !empty {
+                    now.push(' ');
+                }
+                // A word longer than a line is cut to it.
+                now.extend(word.chars().take(chars));
+                empty = false;
+            }
+            if !empty {
+                out.push(now);
+            }
+        }
+        out.truncate(most);
+        out
+    }
+
     /// Whether it says nothing.
     pub fn is_empty(&self) -> bool {
         self.title.is_empty() && self.lines.iter().all(String::is_empty)
@@ -254,6 +289,40 @@ mod tests {
             objectives(&[o("s", "Find the cache", ObjectiveStatus::Open, true)]),
             None
         );
+    }
+
+    #[test]
+    fn the_panel_wraps_between_words_and_keeps_a_row_s_mark() {
+        let hud = Hud {
+            title: "Game master".into(),
+            lines: vec![
+                "one two three four five six".into(),
+                String::new(),
+                "> Health: 95".into(),
+                "  Side: red blue".into(),
+            ],
+        };
+        assert_eq!(
+            hud.wrapped(12, 10),
+            [
+                "Game master",
+                "one two",
+                "    three",
+                "    four",
+                "    five six",
+                "> Health: 95",
+                "  Side: red",
+                "      blue",
+            ]
+        );
+        assert_eq!(hud.wrapped(12, 2), ["Game master", "one two"]);
+        assert!(Hud::default().wrapped(40, 10).is_empty());
+        // A width of nothing is a narrow one, and a long word is cut, never a panic.
+        let long = Hud {
+            title: "abcdefghijklmnop".into(),
+            lines: Vec::new(),
+        };
+        assert_eq!(long.wrapped(0, 3), ["abcdefgh"]);
     }
 
     #[test]

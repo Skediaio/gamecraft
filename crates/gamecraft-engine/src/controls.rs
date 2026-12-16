@@ -1890,6 +1890,42 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    action(
+        "gm_panel",
+        "Game master: next panel (inspector, world, none)",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_less",
+        "Game master: less of the panel's chosen row",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_more",
+        "Game master: more of the panel's chosen row",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_group",
+        "Game master: group the selected characters, or ungroup them",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
 ];
 
 /// The action of an id.
