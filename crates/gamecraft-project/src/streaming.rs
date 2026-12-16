@@ -1159,6 +1159,46 @@ impl StreamCost {
 mod tests {
     use super::*;
 
+    /// The start view is the first character in id order, else the camera the world names
+    /// with a place, else nothing.
+    #[test]
+    fn the_start_view_is_the_player_then_the_worlds_camera_then_nothing() {
+        use gamecraft_world::{Component, EntityDraft, World, WorldCamera};
+        let mut world = World::new("Start", 1);
+        assert_eq!(start_view(&world), None);
+        // A camera without a place of its own is no start.
+        world.view.camera = Some(WorldCamera::default());
+        assert_eq!(start_view(&world), None);
+        world.view.camera = Some(WorldCamera {
+            position: Some([300.0, 40.0, -200.0]),
+            ..WorldCamera::default()
+        });
+        assert_eq!(
+            start_view(&world),
+            Some(StartView {
+                at: [300.0, -200.0],
+                from: StartFrom::Camera
+            })
+        );
+        // The player comes before the camera, and is the first character of several.
+        for (name, x) in [("Crate", 5.0), ("First", 70.0), ("Second", -900.0)] {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: [x, 2.0, 11.0],
+                    components: if name == "Crate" {
+                        Vec::new()
+                    } else {
+                        vec![Component::Character(Default::default())]
+                    },
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let start = start_view(&world).unwrap();
+        assert_eq!((start.at, start.from.name()), ([70.0, 11.0], "character"));
+    }
+
     fn settings(radius_m: f64, band_m: f64, cell_m: f64) -> StreamingSettings {
         StreamingSettings {
             radius_m,
