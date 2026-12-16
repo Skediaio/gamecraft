@@ -59,7 +59,9 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | What | Command |
 |---|---|
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
-| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point; with `path: "nav"` they walk the navigation mesh: round walls, through gates |
+| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?, queue?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point; with `path: "nav"` they walk the navigation mesh: round walls, through gates |
+| One order after another | `gm.order {..., queue: true}` lets an order wait behind the ones before it; `gm.waypoint {entity, index, by? \| remove?}` shifts or takes off one of them (*A queue of orders*) |
+| Groups | `gm.group {entity, group?, formation?, stance?}`: a name, the formation and the stance a group keeps; `tag:group:<name>` orders it as one (*Groups*) |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | The time | `clock.set {date?, time_of_day_h?, time_scale?}`: the world's clock while the game runs. A date (`"2004-11-08"`) starts it: the time of day runs with the ticks, the date rolls over at midnight, and the sun, the moon and the stars follow the date and the map's place (`environment.set {latitude_deg, longitude_deg, utc_offset_h}`); `time_scale` is game seconds per real second (60: a minute in a second; 0: frozen). `clock.set {time_of_day_h: 22}` makes it night now, `{time_scale: 600}` lets an hour pass in six seconds. Without a date the time only moves with a `time_scale` other than 1. `sim.state` shows the clock, `world.inspect` the sun, the moon (`illuminated`, `waxing`) and `sidereal_deg` (`design/clock.md`) |
@@ -102,6 +104,54 @@ fight, search or return: a fighter closes on its enemy round walls and through g
 searcher goes to the last place it saw its enemy or heard the shot, and everybody walks home
 the same way. They give way to each other on the way (at a doorway the lower id goes first),
 and with no way they hold; `gm.overview` says why in `steer.blocked`.
+
+## A queue of orders
+
+An order replaces what a character does. With `queue: true` it waits instead: the character
+finishes the order before it first. That is how a route with a purpose is given, one command a
+leg: to the wall, then to the gate, then round the yard for good.
+
+```json
+{"command": "gm.order", "params": {"entity": "tag:group:alpha", "order": "move", "point": [0, 48], "formation": "line", "queue": true}}
+{"command": "gm.order", "params": {"entity": "tag:group:alpha", "order": "move", "point": [4, -40], "formation": "column", "queue": true}}
+{"command": "gm.order", "params": {"entity": "tag:group:alpha", "order": "patrol", "route": [[-10, -50], [20, -50], [20, -62]], "queue": true}}
+```
+
+The queue is data of each character's behaviour (`queue`, at most 32 orders, saved with the
+world), and `gm.overview` lists it. The engine starts the next order between the ticks, a tenth
+of a second apart, when the one before it is done:
+
+- A **move** is done when the character stands within 1.5 m of its point (its own place of the
+  formation). One that cannot arrive (a wall with no way round: `walk.blocked`) keeps its queue.
+- A **hold**, a **guard** and a **patrol** have no end. So an order queued behind the one a
+  character follows replaces it at once (a squad that holds starts walking on the first queued
+  move), and nothing can be queued behind a queued hold, guard or patrol: the command is
+  refused and says so. A queue is moves, and at its end one order that stays.
+- An order without `queue` empties the queue, as it replaces everything. A character that is
+  down keeps its queue.
+
+`gm.waypoint` changes one order without sending the others again: `index` 0 is the order
+followed, 1 the first that waits. `by: [dx, dz]` shifts its points (a squad in a formation keeps
+its shape); `remove: true` takes it off, and the orders behind it move up.
+
+```json
+{"command": "gm.waypoint", "params": {"entity": "tag:group:alpha", "index": 1, "by": [6, 0]}}
+{"command": "gm.waypoint", "params": {"entity": "tag:group:alpha", "index": 2, "remove": true}}
+```
+
+The simulation does not read the queue: the engine writes the next mode and route at a tick
+that follows from the world alone, so a directed game with queues replays to the same hash.
+
+## Groups
+
+A group is characters with the tag `group:<name>`: `gm.group {entity, group}` writes it (in
+place of the group a character was of; an empty name takes it out), and from then on
+`tag:group:<name>` names the group in `gm.order`, `gm.waypoint`, `ai.set` and every other
+command that takes a tag. A group keeps two things, as tags too: `formation` (`line`, `wedge`,
+`column`, or `none`), the formation the window's game master sends it in, and `stance`
+(`crouch`, `prone`, or `stand`), which its members keep whatever they do. Its alertness is
+`ai.set {entity: "tag:group:alpha", state: "aware"}`. Groups are data of the world: a save, a
+journal and a second game master see the same ones.
 
 ## Ten moves for the Skirmish
 
@@ -219,17 +269,34 @@ between playing and directing:
 | F | the next formation of the next move or patrol (none, line, wedge, column) |
 | G | play the first selected character; G again gives it back to its behaviour (`sim.release`); your own character keeps the facing it had, and one without a behaviour of its own is asked to stand still, as nothing else would stop its last input |
 | Delete | remove the selected entities (`entity.remove_many`) |
+| Shift and a right-click on the ground | the move waits behind the orders the selected characters have (`gm.order` with `queue: true`); Shift with H or with the Enter that sends a patrol does the same for a hold and a patrol |
+| a drag of a waypoint | the orders of the selected characters are drawn in the world: a square mark with a post at each point, joined by lines from where the group stands, one chain a group, the order followed in one colour and the ones that wait in another, a patrol's loop closed. Dragging a mark moves that order for the whole group (`gm.waypoint` with `by`) |
+| Ctrl and a right-click on a waypoint | takes that order off (`gm.waypoint` with `remove`) |
+| C | the selected characters become a group (`gm.group`, named `group-1`, `group-2`, ...); when they all are of one group already, they leave it. An order to characters whose group keeps a formation goes in that formation |
+| a click on a group's mark | from 40 m over the ground the camera sees every group as one mark at its middle, as large as the height asks; a click on it selects the group (Shift adds it) |
+| I | the next panel: the inspector, the world panel, none. The up and down arrows choose a row, the left and right arrows change it, Enter acts on it |
 | Tab | the list of the world's prefabs: type to search (while it is open the keys are the search's: P and the function keys wait, Esc closes it), the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
 | a click (with a ghost) | place it there, under the cursor where the camera is at the click (`prefab.spawn`); again and again; R turns it by 90 degrees; Tab or Esc stops |
 | P, F1, F5, F6, F9, Esc | pause, switch view, quick save, restart, quick load, release |
+
+**The inspector** lists the selection as rows, and every change is a command: the name and the
+health of one entity (a step is 10; `entity.set_component`), a character's side (walked through
+the sides the world has; `entity.set_component` on its behaviour), its order (hold or guard;
+`gm.order`), its alertness (`ai.set` with `state`), its stance and its group's formation
+(`gm.group`), and its group. With several selected a row shows what they share, or `mixed`,
+and changes them all. **The world panel** lists the time of day (a step is half an hour), the
+rain, the mist, the clouds and the wind (`environment.set`), how far one sees, every objective
+with its status (`objective.set`: open, done, failed) and every timer, which Enter starts or
+stops (`timer.start`, `timer.stop`). The panels are rows of data (a label, a value, the
+command for less, for more and for Enter), read again once a second and after every change.
 
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
 once a second) and stand in the panel: the window's title names the mode, the console (the
 browser's console, or stderr) prints the panel when the mode or the selection changes, and the
 page shows it in the corner of the canvas. A character that is down and alive is "down, bleeds
 out in N s" (or "down, stabilised" when nothing of its wounds bleeds); one that is dead is
-"dead". A native window has no text in its picture yet (the
-interface is M10). Every move is the command of this guide, so the journal holds it and replays
+"dead". Since 2026-12-16 the window draws the panel in its picture
+too, as lines down the left while the free camera is up. Every move is the command of this guide, so the journal holds it and replays
 it: what a person directs with the mouse and what an agent directs with `gm.order` are the same
 journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's
 `controls.json` or `input.bind` rebinds them (`docs/design/controls.md`, *A mode's layer*).
