@@ -102,7 +102,8 @@ fn waypoint_spec() -> CommandSpec {
          [dx, dz] metres, so a squad in a formation keeps its shape; `remove` takes the order \
          off: the ones behind it move up, and when the order followed is taken off the first \
          that waits starts at once, or the character holds when none waits. Exactly one of \
-         `by` and `remove`. Works on the running world as on the document.",
+         `by` and `remove`. A character without a behaviour gets one with the defaults, which \
+         holds. Works on the running world as on the document.",
         vec![
             param(
                 "entity",
@@ -150,12 +151,9 @@ fn waypoint(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             .world
             .entity_mut(id)
             .ok_or_else(|| failed(format!("no entity {id}")))?;
-        let Some(mut b) = entity.behaviour().cloned() else {
-            return Err(bad(format!(
-                "entity {id} (\"{}\") has no behaviour, so no order; give it one with gm.order",
-                entity.name
-            )));
-        };
+        // A character without a behaviour gets one with the defaults, as gm.order gives it:
+        // it holds, and has no order waiting.
+        let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
         let waiting = b.queue.len();
         let at = usize::try_from(index).unwrap_or(usize::MAX);
         if at > waiting {

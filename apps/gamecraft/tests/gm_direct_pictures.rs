@@ -270,7 +270,11 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         "objective.add",
         json!({"id": "ridge", "title": "Hold the ridge"}),
     );
-    run(&mut game, "timer.add", json!({"id": "relief", "duration_s": 90}));
+    run(
+        &mut game,
+        "timer.add",
+        json!({"id": "relief", "duration_s": 90}),
+    );
     frames(&mut game, 2);
 
     // F10: the free camera, south of them and above, looking north over where they will go.
@@ -340,7 +344,11 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         let chains = game.game_master().unwrap().waypoint_chains();
         assert_eq!(chains.len(), 2);
         let stops: Vec<usize> = chains.iter().map(|c| c.stops.len()).collect();
-        assert_eq!(stops, [3, 4], "three moves, and a move with a loop of three");
+        assert_eq!(
+            stops,
+            [3, 4],
+            "three moves, and a move with a loop of three"
+        );
         assert_eq!(chains[0].group, "group-1");
     }
     draw(&mut game, &mut view);
@@ -366,7 +374,10 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     println!("--- the inspector ---\n{text}");
     assert!(text.contains("Inspector ("), "{text}");
     assert!(text.contains("> Health: 80 of 100"), "{text}");
-    assert!(text.contains("Side: blue") && text.contains("Group: group-1"), "{text}");
+    assert!(
+        text.contains("Side: blue") && text.contains("Group: group-1"),
+        "{text}"
+    );
     draw(&mut game, &mut view);
     let inspector = read_back(&device, &queue, &texture);
     save("gm-direct-inspector.png", &inspector);
@@ -384,7 +395,10 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         let gm = game.game_master().unwrap();
         gm.panel_rows(game.session().current_world())
     };
-    let timer = rows.iter().position(|r| r.label == "Timer `relief`").unwrap();
+    let timer = rows
+        .iter()
+        .position(|r| r.label == "Timer `relief`")
+        .unwrap();
     for _ in 1..timer {
         press(&mut game, Input::ArrowDown);
     }
