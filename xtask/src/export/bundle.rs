@@ -148,12 +148,16 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
 /// reads the world's sounds from as from a pack; and `languages`, the tags of the language
 /// files the export wrote beside the file (`project.export`'s `languages.files`,
 /// `lang/<tag>.json`: the project's languages, every pack's texts layered), which the page
-/// reads into the session (`docs/design/locale.md`, *A bundle*). Left out when there are none.
+/// reads into the session (`docs/design/locale.md`, *A bundle*); and `hud` and `menus`, the
+/// HUD profiles with the one a window starts with and the ids of the menus the export wrote
+/// beside the file ([`Interface`]; `docs/design/hud.md`, *A bundle*). Left out when there are
+/// none.
 pub fn marker_of_file(
     game: &Game,
     file: &str,
     sounds: Option<&str>,
     languages: &[String],
+    interface: &Interface,
 ) -> String {
     let fonts = match &game.fonts {
         Some((body, Some(title))) => format!(
@@ -176,12 +180,114 @@ pub fn marker_of_file(
             .collect();
         format!(",\n  \"languages\": [\n{}\n  ]", tags.join(",\n"))
     };
+    let list = |items: &[String], indent: &str| -> String {
+        let rows: Vec<String> = items
+            .iter()
+            .map(|item| format!("{indent}  {}", quoted(item)))
+            .collect();
+        format!("[\n{}\n{indent}]", rows.join(",\n"))
+    };
+    let hud = if interface.profiles.is_empty() && interface.default.is_none() {
+        String::new()
+    } else {
+        let default = interface
+            .default
+            .as_ref()
+            .map(|id| format!(",\n    \"default\": {}", quoted(id)))
+            .unwrap_or_default();
+        let profiles = match interface.profiles.is_empty() {
+            true => "[]".to_string(),
+            false => list(&interface.profiles, "    "),
+        };
+        format!(",\n  \"hud\": {{\n    \"profiles\": {profiles}{default}\n  }}")
+    };
+    let menus = if interface.menus.is_empty() {
+        String::new()
+    } else {
+        format!(",\n  \"menus\": {}", list(&interface.menus, "  "))
+    };
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}{sounds}{languages}{hud}{menus}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
     )
+}
+
+/// The interface `project.export` wrote beside the world file (its answer's `interface`): the
+/// HUD profiles as the manifest beside the file names them (`hud/<id>.json`), the id of the
+/// one a window starts with, and the ids of the menus (`menus/<id>.json`), sorted. What a web
+/// export's marker names for the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interface {
+    pub profiles: Vec<String>,
+    pub default: Option<String>,
+    pub menus: Vec<String>,
+}
+
+impl Interface {
+    /// Every file of it, relative to the world file's folder.
+    pub fn files(&self) -> Vec<String> {
+        self.profiles
+            .iter()
+            .cloned()
+            .chain(self.menus.iter().map(|id| format!("menus/{id}.json")))
+            .collect()
+    }
+}
+
+/// The interface of `project.export`'s answer ([`Interface`]); none when its `interface` is
+/// null. A file that is not `hud/<name>.json` or `menus/<id>.json` is an error naming it: the
+/// answer and this code disagree on where a bundle keeps its interface
+/// (`docs/design/hud.md`, *A bundle*).
+pub fn interface_of(exported: &Value) -> Result<Interface, String> {
+    let Some(answer) = exported.get("interface").filter(|value| !value.is_null()) else {
+        return Ok(Interface::default());
+    };
+    let texts = |key: &str| -> Vec<String> {
+        answer
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let inside = |file: &str, dir: &str| -> Result<String, String> {
+        file.strip_prefix(dir)
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                format!(
+                    "project.export names the interface file `{file}`; a bundle keeps its HUD \
+                     profiles as hud/<id>.json and its menus as menus/<id>.json beside the world \
+                     file (docs/design/hud.md, A bundle); update xtask/src/export/bundle.rs"
+                )
+            })
+    };
+    let mut profiles = texts("profiles");
+    for file in &profiles {
+        inside(file, "hud/")?;
+    }
+    profiles.sort();
+    let mut menus = Vec::new();
+    for file in texts("menus") {
+        menus.push(inside(&file, "menus/")?);
+    }
+    menus.sort();
+    Ok(Interface {
+        profiles,
+        default: answer
+            .get("default")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        menus,
+    })
 }
 
 /// The tags of the language files `project.export` wrote beside the world file
@@ -434,7 +540,7 @@ mod tests {
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["gamecraft_game"], 1);
         assert_eq!(value["project"], "game/skirmish-night");
-        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
         assert!(
             marker.contains("\"file\": \"village.gamecraft\""),
             "{marker}"
@@ -445,7 +551,13 @@ mod tests {
         assert!(!marker.contains("languages"), "{marker}");
         assert_eq!(world_file("village"), "village.gamecraft");
         // The sounds of a project whose packs name any: the manifest beside the file.
-        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"), &[]);
+        let marker = marker_of_file(
+            &game,
+            "village.gamecraft",
+            Some("pack.json"),
+            &[],
+            &Interface::default(),
+        );
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["sounds"], "pack.json");
         assert_eq!(value["gamecraft_game"], 1);
@@ -461,7 +573,13 @@ mod tests {
         let tags =
             language_tags(&["lang/nl-BE.json".to_string(), "lang/en.json".to_string()]).unwrap();
         assert_eq!(tags, ["en", "nl-BE"], "sorted");
-        let marker = marker_of_file(&game, "village.gamecraft", Some("pack.json"), &tags);
+        let marker = marker_of_file(
+            &game,
+            "village.gamecraft",
+            Some("pack.json"),
+            &tags,
+            &Interface::default(),
+        );
         assert!(
             marker.contains(
                 "\"sounds\": \"pack.json\",\n  \"languages\": [\n    \"en\",\n    \"nl-BE\"\n  ]\n}"
@@ -500,7 +618,7 @@ mod tests {
                 Some("fonts/round-bold.ttf".to_string())
             ))
         );
-        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
         let value: Value = serde_json::from_str(&marker).unwrap();
         assert_eq!(value["fonts"]["body"], "fonts/round.ttf");
         assert_eq!(value["fonts"]["title"], "fonts/round-bold.ttf");
@@ -509,7 +627,7 @@ mod tests {
             serde_json::from_str(r#"{"id": "g", "fonts": {"body": "fonts/round.ttf"}}"#).unwrap();
         let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
         assert_eq!(game.fonts, Some(("fonts/round.ttf".to_string(), None)));
-        let marker = marker_of_file(&game, "village.gamecraft", None, &[]);
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
         assert!(
             marker.contains("\"body\": \"fonts/round.ttf\"\n  }"),
             "{marker}"
@@ -593,5 +711,66 @@ mod tests {
         let e = tree.write_to(&dir).unwrap_err();
         assert!(e.contains("holds files already"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The interface of a project whose packs give a HUD profile and menus: the files beside
+    /// its world file, named in the marker for the page as a `pack.json` names its `hud`.
+    #[test]
+    fn the_marker_names_the_hud_and_the_menus_the_export_wrote_beside_the_world_file() {
+        let manifest: Value = serde_json::from_str(r#"{"id": "g", "name": "Game"}"#).unwrap();
+        let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
+        let exported: Value = serde_json::from_str(
+            r#"{"interface": {"manifest": "pack.json", "profiles": ["hud/hearthward.json"],
+                "default": "hearthward", "menus": ["menus/won.json", "menus/lost.json"],
+                "written": []}}"#,
+        )
+        .unwrap();
+        let interface = interface_of(&exported).unwrap();
+        assert_eq!(interface.profiles, ["hud/hearthward.json"]);
+        assert_eq!(interface.default.as_deref(), Some("hearthward"));
+        assert_eq!(interface.menus, ["lost", "won"], "ids, sorted");
+        assert_eq!(
+            interface.files(),
+            ["hud/hearthward.json", "menus/lost.json", "menus/won.json"]
+        );
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &interface);
+        assert!(
+            marker.ends_with(
+                "  \"hud\": {\n    \"profiles\": [\n      \"hud/hearthward.json\"\n    ],\n    \"default\": \"hearthward\"\n  },\n  \"menus\": [\n    \"lost\",\n    \"won\"\n  ]\n}\n"
+            ),
+            "{marker}"
+        );
+        let value: Value = serde_json::from_str(&marker).unwrap();
+        assert_eq!(
+            value["hud"],
+            serde_json::json!({"profiles": ["hud/hearthward.json"], "default": "hearthward"})
+        );
+        assert_eq!(value["menus"], serde_json::json!(["lost", "won"]));
+        // Menus alone: no `hud`.
+        let menus_only = Interface {
+            menus: vec!["won".into()],
+            ..Interface::default()
+        };
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &menus_only);
+        let value: Value = serde_json::from_str(&marker).unwrap();
+        assert!(value.get("hud").is_none(), "{marker}");
+        assert_eq!(value["menus"], serde_json::json!(["won"]));
+        // None, and an answer that names a file elsewhere.
+        assert_eq!(
+            interface_of(&serde_json::json!({"interface": null})).unwrap(),
+            Interface::default()
+        );
+        let marker = marker_of_file(&game, "village.gamecraft", None, &[], &Interface::default());
+        assert!(
+            !marker.contains("hud") && !marker.contains("menus"),
+            "{marker}"
+        );
+        for bad in [
+            serde_json::json!({"interface": {"profiles": ["ui/x.json"], "menus": []}}),
+            serde_json::json!({"interface": {"profiles": [], "menus": ["menus/a/b.json"]}}),
+        ] {
+            let error = interface_of(&bad).unwrap_err();
+            assert!(error.contains("docs/design/hud.md"), "{error}");
+        }
     }
 }

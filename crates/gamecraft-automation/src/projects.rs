@@ -356,7 +356,10 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              the file, for the window's page), the sounds of every pack as a pack.json beside \
              the file (`sounds`), the project's languages, layered, as lang/<tag>.json beside \
              the file (`languages`; `design/locale.md`, *A bundle*: a world file opened there speaks \
-             them), and the tiles of the world's \
+             them), the HUD profiles and the menus of the packs, layered, as hud/<id>.json and \
+             menus/<id>.json beside the file, the profiles and the one a window starts with named \
+             in that pack.json (`interface`; `design/hud.md`, *A bundle*: a world file opened there \
+             draws them), and the tiles of the world's \
              heightmap into terrain/heightmap/ beside it: opened there, the file draws its \
              models from it (render FILE, run FILE and the window need no pack then), and the \
              window's page in the browser takes its ground from the tiles. Replacing an \
@@ -387,7 +390,8 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              that folder, as `needs`], written: [paths written now]}, heightmap: null | {dir, \
              files, written}, fonts: null | {body: assets/fonts/<file>, title: assets/fonts/<file> \
              | null}, sounds: null | {manifest: pack.json | null, files, packs}, languages: null | \
-             {dir, files: [lang/<tag>.json], written}}",
+             {dir, files: [lang/<tag>.json], written}, interface: null | {manifest: pack.json | \
+             null, profiles: [hud/<id>.json], default: id | null, menus: [menus/<id>.json], written}}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -511,12 +515,14 @@ pub(crate) fn resolve_dir(
 /// when nothing names a sound: nothing is written, and the folder stays as it was.
 fn export_manifest(
     catalog: &gamecraft_project::SoundCatalog,
+    hud: Option<gamecraft_project::hud::HudSpec>,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
-    if catalog.is_empty() {
+    if catalog.is_empty() && hud.is_none() {
         return Ok(None);
     }
     let mut manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
     manifest.sounds = catalog.sounds().clone();
+    manifest.hud = hud;
     let text = manifest
         .to_text()
         .map_err(|e| format!("the sounds of the packs cannot be written as a manifest: {e}"))?;
@@ -584,8 +590,9 @@ fn read_pack(
         }
     }
     // The HUD profiles the manifest lists (`docs/design/hud.md`): small text files, read with
-    // the rest. A missing one is left for the project to name when it parses the pack.
-    if worlds && let Some(spec) = &manifest.hud {
+    // the rest, for a world file's pack too: the file draws its game's HUD. A missing one is
+    // left for the project to name when it parses the pack.
+    if let Some(spec) = &manifest.hud {
         for (index, path) in spec.profiles.iter().enumerate() {
             if source.files.contains_key(path) || !dir.join(path).is_file() {
                 continue;
@@ -670,6 +677,19 @@ fn read_pack(
         )?;
     }
     // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
+    read_menus(dir, &mut source, budget, cap)?;
+    read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
+    Ok((source, manifest))
+}
+
+/// The `menus/<id>.json` files of the pack (or of the folder an export wrote beside a world
+/// file) in `dir`: small text files, read with the rest. The layering parses them.
+fn read_menus(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+) -> Result<(), String> {
     for name in json_files(&dir.join(gamecraft_project::menu::MENUS_DIR))? {
         let Some(id) = name.strip_suffix(".json") else {
             continue;
@@ -678,12 +698,11 @@ fn read_pack(
             dir,
             cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
             &gamecraft_project::menu::menu_path(id),
-            &mut source,
+            source,
             budget,
         )?;
     }
-    read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
-    Ok((source, manifest))
+    Ok(())
 }
 
 /// The prefabs and worlds of the pack in `dir` (with `worlds`) and, always, its assets: every
@@ -1130,6 +1149,12 @@ pub(crate) struct PackAssets {
     /// layer for a pack without them): what the session layers over the engine's own
     /// ([`gamecraft_engine::Session::set_locale_tables`]), as a project open does.
     pub locale: Vec<BTreeMap<String, gamecraft_project::locale::Table>>,
+    /// The HUD profiles of the packs, layered by id, and the one a window starts with
+    /// ([`gamecraft_engine::Session::set_hud_catalog`]), as a project open hands them over.
+    pub hud: gamecraft_project::hud::HudCatalog,
+    /// The menus of the packs under the engine's own
+    /// ([`gamecraft_engine::Session::set_menus`]).
+    pub menus: gamecraft_project::menu::Catalog,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1178,6 +1203,8 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         sounds: layered.sounds,
         presets: layered.presets,
         locale: layered.locale,
+        hud: layered.hud,
+        menus: layered.menus,
     })
 }
 
@@ -1212,6 +1239,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     source.files.insert("pack.json".into(), text);
     read_pack_rest(folder, &mut source, &mut budget, cap, false, None)?;
     read_languages(folder, &mut source, &mut budget, cap)?;
+    read_menus(folder, &mut source, &mut budget, cap)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let layered =
         gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
@@ -1228,6 +1256,8 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         sounds: layered.sounds,
         presets: layered.presets,
         locale: layered.locale,
+        hud: layered.hud,
+        menus: layered.menus,
     })
 }
 
@@ -2515,11 +2545,49 @@ impl Host {
             crate::assets::music_sources(self.session.document(), &self.assets);
         pack_files.extend(music);
         missing.extend(music_missing);
+        // The interface of every pack, layered (`docs/design/hud.md`, *A bundle*): with
+        // `with_assets` each HUD profile is written beside the file as `hud/<id>.json` and
+        // each menu as `menus/<id>.json`, with the text its file has in its pack, and the
+        // manifest beside the file names the profiles and the one a window starts with. The
+        // page fetches them, and a native host finds them through the pack the folder stands
+        // for. The images a profile names are copied with the models' files.
+        let interface = match with_assets {
+            true => open.project.interface_files(),
+            false => gamecraft_project::InterfaceFiles::default(),
+        };
+        for image in open.project.hud_catalog().images() {
+            if with_assets && let Some(asset) = self.assets.get(&image) {
+                pack_files.insert(
+                    format!("{}/{image}", gamecraft_project::ASSETS_DIR),
+                    asset.dir.clone(),
+                );
+                pack_files.insert(gamecraft_project::record_path(&image), asset.dir.clone());
+            }
+        }
+        let hud_spec = (!interface.profiles.is_empty() || interface.default.is_some()).then(|| {
+            gamecraft_project::hud::HudSpec {
+                profiles: interface.profiles.keys().cloned().collect(),
+                default: interface.default.clone(),
+            }
+        });
+        if let Some(spec) = &hud_spec {
+            // A profile's id is a plain name, so its file is one a manifest may list; an id
+            // that is not is said here, before anything is written.
+            gamecraft_project::hud::HudSpec::from_value(&spec.to_value()).map_err(|why| {
+                format!("the HUD profiles of the packs cannot be written beside the file: {why}")
+            })?;
+        }
         let manifest = if with_assets {
-            export_manifest(&catalog)?
+            export_manifest(&catalog, hud_spec.clone())?
         } else {
             None
         };
+        let interface_files: BTreeMap<String, Vec<u8>> = interface
+            .profiles
+            .iter()
+            .chain(&interface.menus)
+            .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
+            .collect();
         // The languages of every pack, layered (`docs/design/locale.md`, *A bundle*): with
         // `with_assets` they are written beside the file too, one `lang/<tag>.json` a
         // language (the packs' texts, a later pack's key over an earlier one's; the engine's
@@ -2580,6 +2648,7 @@ impl Host {
             .chain(
                 language_files
                     .iter()
+                    .chain(&interface_files)
                     .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
             )
             .collect();
@@ -2598,7 +2667,11 @@ impl Host {
             .map(|(path, _)| path.as_str())
             .collect();
         let manifest_path = manifest.as_ref().map(|(path, _)| path.as_str());
-        let language_paths: BTreeSet<&str> = language_files.keys().map(String::as_str).collect();
+        let language_paths: BTreeSet<&str> = language_files
+            .keys()
+            .chain(interface_files.keys())
+            .map(String::as_str)
+            .collect();
         let files = |tiles: bool| -> Vec<&String> {
             written
                 .iter()
@@ -2638,11 +2711,29 @@ impl Host {
             (Some((folder, _)), false) => {
                 let written: Vec<&String> = written
                     .iter()
-                    .filter(|path| language_paths.contains(path.as_str()))
+                    .filter(|path| language_files.contains_key(path.as_str()))
                     .collect();
                 json!({
                     "dir": folder.join(gamecraft_project::LANG_DIR).display().to_string(),
                     "files": language_files.keys().collect::<Vec<&String>>(),
+                    "written": written,
+                })
+            }
+            _ => Value::Null,
+        };
+        // The interface beside the file, as a web export's marker names it and a host reads
+        // it: `null` when the packs give none or nothing was written beside the file.
+        let interface_answer = match (copies.as_ref(), interface.is_empty()) {
+            (Some(_), false) => {
+                let written: Vec<&String> = written
+                    .iter()
+                    .filter(|path| interface_files.contains_key(path.as_str()))
+                    .collect();
+                json!({
+                    "manifest": hud_spec.as_ref().and(manifest_path),
+                    "profiles": interface.profiles.keys().collect::<Vec<&String>>(),
+                    "default": interface.default,
+                    "menus": interface.menus.keys().collect::<Vec<&String>>(),
                     "written": written,
                 })
             }
@@ -2659,6 +2750,7 @@ impl Host {
             "heightmap": heightmap,
             "fonts": fonts,
             "languages": languages,
+            "interface": interface_answer,
             "sounds": if catalog.is_empty() {
                 Value::Null
             } else {

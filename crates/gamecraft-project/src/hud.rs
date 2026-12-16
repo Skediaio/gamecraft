@@ -998,7 +998,7 @@ fn check_profile_path(path: &str) -> Result<(), String> {
 
 /// The profiles of a project and which starts: a later pack's profile of the same id replaces
 /// an earlier one's, in its place.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HudCatalog {
     /// The profiles, each with the pack that gave it, in load order.
     pub profiles: Vec<HudEntry>,
@@ -1007,7 +1007,7 @@ pub struct HudCatalog {
 }
 
 /// A profile and where it came from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HudEntry {
     /// The profile.
     pub profile: Arc<Profile>,

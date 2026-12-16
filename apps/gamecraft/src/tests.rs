@@ -3237,6 +3237,46 @@ fn a_world_file_speaks_the_languages_of_the_pack_it_finds() {
 }
 
 #[test]
+fn a_bundle_s_page_draws_the_game_s_own_hud_and_opens_on_its_own_start_menu() {
+    // What the page does (`app.rs`): the world file opened, then the interface an export
+    // wrote beside it handed to the session.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hearthward");
+    let read = |path: &str| std::fs::read_to_string(dir.join("project").join(path)).unwrap();
+    let text = std::fs::read_to_string(dir.join("world.gamecraft")).unwrap();
+    let world = gamecraft_world::World::from_json(&text).unwrap();
+    let mut game = Game::open(world, &Start::default()).unwrap();
+    assert!(game.at_start_menu(), "the engine's start menu first");
+    let before = game.host_mut().execute("hud.list", &json!({})).unwrap();
+    assert_eq!(before["current"], "builtin", "{before}");
+    let (hud, menus) = crate::bundled::interface(
+        &[(
+            "hud/hearthward.json".to_string(),
+            read("hud/hearthward.json"),
+        )],
+        Some("hearthward"),
+        &["lost", "start", "won"].map(|id| (id.to_string(), read(&format!("menus/{id}.json")))),
+    )
+    .unwrap();
+    game.set_bundle_interface(hud, menus);
+    let listed = game.host_mut().execute("hud.list", &json!({})).unwrap();
+    assert_eq!(listed["current"], "hearthward", "{listed}");
+    assert_eq!(listed["profiles"][0]["id"], "hearthward", "{listed}");
+    // The start menu that is open is the game's own now: its rules are among its items.
+    assert!(game.at_start_menu());
+    let state = game.host_mut().execute("ui.state", &json!({})).unwrap();
+    let shown = state.to_string();
+    assert!(shown.contains("rules1"), "{shown}");
+    assert_eq!(state["menu"], "start", "{shown}");
+    // Its end menus are the session's, for the conditions that open them (the start menu
+    // stays open while its own condition holds, as in a window of the project).
+    for id in ["won", "lost"] {
+        let entry = game.session().menus().get(id).unwrap();
+        assert_eq!(entry.pack.as_deref(), Some(crate::bundled::BUNDLE_PACK));
+        assert!(entry.menu.opens.is_some(), "{id} opens by the round's phase");
+    }
+}
+
+#[test]
 fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
     let mut game = Game::from_project(&dir, &play()).unwrap();

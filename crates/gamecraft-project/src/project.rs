@@ -53,6 +53,24 @@ pub struct Provenance {
     pub world_fields: BTreeMap<String, String>,
 }
 
+/// The files of a project's interface, layered ([`Project::interface_files`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceFiles {
+    /// The HUD profiles: `hud/<id>.json` to the file's text, by path.
+    pub profiles: BTreeMap<String, String>,
+    /// The id of the profile a window starts with, when a pack names one.
+    pub default: Option<String>,
+    /// The menus of the packs: `menus/<id>.json` to the file's text, by path.
+    pub menus: BTreeMap<String, String>,
+}
+
+impl InterfaceFiles {
+    /// Whether the packs give no profile, no default and no menu.
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.default.is_none() && self.menus.is_empty()
+    }
+}
+
 /// A pack of the project, in load order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackInfo {
@@ -68,6 +86,9 @@ pub struct PackInfo {
     pub effect_presets: EffectCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
+    /// The text of each profile file, as it was read, in the order of `hud` (empty for a
+    /// project made in memory): what an export writes beside a world file.
+    pub hud_texts: Vec<String>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
     /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
@@ -77,6 +98,8 @@ pub struct PackInfo {
     pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
     /// The pack's menus (`menus/<id>.json`), parsed.
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
+    /// The text of each menu file, as it was read, in the order of `menus`.
+    pub menu_texts: Vec<String>,
     /// The fonts its manifest names for its interface, checked ([`crate::fonts`]).
     pub fonts: Option<crate::fonts::Fonts>,
 }
@@ -315,6 +338,13 @@ pub struct PacksLayered {
     /// ([`crate::locale::Catalog::of_packs`]), as [`Project::locale_tables`] gives an open
     /// project's.
     pub locale: Vec<BTreeMap<String, crate::locale::Table>>,
+    /// The HUD profiles of the packs, layered by id, and the one a window starts with
+    /// ([`Project::hud_catalog`] gives an open project's): a world file inside a pack, or
+    /// beside an export's files, draws its game's HUD (`docs/design/hud.md`, *A bundle*).
+    pub hud: crate::hud::HudCatalog,
+    /// The menus of the packs under the engine's own, layered by id
+    /// ([`Project::menu_catalog`] gives an open project's).
+    pub menus: crate::menu::Catalog,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -348,6 +378,29 @@ pub fn pack_layer(
         checked.push((id.as_str(), source.location.as_str(), check_assets(source)?));
         locale.push(crate::locale::pack_tables(&source.files, &source.location)?);
     }
+    // The interface the packs give: their HUD profiles and their menus, layered as a
+    // project's are and checked the same way (the default is a profile, every button opens
+    // a menu and a screen there is).
+    let mut hud = crate::hud::HudCatalog::default();
+    let mut menus = crate::menu::Catalog::engine();
+    for id in &order {
+        let (Some(source), Some(manifest)) = (packs.get(id), manifests.get(id)) else {
+            continue;
+        };
+        let profiles: Vec<_> = crate::pack::hud_profiles(manifest, source)?
+            .into_iter()
+            .map(|(profile, _)| profile)
+            .collect();
+        let default = manifest.hud.as_ref().and_then(|h| h.default.as_deref());
+        hud.add_pack(id, &profiles, default);
+        let given: Vec<_> = crate::pack::menus_of(source)?
+            .into_iter()
+            .map(|(menu, _)| menu)
+            .collect();
+        menus.add_pack(id, &given);
+    }
+    hud.check_default("pack.json")?;
+    menus.check_links()?;
     let assets = merged_assets(
         checked
             .iter()
@@ -372,6 +425,8 @@ pub fn pack_layer(
         sounds: SoundCatalog::layer(&sounds, &paths)?,
         presets: crate::effects::of_packs(packs, &order)?,
         locale,
+        hud,
+        menus,
     })
 }
 
@@ -559,10 +614,12 @@ impl Project {
                     marking_catalog: p.markings.clone(),
                     effect_presets: p.presets.clone(),
                     hud: p.hud.clone(),
+                    hud_texts: p.hud_texts.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
                     graphs: p.graphs.clone(),
                     menus: p.menus.clone(),
+                    menu_texts: p.menu_texts.clone(),
                     fonts: p.fonts.clone(),
                 })
                 .collect(),
@@ -682,10 +739,12 @@ impl Project {
                 marking_catalog: crate::marking::MarkingCatalog::default(),
                 effect_presets: EffectCatalog::default(),
                 hud: Vec::new(),
+                hud_texts: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
                 graphs: BTreeMap::new(),
                 menus: Vec::new(),
+                menu_texts: Vec::new(),
                 fonts: None,
             }],
             worlds: vec![world_name.to_string()],
@@ -911,6 +970,27 @@ impl Project {
             out.extend(layout.keys());
         }
         out.extend(self.menu_catalog().keys());
+        out
+    }
+
+    /// The files of the interface the packs give, layered, as an export writes them beside a
+    /// world file (`docs/design/hud.md`, *A bundle*): each HUD profile as `hud/<id>.json` and
+    /// each menu as `menus/<id>.json`, with the text its file had; a later pack's profile or
+    /// menu of the same id is the one kept. The engine's own menus and its built-in profile are
+    /// not among them: every host has those.
+    pub fn interface_files(&self) -> InterfaceFiles {
+        let mut out = InterfaceFiles::default();
+        for pack in &self.packs {
+            for (profile, text) in pack.hud.iter().zip(&pack.hud_texts) {
+                out.profiles
+                    .insert(format!("hud/{}.json", profile.id), text.clone());
+            }
+            for (menu, text) in pack.menus.iter().zip(&pack.menu_texts) {
+                out.menus
+                    .insert(crate::menu::menu_path(&menu.id), text.clone());
+            }
+        }
+        out.default = self.hud_catalog().default;
         out
     }
 
