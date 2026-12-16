@@ -19,6 +19,17 @@ use gamecraft_world::{CameraLook, EntityId, World};
 /// A camera the mode reads nothing of: where a context is needed and the window's view is not
 /// (a frame, a mouse button). The mode puts its own camera up from the window's view only on
 /// a command ([`Game::gm_fired`]).
+/// Most characters of a line of the panel in the picture (the HUD's own cap is 64).
+const PANEL_LINE_CHARS: usize = 46;
+/// Most lines of the panel in the picture.
+const PANEL_MAX_LINES: usize = 34;
+/// Where the panel starts, and how far its lines are apart, shares of the frame's height.
+const PANEL_LEFT: f64 = 0.012;
+const PANEL_TOP: f64 = 0.02;
+const PANEL_LINE_STEP: f64 = 0.027;
+/// The height of the panel's capitals, a share of the frame's height.
+const PANEL_TEXT_SIZE: f64 = 0.015;
+
 const NO_VIEW: Camera = Camera {
     position: [0.0; 3],
     target: [0.0, 0.0, -1.0],
@@ -402,11 +413,69 @@ impl Game {
     }
 
     /// The text of the mode's panel (its title first) for the page's corner, empty when the
-    /// mode shows nothing. The window has no text in its picture yet (the interface is M10):
-    /// a native window carries the title in its title bar and tells the rest on its console
-    /// when it changes.
+    /// mode shows nothing. A native window carries the title in its title bar and tells the
+    /// rest on its console when it changes; the picture has it too ([`Game::gm_hud_frame`]).
     pub fn hud_text(&self) -> String {
         self.gm.gm.hud().text()
+    }
+
+    /// The mode's panel as a HUD of the window's own: its title, the selection, the open
+    /// panel's rows and the keys, as lines of text down the left of the picture, in the place
+    /// of the player's HUD while the game master's camera is up (the character is parked).
+    /// `None` while the mode shows nothing.
+    pub fn gm_hud_frame(&self) -> Option<gamecraft_render::hud::HudFrame> {
+        use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget, Words};
+        if !self.gm.gm.state().is_camera() {
+            return None;
+        }
+        let lines = self.gm.gm.hud().wrapped(PANEL_LINE_CHARS, PANEL_MAX_LINES);
+        if lines.is_empty() {
+            return None;
+        }
+        let mut widgets = Vec::with_capacity(lines.len());
+        let mut shown = Vec::with_capacity(lines.len());
+        for (index, line) in lines.into_iter().enumerate() {
+            widgets.push(Widget {
+                kind: Kind::Text {
+                    format: None,
+                    bands: Vec::new(),
+                    color: [1.0; 4],
+                    // The window's own words, not a pack's: white under every palette.
+                    role: None,
+                    backing: Some([0.0, 0.0, 0.0, 0.6]),
+                },
+                anchor: Anchor::TopLeft,
+                offset: [PANEL_LEFT, PANEL_TOP + PANEL_LINE_STEP * index as f64],
+                size: PANEL_TEXT_SIZE,
+                bind: None,
+                when: None,
+                views: Vec::new(),
+            });
+            shown.push(Shown {
+                index,
+                kind: "text",
+                bind: None,
+                value: serde_json::Value::Null,
+                text: Some(line),
+                text_key: None,
+                image: None,
+                strength: None,
+                key: None,
+                points: Vec::new(),
+                lines: Vec::new(),
+                drawn: true,
+            });
+        }
+        Some(gamecraft_render::hud::HudFrame {
+            profile: std::sync::Arc::new(Profile {
+                id: "game-master".into(),
+                // The window's own words, as the panel's.
+                name: Words::Literal("Game master".into()),
+                inventory_rounds: false,
+                widgets,
+            }),
+            shown,
+        })
     }
 
     /// What the mode draws over the world, with the renderer's overlay lines: a ring round

@@ -484,7 +484,11 @@ impl GameView {
         game.apply_ui(&mut self.renderer);
         game.apply_fonts(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
-        let hud = game.hud_frame();
+        // While the game master's camera is up, its panel stands in the HUD's place.
+        let hud = match game.gm_hud_frame() {
+            Some(panel) => Some(panel),
+            None => game.hud_frame(),
+        };
         self.renderer.set_hud(hud);
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
