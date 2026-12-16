@@ -180,7 +180,9 @@ packs give any language the language files beside the world file (2026-12-11,
     "title": "fonts/aileron-bold.ttf"
   },
   "sounds": "pack.json",
-  "languages": ["en", "nl-BE"]
+  "languages": ["en", "nl-BE"],
+  "hud": {"profiles": ["hud/climb.json"], "default": "climb"},
+  "menus": ["start", "won"]
 }
 ```
 
@@ -208,4 +210,10 @@ a `file` only: the tags of the language files the export wrote beside the world 
 the form its file is named by (`nl-BE`), none twice, at most 128; the page fetches them and
 the session speaks them, and a native host needs no marker for them, since `file.open` reads
 the folder beside the file. A tag that is not one, or `languages` beside a `project`, is
-refused, naming the file.
+refused, naming the file. `hud` and `menus` go with a `file` only (`design/hud.md`, *A
+bundle*): `hud` is what a `pack.json` writes under that key, the profile files the export wrote
+beside the world file (`hud/<id>.json`) and the id of the one a window starts with, read by
+the same rules; `menus` lists the ids of the menus it wrote (`menus/<id>.json`), plain names,
+none twice, at most 128. The page fetches them and draws the game's own HUD and menus; a
+native host needs no marker for them, since `file.open` reads the manifest and the `menus/`
+beside the file.

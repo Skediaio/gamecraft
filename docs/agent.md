@@ -713,7 +713,10 @@ pack are copied with their records, and a web export's `pack.json` beside the wo
 names them layered for the page (the marker's `sounds`). The project's languages are written
 beside the file too (`lang/<tag>.json`, every pack's texts layered), and the marker names
 their tags for the page (`languages`); a world file opened natively speaks them through the
-pack it finds (`docs/design/locale.md`, *A bundle*). The marker
+pack it finds (`docs/design/locale.md`, *A bundle*). The HUD profiles and the menus of the
+packs go beside the file the same way (`hud/<id>.json`, `menus/<id>.json`; the marker's `hud`
+and `menus`), so the page of a web export draws the game's own HUD and menus
+(`docs/design/hud.md`, *A bundle*). The marker
 `game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).

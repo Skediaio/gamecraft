@@ -190,7 +190,9 @@ wraps it:
 - **The check.** The bundle is written apart, opened again with the engine from inside it,
   and its answer compared with the project's: the packs, the world, the entity count, the
   document byte for byte, and the languages the packs give (a web export: those its world
-  file finds beside it, against the project's `locale.list`). A file the world uses that was
+  file finds beside it, against the project's `locale.list`), and the menus and the HUD
+  profiles (a web export: those its world file lists, by id, against the project's
+  `menu.list` and `hud.list`). A file the world uses that was
   not copied fails here.
 
 **The targets.**
@@ -225,6 +227,10 @@ wraps it:
   language with every pack's texts layered, and the marker names their tags (`languages`), so
   the page speaks the game's words: its messages by key and its HUD
   (`docs/design/locale.md`, *A bundle*; a project whose packs give no language has no `lang/`).
+  Its HUD profiles and its menus are written beside the file as well (`hud/<id>.json`,
+  `menus/<id>.json`, layered by id), the `pack.json` beside the file names the profiles and
+  the one a window starts with, and the marker names both (`hud`, `menus`), so the page draws
+  the game's own HUD and opens its own menus (`docs/design/hud.md`, *A bundle*).
   It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
   the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
