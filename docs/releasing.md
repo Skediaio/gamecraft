@@ -32,7 +32,7 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `check-windows`, `gpu-tests` in sixteen shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `check-windows`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `browser-smoke`, `native-audio`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. |
 | `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
@@ -44,25 +44,25 @@ are there, whatever the gate is doing; `publish` last, when the gate passed too.
 as long as the longer of the gate and of `build` then `export-games` (the Windows job runs in
 that time too), plus the minute of `publish`: not the sum of them.
 
-The `ci` workflow runs one run at a time for a ref that is pushed to: a push to main cancels the
-run of the push before it, which it supersedes. The gate of a release is called by the `release`
-workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
-no push to main can cancel a release.
+The `ci` workflow runs nothing on a push. A pull request's next push, or its being marked ready,
+cancels its run before it. The gate of a release is called by the `release` workflow and has a
+concurrency group of its own, named after the tag; it is never cancelled.
 
 ### Pull requests
 
 A merge reaches main as a pull request (`AGENTS.md`, *Merging*): an epic's branch
-`epic/<name>`, or a branch of a single fix. While it is a draft, the `ci` workflow runs only its
-`quick` job: `cargo fmt --all --check`, clippy over the workspace and over the window with
-`native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask` (among them the
-list of picture binaries against `.config/nextest.toml`): what breaks a merge most often, found
-in about a quarter of an hour without starting the GPU shards. `gh pr ready` starts the full
-gate (every job below). A new push to the pull request, or marking it ready, cancels its run
-before. Main moves to the pull request's head by a fast-forward once the full gate is green;
-GitHub then sees the pull request merged.
+`epic/<name>`, or a branch of a single fix. On GitHub a pull request, draft or ready, runs only
+the two light jobs of the `ci` workflow, to load GitHub as little as possible (owner,
+2026-12-16): `quick` (`cargo fmt --all --check`, clippy over the workspace and over the window
+with `native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask`, among
+them the list of picture binaries against `.config/nextest.toml`) and `quick-tests` (the tests
+of the crates the pull request changes). About a quarter of an hour, without the GPU shards.
 
-A branch named `gate/<name>` still runs the full gate on a push, for a merge that has no pull
-request yet.
+The full gate is not run on GitHub for a merge: it is `cargo xtask ci` on the build server,
+before the merge, and on GitHub only in a release (above), which also runs what `cargo xtask
+ci` does not: `check-windows`, `browser-smoke`, the tests of `native-audio` and `deny`. Main
+moves to the pull request's head by a fast-forward once that gate is green; GitHub then sees
+the pull request merged.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the

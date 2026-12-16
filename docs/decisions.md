@@ -8,6 +8,25 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: GitHub runs only the light jobs on a pull request, and the full gate only for a release
+
+The owner does not want GitHub loaded any further: its runners are used as little as possible.
+Decided by the owner:
+
+- **`ci.yml` has no `push` trigger**, not for main and not for a `gate/<name>` branch. On a
+  pull request, draft or ready, only `quick` and `quick-tests` run. The full gate before a
+  merge is `cargo xtask ci` on the build server; on GitHub it runs only in the release
+  workflow, which calls `ci.yml` on the tagged commit as before. A test of `xtask` keeps the
+  triggers and the condition of every job.
+- **What that costs:** the GPU shards, the browser smoke test, the Windows check
+  (`check-windows`) and `deny` run for a release only: a change that breaks one of them is
+  seen at its gate. `cargo xtask ci` has no Windows check, so a change that breaks Windows is
+  first seen by a release.
+- Not chosen: the full gate on a ready pull request, as before 2026-12-16 (a full gate per
+  merge was the load to remove), and `paths-ignore` for a pull request that changes
+  documentation only (where a status check is required, a run that never starts keeps the merge
+  waiting).
+
 ### 2026-12-11: An exported game carries its languages beside its world file, as it carries its sounds, and a world file speaks those of the pack it finds
 
 The open item of the same day (below, closed): a page of Hearthward's exported bundle showed
