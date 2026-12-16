@@ -115,6 +115,7 @@ pub mod mesh;
 pub mod model;
 pub mod mounts;
 pub mod obstruct;
+pub mod panel;
 pub mod particles;
 pub mod parts;
 mod picture_log;

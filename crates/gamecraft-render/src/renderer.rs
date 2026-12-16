@@ -2860,6 +2860,8 @@ pub struct WorldRenderer {
     inventory: Option<crate::inventory::InventoryFrame>,
     /// The menu, drawn over everything while it is open ([`WorldRenderer::set_menu`]).
     menu: Option<crate::menu::MenuFrame>,
+    /// Panels beside the world, drawn over the HUD ([`WorldRenderer::set_panels`]).
+    panels: Option<crate::panel::PanelFrame>,
     /// The palette and the text size of the interface ([`WorldRenderer::set_ui`]).
     theme: crate::theme::Theme,
     /// How the engine's own words of the screens become text, in the language in use
@@ -3776,6 +3778,7 @@ impl WorldRenderer {
             ui: crate::ui::Ui::new(),
             inventory: None,
             menu: None,
+            panels: None,
             theme: crate::theme::Theme::default(),
             texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
@@ -4488,6 +4491,14 @@ impl WorldRenderer {
         self.menu = frame;
     }
 
+    /// The panels to draw beside the world over every live frame and picture from now on, or
+    /// `None` for none ([`crate::panel`]): rows laid out by whoever shows them (the game
+    /// master's mode of the window), drawn over the HUD's widgets. A menu or the inventory
+    /// screen, while open, is drawn instead of them.
+    pub fn set_panels(&mut self, frame: Option<crate::panel::PanelFrame>) {
+        self.panels = frame.filter(|f| !f.panels.is_empty());
+    }
+
     /// How the interface looks and speaks beyond the packs, from now on: the colour palette
     /// and the text size (`theme`, the player's settings, `docs/design/locale.md`) and the
     /// language the engine's own words of the screens are read in (`texts`: the session's
@@ -4651,20 +4662,29 @@ impl WorldRenderer {
             });
             return Some((built, problems));
         }
-        let frame = self.hud.clone()?;
-        if !crate::hud::has_widgets(&frame) {
+        let panels = self.panels.clone();
+        let frame = self.hud.clone().filter(crate::hud::has_widgets);
+        if frame.is_none() && panels.is_none() {
             return None;
         }
-        let found = self.ui_images(crate::hud::images(&frame));
+        let found = match &frame {
+            Some(frame) => self.ui_images(crate::hud::images(frame)),
+            None => Default::default(),
+        };
         let mut problems = Vec::new();
         let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
-            problems = crate::hud::paint(
-                painter,
-                &frame,
-                [width.max(1) as f32, height.max(1) as f32],
-                &mut |path| found.get(path).copied(),
-                &theme,
-            );
+            if let Some(frame) = &frame {
+                problems = crate::hud::paint(
+                    painter,
+                    frame,
+                    [width.max(1) as f32, height.max(1) as f32],
+                    &mut |path| found.get(path).copied(),
+                    &theme,
+                );
+            }
+            if let Some(panels) = &panels {
+                crate::panel::paint(painter, panels, &theme);
+            }
         });
         Some((built, problems))
     }
