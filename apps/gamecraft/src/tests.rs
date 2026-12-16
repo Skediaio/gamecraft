@@ -3272,7 +3272,10 @@ fn a_bundle_s_page_draws_the_game_s_own_hud_and_opens_on_its_own_start_menu() {
     for id in ["won", "lost"] {
         let entry = game.session().menus().get(id).unwrap();
         assert_eq!(entry.pack.as_deref(), Some(crate::bundled::BUNDLE_PACK));
-        assert!(entry.menu.opens.is_some(), "{id} opens by the round's phase");
+        assert!(
+            entry.menu.opens.is_some(),
+            "{id} opens by the round's phase"
+        );
     }
 }
 

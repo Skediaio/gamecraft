@@ -744,7 +744,11 @@ fn the_hud_profiles_and_the_menus_of_a_chain_of_packs_without_a_world_are_layere
         layered.menus.get("lost").unwrap().pack.as_deref(),
         Some("base")
     );
-    assert_eq!(layered.menus.get("pause").unwrap().pack, None, "the engine's own under them");
+    assert_eq!(
+        layered.menus.get("pause").unwrap().pack,
+        None,
+        "the engine's own under them"
+    );
     // A pack without any: the engine's menus, no profile.
     let bare = pack(
         "bare",
@@ -766,7 +770,10 @@ fn the_hud_profiles_and_the_menus_of_a_chain_of_packs_without_a_world_are_layere
     )
     .unwrap_err()
     .to_string();
-    assert!(e.contains("hud/other-file.json") && e.contains("missing"), "{e}");
+    assert!(
+        e.contains("hud/other-file.json") && e.contains("missing"),
+        "{e}"
+    );
     let mut broken = modded.clone();
     broken.files.insert("menus/won.json".into(), "{".into());
     let e = gamecraft_project::pack_layer(
