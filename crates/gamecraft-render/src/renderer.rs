@@ -49,6 +49,7 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_project::ViewLook;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
@@ -4203,6 +4204,10 @@ impl WorldRenderer {
         ) {
             after.remember(before);
         }
+        // Where the camera looks is the camera's, not the settings'.
+        if let Some(look) = self.streaming.as_ref().and_then(Streamer::looking) {
+            let _ = streamer.look(Some(look));
+        }
         if let Some(point) = point {
             streamer.update(point, None);
         }
@@ -4296,8 +4301,22 @@ impl WorldRenderer {
     /// host hands: a picture's host does ([`Self::render_view_over`]); a live frame has
     /// none, and the scene stays as it was built until the sync of the next frame builds it
     /// for the new cells ([`Self::stream_outdated`]).
-    fn stream_at(&mut self, eye: [f64; 3], settled: bool, field: Option<&HeightField>) -> bool {
+    ///
+    /// `look` is where the camera looks, for the cells its frustum meets
+    /// ([`StreamingSettings::frustum_far_m`]); `None` (a camera without a perspective, or one
+    /// that looks at its own eye) keeps the round alone.
+    fn stream_at(
+        &mut self,
+        eye: [f64; 3],
+        look: Option<ViewLook>,
+        settled: bool,
+        field: Option<&HeightField>,
+    ) -> bool {
         if let Some(streamer) = self.streaming.as_mut() {
+            // A look that is not whole is no look: the round alone.
+            if streamer.look(look).is_err() {
+                let _ = streamer.look(None);
+            }
             if settled {
                 if streamer.update(eye, None) {
                     self.stream_budgeted = false;
@@ -5758,8 +5777,8 @@ impl WorldRenderer {
         check_frame(camera_view, time_s)?;
         let camera = &camera_view.camera;
         // The cells round the eye, a frame's budget of them ([`Self::stream_at`]).
-        self.stream_at(camera.position, false, None);
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
+        self.stream_at(camera.position, camera_view.look(aspect), false, None);
         let cascades =
             live_quality(self.quality, self.shadow_filter, self.ambient_occlusion).cascades;
         // The field of the view scales every distance of detail ([`Self::view_field_scale`]).
@@ -8810,7 +8829,8 @@ impl WorldRenderer {
         request.validate_options()?;
         camera.validate()?;
         let (width, height) = (request.width, request.height);
-        if !self.stream_at(camera.camera.position, true, heights) && self.stream_outdated() {
+        let look = camera.look(f64::from(width) / f64::from(height));
+        if !self.stream_at(camera.camera.position, look, true, heights) && self.stream_outdated() {
             self.problems.push(
                 "streaming: the scene was not built for the cells round this picture's eye; say \
                  where it looks from before the sync (WorldRenderer::set_view_point) or draw \
