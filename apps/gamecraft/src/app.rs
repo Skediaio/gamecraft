@@ -577,7 +577,14 @@ impl App {
         // The first frame is the dearest (the model files read, the scene built and
         // uploaded): how long it took is said once, in its parts.
         let clock = Instant::now();
-        let files = game.take_assets();
+        // A live frame takes the files that are in and never reads one: the reader's threads
+        // do (`asset_reader`). The first frame alone waits for them, so that a window opens
+        // on the whole picture (its `model files` time below is that wait).
+        let files = if self.first_frame_told {
+            game.poll_assets()
+        } else {
+            game.take_assets()
+        };
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
         // The surface draws at the window's size before the frame, also when the resize came
         // before the GPU existed, or when no event told it (`Screen`).
@@ -587,6 +594,7 @@ impl App {
         }
         if let Some(gpu) = self.screen.gpu() {
             gpu.view.provide_assets(files);
+            gpu.view.provide_models_ahead(game.take_models_ahead());
             let drew = gpu.draw(game);
             if drew && !self.first_frame_told {
                 self.first_frame_told = true;
@@ -617,7 +625,8 @@ impl App {
             // The model files that arrived go to the view first, so a frame taken now shows
             // what the next frame shows.
             Some(gpu) => {
-                gpu.view.provide_assets(game.take_assets());
+                gpu.view.provide_assets(game.poll_assets());
+                gpu.view.provide_models_ahead(game.take_models_ahead());
                 control.serve(game, &mut Frames { gpu }, &mut out);
             }
             None => {
@@ -1114,6 +1123,10 @@ struct Frames<'a> {
 #[cfg(not(target_arch = "wasm32"))]
 impl crate::control::Window for Frames<'_> {
     fn picture(&mut self, game: &mut Game) -> Result<Rendered, String> {
+        // A picture on demand shows the world with every file in: it waits for the reader,
+        // so what it shows never depends on how far the reading was.
+        self.gpu.view.provide_assets(game.take_assets());
+        self.gpu.view.provide_models_ahead(game.take_models_ahead());
         take_picture(game, self.gpu)
     }
 

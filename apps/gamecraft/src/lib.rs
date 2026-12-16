@@ -13,6 +13,8 @@
 //! - `control` (native only) is where those lines come from and how each is answered between
 //!   two frames, with the window's frame for `view.screenshot` and what the latest frame
 //!   played for `graph.state`.
+//! - `asset_reader` (native only) reads the files of the open project's models on threads the
+//!   window owns while frames are drawn, and hands them over in the order asked.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //! - [`bundled`] (native) reads the marker of a game an export put beside the program, which
@@ -38,6 +40,8 @@
 
 pub mod app;
 pub mod args;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod asset_reader;
 pub mod assets;
 pub mod audio;
 pub mod bundled;

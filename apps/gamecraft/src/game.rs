@@ -568,6 +568,20 @@ pub struct Game {
     shots: Vec<WeaponShot>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
+    /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
+    /// of work, zero while the reader's threads do the reading.
+    frames_reading: u64,
+    /// The threads that read the project's files for the view, joined when the game ends.
+    #[cfg(not(target_arch = "wasm32"))]
+    reader: crate::asset_reader::AssetReader<
+        crate::asset_reader::AssetJob,
+        crate::asset_reader::ReadAsset,
+    >,
+    /// The state machine graphs the host handed over so far, for the models the reader reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    graphs: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
+    /// The models the reader read ahead, waiting for the view ([`Game::take_models_ahead`]).
+    models_ahead: Vec<gamecraft_render::ModelAhead>,
     /// The player as the last search found it (`seek_player`): the first character in id order
     /// of the world shown. Kept, so that a frame does not walk every entity of a large world
     /// to find it again; [`Game::player`] only checks that it is still a character.
@@ -1018,6 +1032,15 @@ impl Game {
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
             assets: Vec::new(),
+            frames_reading: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            reader: crate::asset_reader::AssetReader::new(
+                crate::asset_reader::READER_THREADS,
+                std::sync::Arc::new(crate::asset_reader::read_asset),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            graphs: std::sync::Arc::new(BTreeMap::new()),
+            models_ahead: Vec::new(),
             player: None,
             net,
             own: None,
@@ -1159,18 +1182,109 @@ impl Game {
         self.bundle_fonts = fonts;
     }
 
-    /// The asset files the view has not been given yet: those handed over, and (natively) the
-    /// files of the models the world shows from the open project. Call it before every frame.
+    /// The asset files the view has not been given yet, every one of them: those handed over,
+    /// and (natively) the files the world shows from the open project, waited for until the
+    /// reader's threads have read them all ([`crate::asset_reader::AssetReader::wait`]). What
+    /// a picture on demand calls (`view.screenshot`), so that it never depends on how far the
+    /// reading is; a live frame calls [`Game::poll_assets`].
     pub fn take_assets(&mut self) -> Vec<(String, Vec<u8>)> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut files = std::mem::take(&mut self.assets);
-            self.host
-                .hand_over_assets(&mut |path, bytes| files.push((path.to_string(), bytes)));
+            self.ask_reader();
+            let read = self.reader.wait();
+            self.keep_read(read, &mut files);
             files
         }
         #[cfg(target_arch = "wasm32")]
         std::mem::take(&mut self.assets)
+    }
+
+    /// The asset files that are ready for the view at a live frame: those handed over, and
+    /// (natively) what the reader's threads have read of the files the world shows, in the
+    /// order a hand-over that reads on the spot gives them
+    /// (`docs/design/streaming.md`, *Reading off the frame*). The frame lists what is new,
+    /// asks the reader for it, and neither reads nor waits: a model whose file is not in yet
+    /// is not drawn yet, and is at a later frame. Call it before every frame.
+    pub fn poll_assets(&mut self) -> Vec<(String, Vec<u8>)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut files = std::mem::take(&mut self.assets);
+            let before = self.reader.done_here();
+            self.ask_reader();
+            let read = self.reader.poll();
+            self.keep_read(read, &mut files);
+            if self.reader.done_here() > before {
+                self.frames_reading = self.frames_reading.saturating_add(1);
+            }
+            files
+        }
+        #[cfg(target_arch = "wasm32")]
+        std::mem::take(&mut self.assets)
+    }
+
+    /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_reader(&mut self) {
+        let wants = self.host.wanted_assets();
+        if wants.is_empty() {
+            return;
+        }
+        // The graphs come as bytes the host holds: every model read from now on may name one.
+        let new: Vec<(String, Vec<u8>)> = wants
+            .iter()
+            .filter_map(|want| match &want.source {
+                gamecraft_automation::AssetSource::Bytes(bytes) => {
+                    Some((want.path.clone(), bytes.clone()))
+                }
+                gamecraft_automation::AssetSource::File { .. } => None,
+            })
+            .collect();
+        if !new.is_empty() {
+            let mut graphs = self.graphs.as_ref().clone();
+            graphs.extend(new);
+            self.graphs = std::sync::Arc::new(graphs);
+        }
+        self.reader
+            .ask(crate::asset_reader::jobs_of(wants, &self.graphs));
+    }
+
+    /// Takes what the reader read: the files into `files`, the models read ahead aside for
+    /// [`Game::take_models_ahead`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_read(
+        &mut self,
+        read: Vec<crate::asset_reader::ReadAsset>,
+        files: &mut Vec<(String, Vec<u8>)>,
+    ) {
+        for asset in read {
+            files.extend(asset.files);
+            self.models_ahead.extend(asset.model);
+        }
+    }
+
+    /// The models the reader's threads read ahead of the frames, with the files that
+    /// [`Game::poll_assets`] and [`Game::take_assets`] gave out so far: for the view, after
+    /// their files (`gamecraft_render::WorldRenderer::provide_model_ahead`). None in the
+    /// browser.
+    pub fn take_models_ahead(&mut self) -> Vec<gamecraft_render::ModelAhead> {
+        std::mem::take(&mut self.models_ahead)
+    }
+
+    /// How many live frames read a file of the project themselves ([`Game::poll_assets`]): a
+    /// count of work, zero while the reader's threads do the reading (in the browser the
+    /// files are fetched, never read by a frame).
+    pub fn frames_that_read_files(&self) -> u64 {
+        self.frames_reading
+    }
+
+    /// How many files the reader was asked for and the view has not been given yet: the
+    /// models still on their way (always zero in the browser).
+    pub fn assets_on_their_way(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.reader.outstanding();
+        #[cfg(target_arch = "wasm32")]
+        0
     }
 
     /// The host the window drives: its session, its controls and its files.
