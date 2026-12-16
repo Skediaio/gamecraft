@@ -2,6 +2,7 @@
 //! the prefab's reach, a post of its height), narrowed by a search, and the `prefab.spawn` a
 //! click sends. The command is the engine's: the mode only chooses where.
 
+use crate::catalog::{self, Kind};
 use gamecraft_math::DVec3;
 use gamecraft_world::{Component, Prefab as WorldPrefab, World};
 use serde_json::{Value, json};
@@ -32,6 +33,10 @@ pub struct Prefab {
     pub radius_m: f64,
     /// The top of its ghost, metres above where it stands.
     pub height_m: f64,
+    /// What it is, as the catalog groups it.
+    pub kind: Kind,
+    /// The tags an instance gets: the search finds a prefab by them too.
+    pub tags: Vec<String>,
 }
 
 /// The prefabs of the `prefab.list` answer (its `prefabs: [{id, name, instances, ...}]`) with
@@ -63,6 +68,8 @@ pub fn prefabs(world: &World, listed: &Value) -> Vec<Prefab> {
                     .map_or(0, Vec::len),
                 radius_m,
                 height_m,
+                kind: catalog::kind_of(world, prefab, 0),
+                tags: catalog::tags_of(prefab),
             })
         })
         .collect()
@@ -155,8 +162,8 @@ fn extent(world: &World, prefab: &WorldPrefab, depth: usize) -> Option<(f64, f64
     Some((radius, height))
 }
 
-/// The prefabs whose id or name contains every word of `query` (in any case), in the list's
-/// order; the whole list for no words.
+/// The prefabs whose id, name, tags or kind contain every word of `query` (in any case), in
+/// the list's order; the whole list for no words.
 pub fn filter<'a>(list: &'a [Prefab], query: &str) -> Vec<&'a Prefab> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     list.iter()
@@ -164,6 +171,8 @@ pub fn filter<'a>(list: &'a [Prefab], query: &str) -> Vec<&'a Prefab> {
             words.iter().all(|w| {
                 p.id.to_lowercase().contains(w.as_str())
                     || p.name.to_lowercase().contains(w.as_str())
+                    || p.tags.iter().any(|t| t.to_lowercase().contains(w.as_str()))
+                    || p.kind.said().to_lowercase().contains(w.as_str())
             })
         })
         .collect()

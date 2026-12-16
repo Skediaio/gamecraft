@@ -13,6 +13,7 @@ use gamecraft_automation::Host;
 use gamecraft_engine::controls::Input;
 use gamecraft_gm::{Command, Ctx, Effect, Event, Flight, Gm, MODE, State, actions, install};
 use gamecraft_math::DVec3;
+use gamecraft_render::panel::PanelFrame;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{CameraLook, EntityId, World};
 
@@ -36,6 +37,9 @@ pub struct Mode {
     /// (yaw, pitch) in degrees, put back when that character is given back, so the take-over
     /// does not turn the window's own.
     own_facing: Option<(f64, f64)>,
+    /// The cursor and the window's size as last told, in the window's own pixels: the panels
+    /// light the row under it.
+    cursor: Option<([f64; 2], [f64; 2])>,
 }
 
 impl Mode {
@@ -45,6 +49,7 @@ impl Mode {
             gm: Gm::new(host.session().current_world().view.game_master),
             driven: None,
             own_facing: None,
+            cursor: None,
         }
     }
 }
@@ -343,6 +348,10 @@ impl Game {
         if !self.gm.gm.state().is_camera() {
             return;
         }
+        self.gm.cursor = [x, y, width, height]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(([x, y], [width, height]));
         let effects = {
             let session = self.host.session_mut();
             let mut ctx = Ctx {
@@ -407,6 +416,16 @@ impl Game {
     /// when it changes.
     pub fn hud_text(&self) -> String {
         self.gm.gm.hud().text()
+    }
+
+    /// The mode's panels (the catalog of what can be placed) on a picture of `width` x
+    /// `height` pixels, with the cursor in the picture's pixels; `None` while it shows none.
+    pub fn gm_panels(&self, width: u32, height: u32) -> Option<PanelFrame> {
+        let size = [f64::from(width.max(1)), f64::from(height.max(1))];
+        let pointer = self.gm.cursor.and_then(|([x, y], [w, h])| {
+            (w > 0.0 && h > 0.0).then(|| [x / w * size[0], y / h * size[1]])
+        });
+        self.gm.gm.panel(size, pointer)
     }
 
     /// What the mode draws over the world, with the renderer's overlay lines: a ring round

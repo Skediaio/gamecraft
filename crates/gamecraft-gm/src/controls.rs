@@ -39,6 +39,12 @@ pub mod actions {
     pub const PLACE: &str = "gm_place";
     /// Turn the prefab to place.
     pub const ROTATE: &str = "gm_rotate";
+    /// Place the selection again beside itself.
+    pub const DUPLICATE: &str = "gm_duplicate";
+    /// Take the game master's last edit back.
+    pub const UNDO: &str = "gm_undo";
+    /// Do again what was taken back.
+    pub const REDO: &str = "gm_redo";
     /// Confirm: the highlighted prefab, the patrol's points.
     pub const CONFIRM: &str = "gm_confirm";
     /// The line above in the list.
@@ -67,8 +73,14 @@ pub enum Command {
     Delete,
     /// The list of prefabs.
     Place,
-    /// Turn the prefab to place.
+    /// Turn the prefab to place, or the selection.
     Rotate,
+    /// Place the selection again beside itself.
+    Duplicate,
+    /// Take the last edit back.
+    Undo,
+    /// Do again what was taken back.
+    Redo,
     /// Confirm.
     Confirm,
     /// The line above.
@@ -90,6 +102,9 @@ impl Command {
         Command::Delete,
         Command::Place,
         Command::Rotate,
+        Command::Duplicate,
+        Command::Undo,
+        Command::Redo,
         Command::Confirm,
         Command::ListUp,
         Command::ListDown,
@@ -107,6 +122,9 @@ impl Command {
             Command::Delete => actions::DELETE,
             Command::Place => actions::PLACE,
             Command::Rotate => actions::ROTATE,
+            Command::Duplicate => actions::DUPLICATE,
+            Command::Undo => actions::UNDO,
+            Command::Redo => actions::REDO,
             Command::Confirm => actions::CONFIRM,
             Command::ListUp => actions::LIST_UP,
             Command::ListDown => actions::LIST_DOWN,
@@ -134,6 +152,9 @@ impl Command {
 /// | `gm_delete` | `Delete` |
 /// | `gm_place` | `Tab` |
 /// | `gm_rotate` | `KeyR` |
+/// | `gm_duplicate` | `KeyC` |
+/// | `gm_undo` | `KeyZ` |
+/// | `gm_redo` | `KeyY` |
 /// | `gm_confirm` | `Enter`, `NumpadEnter` |
 /// | `gm_list_up` | `ArrowUp` |
 /// | `gm_list_down` | `ArrowDown` |
@@ -154,6 +175,9 @@ pub fn layer() -> Layer {
     layer.set(actions::DELETE, vec![Binding::press(Input::Delete)]);
     layer.set(actions::PLACE, vec![Binding::press(Input::Tab)]);
     layer.set(actions::ROTATE, vec![Binding::press(Input::KeyR)]);
+    layer.set(actions::DUPLICATE, vec![Binding::press(Input::KeyC)]);
+    layer.set(actions::UNDO, vec![Binding::press(Input::KeyZ)]);
+    layer.set(actions::REDO, vec![Binding::press(Input::KeyY)]);
     layer.set(
         actions::CONFIRM,
         vec![
@@ -210,6 +234,9 @@ mod tests {
             actions::DELETE,
             actions::PLACE,
             actions::ROTATE,
+            actions::DUPLICATE,
+            actions::UNDO,
+            actions::REDO,
             actions::CONFIRM,
             actions::LIST_UP,
             actions::LIST_DOWN,

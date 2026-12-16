@@ -114,6 +114,15 @@ impl Game {
         String::new()
     }
 
+    /// The mode's panels: none without the mode.
+    pub fn gm_panels(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> Option<gamecraft_render::panel::PanelFrame> {
+        None
+    }
+
     /// Nothing is drawn.
     pub fn gm_markers(&self, _shown: &World) -> Vec<Tracer> {
         Vec::new()

@@ -2,6 +2,7 @@
 //! adapter there is (a software one in CI): the free camera over the example valley with two
 //! characters selected (a ring of overlay lines round each), and the ghost of a prefab under
 //! the cursor before it is placed. Each has the same frame without it as its before-plate.
+//! A second test draws the catalog and the placing (`out/gm-catalog.png`, `out/gm-place-*.png`).
 //! Writes `out/gm-camera-before.png`, `out/gm-camera-selected.png`, `out/gm-ghost-before.png`
 //! and `out/gm-ghost.png` at the workspace root, to look at.
 //!
@@ -270,7 +271,7 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     game.cursor(at[0] + 1.0, at[1], SIZE[0], SIZE[1]);
     assert_eq!(
         game.gm_markers(game.session().current_world()).len(),
-        2 * 16 + 16 + 2
+        2 * 16 + 24 + 2
     );
     draw(&mut game, &mut view);
     let ghost = read_back(&device, &queue, &texture);
@@ -284,4 +285,174 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     for line in game.take_notices() {
         println!("told: {line}");
     }
+}
+
+/// Pixels round `at` that `is` says are of a colour.
+fn count_near(
+    rgba: &[u8],
+    at: [f64; 2],
+    radius: usize,
+    is: impl Fn(i32, i32, i32) -> bool,
+) -> usize {
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let px = |v: f64, most: usize| (v.round() as isize).clamp(0, most as isize) as usize;
+    let (cx, cy) = (px(at[0], w), px(at[1], h));
+    let mut n = 0;
+    for y in cy.saturating_sub(radius)..(cy + radius).min(h) {
+        for x in cx.saturating_sub(radius)..(cx + radius).min(w) {
+            let i = (y * w + x) * 4;
+            if is(
+                i32::from(rgba[i]),
+                i32::from(rgba[i + 1]),
+                i32::from(rgba[i + 2]),
+            ) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// The green of a ghost that can stand, and the red of one that cannot.
+fn green(r: i32, g: i32, b: i32) -> bool {
+    g > 140 && g > r + 50 && g > b + 50
+}
+fn red(r: i32, g: i32, b: i32) -> bool {
+    r > 150 && r > g + 70 && r > b + 70
+}
+
+/// The catalog's panel in the window, a ghost where it can stand (green) and where it cannot
+/// (red, crossed), and a row placed with Shift and a click. Writes `out/gm-catalog.png`,
+/// `out/gm-place-free.png`, `out/gm-place-blocked.png` and `out/gm-place-row.png`.
+#[test]
+fn the_catalog_a_ghost_free_and_blocked_and_a_row_of_placed_prefabs() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut world = example_world();
+    world.view.game_master = true;
+    let mut game = Game::new(world);
+    let scout = game.player().unwrap();
+    for prefab in [
+        json!({"id": "barrier", "name": "Barrier", "components": [
+            {"type": "shape", "size": [3.0, 1.0, 0.5]}]}),
+        json!({"id": "supply-crate", "name": "Supply crate", "components": [
+            {"type": "shape", "size": [1.2, 1.0, 1.2]}]}),
+        json!({"id": "rifleman", "name": "Rifleman", "components": [
+            {"type": "character"}, {"type": "tags", "tags": ["infantry"]}]}),
+        json!({"id": "gate-zone", "name": "Gate zone", "components": [
+            {"type": "zone", "shape": "circle", "radius_m": 4, "height_m": 4}]}),
+    ] {
+        game.session_mut().run("prefab.add", &prefab).unwrap();
+    }
+    frames(&mut game, 3);
+    assert_eq!(game.input(Input::F10, true), Some(Action::Release));
+    game.input(Input::F10, false);
+    let a = position(&game, scout);
+    let mid = a + DVec3::Y * 0.9;
+    game.place_free_camera(mid + DVec3::new(2.0, 9.0, 15.0), mid);
+    frames(&mut game, 2);
+    let draw = |game: &mut Game, view: &mut GameView| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        for problem in &problems {
+            println!("renderer: {problem}");
+        }
+        queue.submit([encoder.finish()]);
+        read_back(&device, &queue, &texture)
+    };
+    let press = |game: &mut Game, input: Input| {
+        game.input(input, true);
+        game.input(input, false);
+    };
+    let before = draw(&mut game, &mut view);
+
+    // Tab: the catalog, grouped, at the left of the picture.
+    press(&mut game, Input::Tab);
+    let panel = game.gm_panels(WIDTH, HEIGHT).expect("the catalog");
+    for id in [
+        "kind:Characters",
+        "prefab:rifleman",
+        "kind:Objects",
+        "prefab:barrier",
+        "prefab:supply-crate",
+        "kind:Zones",
+        "prefab:gate-zone",
+    ] {
+        assert!(panel.row(id).is_some(), "the catalog lists {id}");
+    }
+    let catalog = draw(&mut game, &mut view);
+    save("gm-catalog.png", &catalog);
+    let area = panel.panels[0].area;
+    let (mut changed, mut all) = (0usize, 0usize);
+    for y in (area.y as usize)..((area.y + area.h) as usize).min(HEIGHT as usize) {
+        for x in (area.x as usize)..((area.x + area.w) as usize).min(WIDTH as usize) {
+            let i = (y * WIDTH as usize + x) * 4;
+            all += 1;
+            if (0..3).any(|c| (i32::from(catalog[i + c]) - i32::from(before[i + c])).abs() > 12) {
+                changed += 1;
+            }
+        }
+    }
+    println!("the panel changed {changed} of {all} pixels");
+    assert!(changed * 2 > all, "the panel is drawn: {changed} of {all}");
+
+    // A click on the barrier's row: its ghost. Over free ground it is green.
+    let row = panel.row("prefab:barrier").unwrap().area.centre();
+    game.cursor(f64::from(row[0]), f64::from(row[1]), SIZE[0], SIZE[1]);
+    press(&mut game, Input::MouseLeft);
+    assert!(
+        game.hud_text().contains("placing barrier"),
+        "{}",
+        game.hud_text()
+    );
+    let free = pixel(&game, a + DVec3::new(5.0, 0.0, 3.0));
+    game.cursor(free[0], free[1], SIZE[0], SIZE[1]);
+    assert_eq!(game.game_master().unwrap().ghost_blocked(), None);
+    let plate = count_near(&catalog, free, 70, green);
+    let picture = draw(&mut game, &mut view);
+    save("gm-place-free.png", &picture);
+    let greens = count_near(&picture, free, 70, green);
+    println!("green pixels round the free ghost: before {plate}, with it {greens}");
+    assert!(greens >= plate + MIN_WARM_ADDED);
+
+    // On the character it cannot stand: red.
+    let on = pixel(&game, a);
+    game.cursor(on[0], on[1], SIZE[0], SIZE[1]);
+    assert!(
+        game.game_master().unwrap().ghost_blocked().is_some(),
+        "the Scout stands there"
+    );
+    let plate = count_near(&picture, on, 70, red);
+    let picture = draw(&mut game, &mut view);
+    save("gm-place-blocked.png", &picture);
+    let reds = count_near(&picture, on, 70, red);
+    println!("red pixels round the blocked ghost: before {plate}, with it {reds}");
+    assert!(reds >= plate + MIN_WARM_ADDED);
+
+    // Shift and a click, four times along a line: a row of barriers, the ghost still there.
+    game.input(Input::ShiftLeft, true);
+    for k in 0..4 {
+        let at = pixel(&game, a + DVec3::new(-3.0 + 3.3 * f64::from(k), 0.0, 4.0));
+        game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
+        press(&mut game, Input::MouseLeft);
+    }
+    game.input(Input::ShiftLeft, false);
+    let placed = game.session().current_world().prefab_instances("barrier");
+    for line in game.take_notices() {
+        println!("told: {line}");
+    }
+    assert!(placed.len() >= 3, "a row was placed: {}", placed.len());
+    frames(&mut game, 2);
+    let picture = draw(&mut game, &mut view);
+    save("gm-place-row.png", &picture);
 }
