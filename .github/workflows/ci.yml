@@ -1,16 +1,16 @@
 name: ci
 
+# GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing on
+# a push, not to main and not to a `gate/<name>` branch. On a pull request, draft or ready, only
+# the two light jobs run, `quick` and `quick-tests`. The full gate is `cargo xtask ci` on the
+# build server before a merge (AGENTS.md, *Merging*); here it runs only where the release
+# pipeline calls this workflow (release.yml), on the tag's ref and without the build caches: a
+# release is built from a clean checkout.
 on:
-  push:
-    # A `gate/<name>` branch is a merge waiting for its gate: the same checks as main, run before
-    # main moves to it.
-    branches: [main, 'gate/**']
-  # A merge goes to main as a pull request (docs/development.md, *Merging*): while it is a draft
-  # only the `quick` job runs; marked ready, the full gate runs.
+  # Marked ready runs the same light jobs as a draft, once more: on the merge of the head into
+  # main as it is at that moment.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The release pipeline runs this same gate on a tagged commit (release.yml), there on the
-  # tag's ref and without the build caches: a release is built from a clean checkout.
   workflow_call:
     inputs:
       ref:
@@ -25,27 +25,26 @@ on:
 permissions:
   contents: read
 
-# One run at a time for a ref that is pushed to: a push to main cancels the run of the push
-# before it, which it supersedes. The gate the release pipeline calls is not such a run: it is
-# known by the ref the release passed in (only a workflow_call sets it), it has a group of its
-# own, named after the tag, and it is never cancelled, so no push to main can cancel a release.
-# A pull request's run is cancelled by its next push, or by its being marked ready.
+# One run at a time for a pull request: its next push, or its being marked ready, cancels the
+# run before it. The gate the release pipeline calls is not such a run: it is known by the ref
+# the release passed in (only a workflow_call sets it), it has a group of its own, named after
+# the tag, and it is never cancelled.
 concurrency:
-  group: ci-${{ (inputs.ref || '') != '' && format('release-{0}', inputs.ref) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ (inputs.ref || '') == '' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('release-{0}', inputs.ref || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 # Every action is pinned to the commit its version tag resolves to (docs/releasing.md).
 jobs:
-  # A draft pull request's gate: what breaks a merge most often, in about a quarter of an hour.
-  # Formatting, clippy over the workspace and over the window with its sound, the WebAssembly
-  # check, the layers and xtask's own tests (among them the GPU list against the nextest
-  # configuration). No other tests, no pictures: those are the full gate's, which a draft does
-  # not run.
+  # One of the two jobs a pull request runs, draft or ready: what breaks a merge most often, in
+  # about a quarter of an hour. Formatting, clippy over the workspace and over the window with
+  # its sound, the WebAssembly check, the layers and xtask's own tests (among them the GPU list
+  # against the nextest configuration). No other tests and no pictures: those are the full
+  # gate's, which a pull request does not run.
   quick:
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -67,11 +66,11 @@ jobs:
       - run: cargo xtask wasm
       - run: cargo test -p xtask
 
-  # A draft also runs the tests of the crates it changes (CPU; a GPU test skips itself without an
-  # adapter), so a branch gets its test results in minutes without a build server. The full
-  # gate, every crate and the GPU shards, runs when the pull request is marked ready.
+  # The other job of a pull request: the tests of the crates it changes (CPU; a GPU test skips
+  # itself without an adapter), so a branch gets its test results in minutes without a build
+  # server.
   quick-tests:
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -95,8 +94,11 @@ jobs:
         if: steps.crates.outputs.pkgs != ''
         run: cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}
 
+  # From here it is the full gate, which a pull request does not run on GitHub: before a merge it
+  # is `cargo xtask ci` on the build server, and here only the release pipeline runs it, on the
+  # tagged commit (release.yml). Each job says so in its `if`.
   check:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -123,10 +125,12 @@ jobs:
           GAMECRAFT_REQUIRE_GPU: 1
 
   # The two programs and xtask for Windows (x86_64-pc-windows-msvc): checked, not linked, so
-  # the runner's toolchain alone is enough. A change that breaks Windows is seen here, on every
-  # run, before the release's `build-windows` job finds it on a tag (release.yml). xtask is
-  # checked too: that job runs `cargo xtask export` on Windows. No tests and no pictures.
+  # the runner's toolchain alone is enough. This is where a change that breaks Windows is seen:
+  # the gate of a release fails, and nothing is published, however well `build-windows` went.
+  # xtask is checked too: that job runs `cargo xtask export` on Windows. No tests and no
+  # pictures.
   check-windows:
+    if: github.event_name == 'workflow_call'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -146,7 +150,7 @@ jobs:
 
   # Compile the picture binaries once; the archive preserves executable permissions.
   gpu-build:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -195,7 +199,7 @@ jobs:
   # by the seconds each binary took on a hosted runner.
   gpu-tests:
     needs: gpu-build
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -237,7 +241,7 @@ jobs:
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
   wasm-hash:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     env:
       # The CLI must be the version of the `wasm-bindgen` crate the workspace pins.
@@ -272,7 +276,7 @@ jobs:
   # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
   # walks it in headless Chrome on WebGPU over SwiftShader, and its two pictures are kept.
   browser-smoke:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -339,7 +343,7 @@ jobs:
   # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
   # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.
   native-audio:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -358,6 +362,7 @@ jobs:
       - run: cargo test -p gamecraft --features native-audio
 
   deny:
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

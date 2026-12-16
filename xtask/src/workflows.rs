@@ -1,7 +1,8 @@
 //! What CI must keep true of the workflow files in `.github/workflows`, read as text (xtask has
-//! no YAML parser, and the files are small and written by hand): the matrix of the picture
-//! shards is the shard count of `gpu_tests`, a release publishes only after its gate passed, and
-//! no push cancels a run of the gate the release pipeline calls.
+//! no YAML parser, and the files are small and written by hand): GitHub runs only the light jobs
+//! on a pull request and nothing on a push, the matrix of the picture shards is the shard count
+//! of `gpu_tests`, a release publishes only after its gate passed, and nothing cancels a run of
+//! the gate the release pipeline calls.
 
 use crate::gpu_tests::SHARD_COUNT;
 
@@ -34,6 +35,45 @@ fn block_of<'a>(workflow: &'a str, indent: usize, key: &str) -> Option<&'a str> 
         at += line.len();
     }
     Some(&rest[..end])
+}
+
+/// Every job of ci.yml: the two a pull request runs, then those of the full gate.
+const JOBS: [&str; 10] = [
+    "quick",
+    "quick-tests",
+    "check",
+    "check-windows",
+    "gpu-build",
+    "gpu-tests",
+    "wasm-hash",
+    "browser-smoke",
+    "native-audio",
+    "deny",
+];
+
+/// The jobs a pull request runs, draft or ready.
+const ON_A_PULL_REQUEST: [&str; 2] = ["quick", "quick-tests"];
+
+/// The keys at `indent` spaces in a block, in its order: a line that starts with exactly that
+/// indentation, is no comment or list item, and has a key before its colon.
+fn keys(block: &str, indent: usize) -> Vec<&str> {
+    let spaces = " ".repeat(indent);
+    block
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix(&spaces)?;
+            if rest.is_empty() || rest.starts_with([' ', '#', '-']) {
+                return None;
+            }
+            rest.split_once(':').map(|(key, _)| key)
+        })
+        .collect()
+}
+
+/// A job's own `if:`, `None` when it has none: the line indented by four spaces. A step's `if:`
+/// is deeper, and says when the step runs, not the job.
+fn condition(job: &str) -> Option<&str> {
+    job.lines().find_map(|line| line.strip_prefix("    if: "))
 }
 
 /// The jobs a job's `needs: [a, b]` names.
@@ -168,8 +208,9 @@ fn the_windows_export_is_made_on_a_windows_runner_and_nothing_is_cross_built() {
         !RELEASE.contains("continue-on-error"),
         "a step of the release may fail unnoticed"
     );
-    // ci.yml checks the programs for Windows on every run, so a change that breaks Windows is
-    // seen before a release builds it: checked, not linked, no tests and no pictures. xtask
+    // In the gate of a release ci.yml checks the programs for Windows on the tagged commit
+    // (`check-windows`; on no other event since 2026-12-16): a change that breaks Windows fails
+    // that gate, and nothing is published. Checked, not linked, no tests and no pictures. xtask
     // too, since `build-windows` runs `cargo xtask export` there.
     let check = block(CI, 2, "check-windows");
     assert!(check.contains("runs-on: windows-latest"), "{check}");
@@ -209,23 +250,97 @@ fn every_action_of_the_release_is_pinned_to_a_commit() {
     assert!(used >= 10, "the release uses {used} actions");
 }
 
+/// GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing
+/// runs on a push, not to main and not to a `gate/<name>` branch. The full gate is `cargo xtask
+/// ci` on the build server before a merge; on GitHub it runs only where the release pipeline
+/// calls this workflow, on the tagged commit (`a_release_publishes_only_after_the_gate`).
 #[test]
-fn a_push_cancels_the_run_it_supersedes_and_never_a_release() {
+fn nothing_runs_on_a_push() {
+    let on = block(CI, 0, "on");
+    assert_eq!(
+        keys(on, 2),
+        ["pull_request", "workflow_call"],
+        "ci.yml: a trigger other than a pull request and a release's call is back:\n{on}"
+    );
+    // Opened, on every push to it, reopened and marked ready: a ready pull request runs the
+    // same light jobs as a draft, once more against main as it is at that moment.
+    let pull_request = block(on, 2, "pull_request");
+    assert!(
+        pull_request.contains("types: [opened, synchronize, reopened, ready_for_review]"),
+        "ci.yml: the pull request events changed:\n{pull_request}"
+    );
+    // What the release passes in: the commit to check out (empty is the event's own) and
+    // whether to skip the build caches. release.yml names both.
+    assert_eq!(
+        keys(block(on, 2, "workflow_call"), 4),
+        ["inputs"],
+        "ci.yml: workflow_call has more than its inputs"
+    );
+    assert_eq!(
+        keys(block(on, 4, "inputs"), 6),
+        ["ref", "no_cache"],
+        "ci.yml: the inputs of the gate changed"
+    );
+    let ref_input = block(on, 6, "ref");
+    assert!(
+        ref_input.contains("type: string") && ref_input.contains("default: \"\""),
+        "ci.yml: the `ref` input changed:\n{ref_input}"
+    );
+    let no_cache = block(on, 6, "no_cache");
+    assert!(
+        no_cache.contains("type: boolean") && no_cache.contains("default: false"),
+        "ci.yml: the `no_cache` input changed:\n{no_cache}"
+    );
+}
+
+/// On a pull request, draft or ready, only the two light jobs run. Every other job is the full
+/// gate's and runs only when the release workflow calls this one: a pull request never starts
+/// the GPU shards, the browser, the Windows check or any other heavy job on GitHub.
+#[test]
+fn only_the_quick_jobs_run_on_a_pull_request() {
+    let jobs = block(CI, 0, "jobs");
+    let mut names = keys(jobs, 2);
+    names.sort_unstable();
+    let mut all = JOBS;
+    all.sort_unstable();
+    assert_eq!(
+        names, all,
+        "ci.yml: a job was added or removed; give it its event here and in the file"
+    );
+    for name in all {
+        let job = block(CI, 2, name);
+        let expected = if ON_A_PULL_REQUEST.contains(&name) {
+            "github.event_name == 'pull_request'"
+        } else {
+            "github.event_name == 'workflow_call'"
+        };
+        assert_eq!(
+            condition(job),
+            Some(expected),
+            "ci.yml: `{name}` does not run only on `{expected}`:\n{job}"
+        );
+    }
+}
+
+#[test]
+fn a_pull_request_cancels_the_run_before_it_and_never_a_release() {
     let concurrency = block(CI, 0, "concurrency");
-    // The gate the release pipeline calls is known by the ref the release passed in (only a
-    // workflow_call sets `inputs`): a group of its own, named after the tag, so no push to main
-    // is in it.
-    assert!(concurrency.contains("(inputs.ref || '') != '' && format('release-{0}', inputs.ref)"));
-    // A push, or a pull request's next push or its being marked ready, cancels the run before
-    // it; a called run never does, whatever its event.
-    assert!(concurrency.contains(
-        "cancel-in-progress: ${{ (inputs.ref || '') == '' && (github.event_name == 'push' || \
-         github.event_name == 'pull_request') }}"
-    ));
-    // A pull request's runs are one group, by its number.
+    // A pull request's runs are one group, by its number: its next push, or its being marked
+    // ready, cancels the run before it.
     assert!(concurrency.contains(
         "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
     ));
+    assert!(concurrency.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+    // The gate the release pipeline calls is known by the ref the release passed in (only a
+    // workflow_call sets `inputs`): a group of its own, named after the tag, and never
+    // cancelled. A called run that was given no ref has a group of its run alone: nothing
+    // shares it, so nothing cancels it either.
+    assert!(concurrency.contains("format('release-{0}', inputs.ref || github.run_id)"));
+    // No push is left to cancel a run or to be cancelled by one.
+    assert!(
+        !concurrency.contains("'push'"),
+        "ci.yml: the concurrency names a push:\n{concurrency}"
+    );
     // Workflow level, so the group is the run's, not each job's: the shards still run at once.
     assert!(block_of(CI, 4, "concurrency").is_none());
     // The release workflow itself has no group: nothing cancels a release run.
