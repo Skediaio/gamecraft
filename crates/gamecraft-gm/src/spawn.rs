@@ -162,8 +162,8 @@ fn extent(world: &World, prefab: &WorldPrefab, depth: usize) -> Option<(f64, f64
     Some((radius, height))
 }
 
-/// The prefabs whose id, name, tags or kind contain every word of `query` (in any case), in
-/// the list's order; the whole list for no words.
+/// The prefabs whose id, name or tags contain every word of `query` (in any case), in the
+/// list's order; the whole list for no words.
 pub fn filter<'a>(list: &'a [Prefab], query: &str) -> Vec<&'a Prefab> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     list.iter()
@@ -172,7 +172,6 @@ pub fn filter<'a>(list: &'a [Prefab], query: &str) -> Vec<&'a Prefab> {
                 p.id.to_lowercase().contains(w.as_str())
                     || p.name.to_lowercase().contains(w.as_str())
                     || p.tags.iter().any(|t| t.to_lowercase().contains(w.as_str()))
-                    || p.kind.said().to_lowercase().contains(w.as_str())
             })
         })
         .collect()

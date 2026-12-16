@@ -2582,8 +2582,8 @@ The pattern is written in `architecture.md` with the first extension.
   action is the existing command, so the journal records and replays it.
   - **Placing and arranging with the mouse** (built 2026-12-16 on `feat/gm-place`): the list
     of prefabs is a catalog drawn in the picture, a panel of rows grouped by what a prefab is
-    (vehicles, characters, items, objects, lights, zones) with a search over id, name, tags
-    and kind; a click on a row takes the prefab. Its ghost is green where it can stand and
+    (vehicles, characters, items, objects, lights, zones) with a search over id, name and
+    tags; a click on a row takes the prefab. Its ghost is green where it can stand and
     red and crossed where the ground is too steep or something stands in the way; a click
     there is refused with the reason. The wheel turns the ghost by 15 degrees, a click places
     it and Shift and a click places again. A selected entity is dragged over the ground,

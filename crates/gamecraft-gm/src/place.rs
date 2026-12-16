@@ -999,6 +999,18 @@ mod tests {
         click(&mut gm, &mut session, on);
         assert_eq!(gm.selection().as_slice(), [first]);
         assert_eq!(commands(&session).len(), before, "a click moves nothing");
+        // A moment later (a second press at once would be a double-click, which travels).
+        send(
+            &mut gm,
+            &mut session,
+            Event::Frame(crate::Flight {
+                dt_s: 1.0,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
+        );
         cursor(&mut gm, &mut session, on);
         button(&mut gm, &mut session, Input::MouseLeft, true);
         assert!(gm.arrange().is_moving());

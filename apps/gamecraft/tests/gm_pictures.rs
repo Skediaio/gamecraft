@@ -262,7 +262,8 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     draw(&mut game, &mut view);
     let ghost_before = read_back(&device, &queue, &texture);
     save("gm-ghost-before.png", &ghost_before);
-    let warm_ghost_before = warm_near(&ghost_before, at, 60);
+    // The ghost is green where it can stand (since 2026-12-16), so green is counted.
+    let warm_ghost_before = count_near(&ghost_before, at, 60, green);
     game.input(Input::Tab, true);
     game.input(Input::Tab, false);
     game.input(Input::Enter, true);
@@ -276,11 +277,11 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     draw(&mut game, &mut view);
     let ghost = read_back(&device, &queue, &texture);
     save("gm-ghost.png", &ghost);
-    let warm_ghost = warm_near(&ghost, at, 60);
-    println!("warm pixels round the ghost, before {warm_ghost_before}, ghost {warm_ghost}");
+    let warm_ghost = count_near(&ghost, at, 60, green);
+    println!("green pixels round the ghost, before {warm_ghost_before}, ghost {warm_ghost}");
     assert!(
         warm_ghost >= warm_ghost_before + MIN_WARM_ADDED,
-        "the ghost's ring paints warm pixels: before {warm_ghost_before}, ghost {warm_ghost}"
+        "the ghost's ring paints green pixels: before {warm_ghost_before}, ghost {warm_ghost}"
     );
     for line in game.take_notices() {
         println!("told: {line}");
@@ -344,9 +345,9 @@ fn the_catalog_a_ghost_free_and_blocked_and_a_row_of_placed_prefabs() {
     let scout = game.player().unwrap();
     for prefab in [
         json!({"id": "barrier", "name": "Barrier", "components": [
-            {"type": "shape", "size": [3.0, 1.0, 0.5]}]}),
+            {"type": "shape", "kind": "box", "size": [3.0, 1.0, 0.5]}]}),
         json!({"id": "supply-crate", "name": "Supply crate", "components": [
-            {"type": "shape", "size": [1.2, 1.0, 1.2]}]}),
+            {"type": "shape", "kind": "box", "size": [1.2, 1.0, 1.2]}]}),
         json!({"id": "rifleman", "name": "Rifleman", "components": [
             {"type": "character"}, {"type": "tags", "tags": ["infantry"]}]}),
         json!({"id": "gate-zone", "name": "Gate zone", "components": [
