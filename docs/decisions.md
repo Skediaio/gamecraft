@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: A window reads its models' files on threads of its own, a hand-over arrives whole and in its order, and a model read ahead is used only when the renderer holds the files it saw
+
+A window read the files of every model a world shows, and read the models from them, on the
+frame that first needed them. Decided by the orchestrator's agent, as most engines load
+assets (a worker reads and decodes, the main thread uploads):
+
+- **The threads are the window's** (`apps/gamecraft/src/asset_reader.rs`, layer L5; two of
+  them, joined when the game ends). Nothing below L5 got a thread. The host only *lists*
+  what it would hand over (`Host::wanted_assets`: where each file lies, in the order of the
+  hand-over); `Host::hand_over_assets` is that list read on the spot, as before, for the
+  command line's pictures.
+- **A hand-over arrives whole, and hand-overs arrive in the order asked**, whichever read
+  finished first. So the renderer goes through the states a window that reads on the spot
+  goes through, only later: a model is never seen without the files that came with it (a
+  state machine graph it names, a texture of the store). Not chosen: file by file as each
+  finishes, which is sooner but lets a model be read without a graph that comes a frame
+  later, and makes the picture depend on which read won.
+- **A live frame neither reads nor waits; a picture on demand waits.** `view.screenshot`
+  waits for the reader, so it never depends on how far the reading is, and so does the first
+  frame of a window, which opens on the whole picture as it did. A model whose file is not
+  in yet is not drawn yet.
+- **The model is read on the thread too** (`gamecraft_render::read_model_ahead`, plain data
+  in and out, no GPU), and the renderer takes that read in the place of its own **only when
+  every file the read asked for is, in what the renderer holds, the bytes the read saw** (or
+  absent, as the read saw). Otherwise the build reads the model itself. A read ahead is the
+  same function over the same bytes, so the picture cannot differ. Not chosen: a hash of the
+  files (a collision would draw the wrong model); trusting the order of arrival.
+- **What it costs:** a model's files are held twice between its read and its upload (the
+  read ahead keeps what it saw, to be compared); at most 256 reads ahead wait at a time.
+- **Not done:** the images of a model are still decoded by the build that uploads it; a
+  model with nodes left out or with parts is read by its build; the browser fetches every
+  file before its first frame, as before (no frame of a page reads a file, and none is read
+  ahead there); the cells' own files (`project.open` with `near`) are still read by the
+  command that needs them.
+
 ### 2026-12-16: GitHub runs only the light jobs on a pull request, and the full gate only for a release
 
 The owner does not want GitHub loaded any further: its runners are used as little as possible.

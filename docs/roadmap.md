@@ -389,12 +389,19 @@ of what the browser says the device has (256 MiB by default, `?memory=<MiB>` ove
 the radius in force is chosen at every view as the largest whose round of cells fits it, by
 what the host was told each cell holds, counted and never timed; the view's own cell alone
 comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
-the choice. Open: the window opening with `near` (its start view is found from the document),
-reading the rest on a thread while frames are drawn, a budget for the records of the cells
-that come in and what a player may read under residency, and the cells a camera's frustum
-meets (`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
-simulation*, *A client keeps the records of its resident cells*, *A page chooses its
-streaming radius from a memory budget*).
+the choice. Reading off the frame (2026-12-16): the native window reads the files of the
+models a world shows on threads of its own and reads the models there too, a live frame takes
+what is in and neither reads nor waits, a hand-over arrives whole and in the order asked
+whichever read finished first, and a model read ahead is used only when the renderer holds
+the very files it saw, so the picture is the one a window that reads on its frames draws,
+byte for byte; a picture on demand and a window's first frame wait for the reader. Open: the
+window opening with `near` (its start view is found from the document), the cells' own files
+and a model's images read off the frame, the browser fetching while frames are drawn, a
+budget for the records of the cells that come in and what a player may read under residency,
+and the cells a camera's frustum meets (`design/streaming.md`; `decisions.md`, *Streaming
+keeps the picture resident, never the simulation*, *A client keeps the records of its
+resident cells*, *A page chooses its streaming radius from a memory budget*, *A window reads
+its models' files on threads of its own*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
