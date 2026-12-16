@@ -481,7 +481,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              is chosen from that budget at every view (`radius_in_force_m`, `memory`): the \
              largest whose round of cells fits what they are taken to hold, counted by what the \
              host was told of each cell, never timed; a page has far less memory than a native \
-             host. A cell that enters adds its \
+             host. With `frustum_far_m` the cells the camera's frustum meets are wanted first \
+             and kept longer: of the round, those ahead of the camera come in before those \
+             behind it, and after the round the cells the frustum meets beyond the radius, up \
+             to that distance, within the same budgets (`frustum`). A cell that enters adds its \
              items to the scene and a cell that leaves drops them; what the last change cost \
              is in `last_change`. The followed \
              character stays drawn wherever it stands, a cable only when both its ends are \
@@ -572,6 +575,25 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 .unit("metres")
                 .default(json!(DEFAULT_CELL_SIZE_M)),
                 param(
+                    "frustum_far_m",
+                    T::Number,
+                    "How far the cells the camera's frustum meets are wanted, metres, 16 to \
+                     20000: the far distance the picture draws; 0 for the round alone (the \
+                     default). The renderer says where its camera looks by itself, at every \
+                     frame and picture. The frustum is taken on the ground as a wedge from the \
+                     view along the look, as wide as the picture's middle row (wider than the \
+                     field of view when the camera is pitched, 74 degrees to each side at the \
+                     most). Cells of the round the wedge meets come in first, then the rest of \
+                     the round, then the cells the wedge meets beyond the radius, nearest \
+                     first: the round stays the floor, and under memory_bytes a cell kept for \
+                     the frustum alone makes room for it. A resident cell the frustum meets \
+                     stays until it is beyond frustum_far_m + band_m or out of a wedge 15 \
+                     degrees wider to each side. A camera that looks straight down or up, or \
+                     an orthographic one, keeps the round alone. The answer's `frustum` says \
+                     the heading and what is resident for it.",
+                )
+                .unit("metres"),
+                param(
                     "eye",
                     T::Point3,
                     "[x, y, z] in metres: where the view stands from now on. Every cell within the \
@@ -580,7 +602,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      streamer keeps its place. Does nothing while streaming is off.",
                 ),
             ],
-            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, eye, \
+            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, frustum_far_m?, eye, \
+frustum: null | {far_m, heading: null | [x, z], half_deg, resident_met, resident_beyond}, \
 radius_in_force_m, memory: null | {bytes, radius_m, round_cells, round_bytes, fits, largest_cell_bytes, \
 known_cells}, resident: [[x, z]], pending: [[x, z]], resident_bytes, entities: {kept, left_out}, \
 terrain_chunks: {kept, left_out}, last_change: null | {cells_added, cells_dropped, cells_bytes, \
