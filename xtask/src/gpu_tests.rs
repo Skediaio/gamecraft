@@ -128,7 +128,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "first_person_stills", 240),
     gpu("gamecraft-render", "first_person_view", 205),
     gpu("gamecraft-render", "fp_loose", 115),
-    gpu("gamecraft-render", "foot_ik", 90),
+    // Counted until its first gate reports: 90 for the slope and the step, and 15 more for
+    // the crouched mannequin on the slope (2026-12-11): three pictures of 1280x720.
+    gpu("gamecraft-render", "foot_ik", 105),
     // Counted until its first gate reports: one renderer made for stills (20 s), two syncs with
     // two models uploaded (16 s), eight pictures of 960x540 (8 s), and 30 s for the rest.
     gpu("gamecraft-render", "get_up", 74),
