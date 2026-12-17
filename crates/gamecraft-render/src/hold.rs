@@ -1062,17 +1062,22 @@ impl Skeleton {
         let (root, knee, end) = (origin(globals, u), origin(globals, l), origin(globals, h));
         let want = target.w_axis.truncate();
         let at_ease = Vec3::new(side * 0.45, -1.0, 0.35);
-        let upper = rotation_of(matrix(globals, u));
+        // The shoulder's and the elbow's own rotations: the elbow keeps its turn through the
+        // solve (the forearm is not given the upper arm's).
+        let (upper, lower) = (
+            rotation_of(matrix(globals, u)),
+            rotation_of(matrix(globals, l)),
+        );
         let hung = (hang > 0.0)
             .then(|| hanging_pole(root, knee, end, want, side))
             .flatten()
             .and_then(|low| {
                 let pole = at_ease.normalize().lerp(low, hang.min(1.0));
-                two_bone(root, knee, end, want, pole, upper)
+                two_bone(root, knee, end, want, pole, upper, lower)
             });
         let solved = match hung {
             Some(solved) => solved,
-            None => two_bone(root, knee, end, want, at_ease, upper)?,
+            None => two_bone(root, knee, end, want, at_ease, upper, lower)?,
         };
         let above = self
             .rig
