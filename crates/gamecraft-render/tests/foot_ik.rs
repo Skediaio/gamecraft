@@ -934,6 +934,73 @@ fn the_same_inputs_give_the_same_bits_and_the_simulation_never_hears() {
     assert_eq!(fixed, plain);
 }
 
+/// The rotation of a model-space matrix (no fit in these: the fit is a uniform scale).
+fn rotation_of(m: Mat4) -> Quat {
+    Quat::from_array(m.to_scale_rotation_translation().1.to_array())
+}
+
+/// Where the shin of leg `i` ends as the skin draws it: from the knee, along the shin's rest
+/// direction turned by the knee joint's rotation, as far as the shin is long. Not from the
+/// list of positions: the knee's rotation is what carries the shin's vertices. In metres over
+/// the entity's position.
+fn shin_end(sk: &Skeleton, pose: &StancePose, i: usize) -> Vec3 {
+    let leg = sk.roles.legs.get(i).unwrap();
+    let node = |joint| sk.node(Some(joint)).unwrap();
+    let (knee, foot) = (leg.knee, leg.foot);
+    let rest = sk.rig.rest_space();
+    let bone = rest[node(foot)].transform_point3(Vec3::ZERO)
+        - rest[node(knee)].transform_point3(Vec3::ZERO);
+    let length = bone.length();
+    let in_knee = rotation_of(rest[node(knee)]).inverse() * (bone / length);
+    let g = sk.globals(&pose.pose);
+    let at = g[knee].transform_point3(Vec3::ZERO) + rotation_of(g[knee]) * in_knee * length;
+    pose.fit.transform_point3(at)
+}
+
+/// A crouched leg keeps its shin on its ankle. The stance and the feet on ground solve each
+/// leg again with `two_bone`, and the knee joint's rotation is what carries the shin's
+/// vertices: the shin, drawn from the knee by that rotation, must end on the ankle wherever
+/// the solve put it, within 1 cm, however far the clip bent the knee. (Reported by the
+/// sandbox game, 2026-12-11: a crouch bent a knee 127 degrees and the shins lay along the
+/// thighs, the boots stretched from the ground to the knees: through the solve the knee took
+/// the hip's rotation.)
+#[test]
+fn a_crouched_leg_keeps_its_shin_on_its_ankle() {
+    let (sk, clips) = mannequin();
+    let mut worst = 0.0_f32;
+    let mut check = |pose: &StancePose, what: &str| {
+        for i in 0..sk.roles.legs.len() {
+            let ankle = pose.joint_position(&sk, sk.roles.legs[i].foot).unwrap();
+            let drawn = shin_end(&sk, pose, i);
+            let miss = (drawn - ankle).length();
+            worst = worst.max(miss);
+            assert!(
+                miss < 0.01,
+                "{what}, leg {i}: the shin ends at {drawn:?}, the ankle is at {ankle:?}: {miss:.3} m"
+            );
+        }
+    };
+    // The knees the clip bent: the crouch key, and the upright shares between it and
+    // standing, where the legs are planted on the line between the two keys.
+    for upright in [0.55, 0.6, 0.7, 0.8, 0.9] {
+        let pose = stand(&sk, &clips, upright);
+        check(&pose, &format!("the stance at {upright}"));
+    }
+    // The feet put on ground under a crouch: the slope, a step under one foot, a drop under
+    // one.
+    let plain = stand(&sk, &clips, 0.55);
+    for (what, ground) in [
+        ("the slope", slope_under(&sk, &plain)),
+        ("a step", step_under(0.3)),
+        ("a drop", step_under(-0.2)),
+    ] {
+        let mut fixed = plain.clone();
+        sk.feet_on(&mut fixed, &ground, &standing(0.55));
+        check(&fixed, what);
+    }
+    println!("the worst gap between a shin's end as drawn and its ankle: {worst:.6} m");
+}
+
 // ------------------------------------------------------------------------- on the GPU
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, headless_gpu};
@@ -1130,6 +1197,44 @@ fn sole_over(
         }
     }
     best
+}
+
+/// The rest place of a joint of the skeleton, model axes (its bind matrix's translation).
+fn rest_place(sk: &Skeleton, joint: usize) -> Vec3 {
+    sk.joints[joint]
+        .inverse_bind
+        .inverse()
+        .transform_point3(Vec3::ZERO)
+}
+
+/// How far each leg's shin ends from its ankle as it is drawn under a palette: the ankle's
+/// rest place carried by the shin joint's row (a shin is rigid under its knee) against the
+/// ankle joint's row, in metres.
+fn shin_misses(sk: &Skeleton, palette: &[Mat4]) -> Vec<f32> {
+    sk.roles
+        .legs
+        .iter()
+        .map(|leg| {
+            let rest_ankle = rest_place(sk, leg.foot).extend(1.0);
+            let end = (palette[leg.knee] * rest_ankle).truncate();
+            let ankle = (palette[leg.foot] * rest_ankle).truncate();
+            (end - ankle).length()
+        })
+        .collect()
+}
+
+/// How far each knee is bent as drawn under a palette, degrees (0 straight): the angle
+/// between the thigh and the shin, turned round.
+fn knee_bends(sk: &Skeleton, palette: &[Mat4]) -> Vec<f32> {
+    sk.roles
+        .legs
+        .iter()
+        .map(|leg| {
+            let place = |joint: usize| palette[joint].transform_point3(rest_place(sk, joint));
+            let (hip, knee, ankle) = (place(leg.hip), place(leg.knee), place(leg.foot));
+            180.0 - angle_between(knee - hip, ankle - knee).to_degrees()
+        })
+        .collect()
 }
 
 /// Pixels of `a` that differ from `b` by more than two levels in a channel.
@@ -1345,4 +1450,73 @@ fn the_mannequin_stands_on_a_slope_and_on_a_step() {
         },
         step_ground,
     );
+}
+
+/// The mannequin crouches on the slope: its crouch bends the knees far, and the host hands
+/// the ground under the feet over, so each leg is solved again. As the skin draws it, from
+/// the knee joint's rotation, each shin then ends on its ankle, within 1 cm: before
+/// 2026-12-11 the knee took the hip's rotation through that solve, and a bent leg drew its
+/// shin along its thigh, the boots from the ground to the knees. The stills before and after
+/// the ground is handed over are the evidence (`out/foot-ik-evidence/crouch-slope-*.png`).
+#[test]
+fn the_crouched_mannequin_keeps_its_shins_on_its_ankles() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let bytes = std::fs::read(repo().join("examples").join(BODY)).unwrap();
+    let data: ModelData = model::parse(&bytes, &|_: &str| None).expect("the model reads");
+    let sk = data
+        .rig
+        .as_ref()
+        .expect("the body has a rig")
+        .skeleton
+        .clone();
+    r.provide_asset(BODY, bytes);
+    let (bare, hf) = slope_world();
+    let mut world = bare.clone();
+    let id = mannequin_at(&mut world, "Croucher");
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    let camera = Camera {
+        position: [2.0, 0.85, -1.9],
+        target: [0.0, 0.45, 0.0],
+        fov_y_deg: 45.0,
+    };
+    let _empty = still(&mut r, camera, 0.0);
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let crouched = gamecraft_render::rig::BodyMotion {
+        upright: 0.55,
+        ..gamecraft_render::rig::BodyMotion::default()
+    };
+    r.set_bodies(BTreeMap::from([(id, crouched)]));
+    // Before: the crouch as its clip plays it, on the slope, no ground handed over.
+    let before = still(&mut r, camera, 0.0);
+    let palette = r.character_palette(id).expect("posed").to_vec();
+    println!(
+        "crouch on the slope, before: the knees bent {:?} degrees, the shins ending {:?} m \
+         from their ankles",
+        knee_bends(&sk, &palette),
+        shin_misses(&sk, &palette)
+    );
+    evidence("crouch-slope-before.png", &before);
+    // After: the host hands the ground under those feet over, and the same picture is drawn
+    // again at the same time.
+    let handed = hand_ground(&r, id, slope_ground);
+    println!("the ground handed {:?}", handed.feet);
+    r.set_feet_ground(BTreeMap::from([(id, handed)]));
+    let after = still(&mut r, camera, 0.0);
+    let palette = r.character_palette(id).expect("posed").to_vec();
+    let misses = shin_misses(&sk, &palette);
+    println!(
+        "crouch on the slope, after: the knees bent {:?} degrees, the shins ending {misses:?} \
+         m from their ankles; {} pixels differ from before",
+        knee_bends(&sk, &palette),
+        differing(&after, &before)
+    );
+    evidence("crouch-slope-after.png", &after);
+    for (i, miss) in misses.iter().enumerate() {
+        assert!(
+            *miss < 0.01,
+            "leg {i}: the shin ends {miss:.3} m from its ankle as drawn"
+        );
+    }
 }
