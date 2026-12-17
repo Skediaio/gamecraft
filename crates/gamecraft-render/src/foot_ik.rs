@@ -16,7 +16,7 @@
 //! - the knee keeps its own rotation through the solve: the shin is turned onto its target
 //!   with no roll about itself, so the shin, drawn from the
 //!   knee by the knee joint's rotation as the skin draws it, ends on the ankle however far the
-//!   clip bent the knee (until 2026-12-11 it took the hip's rotation, and a bent leg drew its
+//!   clip bent the knee (until 2026-12-17 it took the hip's rotation, and a bent leg drew its
 //!   shin along its thigh);
 //! - the foot is turned from level to the ground's normal, by at most [`FOOT_TILT_MAX_DEG`],
 //!   on top of whatever roll the clip gives it (a heel strike keeps its roll, on the slope);

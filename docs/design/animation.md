@@ -395,7 +395,7 @@ inside a solid it meets, or a surface that faces down, is no ground.
    lengths: a leg is never stretched, and how far the ankle fell short of its ground is in the
    report (`FootCorrection::miss_m`). The knee keeps its own rotation through the solve: the
    shin is turned onto the target with no roll about itself, so the shin, drawn from the knee
-   by the knee joint's rotation, ends on the ankle however far the clip bent the knee. (Fixed 2026-12-11, reported by the sandbox game: until then the knee
+   by the knee joint's rotation, ends on the ankle however far the clip bent the knee. (Fixed 2026-12-17, reported by the sandbox game: until then the knee
    took the hip's rotation, which is right only for a straight leg; a crouch that bent a knee
    127 degrees drew both shins along the thighs, their ends 0.47 m forward and 0.55 m up from
    the ankles, and the boots stretched from the ground to the knees. The same solve plants the

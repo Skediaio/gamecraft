@@ -33,7 +33,7 @@ pub struct TwoBone {
 /// straightens the leg towards it; `None` for a bone or a target that has no length, or a
 /// pole along the leg. The same solve as the foot IK of the renderer
 /// (`gamecraft_render::pose::two_bone`), in `f64`: there too the lower joint keeps its own
-/// rotation since 2026-12-11 (before that it took the upper's, which is right only for a
+/// rotation since 2026-12-17 (before that it took the upper's, which is right only for a
 /// chain that is straight in its current pose). The two are not one function: the
 /// retargeting is below the renderer and imports nothing of it.
 pub fn two_bone(

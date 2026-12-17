@@ -1455,7 +1455,7 @@ fn the_mannequin_stands_on_a_slope_and_on_a_step() {
 /// The mannequin crouches on the slope: its crouch bends the knees far, and the host hands
 /// the ground under the feet over, so each leg is solved again. As the skin draws it, from
 /// the knee joint's rotation, each shin then ends on its ankle, within 1 cm: before
-/// 2026-12-11 the knee took the hip's rotation through that solve, and a bent leg drew its
+/// 2026-12-17 the knee took the hip's rotation through that solve, and a bent leg drew its
 /// shin along its thigh, the boots from the ground to the knees. The stills before and after
 /// the ground is handed over are the evidence (`out/foot-ik-evidence/crouch-slope-*.png`).
 #[test]

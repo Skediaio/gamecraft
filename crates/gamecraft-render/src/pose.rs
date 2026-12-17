@@ -888,7 +888,7 @@ pub struct TwoBone {
 /// knee is not rolled about its shin (with the leg's own turn taken out, it turned about an
 /// axis perpendicular to the shin). So a shin drawn from the knee by the knee's rotation, as
 /// the skin draws it, ends on the ankle however far the knee was bent before (a crouch bends
-/// it far). Until 2026-12-11 the lower joint took the upper's rotation, which is
+/// it far). Until 2026-12-17 the lower joint took the upper's rotation, which is
 /// right only for a chain that is straight in its pose: a bent leg drew its shin along its
 /// thigh. A target out of reach straightens the leg towards it; `None` for a bone or a target
 /// that has no length, or a pole along the leg.
@@ -1706,7 +1706,7 @@ mod tests {
     /// turns its bone's rest direction onto the solved bone, so the shin, drawn from the knee
     /// by the knee joint's rotation as the skin draws it, ends on the ankle however far the
     /// knee was bent (a crouch bends it 90 to 127 degrees) and however the hip was turned; and
-    /// the knee is not rolled about its shin by the solve. Until 2026-12-11 the knee was given
+    /// the knee is not rolled about its shin by the solve. Until 2026-12-17 the knee was given
     /// the hip's rotation: right only for a chain straight in its pose.
     #[test]
     fn a_bent_chain_keeps_its_knee_s_own_turn() {

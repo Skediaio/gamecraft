@@ -1459,7 +1459,7 @@ leg solved by two bones and never stretched; the correction fades out for a foot
 in the air and prone, and is nothing on level ground, to the bit. The stills of the mannequin
 on a slope and on a step, before and after, are the evidence.
 
-**Fixed 2026-12-11: a bent knee keeps its own rotation through the two-bone solve** (a report
+**Fixed 2026-12-17: a bent knee keeps its own rotation through the two-bone solve** (a report
 of the sandbox game: in `crouch_idle`, a knee bent 127 degrees, both shins lay about 9 degrees
 off the thighs once the feet were put on ground, their ends 0.47 m forward and 0.55 m up from
 the ankles, and the boots stretched from the ground to the knees, for every character).
