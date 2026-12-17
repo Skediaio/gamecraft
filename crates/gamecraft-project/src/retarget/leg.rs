@@ -31,10 +31,11 @@ pub struct TwoBone {
 /// point at the knee's place, the lower bone is turned with it and then onto the target, and
 /// nothing is twisted: each joint keeps every other turn it had. A target out of reach
 /// straightens the leg towards it; `None` for a bone or a target that has no length, or a
-/// pole along the leg. The solve of the renderer's foot IK (`gamecraft_render::pose::two_bone`)
-/// with the lower joint's own rotation kept: there the lower joint takes the upper's
-/// rotation, which is right only for a chain that is straight in its current pose (the
-/// renderer sets the knee's and the ankle's place itself, so only the shin's turn is off).
+/// pole along the leg. The same solve as the foot IK of the renderer
+/// (`gamecraft_render::pose::two_bone`), in `f64`: there too the lower joint keeps its own
+/// rotation since 2026-12-11 (before that it took the upper's, which is right only for a
+/// chain that is straight in its current pose). The two are not one function: the
+/// retargeting is below the renderer and imports nothing of it.
 pub fn two_bone(
     root: Vec3,
     knee: Vec3,
