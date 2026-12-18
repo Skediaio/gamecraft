@@ -302,6 +302,12 @@ it: what a person directs with the mouse and what an agent directs with `gm.orde
 journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's
 `controls.json` or `input.bind` rebinds them (`docs/design/controls.md`, *A mode's layer*).
 
+The next look of this screen is designed and not built (2026-12-18,
+`docs/design/game-master-ui.md`): badges over every character that read from far up, an order
+bar at the cursor on a held right button with the formation and its ways previewed before the
+click, the panels as sliders, switches and buttons, a catalog of tiles with a picture, and the
+reason a place is refused at the cursor.
+
 ## Fair and fun
 
 - **Telegraph.** Announce a threat before it bites (a message, a sound, a patrol that is seen
