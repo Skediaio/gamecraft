@@ -1,0 +1,1169 @@
+//! Placing and arranging with the mouse: whether the prefab under the cursor can stand where
+//! it is ([`standing`]), the ghost that shows it (green where it can, red and crossed where it
+//! cannot), the drag that moves the selection, the keys that turn, duplicate and take back.
+//!
+//! Every edit is the command an agent would send (`prefab.spawn`, `entity.set`, `entity.add`,
+//! `entity.remove_many`), so the journal holds it. A running world has no history of its own
+//! (`edit.undo` is the document's), so the mode keeps the edits it made itself ([`Edit`]) and
+//! takes one back with the command that reverses it: a placed entity is removed, a moved one
+//! is set back where it stood, a removed one is placed again from what it was (under a new
+//! id). While nothing plays, the keys are the session's own `edit.undo` and `edit.redo`.
+
+use crate::pick::{self, Volume};
+use crate::{CLICK_SLOP_PX, Ctx, Gm, Placing, apart};
+use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
+use gamecraft_render::{Tracer, TracerLook};
+use gamecraft_world::{Entity, EntityId, HeightField, World};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// What Shift and the turn key, or a notch of the wheel, turn a ghost or the selection,
+/// degrees.
+pub const TURN_FINE_DEG: f64 = 15.0;
+/// The steepest ground a prefab is placed on: metres of rise per metre of its reach.
+pub const MAX_RISE_PER_M: f64 = 0.7;
+/// The least reach the rise is measured over, metres (a post is not refused for a pebble).
+pub const MIN_SLOPE_REACH_M: f64 = 0.5;
+/// The share of a prefab's reach (the circle round all of it) that must be free of other
+/// entities: less than all, so walls stand end to end.
+pub const FOOTPRINT_SHARE: f64 = 0.8;
+/// The gap a duplicate leaves beside what it copies, metres.
+pub const DUPLICATE_GAP_M: f64 = 0.5;
+/// How many of its own edits the mode can take back.
+pub const MAX_HISTORY: usize = 64;
+/// Most entities one drag moves, one key turns or duplicates.
+pub const MAX_ARRANGED: usize = 64;
+/// A drag shorter than this on the ground moves nothing, metres.
+pub const MOVE_MIN_M: f64 = 0.05;
+/// Points round a footprint the ground's rise is measured at.
+const SLOPE_SAMPLES: u32 = 8;
+/// Segments of a footprint's ring.
+const RING_SEGMENTS: u32 = 24;
+/// How far the ghost's lines are lifted off the ground, metres.
+const LIFT_M: f64 = 0.06;
+/// The ghost where it can stand and where it cannot, linear RGB.
+const FREE_RGB: [f64; 3] = [0.15, 1.0, 0.25];
+const BLOCKED_RGB: [f64; 3] = [1.0, 0.05, 0.05];
+
+/// Why a prefab cannot stand at a place.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Blocked {
+    /// The ground rises or falls `rise_m` within the prefab's reach: too steep.
+    Steep {
+        /// The largest difference in height round the footprint, metres.
+        rise_m: f64,
+    },
+    /// Another entity stands in the footprint.
+    Occupied {
+        /// The entity (the top of its hierarchy).
+        by: EntityId,
+        /// Its name.
+        name: String,
+    },
+}
+
+impl Blocked {
+    /// The sentence the panel tells.
+    pub fn said(&self) -> String {
+        match self {
+            Blocked::Steep { rise_m } => format!(
+                "the ground is too steep here (it rises {rise_m:.1} m within the footprint)"
+            ),
+            Blocked::Occupied { by, name } if name.trim().is_empty() => {
+                format!("entity {} stands in the way", by.0)
+            }
+            Blocked::Occupied { name, .. } => format!("`{name}` stands in the way"),
+        }
+    }
+}
+
+/// Whether something with a reach of `radius_m` can stand on the ground point `at`: the
+/// ground under its footprint is no steeper than [`MAX_RISE_PER_M`], and no entity that a
+/// click could meet (plants aside: one places among them) reaches into
+/// [`FOOTPRINT_SHARE`] of the footprint. `ignore` names entities that do not count (those
+/// being moved). One walk of the world.
+pub fn standing(
+    world: &World,
+    heights: Option<&HeightField>,
+    at: DVec3,
+    radius_m: f64,
+    ignore: &[EntityId],
+) -> Result<(), Blocked> {
+    if !at.is_finite() {
+        return Ok(());
+    }
+    let radius = if radius_m.is_finite() && radius_m > 0.0 {
+        radius_m
+    } else {
+        MIN_SLOPE_REACH_M
+    };
+    if let Some(heights) = heights {
+        let reach = radius.max(MIN_SLOPE_REACH_M);
+        let mut rise = 0.0f64;
+        for k in 0..SLOPE_SAMPLES {
+            let angle = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(SLOPE_SAMPLES);
+            let (x, z) = (at.x + angle.pcos() * reach, at.z + angle.psin() * reach);
+            if let Some(h) = heights.height_at(x, z).filter(|h| h.is_finite()) {
+                rise = rise.max((h - at.y).abs());
+            }
+        }
+        if rise > MAX_RISE_PER_M * reach {
+            return Err(Blocked::Steep { rise_m: rise });
+        }
+    }
+    let free = radius * FOOTPRINT_SHARE;
+    let mut plants = BTreeMap::new();
+    for entity in world.entities() {
+        if entity.plant().is_some() {
+            continue;
+        }
+        let root = pick::root_of(world, entity.id);
+        if ignore.contains(&root) || ignore.contains(&entity.id) {
+            continue;
+        }
+        let Some(volume) = pick::volume(world, entity, &mut plants) else {
+            continue;
+        };
+        let apart_m = match volume {
+            Volume::Cylinder { base, radius, .. } => {
+                let (dx, dz) = (base.x - at.x, base.z - at.z);
+                (dx * dx + dz * dz).sqrt() - radius
+            }
+            Volume::Box { centre, half } => {
+                let dx = ((at.x - centre.x).abs() - half.x).max(0.0);
+                let dz = ((at.z - centre.z).abs() - half.z).max(0.0);
+                (dx * dx + dz * dz).sqrt()
+            }
+        };
+        if apart_m.is_finite() && apart_m < free {
+            let name = world.entity(root).map_or(String::new(), |e| e.name.clone());
+            return Err(Blocked::Occupied { by: root, name });
+        }
+    }
+    Ok(())
+}
+
+/// One overlay line.
+fn line(from: DVec3, to: DVec3, look: TracerLook, out: &mut Vec<Tracer>) {
+    if from.is_finite() && to.is_finite() {
+        out.push(Tracer {
+            from: from.to_array(),
+            to: to.to_array(),
+            age_s: 0.0,
+            look,
+        });
+    }
+}
+
+/// The lines of a footprint at `at`: a ring of `radius_m`, a post of `height_m`, a heading
+/// along `yaw_deg`, green where it can stand; red, with a cross over the ring, where not.
+pub fn footprint(
+    at: DVec3,
+    radius_m: f64,
+    height_m: f64,
+    yaw_deg: f64,
+    blocked: bool,
+    out: &mut Vec<Tracer>,
+) {
+    if !(at.is_finite() && radius_m.is_finite() && radius_m > 0.0) {
+        return;
+    }
+    let look = TracerLook::of_color(if blocked { BLOCKED_RGB } else { FREE_RGB });
+    let base = at + DVec3::Y * LIFT_M;
+    let point = |k: u32| {
+        let angle = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(RING_SEGMENTS);
+        base + DVec3::new(angle.pcos() * radius_m, 0.0, angle.psin() * radius_m)
+    };
+    for k in 0..RING_SEGMENTS {
+        line(point(k), point(k + 1), look, out);
+    }
+    if height_m.is_finite() {
+        line(at, at + DVec3::Y * height_m, look, out);
+    }
+    line(base, base + yaw_forward(yaw_deg) * radius_m, look, out);
+    if blocked {
+        let d = radius_m * core::f64::consts::FRAC_1_SQRT_2;
+        line(
+            base + DVec3::new(-d, 0.0, -d),
+            base + DVec3::new(d, 0.0, d),
+            look,
+            out,
+        );
+        line(
+            base + DVec3::new(-d, 0.0, d),
+            base + DVec3::new(d, 0.0, -d),
+            look,
+            out,
+        );
+    }
+}
+
+/// Where an entity stands and how it is turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    /// The entity.
+    pub id: EntityId,
+    /// Its position.
+    pub position: [f64; 3],
+    /// Its turn about +Y, degrees.
+    pub yaw_deg: f64,
+}
+
+impl Pose {
+    fn of(entity: &Entity) -> Pose {
+        Pose {
+            id: entity.id,
+            position: entity.position,
+            yaw_deg: entity.rotation_y_deg,
+        }
+    }
+
+    /// The `entity.set` that puts the entity back in this pose.
+    fn set(&self) -> Value {
+        json!({ "id": self.id.0, "position": self.position, "rotation_y_deg": self.yaw_deg })
+    }
+}
+
+/// One edit the mode made, as what takes it back needs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Entities were placed: taking it back removes them (as they are then, so doing it
+    /// again places them as they were when it was taken back).
+    Placed {
+        /// The entities placed.
+        ids: Vec<EntityId>,
+    },
+    /// Entities were removed: taking it back runs `again`, which places them as they were,
+    /// under new ids; the other edits kept then follow the new ids.
+    Removed {
+        /// The entities removed, one per command of `again`.
+        ids: Vec<EntityId>,
+        /// The commands that place them again.
+        again: Vec<(String, Value)>,
+    },
+    /// Entities were moved or turned from `from` to `to`.
+    Posed {
+        /// Where they were.
+        from: Vec<Pose>,
+        /// Where they are.
+        to: Vec<Pose>,
+    },
+}
+
+/// A drag of the selection over the ground, until the button is let go.
+#[derive(Clone, Debug, PartialEq)]
+struct Moving {
+    /// The ground point the drag began on.
+    anchor: DVec3,
+    /// How far the cursor's ground point is from it now (y is 0).
+    delta: DVec3,
+    /// The entities moved, where they stood, and the reach of each for its ring.
+    starts: Vec<(Pose, f64)>,
+}
+
+/// What the mode keeps for arranging: the drag under way, a press that began on a panel, and
+/// its own edits to take back and to do again.
+#[derive(Clone, Debug, Default)]
+pub struct Arrange {
+    moving: Option<Moving>,
+    /// The left button went down on a panel: its release is the panel's.
+    pub(crate) panel_press: bool,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+impl Arrange {
+    /// Forgets the drag and the press (the edits stay to be taken back).
+    pub(crate) fn release(&mut self) {
+        self.moving = None;
+        self.panel_press = false;
+    }
+
+    /// Forgets everything: a new start of the simulation has none of the edits.
+    pub(crate) fn clear(&mut self) {
+        *self = Arrange::default();
+    }
+
+    /// How many edits can be taken back, and how many done again.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
+    /// Whether the selection is being dragged.
+    pub fn is_moving(&self) -> bool {
+        self.moving.is_some()
+    }
+
+    /// The entity `old` is `new` from now on in every edit kept.
+    fn follow(&mut self, old: EntityId, new: EntityId) {
+        let swap = |id: &mut EntityId| {
+            if *id == old {
+                *id = new;
+            }
+        };
+        for edit in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            match edit {
+                Edit::Placed { ids } | Edit::Removed { ids, .. } => ids.iter_mut().for_each(swap),
+                Edit::Posed { from, to } => from
+                    .iter_mut()
+                    .chain(to.iter_mut())
+                    .for_each(|pose| swap(&mut pose.id)),
+            }
+        }
+    }
+
+    fn record(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+}
+
+/// The command that places `entity` again as it is, at `at` when given (on the ground there)
+/// and where it stands otherwise: `prefab.spawn` with its components as overrides for an
+/// instance of a prefab (the prefab brings its children), `entity.add` for any other.
+fn recreate(entity: &Entity, at: Option<[f64; 2]>) -> Option<(String, Value)> {
+    let components = serde_json::to_value(&entity.components).ok()?;
+    let mut params = json!({ "rotation_y_deg": entity.rotation_y_deg });
+    let map = params.as_object_mut()?;
+    match at {
+        Some(at) => map.insert("at".into(), json!(at)),
+        None => map.insert("position".into(), json!(entity.position)),
+    };
+    if !entity.name.is_empty() {
+        map.insert("name".into(), json!(entity.name));
+    }
+    Some(match &entity.prefab {
+        Some(prefab) => {
+            map.insert("prefab".into(), json!(prefab));
+            map.insert("overrides".into(), components);
+            ("prefab.spawn".to_string(), params)
+        }
+        None => {
+            map.insert("components".into(), components);
+            ("entity.add".to_string(), params)
+        }
+    })
+}
+
+/// The id a placing command answered with.
+fn placed_id(answer: &Value) -> Option<EntityId> {
+    answer.get("id").and_then(Value::as_u64).map(EntityId)
+}
+
+impl Gm {
+    /// What the mode keeps of arranging, for a test or a tool.
+    pub fn arrange(&self) -> &Arrange {
+        &self.arrange
+    }
+
+    /// Why the ghost cannot stand where it is, when it cannot.
+    pub fn ghost_blocked(&self) -> Option<&Blocked> {
+        match &self.placing {
+            Some(Placing::Ghost(ghost)) => ghost.blocked.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The top-most selected entities, at most [`MAX_ARRANGED`], in the selection's order.
+    fn arranged(&self, world: &World) -> Vec<EntityId> {
+        let mut out: Vec<EntityId> = Vec::new();
+        for &id in self.selection.as_slice() {
+            let root = pick::root_of(world, id);
+            if world.entity(root).is_some() && !out.contains(&root) {
+                out.push(root);
+            }
+            if out.len() >= MAX_ARRANGED {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Whether the ghost can stand at `at`, measured now.
+    pub(crate) fn ghost_standing(
+        &self,
+        ctx: &Ctx<'_>,
+        at: DVec3,
+        radius_m: f64,
+    ) -> Option<Blocked> {
+        standing(
+            ctx.session.current_world(),
+            ctx.session.current_heights(),
+            at,
+            radius_m,
+            &[],
+        )
+        .err()
+    }
+
+    /// A click with a ghost: the prefab is placed where the ground is under the cursor now
+    /// (`prefab.spawn`), unless it cannot stand there, which is told. A plain click ends the
+    /// placing; with Shift the ghost stays for the next one.
+    pub(crate) fn place_click(&mut self, ctx: &mut Ctx<'_>, click: bool) {
+        if !click {
+            return;
+        }
+        let Some(Placing::Ghost(ghost)) = &self.placing else {
+            return;
+        };
+        let Some(prefab) = self.prefabs.get(ghost.prefab) else {
+            return;
+        };
+        let Some(at) = self.ground_under_cursor(ctx) else {
+            return;
+        };
+        let (id, yaw_deg, radius_m) = (prefab.id.clone(), ghost.yaw_deg, prefab.radius_m);
+        if let Some(blocked) = self.ghost_standing(ctx, at, radius_m) {
+            self.tell(format!(
+                "Game master: `{id}` cannot be placed at ({:.0}, {:.0}): {}.",
+                at.x,
+                at.z,
+                blocked.said()
+            ));
+            return;
+        }
+        let params = crate::spawn::spawn_params(&id, at, yaw_deg);
+        match ctx.session.run("prefab.spawn", &params) {
+            Ok(answer) => {
+                if let Some(placed) = placed_id(&answer) {
+                    self.arrange.record(Edit::Placed { ids: vec![placed] });
+                }
+                self.tell(format!(
+                    "Game master: prefab.spawn, `{id}` at ({:.0}, {:.0}).",
+                    at.x, at.z
+                ));
+            }
+            Err(e) => self.tell(format!("Error: {e}")),
+        }
+        if !self.shift() {
+            self.placing = None;
+        } else {
+            // What was just placed stands in the footprint now, though the cursor did not
+            // move: the ghost is measured again where the click was.
+            let blocked = self.ghost_standing(ctx, at, radius_m);
+            if let Some(Placing::Ghost(ghost)) = &mut self.placing {
+                ghost.blocked = blocked;
+            }
+        }
+    }
+
+    /// The left button went down on the world: when it is on a selected entity, a drag of the
+    /// selection begins (a release without moving is a click as ever).
+    pub(crate) fn arrange_begin(&mut self, ctx: &Ctx<'_>) {
+        self.arrange.moving = None;
+        if self.placing.is_some() || self.patrol.is_some() {
+            return;
+        }
+        let world = ctx.session.current_world();
+        let Some(picked) = self.pick_under(ctx) else {
+            return;
+        };
+        let roots = self.arranged(world);
+        if !roots.contains(&pick::root_of(world, picked.id)) {
+            return;
+        }
+        let Some(anchor) = self.ground_under_cursor(ctx) else {
+            return;
+        };
+        let mut plants = BTreeMap::new();
+        let starts = roots
+            .iter()
+            .filter_map(|&id| world.entity(id))
+            .map(|e| {
+                let reach = pick::volume(world, e, &mut plants).map_or(0.5, |v| v.radius());
+                (Pose::of(e), reach)
+            })
+            .collect();
+        self.arrange.moving = Some(Moving {
+            anchor,
+            delta: DVec3::ZERO,
+            starts,
+        });
+    }
+
+    /// The cursor moved: the drag follows the ground under it.
+    pub(crate) fn arrange_drag(&mut self, ctx: &Ctx<'_>) {
+        if self.arrange.moving.is_none() {
+            return;
+        }
+        let under = self.ground_under_cursor(ctx);
+        if let (Some(moving), Some(under)) = (&mut self.arrange.moving, under) {
+            let delta = under - moving.anchor;
+            if delta.is_finite() {
+                moving.delta = DVec3::new(delta.x, 0.0, delta.z);
+            }
+        }
+    }
+
+    /// The left button went up, `from` where it went down: a drag of the selection moves it
+    /// (`entity.set` with `at`, each on the ground where it lands), as one edit to take back.
+    /// Whether it was such a drag: a release without moving is a click, and not ours.
+    pub(crate) fn arrange_end(&mut self, ctx: &mut Ctx<'_>, from: [f64; 2]) -> bool {
+        let Some(moving) = self.arrange.moving.take() else {
+            return false;
+        };
+        let dragged = self
+            .pointer
+            .is_some_and(|to| apart(from, to) > CLICK_SLOP_PX);
+        if !dragged || moving.delta.length() < MOVE_MIN_M {
+            return false;
+        }
+        let (mut was, mut now) = (Vec::new(), Vec::new());
+        for (pose, _) in &moving.starts {
+            let [x, _, z] = pose.position;
+            let to = [
+                crate::orders::round_cm(x + moving.delta.x),
+                crate::orders::round_cm(z + moving.delta.z),
+            ];
+            match ctx
+                .session
+                .run("entity.set", &json!({ "id": pose.id.0, "at": to }))
+            {
+                Ok(_) => {
+                    if let Some(entity) = ctx.session.current_world().entity(pose.id) {
+                        was.push(*pose);
+                        now.push(Pose::of(entity));
+                    }
+                }
+                Err(e) => self.tell(format!("Error: {e}")),
+            }
+        }
+        if !now.is_empty() {
+            self.tell(format!(
+                "Game master: entity.set, moved {} by ({:.1}, {:.1}) m.",
+                now.len(),
+                moving.delta.x,
+                moving.delta.z
+            ));
+            self.arrange.record(Edit::Posed { from: was, to: now });
+        }
+        true
+    }
+
+    /// The turn key without a ghost: the selected entities turn by `step_deg`, each about its
+    /// own place (`entity.set`), as one edit to take back.
+    pub(crate) fn turn_selection(&mut self, ctx: &mut Ctx<'_>, step_deg: f64) {
+        let ids = self.arranged(ctx.session.current_world());
+        if ids.is_empty() {
+            self.tell("Game master: select something to turn, or choose a prefab to place.");
+            return;
+        }
+        let (mut was, mut now) = (Vec::new(), Vec::new());
+        for id in ids {
+            let Some(pose) = ctx.session.current_world().entity(id).map(Pose::of) else {
+                continue;
+            };
+            let yaw = crate::orders::round_cm(wrap_deg(pose.yaw_deg + step_deg));
+            match ctx
+                .session
+                .run("entity.set", &json!({ "id": id.0, "rotation_y_deg": yaw }))
+            {
+                Ok(_) => {
+                    if let Some(entity) = ctx.session.current_world().entity(id) {
+                        was.push(pose);
+                        now.push(Pose::of(entity));
+                    }
+                }
+                Err(e) => self.tell(format!("Error: {e}")),
+            }
+        }
+        if !now.is_empty() {
+            self.tell(format!(
+                "Game master: entity.set, turned {} by {step_deg:.0} degrees.",
+                now.len()
+            ));
+            self.arrange.record(Edit::Posed { from: was, to: now });
+        }
+    }
+
+    /// The duplicate key: each selected entity is placed again beside itself, on the ground
+    /// (`prefab.spawn` for an instance of a prefab, `entity.add` for any other); the copies
+    /// become the selection, so a drag moves them on.
+    pub(crate) fn duplicate(&mut self, ctx: &mut Ctx<'_>) {
+        let ids = self.arranged(ctx.session.current_world());
+        if ids.is_empty() {
+            self.tell("Game master: select something to duplicate.");
+            return;
+        }
+        let mut plants = BTreeMap::new();
+        let commands: Vec<(String, Value)> = {
+            let world = ctx.session.current_world();
+            ids.iter()
+                .filter_map(|&id| world.entity(id))
+                .filter_map(|e| {
+                    let reach = pick::volume(world, e, &mut plants).map_or(0.5, |v| v.radius());
+                    let [x, _, z] = e.position;
+                    let aside = reach * 2.0 + DUPLICATE_GAP_M;
+                    recreate(
+                        e,
+                        Some([
+                            crate::orders::round_cm(x + aside),
+                            crate::orders::round_cm(z),
+                        ]),
+                    )
+                })
+                .collect()
+        };
+        let placed: Vec<EntityId> = self
+            .run_placing(ctx, &commands)
+            .into_iter()
+            .flatten()
+            .collect();
+        if placed.is_empty() {
+            return;
+        }
+        self.tell(format!("Game master: duplicated {}.", placed.len()));
+        self.selection.set(placed.iter().copied());
+        self.arrange.record(Edit::Placed { ids: placed });
+        self.read_panel(ctx);
+    }
+
+    /// Runs placing commands; the id of what each placed, `None` for one that failed (told).
+    fn run_placing(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        commands: &[(String, Value)],
+    ) -> Vec<Option<EntityId>> {
+        let mut placed = Vec::new();
+        for (command, params) in commands {
+            match ctx.session.run(command, params) {
+                Ok(answer) => placed.push(placed_id(&answer)),
+                Err(e) => {
+                    self.tell(format!("Error: {e}"));
+                    placed.push(None);
+                }
+            }
+        }
+        placed
+    }
+
+    /// The entities of `ids` that still stand, each with the command that places it again
+    /// as it is now.
+    fn again_of(world: &World, ids: &[EntityId]) -> (Vec<EntityId>, Vec<(String, Value)>) {
+        ids.iter()
+            .filter_map(|&id| world.entity(id))
+            .filter_map(|e| recreate(e, None).map(|again| (e.id, again)))
+            .unzip()
+    }
+
+    /// What places the selection again as it is, for the edit a removal records. Call before
+    /// removing it.
+    pub(crate) fn removal_of_selection(
+        &self,
+        world: &World,
+    ) -> (Vec<EntityId>, Vec<(String, Value)>) {
+        Self::again_of(world, &self.arranged(world))
+    }
+
+    /// The selection was removed: the edit is kept to take back.
+    pub(crate) fn removed(&mut self, (ids, again): (Vec<EntityId>, Vec<(String, Value)>)) {
+        if !again.is_empty() {
+            self.arrange.record(Edit::Removed { ids, again });
+        }
+    }
+
+    /// Does the reverse of `edit` with commands; the edit that reverses that again, or `None`
+    /// when nothing of it could be done (told).
+    fn reverse(&mut self, ctx: &mut Ctx<'_>, edit: Edit) -> Option<Edit> {
+        match edit {
+            Edit::Placed { ids } => {
+                let (ids, again) = Self::again_of(ctx.session.current_world(), &ids);
+                if ids.is_empty() {
+                    self.tell("Game master: what was placed is gone already.");
+                    return None;
+                }
+                let there: Vec<u64> = ids.iter().map(|id| id.0).collect();
+                match ctx
+                    .session
+                    .run("entity.remove_many", &json!({ "ids": there }))
+                {
+                    Ok(_) => {
+                        self.selection.retain_existing(ctx.session.current_world());
+                        Some(Edit::Removed { ids, again })
+                    }
+                    Err(e) => {
+                        self.tell(format!("Error: {e}"));
+                        None
+                    }
+                }
+            }
+            Edit::Removed { ids, again } => {
+                let placed = self.run_placing(ctx, &again);
+                let mut new = Vec::new();
+                for (old, now) in ids.iter().zip(placed) {
+                    if let Some(now) = now {
+                        self.arrange.follow(*old, now);
+                        new.push(now);
+                    }
+                }
+                (!new.is_empty()).then_some(Edit::Placed { ids: new })
+            }
+            Edit::Posed { from, to } => {
+                let mut done = false;
+                for pose in &from {
+                    match ctx.session.run("entity.set", &pose.set()) {
+                        Ok(_) => done = true,
+                        Err(e) => self.tell(format!("Error: {e}")),
+                    }
+                }
+                done.then_some(Edit::Posed { from: to, to: from })
+            }
+        }
+    }
+
+    /// The undo key (`redo` false) or the redo key: while a simulation runs, the mode's own
+    /// last edit is reversed with commands; while none runs, it is the session's `edit.undo`
+    /// or `edit.redo`.
+    pub(crate) fn take_back(&mut self, ctx: &mut Ctx<'_>, redo: bool) {
+        let word = if redo { "redo" } else { "undo" };
+        if !ctx.session.is_playing() {
+            let command = if redo { "edit.redo" } else { "edit.undo" };
+            match ctx.session.run(command, &json!({})) {
+                Ok(_) => self.tell(format!("Game master: {command}.")),
+                Err(e) => self.tell(format!("Error: {e}")),
+            }
+            self.selection.retain_existing(ctx.session.current_world());
+            return;
+        }
+        let edit = if redo {
+            self.arrange.redo.pop()
+        } else {
+            self.arrange.undo.pop()
+        };
+        let Some(edit) = edit else {
+            self.tell(format!(
+                "Game master: nothing to {word} (only the game master's own placing, moving, \
+                 turning, duplicating and removing is kept)."
+            ));
+            return;
+        };
+        let what = match &edit {
+            Edit::Placed { ids, .. } => format!("{} placed", ids.len()),
+            Edit::Removed { ids, .. } => format!("{} removed", ids.len()),
+            Edit::Posed { from, .. } => format!("{} moved or turned", from.len()),
+        };
+        if let Some(reversed) = self.reverse(ctx, edit) {
+            if redo {
+                self.arrange.undo.push(reversed);
+            } else {
+                self.arrange.redo.push(reversed);
+            }
+            self.tell(format!("Game master: {word}, {what}."));
+        }
+        self.read_panel(ctx);
+    }
+
+    /// The rings of a drag under way: each moved entity's footprint where it would land.
+    pub(crate) fn arrange_markers(&self, out: &mut Vec<Tracer>) {
+        let Some(moving) = &self.arrange.moving else {
+            return;
+        };
+        if moving.delta.length() < MOVE_MIN_M {
+            return;
+        }
+        for (pose, reach) in &moving.starts {
+            let at = DVec3::from_array(pose.position) + moving.delta;
+            footprint(at, *reach + 0.25, f64::NAN, pose.yaw_deg, false, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Event, State, pixel};
+    use gamecraft_engine::Session;
+    use gamecraft_engine::controls::Input;
+    use gamecraft_render::Camera;
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Prefab as WorldPrefab, Shape, Terrain, TerrainSource,
+    };
+
+    const SIZE: [f64; 2] = [960.0, 540.0];
+
+    fn view() -> Camera {
+        Camera {
+            position: [2.5, 5.0, 10.0],
+            target: [2.5, 0.0, 0.0],
+            fov_y_deg: 60.0,
+        }
+    }
+
+    /// Two characters on flat ground, a crate and a soldier to place; the game runs and the
+    /// free camera is up.
+    fn directing() -> (Gm, Session) {
+        let mut world = World::new("Place", 3);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        world.view.game_master = true;
+        for (name, x) in [("Scout", 0.0), ("Sentry", 5.0)] {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: [x, 0.0, 0.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        world.prefabs.push(WorldPrefab {
+            id: "crate".into(),
+            name: "Crate".into(),
+            components: vec![Component::Shape(Shape::default())],
+            children: Vec::new(),
+        });
+        world.prefabs.push(WorldPrefab {
+            id: "soldier".into(),
+            name: "Soldier".into(),
+            components: vec![Component::Character(Character::default())],
+            children: Vec::new(),
+        });
+        let mut session = Session::new(world);
+        session.run("sim.start", &json!({})).unwrap();
+        let mut gm = Gm::new(true);
+        send(&mut gm, &mut session, Event::Command(Command::Toggle));
+        assert_eq!(gm.state(), State::Camera);
+        (gm, session)
+    }
+
+    fn send(gm: &mut Gm, session: &mut Session, event: Event) {
+        let mut ctx = Ctx {
+            session,
+            view: view(),
+        };
+        let _ = gm.handle(event, &mut ctx);
+    }
+
+    fn cursor(gm: &mut Gm, session: &mut Session, [x, y]: [f64; 2]) {
+        send(
+            gm,
+            session,
+            Event::Cursor {
+                x,
+                y,
+                width: SIZE[0],
+                height: SIZE[1],
+            },
+        );
+    }
+
+    fn over(gm: &Gm, point: DVec3) -> [f64; 2] {
+        pixel(&gm.camera().unwrap(), point, SIZE).unwrap()
+    }
+
+    fn button(gm: &mut Gm, session: &mut Session, input: Input, pressed: bool) {
+        send(gm, session, Event::Button(input, pressed));
+    }
+
+    fn click(gm: &mut Gm, session: &mut Session, at: [f64; 2]) {
+        cursor(gm, session, at);
+        button(gm, session, Input::MouseLeft, true);
+        button(gm, session, Input::MouseLeft, false);
+    }
+
+    fn key(gm: &mut Gm, session: &mut Session, command: Command) {
+        send(gm, session, Event::Command(command));
+    }
+
+    fn commands(session: &Session) -> Vec<(String, Value)> {
+        session
+            .journal()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| (e.command.clone(), e.params.clone()))
+            .filter(|(c, _)| c != "gm.overview" && c != "prefab.list" && c != "sim.start")
+            .collect()
+    }
+
+    fn crates(session: &Session) -> Vec<EntityId> {
+        session.current_world().prefab_instances("crate")
+    }
+
+    fn pose(session: &Session, id: EntityId) -> ([f64; 3], f64) {
+        let e = session.current_world().entity(id).unwrap();
+        (e.position, e.rotation_y_deg)
+    }
+
+    #[test]
+    fn a_row_of_the_catalog_is_clicked_and_the_prefab_placed_where_it_can_stand() {
+        let (mut gm, mut session) = directing();
+        assert!(
+            gm.catalog_panel(SIZE, None).is_none(),
+            "no catalog until it is asked"
+        );
+        key(&mut gm, &mut session, Command::Place);
+        let panel = gm.catalog_panel(SIZE, None).expect("the catalog is open");
+        let ids: Vec<&str> = panel.panels[0].rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "search",
+                "kind:Characters",
+                "prefab:soldier",
+                "kind:Objects",
+                "prefab:crate",
+                "count"
+            ]
+        );
+        // A click on the crate's row: its ghost, and the catalog stays beside it.
+        let row = panel.row("prefab:crate").unwrap().area.centre();
+        click(
+            &mut gm,
+            &mut session,
+            [f64::from(row[0]), f64::from(row[1])],
+        );
+        assert!(!gm.is_typing());
+        assert!(gm.hud().title.contains("placing crate"), "{:?}", gm.hud());
+        assert!(gm.catalog_panel(SIZE, None).is_some());
+        assert!(commands(&session).is_empty(), "choosing places nothing");
+        // Over the panel there is no ghost; over free ground a green one.
+        assert!(gm.markers(session.current_world()).is_empty());
+        let free = DVec3::new(8.0, 0.0, -4.0);
+        let at = over(&gm, free);
+        cursor(&mut gm, &mut session, at);
+        assert_eq!(gm.ghost_blocked(), None);
+        let green = TracerLook::of_color(FREE_RGB);
+        let lines = gm.markers(session.current_world());
+        assert_eq!(lines.len(), 24 + 2);
+        assert!(lines.iter().all(|t| t.look == green));
+        // The wheel turns it 15 degrees a notch; Shift and a click places and keeps the ghost.
+        send(&mut gm, &mut session, Event::Wheel(true));
+        send(&mut gm, &mut session, Event::Wheel(true));
+        button(&mut gm, &mut session, Input::ShiftLeft, true);
+        click(&mut gm, &mut session, at);
+        // The crate just placed stands in the footprint the ghost rests on: red at once,
+        // though the cursor did not move (a click there is refused now).
+        assert!(
+            matches!(gm.ghost_blocked(), Some(Blocked::Occupied { .. })),
+            "what was just placed blocks the ghost that stays: {:?}",
+            gm.ghost_blocked()
+        );
+        let second = over(&gm, DVec3::new(8.0, 0.0, 0.0));
+        click(&mut gm, &mut session, second);
+        assert_eq!(crates(&session).len(), 2);
+        assert!(gm.hud().title.contains("placing crate"));
+        // On the first crate it cannot stand: a red ghost with a cross, the click is refused
+        // with a sentence, and nothing is placed.
+        cursor(&mut gm, &mut session, at);
+        assert!(matches!(gm.ghost_blocked(), Some(Blocked::Occupied { .. })));
+        let red = TracerLook::of_color(BLOCKED_RGB);
+        let lines = gm.markers(session.current_world());
+        assert_eq!(lines.len(), 24 + 2 + 2);
+        assert!(lines.iter().all(|t| t.look == red));
+        let _ = gm.take_told();
+        click(&mut gm, &mut session, at);
+        assert_eq!(crates(&session).len(), 2);
+        let told = gm.take_told().join("\n");
+        assert!(
+            told.contains("cannot be placed") && told.contains("stands in the way"),
+            "{told}"
+        );
+        // And on a character.
+        let scout = over(&gm, DVec3::ZERO);
+        cursor(&mut gm, &mut session, scout);
+        assert!(
+            matches!(gm.ghost_blocked(), Some(Blocked::Occupied { name, .. }) if name == "Scout")
+        );
+        // A plain click places the last one and ends the placing.
+        button(&mut gm, &mut session, Input::ShiftLeft, false);
+        let third = over(&gm, DVec3::new(8.0, 0.0, 4.0));
+        click(&mut gm, &mut session, third);
+        assert_eq!(crates(&session).len(), 3);
+        assert!(gm.catalog_panel(SIZE, None).is_none());
+        assert!(!gm.hud().title.contains("placing"));
+        // The journal holds the three commands an agent would have sent.
+        let journal = commands(&session);
+        assert_eq!(journal.len(), 3, "{journal:?}");
+        for ((command, params), z) in journal.iter().zip([-4.0, 0.0, 4.0]) {
+            assert_eq!(command, "prefab.spawn");
+            assert_eq!(params["prefab"], "crate");
+            assert_eq!(params["rotation_y_deg"], 30.0);
+            let (x, pz) = (
+                params["at"][0].as_f64().unwrap(),
+                params["at"][1].as_f64().unwrap(),
+            );
+            assert!((x - 8.0).abs() < 0.02 && (pz - z).abs() < 0.02, "{params}");
+        }
+    }
+
+    #[test]
+    fn the_selection_is_dragged_turned_duplicated_removed_and_all_of_it_taken_back() {
+        let (mut gm, mut session) = directing();
+        let placed = session
+            .run(
+                "prefab.spawn",
+                &json!({"prefab": "crate", "at": [8.0, 0.0]}),
+            )
+            .unwrap();
+        let first = EntityId(placed["id"].as_u64().unwrap());
+        let before = commands(&session).len();
+        // A click selects it; a drag that begins on it moves it over the ground.
+        let on = over(&gm, DVec3::new(8.0, 0.5, 0.0));
+        click(&mut gm, &mut session, on);
+        assert_eq!(gm.selection().as_slice(), [first]);
+        assert_eq!(commands(&session).len(), before, "a click moves nothing");
+        // A moment later (a second press at once would be a double-click, which travels).
+        send(
+            &mut gm,
+            &mut session,
+            Event::Frame(crate::Flight {
+                dt_s: 1.0,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
+        );
+        cursor(&mut gm, &mut session, on);
+        button(&mut gm, &mut session, Input::MouseLeft, true);
+        assert!(gm.arrange().is_moving());
+        let grabbed = crate::ground(
+            &crate::ray(&gm.camera().unwrap(), on, SIZE).unwrap(),
+            session.current_heights(),
+            1000.0,
+        )
+        .unwrap();
+        let to = over(&gm, grabbed + DVec3::new(-2.0, 0.0, 3.0));
+        cursor(&mut gm, &mut session, to);
+        assert!(
+            !gm.markers(session.current_world()).is_empty(),
+            "the drag shows where it lands"
+        );
+        button(&mut gm, &mut session, Input::MouseLeft, false);
+        let (moved, _) = pose(&session, first);
+        assert!(
+            (moved[0] - 6.0).abs() < 0.03 && (moved[2] - 3.0).abs() < 0.03 && moved[1] == 0.0,
+            "{moved:?}"
+        );
+        assert_eq!(gm.selection().as_slice(), [first], "it stays selected");
+        // R turns it a quarter, Shift and R fifteen degrees.
+        key(&mut gm, &mut session, Command::Rotate);
+        button(&mut gm, &mut session, Input::ShiftLeft, true);
+        key(&mut gm, &mut session, Command::Rotate);
+        button(&mut gm, &mut session, Input::ShiftLeft, false);
+        assert_eq!(pose(&session, first).1, 105.0);
+        // Ctrl and D places it again beside itself; the copy is selected.
+        key(&mut gm, &mut session, Command::Duplicate);
+        let both = crates(&session);
+        assert_eq!(both.len(), 2);
+        let copy = *both.iter().find(|id| **id != first).unwrap();
+        assert_eq!(gm.selection().as_slice(), [copy]);
+        let (copied, yaw) = pose(&session, copy);
+        assert!(copied[0] > moved[0] + 1.0 && (copied[2] - moved[2]).abs() < 0.03);
+        assert_eq!(yaw, 105.0);
+        // Delete removes the copy.
+        key(&mut gm, &mut session, Command::Delete);
+        assert_eq!(crates(&session), [first]);
+        let journal: Vec<String> = commands(&session)
+            .into_iter()
+            .skip(before)
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(
+            journal,
+            [
+                "entity.set",
+                "entity.set",
+                "entity.set",
+                "prefab.spawn",
+                "entity.remove_many"
+            ]
+        );
+        assert_eq!(gm.arrange().depth(), (5, 0));
+        // Z takes each back, the last first: the copy returns (under a new id), goes again,
+        // the crate turns back twice and stands where it stood.
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(crates(&session).len(), 2);
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(crates(&session), [first]);
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(pose(&session, first).1, 90.0);
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(pose(&session, first), (moved, 0.0));
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(pose(&session, first), ([8.0, 0.0, 0.0], 0.0));
+        assert_eq!(gm.arrange().depth(), (0, 5));
+        let _ = gm.take_told();
+        key(&mut gm, &mut session, Command::Undo);
+        assert!(gm.take_told().join("\n").contains("nothing to undo"));
+        // Y does the move again; a new edit forgets what could be done again.
+        key(&mut gm, &mut session, Command::Redo);
+        assert_eq!(pose(&session, first), (moved, 0.0));
+        assert_eq!(gm.arrange().depth(), (1, 4));
+        // Removing the copy left nothing selected, and taking an edit back selects nothing:
+        // the game master clicks the crate where it stands again, a moment later and elsewhere
+        // (a second press at once at the same spot would be a double-click, which travels).
+        send(
+            &mut gm,
+            &mut session,
+            Event::Frame(crate::Flight {
+                dt_s: 1.0,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
+        );
+        let back = over(&gm, DVec3::new(moved[0], 0.5, moved[2]));
+        click(&mut gm, &mut session, back);
+        assert_eq!(gm.selection().as_slice(), [first]);
+        key(&mut gm, &mut session, Command::Rotate);
+        assert_eq!(gm.arrange().depth(), (2, 0));
+        // Every step was a command: the journal replays what the mouse did.
+        assert!(commands(&session).iter().skip(before).all(|(c, _)| {
+            ["entity.set", "prefab.spawn", "entity.remove_many"].contains(&c.as_str())
+        }));
+    }
+
+    #[test]
+    fn steep_ground_and_what_stands_there_block_a_footprint() {
+        let (_, session) = directing();
+        let world = session.current_world();
+        let heights = session.current_heights();
+        let free = DVec3::new(10.0, 0.0, 10.0);
+        assert_eq!(standing(world, heights, free, 1.0, &[]), Ok(()));
+        let scout = world.entities().find(|e| e.name == "Scout").unwrap().id;
+        let on = DVec3::new(0.2, 0.0, 0.0);
+        assert_eq!(
+            standing(world, heights, on, 1.0, &[]),
+            Err(Blocked::Occupied {
+                by: scout,
+                name: "Scout".into()
+            })
+        );
+        assert_eq!(
+            standing(world, heights, on, 1.0, &[scout]),
+            Ok(()),
+            "what is being moved is not in its own way"
+        );
+        // A point 3 m over (or under) the ground it claims to be on: the footprint's rim is
+        // 3 m off, steeper than 0.7 m per metre of a 1 m reach.
+        let floating = DVec3::new(10.0, 3.0, 10.0);
+        assert!(matches!(
+            standing(world, heights, floating, 1.0, &[]),
+            Err(Blocked::Steep { rise_m }) if (rise_m - 3.0).abs() < 1e-9
+        ));
+        assert_eq!(standing(world, heights, floating, 10.0, &[]), Ok(()));
+        // Hostile numbers block nothing and panic nowhere.
+        for (at, r) in [
+            (DVec3::new(f64::NAN, 0.0, 0.0), 1.0),
+            (free, f64::NAN),
+            (free, -1.0),
+            (free, f64::INFINITY),
+        ] {
+            let _ = standing(world, heights, at, r, &[]);
+        }
+        let mut out = Vec::new();
+        footprint(DVec3::NAN, 1.0, 2.0, 0.0, true, &mut out);
+        footprint(free, f64::NAN, 2.0, 0.0, true, &mut out);
+        assert!(out.is_empty());
+    }
+}

@@ -11,7 +11,7 @@
 //! The free camera's flight is not bound here: it reuses `move_forward`, `move_right` and
 //! `run`, so whoever moved the character's keys moves the camera's.
 
-use gamecraft_engine::controls::{ActionMap, Binding, Input, Layer};
+use gamecraft_engine::controls::{ActionMap, Binding, Input, Layer, Modifier, Modifiers};
 
 /// The id of the mode in the host's action map ([`ActionMap::set_mode`]): the same word as
 /// the world's rule (`view.game_master`).
@@ -39,6 +39,12 @@ pub mod actions {
     pub const PLACE: &str = "gm_place";
     /// Turn the prefab to place.
     pub const ROTATE: &str = "gm_rotate";
+    /// Place the selection again beside itself.
+    pub const DUPLICATE: &str = "gm_duplicate";
+    /// Take the game master's last edit back.
+    pub const UNDO: &str = "gm_undo";
+    /// Do again what was taken back.
+    pub const REDO: &str = "gm_redo";
     /// Confirm: the highlighted prefab, the patrol's points.
     pub const CONFIRM: &str = "gm_confirm";
     /// The line above in the list.
@@ -47,6 +53,14 @@ pub mod actions {
     pub const LIST_DOWN: &str = "gm_list_down";
     /// The last character of the search.
     pub const ERASE: &str = "gm_erase";
+    /// The next panel of rows: the inspector, the world panel, none.
+    pub const PANEL: &str = "gm_panel";
+    /// Less of the chosen row of the panel.
+    pub const LESS: &str = "gm_less";
+    /// More of the chosen row of the panel.
+    pub const MORE: &str = "gm_more";
+    /// The selected characters become a group, or leave theirs.
+    pub const GROUP: &str = "gm_group";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -67,8 +81,14 @@ pub enum Command {
     Delete,
     /// The list of prefabs.
     Place,
-    /// Turn the prefab to place.
+    /// Turn the prefab to place, or the selection.
     Rotate,
+    /// Place the selection again beside itself.
+    Duplicate,
+    /// Take the last edit back.
+    Undo,
+    /// Do again what was taken back.
+    Redo,
     /// Confirm.
     Confirm,
     /// The line above.
@@ -77,6 +97,14 @@ pub enum Command {
     ListDown,
     /// Erase a character of the search.
     Erase,
+    /// The next panel of rows.
+    Panel,
+    /// Less of the chosen row.
+    Less,
+    /// More of the chosen row.
+    More,
+    /// Group the selection, or take it out of its group.
+    Group,
 }
 
 impl Command {
@@ -90,10 +118,17 @@ impl Command {
         Command::Delete,
         Command::Place,
         Command::Rotate,
+        Command::Duplicate,
+        Command::Undo,
+        Command::Redo,
         Command::Confirm,
         Command::ListUp,
         Command::ListDown,
         Command::Erase,
+        Command::Panel,
+        Command::Less,
+        Command::More,
+        Command::Group,
     ];
 
     /// The id of the action that fires this command.
@@ -107,10 +142,17 @@ impl Command {
             Command::Delete => actions::DELETE,
             Command::Place => actions::PLACE,
             Command::Rotate => actions::ROTATE,
+            Command::Duplicate => actions::DUPLICATE,
+            Command::Undo => actions::UNDO,
+            Command::Redo => actions::REDO,
             Command::Confirm => actions::CONFIRM,
             Command::ListUp => actions::LIST_UP,
             Command::ListDown => actions::LIST_DOWN,
             Command::Erase => actions::ERASE,
+            Command::Panel => actions::PANEL,
+            Command::Less => actions::LESS,
+            Command::More => actions::MORE,
+            Command::Group => actions::GROUP,
         }
     }
 
@@ -134,14 +176,26 @@ impl Command {
 /// | `gm_delete` | `Delete` |
 /// | `gm_place` | `Tab` |
 /// | `gm_rotate` | `KeyR` |
+/// | `gm_duplicate` | `ctrl+KeyD` |
+/// | `gm_undo` | `KeyZ` |
+/// | `gm_redo` | `KeyY` |
 /// | `gm_confirm` | `Enter`, `NumpadEnter` |
 /// | `gm_list_up` | `ArrowUp` |
 /// | `gm_list_down` | `ArrowDown` |
 /// | `gm_erase` | `Backspace` |
+/// | `gm_panel` | `KeyI` |
+/// | `gm_less`, `gm_more` | `ArrowLeft`, `ArrowRight` |
+/// | `gm_group` | `KeyC` |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the
 /// window's own character stands parked. A game that wants no conflict rebinds either.
+///
+/// `KeyC` is the group's. The duplicate is `ctrl+KeyD`, a chord as in every editor: the two
+/// were both on C while the steering and the placing of the sprint were merged (2026-12-18),
+/// and two of the mode's actions on one key would both act at one press (the test
+/// `no_two_of_the_mode_s_actions_share_a_key` keeps them apart). A binding with its modifier
+/// wins over the plain `KeyD` of the camera's `move_right`, so the camera does not slide for it.
 pub fn layer() -> Layer {
     let mut layer = Layer::new();
     layer.set(actions::TOGGLE, vec![Binding::press(Input::F10)]);
@@ -154,6 +208,14 @@ pub fn layer() -> Layer {
     layer.set(actions::DELETE, vec![Binding::press(Input::Delete)]);
     layer.set(actions::PLACE, vec![Binding::press(Input::Tab)]);
     layer.set(actions::ROTATE, vec![Binding::press(Input::KeyR)]);
+    // C is the group's (`gm_group`), so the duplicate is a chord, as in every editor. A
+    // binding with its modifier wins over the plain `KeyD` of the camera's `move_right`.
+    layer.set(
+        actions::DUPLICATE,
+        vec![Binding::with(Input::KeyD, Modifiers::only(Modifier::Ctrl))],
+    );
+    layer.set(actions::UNDO, vec![Binding::press(Input::KeyZ)]);
+    layer.set(actions::REDO, vec![Binding::press(Input::KeyY)]);
     layer.set(
         actions::CONFIRM,
         vec![
@@ -164,6 +226,10 @@ pub fn layer() -> Layer {
     layer.set(actions::LIST_UP, vec![Binding::press(Input::ArrowUp)]);
     layer.set(actions::LIST_DOWN, vec![Binding::press(Input::ArrowDown)]);
     layer.set(actions::ERASE, vec![Binding::press(Input::Backspace)]);
+    layer.set(actions::PANEL, vec![Binding::press(Input::KeyI)]);
+    layer.set(actions::LESS, vec![Binding::press(Input::ArrowLeft)]);
+    layer.set(actions::MORE, vec![Binding::press(Input::ArrowRight)]);
+    layer.set(actions::GROUP, vec![Binding::press(Input::KeyC)]);
     layer
 }
 
@@ -176,6 +242,7 @@ pub fn install(map: &mut ActionMap, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_engine::controls::Resolver;
 
     #[test]
     fn every_command_is_an_engine_action_of_the_game_master_group() {
@@ -210,10 +277,17 @@ mod tests {
             actions::DELETE,
             actions::PLACE,
             actions::ROTATE,
+            actions::DUPLICATE,
+            actions::UNDO,
+            actions::REDO,
             actions::CONFIRM,
             actions::LIST_UP,
             actions::LIST_DOWN,
             actions::ERASE,
+            actions::PANEL,
+            actions::LESS,
+            actions::MORE,
+            actions::GROUP,
         ] {
             let list = layer.get(id).unwrap_or_else(|| panic!("{id} is not bound"));
             assert!(!list.is_empty(), "{id}");
@@ -245,5 +319,70 @@ mod tests {
         assert!(map.mode(MODE).is_none());
         assert!(map.bindings(actions::TOGGLE).unwrap().0.is_empty());
         assert_eq!(map.revision(), before + 2);
+    }
+
+    #[test]
+    fn no_two_of_the_mode_s_actions_share_a_key() {
+        // Two of the mode's actions on one key would both act at one press: the engine reports
+        // that as a conflict and never picks one (`gamecraft_engine::controls`, `conflicts`).
+        // While the sprint's steering and its placing were merged, `gm_group` and
+        // `gm_duplicate` were both on C (2026-12-18).
+        let mut map = ActionMap::defaults();
+        install(&mut map, true);
+        let conflicts = map.conflicts();
+        // The listing sees the mode's layer at all: `KeyE` is `interact` below it.
+        assert!(
+            conflicts.iter().any(|c| c.input == Input::KeyE),
+            "the mode's layer is not listed: {conflicts:?}"
+        );
+        for conflict in &conflicts {
+            let mine: Vec<&str> = conflict
+                .actions
+                .iter()
+                .filter(|(id, _)| Command::of(id).is_some())
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert!(
+                mine.len() <= 1,
+                "two of the mode's actions are on {:?}: {mine:?} (all there: {:?})",
+                conflict.input,
+                conflict.actions
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_and_d_is_the_duplicate_s_alone_and_the_camera_s_d_stays_its_own() {
+        // The duplicate is a chord: with Ctrl held, the press of D is `gm_duplicate`'s alone
+        // and the camera's plain `KeyD` (`move_right`) hears nothing of it. Without Ctrl the
+        // key is the camera's, and the duplicate does not act.
+        let mut map = ActionMap::defaults();
+        install(&mut map, true);
+        let mut resolver = Resolver::new(&map);
+        resolver.button(Input::ControlLeft, true, 0.0);
+        resolver.button(Input::KeyD, true, 10.0);
+        assert!(resolver.level(actions::DUPLICATE), "Ctrl and D duplicates");
+        assert_eq!(
+            resolver.axis("move_right"),
+            0.0,
+            "the camera does not slide"
+        );
+        let fired = resolver.take_fired();
+        let duplicates = fired
+            .iter()
+            .filter(|id| id.as_str() == actions::DUPLICATE)
+            .count();
+        assert_eq!(duplicates, 1, "{fired:?}");
+        resolver.button(Input::KeyD, false, 20.0);
+        resolver.button(Input::ControlLeft, false, 30.0);
+        // Plain D: the camera's.
+        resolver.button(Input::KeyD, true, 40.0);
+        assert!(!resolver.level(actions::DUPLICATE));
+        assert!((resolver.axis("move_right") - 1.0).abs() < 1e-9);
+        let fired = resolver.take_fired();
+        assert!(
+            !fired.iter().any(|id| id.as_str() == actions::DUPLICATE),
+            "{fired:?}"
+        );
     }
 }

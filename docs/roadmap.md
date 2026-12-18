@@ -309,6 +309,16 @@ and takes a character over; its journal replays to the same hash
 (`apps/gamecraft-cli/tests/m2_done`). Open, for later milestones: a squad ordered in a formation
 arrives in shape but does not march locked together on the way (navigation, M7).
 
+Done 2026-12-16, the steering half of "the game master's mode does not feel finished yet"
+(`guide/game-master.md`): orders that wait (`gm.order {queue: true}`, a queue in the behaviour
+that the engine advances when a move arrived), `gm.waypoint` (shift or take off one order),
+`gm.group` (a group as tags, with the formation and the stance it keeps), and in the window:
+Shift queues, the waypoints of the selection drawn as one chain a group, dragged and taken off
+with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
+world panel as rows that change through commands, drawn in the picture. Open: a hold for a
+time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
+count of a magazine, the panels as a side panel of the menu system, a click on a row.
+
 Scenarios, and the game master who steers them.
 
 - The journal: every command and input of a session with its tick, so a directed session is
@@ -389,22 +399,28 @@ of what the browser says the device has (256 MiB by default, `?memory=<MiB>` ove
 the radius in force is chosen at every view as the largest whose round of cells fits it, by
 what the host was told each cell holds, counted and never timed; the view's own cell alone
 comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
-the choice. Also 2026-12-16, the window: a world saved in cells records where its start view
-stands (`start` in `world.json`, written by `project.save`: the player's character, else the
-camera the world names), `project.open {at_start}` reads the cells round it first, and the
-window opens a project that way and says how many cell files it read first
-(`decisions.md`, *A world in cells records where it starts*). Reading off the frame
-(2026-12-16): the native window reads the files of the models a world shows on threads of its
-own and reads the models there too, a live frame takes what is in and neither reads nor
-waits, a hand-over arrives whole and in the order asked whichever read finished first, and a
-model read ahead is used only when the renderer holds the very files it saw, so the picture
-is the one a window that reads on its frames draws, byte for byte; a picture on demand and a
-window's first frame wait for the reader. Open: a frame of the window drawn from the part
-while the rest is read on a thread (its first frame still waits for the whole), the cells'
-own files and a model's images read off the frame, a page that fetches a project's cells,
-and the browser fetching while frames are drawn, a budget for the records of the cells that
-come in and what a player may read under residency, and the cells a camera's frustum meets
-(`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+the choice. Also 2026-12-16, the window: a world saved in cells records where its start view stands
+(`start` in `world.json`, written by `project.save`: the player's character, else the camera the
+world names), `project.open {at_start}` reads the cells round it first, and the window opens a
+project that way and says how many cell files it read first (`decisions.md`, *A world in cells
+records where it starts*). Reading off the frame (2026-12-16): the native window reads the files of
+the models a world shows on threads of its own and reads the models there too, a live frame takes
+what is in and neither reads nor waits, a hand-over arrives whole and in the order asked whichever
+read finished first, and a model read ahead is used only when the renderer holds the very files it
+saw, so the picture is the one a window that reads on its frames draws, byte for byte; a picture on
+demand and a window's first frame wait for the reader. Also 2026-12-16, the cells a camera's frustum
+meets: with `frustum_far_m` the streamer takes where the camera looks (the renderer says it at every
+frame and picture) and wants the cells of the round ahead of the camera before those behind it, then
+the cells the frustum meets beyond the radius up to that distance, within the same budgets in cells,
+bytes and memory; the round stays the floor, a cell the frustum meets stays until it is beyond the
+far distance and the band or out of a wedge 15 degrees wider, and `view.streaming` sets and reports
+it (`frustum`). Off by default; open in it: the footprint of a camera that looks steeply down, and
+the window turning it on by itself (`design/streaming.md`, *The cells a camera's frustum meets*).
+Open: a frame of the window drawn from the part while the rest is read on a thread (its first frame
+still waits for the whole), the cells' own files and a model's images read off the frame, a page
+that fetches a project's cells, and the browser fetching while frames are drawn, a budget for the
+records of the cells that come in and what a player may read under residency (`design/streaming.md`;
+`decisions.md`, *Streaming keeps the picture resident, never the
 simulation*, *A client keeps the records of its resident cells*, *A page chooses its
 streaming radius from a memory budget*, *A world in cells records where it starts*, *A
 window reads its models' files on threads of its own*).
@@ -2608,6 +2624,19 @@ The pattern is written in `architecture.md` with the first extension.
   navigation mesh), keys for hold, patrol and formation; a list of the pack's prefabs with a
   ghost under the mouse to place one; take over a character and play it; a small text HUD. Every
   action is the existing command, so the journal records and replays it.
+  - **Placing and arranging with the mouse** (built 2026-12-16 on `feat/gm-place`): the list
+    of prefabs is a catalog drawn in the picture, a panel of rows grouped by what a prefab is
+    (vehicles, characters, items, objects, lights, zones) with a search over id, name and
+    tags; a click on a row takes the prefab. Its ghost is green where it can stand and
+    red and crossed where the ground is too steep or something stands in the way; a click
+    there is refused with the reason. The wheel turns the ghost by 15 degrees, a click places
+    it and Shift and a click places again. A selected entity is dragged over the ground,
+    turned (R), duplicated (Ctrl and D) and removed, on the running world, with `entity.set`,
+    `prefab.spawn`, `entity.add` and `entity.remove_many`; Z and Y take the game master's
+    own edits back and do them again, by the command that reverses each (a running world has
+    no history of its own). Open: whether a prefab can stand is the window's check, not yet a
+    query an agent can ask; a removed entity comes back under a new id, a plain entity
+    without its children; a prefab has no picture in the catalog.
 - **Vehicles** (M4 step 8): their own crate, as above.
 - **Later**, from an extensions design: move the features that exist today into extensions in
   the same way: the `gm.*` commands, stance, ballistics and wounds, navigation AI.

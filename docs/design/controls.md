@@ -117,7 +117,9 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `gm_take_over` | button | window (the game master's mode) | Game master | none; `KeyG` while the mode is on |
 | `gm_delete` | button | window (the game master's mode) | Game master | none; `Delete` while the mode is on |
 | `gm_place`, `gm_rotate`, `gm_confirm` | button | window (the game master's mode) | Game master | none; `Tab`, `KeyR`, `Enter` and `NumpadEnter` while the mode is on |
+| `gm_duplicate`, `gm_undo`, `gm_redo` | button | window (the game master's mode) | Game master | none; `ctrl+KeyD`, `KeyZ`, `KeyY` while the mode is on (`KeyC` is `gm_group`'s) |
 | `gm_list_up`, `gm_list_down`, `gm_erase` | button | window (the game master's mode) | Game master | none; `ArrowUp`, `ArrowDown`, `Backspace` while the mode is on |
+| `gm_panel`, `gm_less`, `gm_more`, `gm_group` | button | window (the game master's mode) | Game master | none; `KeyI`, `ArrowLeft`, `ArrowRight`, `KeyC` while the mode is on |
 | `throttle` | held axis | `sim.input` (`throttle`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 while the mode is on |
 | `steer` | held axis | `sim.input` (`steer`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyA` +1, `KeyD` -1, `PadLeftStickX` -1 while the mode is on |
 | `brake` | held axis | `sim.input` (`brake`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyS` +1 (the back pedal, since 2026-12-08), `PadSouth` +1, `PadLeftStickY` -1 while the mode is on |

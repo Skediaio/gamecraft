@@ -223,6 +223,11 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
+    // Five pictures of 960x540 of the game master's steering (two groups, their waypoints, the
+    // inspector and the world panel) in one test: 100 s on the build server's software adapter,
+    // beside `gm_pictures`' 210 s for its 53 s. An estimate at that; its first gate in CI
+    // replaces it with what it reports.
+    gpu("gamecraft", "gm_direct_pictures", 25),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),

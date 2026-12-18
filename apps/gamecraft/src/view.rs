@@ -498,13 +498,19 @@ impl GameView {
         game.apply_ui(&mut self.renderer);
         game.apply_fonts(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
-        let hud = game.hud_frame();
+        // While the game master's camera is up, its panel stands in the HUD's place (to the
+        // right of the catalog while that is shown).
+        let hud = match game.gm_hud_frame(width, height) {
+            Some(panel) => Some(panel),
+            None => game.hud_frame(),
+        };
         self.renderer.set_hud(hud);
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
             .set_inventory(game.inventory_frame(width, height));
         // The menu, in the HUD's place while one is open (`game/menu.rs`).
         self.renderer.set_menu(game.menu_frame(width, height));
+        self.renderer.set_panels(game.gm_panels(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

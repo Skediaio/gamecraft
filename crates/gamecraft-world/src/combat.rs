@@ -1967,6 +1967,36 @@ pub struct Behaviour {
     /// the engine's numbers; written only when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<crate::held_rule::HeldRule>,
+    /// The orders that wait behind the one it follows (`mode` and `route`), first to come
+    /// first, at most [`MAX_QUEUED_ORDERS`]: `gm.order {queue: true}` adds one, and the engine
+    /// takes the first when the order before it is done (a walk to one point that arrived;
+    /// an order without an end is done at once). The simulation does not read it. Default
+    /// none; written only when there is one (`docs/guide/game-master.md`, *A queue of orders*).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<QueuedOrder>,
+}
+
+/// Most orders that wait in a [`Behaviour::queue`].
+pub const MAX_QUEUED_ORDERS: usize = 32;
+
+/// One order waiting in a [`Behaviour::queue`]: the mode and the route the behaviour gets when
+/// its turn comes. A walk to a point is a patrol of one point, as `gm.order` writes a move.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QueuedOrder {
+    /// `idle` (hold), `patrol` (a walk to one point, or a loop over several) or `guard`.
+    pub mode: BehaviourMode,
+    /// The points `[x, z]` of a patrol, at most 256; a patrol needs at least one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<[f64; 2]>,
+}
+
+impl QueuedOrder {
+    /// Whether it ends: a walk to one point does, when the character is there. A hold, a
+    /// guard and a patrol over several points go on until another order replaces them.
+    pub fn ends(&self) -> bool {
+        self.mode == BehaviourMode::Patrol && self.route.len() == 1
+    }
 }
 
 /// One rule of a [`Behaviour::select`]: the fire mode to use within a range.
@@ -2126,6 +2156,7 @@ impl Default for Behaviour {
             select: Vec::new(),
             shot_interval_s: None,
             held: None,
+            queue: Vec::new(),
         }
     }
 }
@@ -2161,6 +2192,40 @@ impl Behaviour {
                     MAX_COORDINATE_M,
                     " metres",
                 )?;
+            }
+        }
+        if self.queue.len() > MAX_QUEUED_ORDERS {
+            return Err(ctx.invalid(
+                "behaviour.queue",
+                format!("{} orders", self.queue.len()),
+                format!("a queue holds at most {MAX_QUEUED_ORDERS} orders"),
+            ));
+        }
+        for (n, queued) in self.queue.iter().enumerate() {
+            if queued.route.len() > MAX_ROUTE_POINTS {
+                return Err(ctx.invalid(
+                    format!("behaviour.queue[{n}].route"),
+                    format!("{} points", queued.route.len()),
+                    format!("a route has at most {MAX_ROUTE_POINTS} points"),
+                ));
+            }
+            if queued.mode == BehaviourMode::Patrol && queued.route.is_empty() {
+                return Err(ctx.invalid(
+                    format!("behaviour.queue[{n}].route"),
+                    "empty",
+                    "a queued patrol needs at least one point [x, z]",
+                ));
+            }
+            for (i, point) in queued.route.iter().enumerate() {
+                for (axis, &v) in point.iter().enumerate() {
+                    ctx.range(
+                        || format!("behaviour.queue[{n}].route[{i}][{axis}]"),
+                        v,
+                        -MAX_COORDINATE_M,
+                        MAX_COORDINATE_M,
+                        " metres",
+                    )?;
+                }
             }
         }
         ctx.text("behaviour.team", &self.team, MAX_NAME_CHARS)?;

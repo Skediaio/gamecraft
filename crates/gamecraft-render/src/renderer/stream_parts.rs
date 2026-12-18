@@ -556,7 +556,10 @@ impl WorldRenderer {
             &mut parts.roads.built,
             &mut self.plant_meshes,
         );
-        self.stream_counts.reset();
+        // The chunks went with the parts. What the view keeps of the entities is the view's
+        // ([`WorldRenderer::restream`]), which the parts do not change: a whole build of them
+        // builds that same view, so its count stays said.
+        self.stream_counts.free_chunks();
     }
 
     /// Builds the scene in parts for the resident cells, whole: every cell's part, the chunks

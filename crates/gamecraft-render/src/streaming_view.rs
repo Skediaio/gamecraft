@@ -181,6 +181,7 @@ mod tests {
             budget_bytes: DEFAULT_BUDGET_BYTES,
             cell_m: 32.0,
             memory_bytes: None,
+            frustum_far_m: None,
         })
         .unwrap();
         streamer.update([0.0, 0.0, 0.0], None);

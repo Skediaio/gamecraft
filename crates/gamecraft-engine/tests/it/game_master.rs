@@ -385,6 +385,68 @@ fn order_gives_a_behaviour_to_a_character_without_one() {
 }
 
 #[test]
+fn overview_names_an_order_as_the_one_who_gave_it() {
+    let mut s = field();
+    ok(&mut s, "sim.start", json!({}));
+    // The engine keeps a move as a patrol of one point: the overview says the mode and the
+    // word the one who gave the order used, the word the game master's panels say.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "Patrol", "order": "move", "point": [10, -20]}),
+    );
+    let moved = character(&ok(&mut s, "gm.overview", json!({})), PATROL);
+    assert_eq!(moved["mode"], "patrol", "{moved}");
+    assert_eq!(moved["order"], "move", "{moved}");
+    // A real patrol.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": 3, "order": "patrol", "route": [[10, 10], [20, 10]]}),
+    );
+    assert_eq!(
+        character(&ok(&mut s, "gm.overview", json!({})), PATROL)["order"],
+        "patrol"
+    );
+    // A hold and a guard are called so; the guard was one from the start of the field.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": ["Guard", 3], "order": "hold"}),
+    );
+    let o = ok(&mut s, "gm.overview", json!({}));
+    assert_eq!(character(&o, PATROL)["order"], "hold");
+    assert_eq!(character(&o, PATROL)["mode"], "idle");
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": ["Guard", 3], "order": "guard"}),
+    );
+    assert_eq!(
+        character(&ok(&mut s, "gm.overview", json!({})), GUARD)["order"],
+        "guard"
+    );
+    // An order that waits is named in the queue; the word of the row is the one followed.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "Patrol", "order": "move", "point": [0, 0]}),
+    );
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": 3, "order": "patrol", "route": [[10, 10], [20, 10]], "queue": true}),
+    );
+    let queued = character(&ok(&mut s, "gm.overview", json!({})), PATROL);
+    assert_eq!(queued["order"], "move", "{queued}");
+    assert_eq!(queued["queue"][0]["order"], "patrol", "{queued}");
+    // A character without a behaviour has neither.
+    let player = character(&ok(&mut s, "gm.overview", json!({})), PLAYER);
+    assert_eq!(player["mode"], Value::Null, "{player}");
+    assert_eq!(player["order"], Value::Null, "{player}");
+}
+
+#[test]
 fn order_refuses_what_it_cannot_do() {
     let mut s = field();
     ok(&mut s, "sim.start", json!({}));

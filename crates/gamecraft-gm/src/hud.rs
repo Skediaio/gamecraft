@@ -26,6 +26,41 @@ impl Hud {
             .join("\n")
     }
 
+    /// Everything as lines of at most `chars` characters, broken between words (a line that
+    /// continues is indented), at most `most` lines: what a window draws as the mode's panel
+    /// in its picture.
+    pub fn wrapped(&self, chars: usize, most: usize) -> Vec<String> {
+        let chars = chars.max(8);
+        let mut out: Vec<String> = Vec::new();
+        for line in std::iter::once(&self.title).chain(self.lines.iter()) {
+            if line.is_empty() {
+                continue;
+            }
+            let lead: String = line.chars().take_while(|c| *c == ' ').collect();
+            let mut now = lead.clone();
+            let mut empty = true;
+            for word in line.split_whitespace() {
+                let fits =
+                    now.chars().count() + word.chars().count() + usize::from(!empty) <= chars;
+                if !fits && !empty {
+                    out.push(std::mem::replace(&mut now, format!("{lead}    ")));
+                    empty = true;
+                }
+                if !empty {
+                    now.push(' ');
+                }
+                // A word longer than a line is cut to it.
+                now.extend(word.chars().take(chars));
+                empty = false;
+            }
+            if !empty {
+                out.push(now);
+            }
+        }
+        out.truncate(most);
+        out
+    }
+
     /// Whether it says nothing.
     pub fn is_empty(&self) -> bool {
         self.title.is_empty() && self.lines.iter().all(String::is_empty)
@@ -68,6 +103,8 @@ fn down_word(row: &Value) -> String {
 
 /// One line of the panel for a selected entity: its name, its side, its health and its
 /// order with the behaviour's state, from its `gm.overview` row when it has one; its tags.
+/// The order is said as the one who gave it calls it, the overview's `order` (the word the
+/// inspector says: a move is kept as a patrol of one point); a row without it says the mode.
 pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
     let mut parts = vec![named(entity)];
     let flag = |key: &str| {
@@ -90,7 +127,9 @@ pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
                 parts.push(down_word(row));
             }
             let mode = row.get("mode").and_then(Value::as_str).unwrap_or("none");
-            let mut order = format!("order {mode}");
+            let word = row.get("order").and_then(Value::as_str).unwrap_or(mode);
+            let mut order = format!("order {word}");
+            // The state that is the mode's own (a route walked, a post kept) is not repeated.
             if let Some(state) = row
                 .get("state")
                 .and_then(Value::as_str)
@@ -232,6 +271,61 @@ mod tests {
     }
 
     #[test]
+    fn a_row_says_an_order_as_the_one_who_gave_it() {
+        let e = entity("West 0", &[], true);
+        // The engine keeps a move as a patrol of one point. The overview's `order` is the word
+        // the one who gave the order used, the word the inspector says; the state that is the
+        // mode's own is still not repeated after it.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "blue", "health": 100.0, "mode": "patrol", "order": "move",
+                    "state": "patrol",
+                }))
+            ),
+            "West 0 · team blue · hp 100 · order move"
+        );
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "blue", "health": 100.0, "mode": "patrol", "order": "patrol",
+                    "state": "idle",
+                }))
+            ),
+            "West 0 · team blue · hp 100 · order patrol, idle"
+        );
+        // Another state is said after the word, with its target.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "red", "health": 100.0, "mode": "patrol", "order": "move",
+                    "state": "alert", "target": 12,
+                }))
+            ),
+            "West 0 · team red · hp 100 · order move, alert (target 12)"
+        );
+        // A row without the word (an answer that has only the mode) says the mode.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({"team": "red", "mode": "patrol", "order": null}))
+            ),
+            "West 0 · team red · order patrol"
+        );
+        // Without a behaviour: no word, as there is no mode.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({"team": null, "mode": null, "order": null}))
+            ),
+            "West 0 · no team · order none"
+        );
+    }
+
+    #[test]
     fn the_objectives_line_lists_what_is_not_hidden_with_its_status() {
         use gamecraft_world::Objective;
         let o = |id: &str, title: &str, status: ObjectiveStatus, hidden: bool| Objective {
@@ -254,6 +348,40 @@ mod tests {
             objectives(&[o("s", "Find the cache", ObjectiveStatus::Open, true)]),
             None
         );
+    }
+
+    #[test]
+    fn the_panel_wraps_between_words_and_keeps_a_row_s_mark() {
+        let hud = Hud {
+            title: "Game master".into(),
+            lines: vec![
+                "one two three four five six".into(),
+                String::new(),
+                "> Health: 95".into(),
+                "  Side: red blue".into(),
+            ],
+        };
+        assert_eq!(
+            hud.wrapped(12, 10),
+            [
+                "Game master",
+                "one two",
+                "    three",
+                "    four",
+                "    five six",
+                "> Health: 95",
+                "  Side: red",
+                "      blue",
+            ]
+        );
+        assert_eq!(hud.wrapped(12, 2), ["Game master", "one two"]);
+        assert!(Hud::default().wrapped(40, 10).is_empty());
+        // A width of nothing is a narrow one, and a long word is cut, never a panic.
+        let long = Hud {
+            title: "abcdefghijklmnop".into(),
+            lines: Vec::new(),
+        };
+        assert_eq!(long.wrapped(0, 3), ["abcdefgh"]);
     }
 
     #[test]

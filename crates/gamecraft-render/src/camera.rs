@@ -2,7 +2,7 @@
 
 use crate::RenderError;
 use crate::plants;
-use gamecraft_math::{DVec3, deg_to_rad, yaw_forward};
+use gamecraft_math::{DVec3, deg_to_rad, rad_to_deg, yaw_forward};
 use gamecraft_world::{
     CameraMode, CameraProjection, Entity, HeightField, TerrainSource, World, WorldCamera,
 };
@@ -573,6 +573,27 @@ impl CameraView {
             .try_normalize()?;
         let up = right.cross(forward);
         Some((eye, forward, right, up))
+    }
+
+    /// Where the camera looks, for a streamer's frustum
+    /// ([`gamecraft_project::Streamer::look`]): its direction and its field of view across a
+    /// picture of width / height `aspect`. `None` for an orthographic view, which has no
+    /// frustum that widens, and for numbers that are not whole.
+    pub(crate) fn look(&self, aspect: f64) -> Option<gamecraft_project::ViewLook> {
+        if self.height_m.is_some() || !aspect.is_finite() || aspect <= 0.0 {
+            return None;
+        }
+        let [px, py, pz] = self.camera.position;
+        let [tx, ty, tz] = self.camera.target;
+        let across = (deg_to_rad(self.camera.fov_y_deg / 2.0).tan() * aspect).atan();
+        let look = gamecraft_project::ViewLook {
+            forward: [tx - px, ty - py, tz - pz],
+            fov_deg: (rad_to_deg(across) * 2.0).clamp(
+                gamecraft_project::frustum::MIN_LOOK_FOV_DEG,
+                gamecraft_project::frustum::MAX_LOOK_FOV_DEG,
+            ),
+        };
+        look.check().ok().map(|()| look)
     }
 
     pub(crate) fn orthographic_height(&self) -> Option<f64> {

@@ -178,6 +178,14 @@ fn press(game: &mut Game, input: Input) {
     game.input(input, false);
 }
 
+/// Where the first line of the mode's text starts in the picture, pixels from its left edge.
+fn text_left(game: &Game) -> f64 {
+    let frame = game
+        .gm_hud_frame(960, 540)
+        .expect("the mode shows its lines");
+    frame.profile.widgets[0].offset[0] * SIZE[1]
+}
+
 /// The commands the journal holds since the game started: (command, params).
 fn journal(game: &Game) -> Vec<(String, Value)> {
     game.session()
@@ -626,6 +634,9 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     game.wheel(true);
     assert!(game.hud_text().contains("> crate (Crate)"));
     // Enter: the crate is chosen and its ghost follows the cursor; nothing is spawned yet.
+    // The catalog is a panel of the picture while the list is open.
+    let panel = game.gm_panels(960, 540).expect("the catalog's panel");
+    assert!(panel.row("prefab:crate").is_some() && panel.row("prefab:barrel").is_some());
     press(&mut game, Input::Enter);
     assert!(!game.game_master().unwrap().is_typing());
     assert!(game.hud_text().contains("placing crate"));
@@ -633,7 +644,7 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
     // The ghost: a ring of the prefab's reach, a post of its height and a heading.
     let markers = game.gm_markers(game.session().current_world());
-    assert_eq!(markers.len(), 16 + 2, "{markers:?}");
+    assert_eq!(markers.len(), 24 + 2, "{markers:?}");
     assert!(
         game.session()
             .current_world()
@@ -657,13 +668,46 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
             .position,
         [8.0, 0.0, 3.0]
     );
-    // The ghost stays for the next one; Tab or Esc stops it.
-    assert!(game.hud_text().contains("placing crate"));
-    press(&mut game, Input::Escape);
+    // A plain click ends the placing (Shift and a click keeps the ghost for the next one,
+    // since 2026-12-16; `gamecraft-gm`'s own tests place a row that way).
     assert!(!game.hud_text().contains("placing"));
+    assert!(game.gm_panels(960, 540).is_none());
     // Tab again lists what stands now.
     press(&mut game, Input::Tab);
     assert!(game.hud_text().contains("crate (Crate) x1"));
+}
+
+#[test]
+fn the_panel_of_words_stands_to_the_right_of_the_catalog() {
+    // Both are at the left of the picture on their own: the steering's lines of text and the
+    // catalog's panel (each built 2026-12-16). While the catalog is shown the lines start to
+    // the right of it; merged, they overprinted each other first (2026-12-18).
+    let mut game = playing();
+    camera_up(&mut game);
+    overview(&mut game);
+    assert!(game.gm_panels(960, 540).is_none());
+    let at_the_left = text_left(&game);
+    assert!(
+        at_the_left < 20.0,
+        "{at_the_left} px from the left, the catalog away"
+    );
+    // Tab: the catalog.
+    press(&mut game, Input::Tab);
+    let catalog = game.gm_panels(960, 540).expect("the catalog's panel");
+    let right = catalog
+        .panels
+        .iter()
+        .map(|panel| f64::from(panel.area.x + panel.area.w))
+        .fold(0.0, f64::max);
+    let beside = text_left(&game);
+    assert!(
+        beside > right,
+        "the lines start at {beside} px, the catalog ends at {right} px"
+    );
+    // Tab again: the catalog is away, and the lines are back where they were.
+    press(&mut game, Input::Tab);
+    assert!(game.gm_panels(960, 540).is_none());
+    assert_eq!(text_left(&game), at_the_left);
 }
 
 #[test]

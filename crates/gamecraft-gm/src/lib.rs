@@ -20,25 +20,37 @@
 //!
 //! All of it is display and interaction: nothing here is in a state hash.
 
+mod attributes;
 mod camera;
+mod catalog;
 mod controls;
+mod direct;
 mod hud;
 mod orders;
 mod pick;
+mod place;
 mod select;
 mod spawn;
+mod waypoints;
+mod world_panel;
 
+pub use attributes::{Act, Row};
 pub use camera::FreeCamera;
+pub use catalog::Kind;
 pub use controls::{Command, MODE, actions, install, layer};
+pub use direct::Panel;
 pub use hud::Hud;
 pub use orders::Formation;
 pub use pick::{Picked, Ray, Volume, ground, in_box, pick, pixel, ray};
+pub use place::{Arrange, Blocked, Edit, Pose, TURN_FINE_DEG, standing};
 pub use select::{MAX_SELECTED, Selection};
 pub use spawn::Prefab;
+pub use waypoints::{Chain, Group, Stop};
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::Input;
 use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
+use gamecraft_render::panel::PanelFrame;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
@@ -202,6 +214,11 @@ struct Ghost {
     /// cursor is over the sky. The click places the prefab where the ground is under the
     /// cursor then, not here.
     at: Option<DVec3>,
+    /// Why it cannot stand at `at`, measured when `at` last changed; `None` where it can.
+    blocked: Option<Blocked>,
+    /// The list it was chosen from: the catalog stays open beside the ghost, and a click on
+    /// another row takes that prefab instead.
+    listing: Listing,
 }
 
 /// The placing of a prefab: the list is open, or one is chosen and its ghost follows the cursor.
@@ -243,6 +260,10 @@ pub struct Gm {
     /// What was told of the HUD (its title and its selection line), so it is told again only
     /// when the mode or the selection changes: health and orders change by themselves.
     told_hud: Option<(String, String)>,
+    /// Steering: the waypoints, the groups and the panels of rows ([`direct`]).
+    direct: direct::Direct,
+    /// Arranging: the drag of the selection, and the mode's own edits to take back.
+    arrange: Arrange,
 }
 
 /// A pixel position as the mode takes it: both finite, else `None`.
@@ -316,6 +337,8 @@ impl Gm {
             panel: BTreeMap::new(),
             panel_at_s: None,
             told_hud: None,
+            direct: direct::Direct::default(),
+            arrange: Arrange::default(),
         }
     }
 
@@ -412,6 +435,8 @@ impl Gm {
         self.panel.clear();
         self.panel_at_s = None;
         self.told_hud = None;
+        self.direct.restart();
+        self.arrange.clear();
     }
 
     /// Handles one event; returns what it asks of the window. Never panics: a command that
@@ -475,6 +500,7 @@ impl Gm {
         self.shift_right = false;
         self.right = false;
         self.drag = None;
+        self.arrange.release();
     }
 
     /// Puts the free camera at `position`, looking at `target`: where a test or a script wants
@@ -546,6 +572,7 @@ impl Gm {
             self.read_panel(ctx);
             self.panel_at_s = Some(self.clock_s);
         }
+        self.direct_frame(ctx);
         self.after_change(ctx.session.current_world());
     }
 
@@ -704,13 +731,21 @@ impl Gm {
                         .push("  nothing matches; Backspace erases the search".to_string());
                 }
             }
-            Some(Placing::Ghost(_)) => hud.lines.push(format!(
-                "Click the ground to place (again and again), R turns it by {}, Tab or Esc \
-                 stops.",
-                spawn::ROTATE_STEP_DEG
-            )),
+            Some(Placing::Ghost(ghost)) => {
+                hud.lines.push(format!(
+                    "Click the ground to place, Shift and a click to place again and again; \
+                     the wheel turns it by {TURN_FINE_DEG}, R by {}; a click on a row of the \
+                     catalog takes another; Tab or Esc stops.",
+                    spawn::ROTATE_STEP_DEG
+                ));
+                if let Some(blocked) = &ghost.blocked {
+                    hud.lines
+                        .push(format!("It cannot stand here: {}.", blocked.said()));
+                }
+            }
             None => {}
         }
+        self.direct_lines(world, &mut hud.lines);
         if let Some(points) = &self.patrol {
             hud.lines.push(format!(
                 "Patrol: click the points on the ground ({} so far); Enter or T sends the \
@@ -721,8 +756,10 @@ impl Gm {
         hud.lines.push(format!(
             "Right-click: move (over the navigation mesh where there is ground) · Shift and a \
              click or a box: add · H hold · T patrol · F formation (next: {}) · G take over · \
-             Delete removes · Tab place · F10 play. The default keys; input.actions lists \
-             the bindings.",
+             Delete removes · drag a selected one to move it · R turns · Ctrl and D duplicates · Z \
+             takes back · Y does again · Tab place · F10 play · Shift and a right-click, H or Enter: \
+             the order waits behind the others · C group · I inspector, world panel. The default \
+             keys; input.actions lists the bindings.",
             self.formation.next().said()
         ));
         hud
@@ -746,6 +783,9 @@ impl Gm {
             return;
         }
         let typing = self.is_typing();
+        if !typing && self.direct_command(command, ctx) {
+            return;
+        }
         match command {
             Command::Toggle | Command::TakeOver => {}
             Command::Hold if !typing => self.hold(ctx),
@@ -760,10 +800,20 @@ impl Gm {
             Command::Delete if !typing => self.delete(ctx),
             Command::Place => self.place_key(ctx),
             Command::Rotate if !typing => {
+                let step = if self.shift() {
+                    TURN_FINE_DEG
+                } else {
+                    spawn::ROTATE_STEP_DEG
+                };
                 if let Some(Placing::Ghost(ghost)) = &mut self.placing {
-                    ghost.yaw_deg = wrap_deg(ghost.yaw_deg + spawn::ROTATE_STEP_DEG);
+                    ghost.yaw_deg = wrap_deg(ghost.yaw_deg + step);
+                } else {
+                    self.turn_selection(ctx, step);
                 }
             }
+            Command::Duplicate if !typing => self.duplicate(ctx),
+            Command::Undo if !typing => self.take_back(ctx, false),
+            Command::Redo if !typing => self.take_back(ctx, true),
             Command::Confirm if !typing => self.confirm_patrol(ctx),
             Command::Confirm => self.confirm_listing(ctx),
             Command::ListUp | Command::ListDown if typing => {
@@ -780,9 +830,16 @@ impl Gm {
             | Command::Formation
             | Command::Delete
             | Command::Rotate
+            | Command::Duplicate
+            | Command::Undo
+            | Command::Redo
             | Command::ListUp
             | Command::ListDown
-            | Command::Erase => {}
+            | Command::Erase
+            | Command::Panel
+            | Command::Less
+            | Command::More
+            | Command::Group => {}
         }
     }
 
@@ -823,6 +880,7 @@ impl Gm {
         self.patrol = None;
         self.drag = None;
         self.right = false;
+        self.arrange.release();
         if self.state.is_camera() {
             self.state = State::Playing;
             effects.push(Effect::Resume);
@@ -904,6 +962,7 @@ impl Gm {
         }
         let count = ids.len();
         let params = orders::hold_order(&ids, Self::has_ground(ctx.session.current_world()));
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, || {
             format!("hold of {count} character(s)")
         });
@@ -945,9 +1004,10 @@ impl Gm {
         let params = orders::patrol_order(
             &ids,
             &route,
-            self.formation,
+            self.formation_for(ctx.session.current_world(), &ids),
             Self::has_ground(ctx.session.current_world()),
         );
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, move || {
             format!("patrol over {count} point(s)")
         });
@@ -960,11 +1020,13 @@ impl Gm {
             return;
         }
         let ids: Vec<u64> = self.selection.as_slice().iter().map(|id| id.0).collect();
+        let again = self.removal_of_selection(ctx.session.current_world());
         match ctx
             .session
             .run("entity.remove_many", &json!({ "ids": ids }))
         {
             Ok(answer) => {
+                self.removed(again);
                 let removed = answer.get("removed").and_then(Value::as_u64).unwrap_or(0);
                 self.tell(format!(
                     "Game master: removed {removed} entit{}.",
@@ -994,7 +1056,7 @@ impl Gm {
                     );
                     return;
                 }
-                let shown = (0..self.prefabs.len()).collect();
+                let shown = catalog::grouped(&self.prefabs, (0..self.prefabs.len()).collect());
                 self.placing = Some(Placing::Listing(Listing {
                     shown,
                     query: String::new(),
@@ -1013,15 +1075,91 @@ impl Gm {
         let Some(&index) = listing.shown.get(listing.highlight) else {
             return;
         };
+        let listing = listing.clone();
+        self.choose(ctx, index, listing);
+    }
+
+    /// The prefab `index` of the list is chosen (Enter, or a click on its row): its ghost
+    /// follows the cursor, and the catalog stays beside it.
+    fn choose(&mut self, ctx: &Ctx<'_>, index: usize, listing: Listing) {
         if self.prefabs.get(index).is_none() {
             return;
         }
-        let at = self.ground_under_cursor(ctx);
+        let yaw_deg = match &self.placing {
+            Some(Placing::Ghost(ghost)) => ghost.yaw_deg,
+            _ => 0.0,
+        };
         self.placing = Some(Placing::Ghost(Ghost {
             prefab: index,
-            yaw_deg: 0.0,
-            at,
+            yaw_deg,
+            at: None,
+            blocked: None,
+            listing,
         }));
+        self.ghost_follows_cursor(ctx);
+    }
+
+    /// The catalog's panel in a window or a picture of `size` pixels, while the list is open
+    /// or a ghost is under the cursor; `None` otherwise. `pointer` is the cursor in pixels of
+    /// the same size (the rows light under it).
+    pub fn catalog_panel(&self, size: [f64; 2], pointer: Option<[f64; 2]>) -> Option<PanelFrame> {
+        if !self.state.is_camera() {
+            return None;
+        }
+        let (listing, placing) = match &self.placing {
+            Some(Placing::Listing(listing)) => (listing, None),
+            Some(Placing::Ghost(ghost)) => (&ghost.listing, Some(ghost.prefab)),
+            None => return None,
+        };
+        catalog::layout(
+            &catalog::Shown {
+                list: &self.prefabs,
+                shown: &listing.shown,
+                query: &listing.query,
+                highlight: listing.highlight,
+                placing,
+            },
+            size,
+            pointer,
+        )
+    }
+
+    /// The catalog's panel in the window's own pixels, with the cursor: what a click is
+    /// tested against.
+    fn panel_here(&self) -> Option<PanelFrame> {
+        self.catalog_panel(self.size, self.pointer)
+    }
+
+    /// Whether the cursor is on the catalog's panel: a click there is the panel's.
+    pub fn pointer_on_panel(&self) -> bool {
+        match (self.panel_here(), self.pointer) {
+            (Some(panel), Some([x, y])) => panel.covers([x as f32, y as f32]),
+            _ => false,
+        }
+    }
+
+    /// A click on the panel: the row under the cursor is chosen.
+    fn panel_click(&mut self, ctx: &mut Ctx<'_>) {
+        let (Some(panel), Some([x, y])) = (self.panel_here(), self.pointer) else {
+            return;
+        };
+        let Some(id) = panel
+            .hit([x as f32, y as f32])
+            .and_then(catalog::prefab_of)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let Some(index) = self.prefabs.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let listing = match &self.placing {
+            Some(Placing::Listing(listing)) => listing.clone(),
+            Some(Placing::Ghost(ghost)) => ghost.listing.clone(),
+            None => return,
+        };
+        self.choose(ctx, index, listing);
+        self.after_change(ctx.session.current_world());
     }
 
     /// The arrows (or the wheel) in the list.
@@ -1046,6 +1184,7 @@ impl Gm {
             .into_iter()
             .filter_map(|shown| self.prefabs.iter().position(|p| p == shown))
             .collect();
+        let shown = catalog::grouped(&self.prefabs, shown);
         if let Some(Placing::Listing(listing)) = &mut self.placing {
             listing.shown = shown;
             listing.highlight = 0;
@@ -1068,6 +1207,10 @@ impl Gm {
         }
         if self.is_typing() {
             self.list_highlight(!up);
+        } else if let Some(Placing::Ghost(ghost)) = &mut self.placing {
+            // With a ghost under the cursor the wheel turns it.
+            let step = if up { TURN_FINE_DEG } else { -TURN_FINE_DEG };
+            ghost.yaw_deg = wrap_deg(ghost.yaw_deg + step);
         } else {
             self.camera.wheel(up);
         }
@@ -1107,9 +1250,10 @@ impl Gm {
         match input {
             Input::ShiftLeft => self.shift_left = pressed,
             Input::ShiftRight => self.shift_right = pressed,
-            Input::MouseLeft if self.state.is_camera() && !self.is_typing() => {
+            Input::ControlLeft | Input::ControlRight => self.direct.key(input, pressed),
+            Input::MouseLeft if self.state.is_camera() => {
                 if pressed {
-                    self.left_down();
+                    self.left_down(ctx);
                 } else {
                     self.left_up(ctx);
                 }
@@ -1132,10 +1276,20 @@ impl Gm {
     }
 
     /// The left button went down: a drag begins, or it is the second press of a double-click.
-    fn left_down(&mut self) {
+    fn left_down(&mut self, ctx: &Ctx<'_>) {
         let Some(at) = self.pointer else {
             return;
         };
+        // A press on the catalog is the catalog's; while the search is typed into, a press
+        // beside it is nobody's.
+        self.arrange.panel_press = self.pointer_on_panel();
+        if self.arrange.panel_press || self.is_typing() {
+            self.drag = None;
+            return;
+        }
+        if self.grab_waypoint() {
+            return;
+        }
         let double = self.last_press.is_some_and(|(was, t)| {
             self.clock_s - t <= DOUBLE_CLICK_S && apart(was, at) <= CLICK_SLOP_PX
         });
@@ -1150,15 +1304,23 @@ impl Gm {
             button: Input::MouseLeft,
             from: at,
         });
+        self.arrange_begin(ctx);
     }
 
     /// The left button went up: a click selects (or adds with Shift, or places a point of a
     /// patrol, or spawns the ghost), a box selects several.
     fn left_up(&mut self, ctx: &mut Ctx<'_>) {
+        if std::mem::take(&mut self.arrange.panel_press) {
+            self.panel_click(ctx);
+            return;
+        }
         // A double-click zooms when its second press ends; nothing is selected by it.
         if let Some(at) = self.zoom_at.take() {
             let _ = at;
             self.zoom(ctx);
+            return;
+        }
+        if self.drop_waypoint(ctx) {
             return;
         }
         let Some(drag) = self.drag.take().filter(|d| d.button == Input::MouseLeft) else {
@@ -1184,21 +1346,16 @@ impl Gm {
         if matches!(self.placing, Some(Placing::Ghost(_))) {
             // Where the ground is under the cursor as of the click, not as of the cursor's
             // last move: the camera may have flown since.
-            let chosen = match &self.placing {
-                Some(Placing::Ghost(ghost)) => self
-                    .ground_under_cursor(ctx)
-                    .filter(|_| click)
-                    .zip(self.prefabs.get(ghost.prefab))
-                    .map(|(at, prefab)| (at, ghost.yaw_deg, prefab.id.clone())),
-                _ => None,
-            };
-            if let Some((at, yaw_deg, id)) = chosen {
-                let params = spawn::spawn_params(&id, at, yaw_deg);
-                let (x, z) = (at.x, at.z);
-                self.send("prefab.spawn", params, ctx, move || {
-                    format!("`{id}` at ({x:.0}, {z:.0})")
-                });
-            }
+            self.place_click(ctx, click);
+            self.after_change(ctx.session.current_world());
+            return;
+        }
+        if self.arrange_end(ctx, drag.from) {
+            self.read_panel(ctx);
+            self.after_change(ctx.session.current_world());
+            return;
+        }
+        if click && self.click_group(ctx) {
             return;
         }
         let changed = if click {
@@ -1285,6 +1442,9 @@ impl Gm {
         if self.moved_px > CLICK_SLOP_PX {
             return;
         }
+        if self.remove_waypoint(ctx) {
+            return;
+        }
         let ids = self.selection.characters(ctx.session.current_world());
         if ids.is_empty() {
             self.tell("Game master: select characters to send (click one, or drag a box).");
@@ -1298,9 +1458,10 @@ impl Gm {
         let params = orders::move_order(
             &ids,
             point.to_array(),
-            self.formation,
+            self.formation_for(ctx.session.current_world(), &ids),
             Self::has_ground(ctx.session.current_world()),
         );
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, move || {
             format!("move of {count} character(s) to ({x:.0}, {z:.0})")
         });
@@ -1325,6 +1486,7 @@ impl Gm {
             self.camera.look(dx, dy);
         }
         self.ghost_follows_cursor(ctx);
+        self.arrange_drag(ctx);
     }
 
     /// Puts the ghost of the prefab to place over the ground under the cursor, as the camera
@@ -1334,9 +1496,28 @@ impl Gm {
         if !matches!(self.placing, Some(Placing::Ghost(_))) {
             return;
         }
-        let under = self.ground_under_cursor(ctx);
+        // Over the catalog the cursor points at a row, not at the ground behind it.
+        let under = self
+            .ground_under_cursor(ctx)
+            .filter(|_| !self.pointer_on_panel());
+        let (was, radius_m) = match &self.placing {
+            Some(Placing::Ghost(ghost)) => (
+                ghost.at,
+                self.prefabs.get(ghost.prefab).map_or(0.0, |p| p.radius_m),
+            ),
+            _ => return,
+        };
+        // Measured again only when the ghost moved: one walk of the world.
+        let blocked = match under {
+            Some(at) if was != under => Some(self.ghost_standing(ctx, at, radius_m)),
+            Some(_) => None,
+            None => Some(None),
+        };
         if let Some(Placing::Ghost(ghost)) = &mut self.placing {
             ghost.at = under;
+            if let Some(blocked) = blocked {
+                ghost.blocked = blocked;
+            }
         }
     }
 
@@ -1411,24 +1592,20 @@ impl Gm {
                 previous = Some(point);
             }
         }
+        self.direct_markers(&mut out);
         if let Some(Placing::Ghost(ghost)) = &self.placing
             && let (Some(at), Some(prefab)) = (ghost.at, self.prefabs.get(ghost.prefab))
         {
-            ring(at + DVec3::Y * RING_LIFT_M, prefab.radius_m, &mut out);
-            out.push(Tracer {
-                from: at.to_array(),
-                to: (at + DVec3::Y * prefab.height_m).to_array(),
-                age_s: 0.0,
-                look: gamecraft_render::TracerLook::DEFAULT,
-            });
-            let heading = yaw_forward(ghost.yaw_deg) * prefab.radius_m;
-            out.push(Tracer {
-                from: (at + DVec3::Y * RING_LIFT_M).to_array(),
-                to: (at + heading + DVec3::Y * RING_LIFT_M).to_array(),
-                age_s: 0.0,
-                look: gamecraft_render::TracerLook::DEFAULT,
-            });
+            place::footprint(
+                at,
+                prefab.radius_m,
+                prefab.height_m,
+                ghost.yaw_deg,
+                ghost.blocked.is_some(),
+                &mut out,
+            );
         }
+        self.arrange_markers(&mut out);
         out
     }
 }

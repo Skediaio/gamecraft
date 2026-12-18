@@ -8,6 +8,80 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-18: The game master's lines of text stand to the right of the catalog while it is shown
+
+Both halves of the sprint put their panel at the left of the picture: the steering its lines
+of text, a HUD frame of the window's own in the place of the player's HUD, and the placing its
+catalog, a panel of rows. Each alone was as meant; merged, the lines ran through the catalog's
+rows and neither could be read. Decided for the release line `local/batch15` by the batch's
+worker and marked UNSURE in its report (where a finished interface puts them is the visual
+layer's):
+
+- **The lines move; the catalog stays.** The catalog is laid out in shares of the picture and
+  hit-tested on the same rectangles (a click chooses a row), so it stays where it is. The
+  lines are drawn by the HUD and nothing clicks them: while a catalog is shown (the list open,
+  or a ghost under the cursor) they start one `PANEL_LEFT` to the right of its right edge, and
+  at the left otherwise (`Game::gm_text_left`, `apps/gamecraft/src/game/gm.rs`).
+- **Proved** by the window's test `the_panel_of_words_stands_to_the_right_of_the_catalog`
+  (`apps/gamecraft/tests/gm.rs`) and by the stills of `gm_pictures`.
+
+Not chosen: hiding the lines while the catalog is open (the help and the selection would be
+gone exactly while a person places); moving the catalog (its layout and its hit-tests are one).
+
+### 2026-12-18: In the game master's mode one key is one action: C groups, and the duplicate is Ctrl and D
+
+The sprint's two halves each bound C: `feat/gm-direct` its `gm_group` and `feat/gm-place` its
+`gm_duplicate`. The rule stands (`design/controls.md`, *Bindings*): two actions on one key
+both act at one press and nothing is overwritten, so one C would have made the selection a
+group and placed it again beside itself. Decided for the release line `local/batch15` by the
+batch's worker and marked UNSURE in its report (the other way round is one line):
+
+- **`gm_group` keeps C.** It merged first, its picture test and its reviewed stills press C to
+  group, and the plain tap stays the act that adds nothing to a running world.
+- **`gm_duplicate` is `ctrl+KeyD`**, the duplicate's chord in the usual editors. A binding with
+  its modifier wins over the plain `KeyD` of the camera's `move_right`, and the mode reads Ctrl
+  already (Ctrl and a right-click takes a waypoint off).
+- **A test keeps them apart:** `no_two_of_the_mode_s_actions_share_a_key` (`gamecraft-gm`,
+  `controls.rs`) fails on any two of the mode's actions on one key. The conflict with
+  `interact` on `KeyE`, below the mode, stays what it was.
+
+Not chosen: the other way round, the duplicate on C and the group elsewhere (it moves a
+reviewed picture test, and gives the steering's core the weaker key); a plain letter for the
+duplicate (C was the one that read as it, and the catalog's search takes the letters while it
+is open).
+
+### 2026-12-16: The game master's panels are rows laid out by the mode and drawn by the renderer; its undo on a running world is the reversing command
+
+The window's game master had its list of prefabs only as text on the console and in the
+page's corner, and nothing it placed could be taken back while the game ran. Decided by the
+orchestrator's agent for `feat/gm-place`:
+
+- **A panel is data, not a menu.** `gamecraft_render::panel` draws a `PanelFrame`: panels of
+  placed rows (a heading, a line, a field, a row that takes a click). The mode lays the rows
+  out in shares of the picture's size without egui and hit-tests the same rectangles, so the
+  window's pixels and the picture's agree. A panel does not dim or cover the world, and the
+  HUD stays under it. Not chosen: the catalog as a menu of `menus/<id>.json` (a menu is
+  centred, covers the world one places in, and its view carries the settings and bindings).
+- **The catalog groups by what the components say.** A prefab's kind is the first of
+  vehicle, character, item, object, light and zone that its own components, its children's
+  or a nested prefab's make it; the search also reads its `tags`. No new field in a prefab.
+- **Whether a prefab can stand is measured by the window** (`gamecraft_gm::standing`): the
+  rise of the ground round its reach (at most 0.7 m per metre) and the entities a click could
+  meet within 0.8 of its reach, plants aside. The command stays `prefab.spawn`, which an
+  agent may still send anywhere. Open: the same check as a query (`query.overlap` and
+  `query.ground` answer its two halves today).
+- **A plain click places once; Shift and a click keeps the ghost.** Before, every click
+  placed and the ghost stayed until Tab or Esc.
+- **Undo on a running world is the mode's own.** `edit.undo` is the document's and is
+  refused while a simulation runs. The mode keeps its last 64 edits and reverses one with a
+  command: what it placed is removed, what it moved or turned is set back
+  (`entity.set {position, rotation_y_deg}`), what it removed is placed again from its
+  components (`prefab.spawn` with them as `overrides`, or `entity.add`). The entity comes
+  back under a new id, and the edits kept follow it. The journal holds every step, so a
+  replay ends on the same hash. While nothing plays the same keys send `edit.undo` and
+  `edit.redo`. Not chosen: a history of whole worlds in the running session (the size of a
+  world per step, and a rewind would take the players' moves back too).
+
 ### 2026-12-16: A window reads its models' files on threads of its own, a hand-over arrives whole and in its order, and a model read ahead is used only when the renderer holds the files it saw
 
 A window read the files of every model a world shows, and read the models from them, on the
@@ -42,6 +116,75 @@ assets (a worker reads and decodes, the main thread uploads):
   file before its first frame, as before (no frame of a page reads a file, and none is read
   ahead there); the cells' own files (`project.open` with `near`) are still read by the
   command that needs them.
+
+### 2026-12-16: A queue of orders is data of the behaviour and the engine advances it; a group is tags; the game master's panels are rows of commands
+
+The owner (2026-12-16): the game master's mode does not yet feel finished. The steering half
+of the answer (`guide/game-master.md`, *A queue of orders*, *Groups*, *The window's game
+master*). Decided by the orchestrator's agent, as most engines do where they have the feature:
+
+- **The queue is in the document, the simulation does not read it.** `Behaviour::queue` holds
+  the orders that wait (a mode and a route each, at most 32; written only when there is one,
+  so no file and no pinned hash moves). `gm.order {queue: true}` adds one. The engine takes
+  the first between the ticks (`order_queue::sync`, every sixth tick, beside the planning of
+  the ways over the mesh), because it is the engine that plans a new route over the
+  navigation mesh; the tick it does so follows from the world alone, so a journal replays to
+  the same hash (a test runs a queued game twice). Not chosen: a queue inside the simulation's
+  brain (the walk over the mesh is the engine's, and the brain would need the planner), and a
+  queue kept by the window (an agent and a second game master would not see it: rule 4).
+- **Only a move ends.** It is done within 1.5 m of its point (`QUEUE_ARRIVE_M`, wider than the
+  simulation's own arrival so two characters sent to one point both arrive). A hold, a guard
+  and a patrol have no end: queued behind the order followed they replace it at once, and
+  nothing is queued behind one of them (refused, naming `queue`). Open: a hold for a time, and
+  "get in the vehicle" as a queued order (`vehicle.enter` seats at once and only in reach).
+- **`gm.waypoint`** moves (`by`) or takes off (`remove`) one order by its index, for the
+  characters named: what a dragged or deleted waypoint sends. A shift keeps a formation's shape.
+- **A group is the tag `group:<name>`**, with `formation:<name>` and `stance:<name>` beside it,
+  written by `gm.group`: every command that takes `tag:` orders a group, with nothing new to
+  save, replicate or hash. Not chosen: a group entity with members (the `team` component is a
+  side with a leader and reports; a game master's group is lighter and crosses sides).
+- **The panels are rows.** The inspector and the world panel are lists of `{label, value, less,
+  more, act}` where the three are commands (`entity.set_component`, `ai.set`, `gm.order`,
+  `gm.group`, `environment.set`, `objective.set`, `timer.start`, `timer.stop`): the mode adds
+  no rule, the journal holds every change. They are drawn as text lines of a HUD frame of the
+  window's own, in the place of the player's HUD while the free camera is up. Not chosen for
+  now: a menu of `menus.json` (a menu's panel covers the picture, and a game master must see
+  the world); the rows are data already, so a side panel of the menu system can take them.
+- **Keys:** four new actions of the game master's layer (`gm_panel` I, `gm_less` and `gm_more`
+  the left and right arrows, `gm_group` C); Shift on an order makes it wait; Ctrl and a
+  right-click takes a waypoint off; a waypoint is dragged with the left button.
+
+### 2026-12-16: The cells a camera's frustum meets are wanted beside the round, never in its place, and the frustum is a wedge on the ground
+
+M3's open item was the cells a camera's frustum meets. Decided by the orchestrator's agent,
+as engines do it (a view-direction priority over a distance floor):
+
+- **Beside the round, not in its place.** `frustum_far_m` adds the cells the frustum meets
+  beyond the radius and orders the round by them; the round of the radius stays resident
+  whole and comes first. A viewer who turns round then never looks at ground that is not
+  there, and what a player may stand on and collide with in a client's document does not
+  depend on a camera. Not chosen: the frustum instead of the round (an about-face would show
+  empty ground for the frames the cells take to come in).
+- **The order is round ahead, round behind, then beyond.** Not chosen: every frustum cell
+  before the cells behind the camera (far cells would then take a frame's budget and a
+  memory budget before the ground a few metres behind the viewer).
+- **A wedge on the ground, not six planes.** Cells are squares on the ground and the
+  streamer never looks at height, so the frustum is taken as its footprint seen from above:
+  a wedge as wide as the picture's middle row and as long as the far distance. It needs one
+  tangent and one arc tangent a look, through `Portable`, and the clipping of a square by two
+  half planes; no matrix crosses into `gamecraft-project`. What it costs: a camera that looks
+  steeply down has no wedge and keeps the round alone.
+- **Under a memory budget the radius is chosen from the round alone**, as before, and the
+  cells beyond it use what is left; they leave, farthest first, when the round at a new view
+  needs their room.
+- **Off by default, and in no pinned hash**: a setting of the host's streamer, as the radius
+  is (`None` in `StreamingSettings::default`), so every picture and test of before is
+  unchanged. A server's `Residency` refuses it: it has no camera.
+
+Why: rule 3 (nothing of it is in a document or a hash; the order is `total_cmp` and
+coordinates), rule 4 (`view.streaming` reports the heading and what is resident for it),
+rule 9 (pure, in `gamecraft-project`). `design/streaming.md`, *The cells a camera's frustum
+meets*.
 
 ### 2026-12-16: A world in cells records where it starts, and a window opens from the cells round that place
 

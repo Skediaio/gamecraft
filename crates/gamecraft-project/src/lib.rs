@@ -55,6 +55,7 @@ mod error;
 pub mod features;
 mod fields;
 pub mod fonts;
+pub mod frustum;
 pub mod geodata;
 pub mod geotiff;
 pub mod graphs;
@@ -110,6 +111,7 @@ pub use fonts::{
     FONT_EXTENSIONS, FONTS_DIR, FontFile, FontInfo, FontSpec, Fonts, MAX_FONT_BYTES, check,
     font_id, is_font_path,
 };
+pub use frustum::ViewLook;
 pub use graphs::{
     GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,
     builtin_locomotion_text, graph_path, is_graph_id,
@@ -186,5 +188,6 @@ pub use streaming::{
     MIN_CELLS_PER_FRAME, MIN_MEMORY_BYTES, MIN_RADIUS_M, MemoryBudget, MemoryReport, StartFrom,
     StartView, StreamCost, Streamer, StreamingReport, StreamingSettings, cells_round, start_view,
 };
+pub use streaming::{DEFAULT_FRUSTUM_FAR_M, FrustumReport, MAX_FRUSTUM_FAR_M, MIN_FRUSTUM_FAR_M};
 pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

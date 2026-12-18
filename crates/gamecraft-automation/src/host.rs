@@ -215,13 +215,17 @@ pub struct StreamingAsk {
     pub memory_bytes: Option<u64>,
     /// The side of a cell on the ground, metres (a project's `cell_size_m`).
     pub cell_m: Option<f64>,
+    /// How far the cells the camera's frustum meets are wanted, metres, 0 for the round
+    /// alone: the cells ahead of the camera come in first, and those beyond the radius up to
+    /// this distance after the round.
+    pub frustum_far_m: Option<f64>,
     /// Where the view stands from now on, world metres: every cell within the radius of it
     /// is resident from the next picture or frame on.
     pub eye: Option<[f64; 3]>,
 }
 
 /// The keys `view.streaming` takes.
-const STREAMING_KEYS: [&str; 8] = [
+const STREAMING_KEYS: [&str; 9] = [
     "on",
     "radius_m",
     "band_m",
@@ -229,6 +233,7 @@ const STREAMING_KEYS: [&str; 8] = [
     "budget_bytes",
     "memory_bytes",
     "cell_m",
+    "frustum_far_m",
     "eye",
 ];
 
@@ -290,6 +295,7 @@ impl StreamingAsk {
             budget_bytes: bytes("budget_bytes")?,
             memory_bytes: bytes("memory_bytes")?,
             cell_m: p.number("cell_m")?,
+            frustum_far_m: p.number("frustum_far_m")?,
             eye: p.point3("eye")?,
         })
     }
@@ -308,7 +314,8 @@ impl StreamingAsk {
             || self.cells_per_frame.is_some()
             || self.budget_bytes.is_some()
             || self.memory_bytes.is_some()
-            || self.cell_m.is_some();
+            || self.cell_m.is_some()
+            || self.frustum_far_m.is_some();
         if self.on == Some(false) {
             if given {
                 return Err(
@@ -342,6 +349,10 @@ impl StreamingAsk {
         if let Some(v) = self.cell_m {
             settings.cell_m = v;
         }
+        // Zero metres is no frustum: the round alone.
+        if let Some(v) = self.frustum_far_m {
+            settings.frustum_far_m = (v != 0.0).then_some(v);
+        }
         settings.check().map_err(|e| e.to_string())?;
         Ok(Some(settings))
     }
@@ -369,6 +380,8 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "budget_bytes": report.settings.budget_bytes,
         "memory_bytes": report.settings.memory_bytes,
         "cell_m": report.settings.cell_m,
+        "frustum_far_m": report.settings.frustum_far_m,
+        "frustum": report.frustum.map(|frustum| frustum_json(&frustum)),
         "radius_in_force_m": report.radius_m,
         "memory": report.memory.map(|memory| memory_json(&memory)),
         "eye": report.point.map(|e| serde_json::json!(e)),
@@ -378,6 +391,20 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
         "entities": {"kept": report.entities, "left_out": report.entities_left_out},
         "terrain_chunks": {"kept": report.chunks, "left_out": report.chunks_left_out},
         "last_change": report.last_change.map(|cost| cost_json(&cost)),
+    })
+}
+
+/// What `view.streaming` answers of the camera's frustum
+/// ([`gamecraft_project::streaming::FrustumReport`]): how far its cells are wanted, where
+/// the camera looks on the ground (`null` while the host said no look, or one straight down
+/// or up) and how many resident cells it meets, and how many of those beyond the round.
+pub fn frustum_json(frustum: &gamecraft_project::streaming::FrustumReport) -> Value {
+    serde_json::json!({
+        "far_m": frustum.far_m,
+        "heading": frustum.heading,
+        "half_deg": frustum.half_deg,
+        "resident_met": frustum.resident_met,
+        "resident_beyond": frustum.resident_beyond,
     })
 }
 
@@ -414,6 +441,7 @@ pub fn streaming_off_json() -> Value {
     serde_json::json!({
         "on": false,
         "eye": null,
+        "frustum": null,
         "radius_in_force_m": null,
         "memory": null,
         "resident_bytes": null,
