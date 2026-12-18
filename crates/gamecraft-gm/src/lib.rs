@@ -20,21 +20,28 @@
 //!
 //! All of it is display and interaction: nothing here is in a state hash.
 
+mod attributes;
 mod camera;
 mod controls;
+mod direct;
 mod hud;
 mod orders;
 mod pick;
 mod select;
 mod spawn;
+mod waypoints;
+mod world_panel;
 
+pub use attributes::{Act, Row};
 pub use camera::FreeCamera;
 pub use controls::{Command, MODE, actions, install, layer};
+pub use direct::Panel;
 pub use hud::Hud;
 pub use orders::Formation;
 pub use pick::{Picked, Ray, Volume, ground, in_box, pick, pixel, ray};
 pub use select::{MAX_SELECTED, Selection};
 pub use spawn::Prefab;
+pub use waypoints::{Chain, Group, Stop};
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::Input;
@@ -243,6 +250,8 @@ pub struct Gm {
     /// What was told of the HUD (its title and its selection line), so it is told again only
     /// when the mode or the selection changes: health and orders change by themselves.
     told_hud: Option<(String, String)>,
+    /// Steering: the waypoints, the groups and the panels of rows ([`direct`]).
+    direct: direct::Direct,
 }
 
 /// A pixel position as the mode takes it: both finite, else `None`.
@@ -316,6 +325,7 @@ impl Gm {
             panel: BTreeMap::new(),
             panel_at_s: None,
             told_hud: None,
+            direct: direct::Direct::default(),
         }
     }
 
@@ -412,6 +422,7 @@ impl Gm {
         self.panel.clear();
         self.panel_at_s = None;
         self.told_hud = None;
+        self.direct.restart();
     }
 
     /// Handles one event; returns what it asks of the window. Never panics: a command that
@@ -546,6 +557,7 @@ impl Gm {
             self.read_panel(ctx);
             self.panel_at_s = Some(self.clock_s);
         }
+        self.direct_frame(ctx);
         self.after_change(ctx.session.current_world());
     }
 
@@ -711,6 +723,7 @@ impl Gm {
             )),
             None => {}
         }
+        self.direct_lines(world, &mut hud.lines);
         if let Some(points) = &self.patrol {
             hud.lines.push(format!(
                 "Patrol: click the points on the ground ({} so far); Enter or T sends the \
@@ -721,8 +734,9 @@ impl Gm {
         hud.lines.push(format!(
             "Right-click: move (over the navigation mesh where there is ground) · Shift and a \
              click or a box: add · H hold · T patrol · F formation (next: {}) · G take over · \
-             Delete removes · Tab place · F10 play. The default keys; input.actions lists \
-             the bindings.",
+             Delete removes · Tab place · F10 play · Shift and a right-click, H or Enter: the \
+             order waits behind the others · C group · I inspector, world panel. The default \
+             keys; input.actions lists the bindings.",
             self.formation.next().said()
         ));
         hud
@@ -746,6 +760,9 @@ impl Gm {
             return;
         }
         let typing = self.is_typing();
+        if !typing && self.direct_command(command, ctx) {
+            return;
+        }
         match command {
             Command::Toggle | Command::TakeOver => {}
             Command::Hold if !typing => self.hold(ctx),
@@ -782,7 +799,11 @@ impl Gm {
             | Command::Rotate
             | Command::ListUp
             | Command::ListDown
-            | Command::Erase => {}
+            | Command::Erase
+            | Command::Panel
+            | Command::Less
+            | Command::More
+            | Command::Group => {}
         }
     }
 
@@ -904,6 +925,7 @@ impl Gm {
         }
         let count = ids.len();
         let params = orders::hold_order(&ids, Self::has_ground(ctx.session.current_world()));
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, || {
             format!("hold of {count} character(s)")
         });
@@ -945,9 +967,10 @@ impl Gm {
         let params = orders::patrol_order(
             &ids,
             &route,
-            self.formation,
+            self.formation_for(ctx.session.current_world(), &ids),
             Self::has_ground(ctx.session.current_world()),
         );
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, move || {
             format!("patrol over {count} point(s)")
         });
@@ -1107,6 +1130,7 @@ impl Gm {
         match input {
             Input::ShiftLeft => self.shift_left = pressed,
             Input::ShiftRight => self.shift_right = pressed,
+            Input::ControlLeft | Input::ControlRight => self.direct.key(input, pressed),
             Input::MouseLeft if self.state.is_camera() && !self.is_typing() => {
                 if pressed {
                     self.left_down();
@@ -1136,6 +1160,9 @@ impl Gm {
         let Some(at) = self.pointer else {
             return;
         };
+        if self.grab_waypoint() {
+            return;
+        }
         let double = self.last_press.is_some_and(|(was, t)| {
             self.clock_s - t <= DOUBLE_CLICK_S && apart(was, at) <= CLICK_SLOP_PX
         });
@@ -1159,6 +1186,9 @@ impl Gm {
         if let Some(at) = self.zoom_at.take() {
             let _ = at;
             self.zoom(ctx);
+            return;
+        }
+        if self.drop_waypoint(ctx) {
             return;
         }
         let Some(drag) = self.drag.take().filter(|d| d.button == Input::MouseLeft) else {
@@ -1199,6 +1229,9 @@ impl Gm {
                     format!("`{id}` at ({x:.0}, {z:.0})")
                 });
             }
+            return;
+        }
+        if click && self.click_group(ctx) {
             return;
         }
         let changed = if click {
@@ -1285,6 +1318,9 @@ impl Gm {
         if self.moved_px > CLICK_SLOP_PX {
             return;
         }
+        if self.remove_waypoint(ctx) {
+            return;
+        }
         let ids = self.selection.characters(ctx.session.current_world());
         if ids.is_empty() {
             self.tell("Game master: select characters to send (click one, or drag a box).");
@@ -1298,9 +1334,10 @@ impl Gm {
         let params = orders::move_order(
             &ids,
             point.to_array(),
-            self.formation,
+            self.formation_for(ctx.session.current_world(), &ids),
             Self::has_ground(ctx.session.current_world()),
         );
+        let params = self.as_asked(params);
         self.send("gm.order", params, ctx, move || {
             format!("move of {count} character(s) to ({x:.0}, {z:.0})")
         });
@@ -1411,6 +1448,7 @@ impl Gm {
                 previous = Some(point);
             }
         }
+        self.direct_markers(&mut out);
         if let Some(Placing::Ghost(ghost)) = &self.placing
             && let (Some(at), Some(prefab)) = (ghost.at, self.prefabs.get(ghost.prefab))
         {

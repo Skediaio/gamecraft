@@ -309,6 +309,16 @@ and takes a character over; its journal replays to the same hash
 (`apps/gamecraft-cli/tests/m2_done`). Open, for later milestones: a squad ordered in a formation
 arrives in shape but does not march locked together on the way (navigation, M7).
 
+Done 2026-12-16, the steering half of "the game master's mode does not feel finished yet"
+(`guide/game-master.md`): orders that wait (`gm.order {queue: true}`, a queue in the behaviour
+that the engine advances when a move arrived), `gm.waypoint` (shift or take off one order),
+`gm.group` (a group as tags, with the formation and the stance it keeps), and in the window:
+Shift queues, the waypoints of the selection drawn as one chain a group, dragged and taken off
+with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
+world panel as rows that change through commands, drawn in the picture. Open: a hold for a
+time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
+count of a magazine, the panels as a side panel of the menu system, a click on a row.
+
 Scenarios, and the game master who steers them.
 
 - The journal: every command and input of a session with its tick, so a directed session is

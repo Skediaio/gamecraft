@@ -47,6 +47,14 @@ pub mod actions {
     pub const LIST_DOWN: &str = "gm_list_down";
     /// The last character of the search.
     pub const ERASE: &str = "gm_erase";
+    /// The next panel of rows: the inspector, the world panel, none.
+    pub const PANEL: &str = "gm_panel";
+    /// Less of the chosen row of the panel.
+    pub const LESS: &str = "gm_less";
+    /// More of the chosen row of the panel.
+    pub const MORE: &str = "gm_more";
+    /// The selected characters become a group, or leave theirs.
+    pub const GROUP: &str = "gm_group";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -77,6 +85,14 @@ pub enum Command {
     ListDown,
     /// Erase a character of the search.
     Erase,
+    /// The next panel of rows.
+    Panel,
+    /// Less of the chosen row.
+    Less,
+    /// More of the chosen row.
+    More,
+    /// Group the selection, or take it out of its group.
+    Group,
 }
 
 impl Command {
@@ -94,6 +110,10 @@ impl Command {
         Command::ListUp,
         Command::ListDown,
         Command::Erase,
+        Command::Panel,
+        Command::Less,
+        Command::More,
+        Command::Group,
     ];
 
     /// The id of the action that fires this command.
@@ -111,6 +131,10 @@ impl Command {
             Command::ListUp => actions::LIST_UP,
             Command::ListDown => actions::LIST_DOWN,
             Command::Erase => actions::ERASE,
+            Command::Panel => actions::PANEL,
+            Command::Less => actions::LESS,
+            Command::More => actions::MORE,
+            Command::Group => actions::GROUP,
         }
     }
 
@@ -138,6 +162,9 @@ impl Command {
 /// | `gm_list_up` | `ArrowUp` |
 /// | `gm_list_down` | `ArrowDown` |
 /// | `gm_erase` | `Backspace` |
+/// | `gm_panel` | `KeyI` |
+/// | `gm_less`, `gm_more` | `ArrowLeft`, `ArrowRight` |
+/// | `gm_group` | `KeyC` |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the
@@ -164,6 +191,10 @@ pub fn layer() -> Layer {
     layer.set(actions::LIST_UP, vec![Binding::press(Input::ArrowUp)]);
     layer.set(actions::LIST_DOWN, vec![Binding::press(Input::ArrowDown)]);
     layer.set(actions::ERASE, vec![Binding::press(Input::Backspace)]);
+    layer.set(actions::PANEL, vec![Binding::press(Input::KeyI)]);
+    layer.set(actions::LESS, vec![Binding::press(Input::ArrowLeft)]);
+    layer.set(actions::MORE, vec![Binding::press(Input::ArrowRight)]);
+    layer.set(actions::GROUP, vec![Binding::press(Input::KeyC)]);
     layer
 }
 
@@ -214,6 +245,10 @@ mod tests {
             actions::LIST_UP,
             actions::LIST_DOWN,
             actions::ERASE,
+            actions::PANEL,
+            actions::LESS,
+            actions::MORE,
+            actions::GROUP,
         ] {
             let list = layer.get(id).unwrap_or_else(|| panic!("{id} is not bound"));
             assert!(!list.is_empty(), "{id}");

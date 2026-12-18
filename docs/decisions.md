@@ -43,6 +43,43 @@ assets (a worker reads and decodes, the main thread uploads):
   ahead there); the cells' own files (`project.open` with `near`) are still read by the
   command that needs them.
 
+### 2026-12-16: A queue of orders is data of the behaviour and the engine advances it; a group is tags; the game master's panels are rows of commands
+
+The owner (2026-12-16): the game master's mode does not yet feel finished. The steering half
+of the answer (`guide/game-master.md`, *A queue of orders*, *Groups*, *The window's game
+master*). Decided by the orchestrator's agent, as most engines do where they have the feature:
+
+- **The queue is in the document, the simulation does not read it.** `Behaviour::queue` holds
+  the orders that wait (a mode and a route each, at most 32; written only when there is one,
+  so no file and no pinned hash moves). `gm.order {queue: true}` adds one. The engine takes
+  the first between the ticks (`order_queue::sync`, every sixth tick, beside the planning of
+  the ways over the mesh), because it is the engine that plans a new route over the
+  navigation mesh; the tick it does so follows from the world alone, so a journal replays to
+  the same hash (a test runs a queued game twice). Not chosen: a queue inside the simulation's
+  brain (the walk over the mesh is the engine's, and the brain would need the planner), and a
+  queue kept by the window (an agent and a second game master would not see it: rule 4).
+- **Only a move ends.** It is done within 1.5 m of its point (`QUEUE_ARRIVE_M`, wider than the
+  simulation's own arrival so two characters sent to one point both arrive). A hold, a guard
+  and a patrol have no end: queued behind the order followed they replace it at once, and
+  nothing is queued behind one of them (refused, naming `queue`). Open: a hold for a time, and
+  "get in the vehicle" as a queued order (`vehicle.enter` seats at once and only in reach).
+- **`gm.waypoint`** moves (`by`) or takes off (`remove`) one order by its index, for the
+  characters named: what a dragged or deleted waypoint sends. A shift keeps a formation's shape.
+- **A group is the tag `group:<name>`**, with `formation:<name>` and `stance:<name>` beside it,
+  written by `gm.group`: every command that takes `tag:` orders a group, with nothing new to
+  save, replicate or hash. Not chosen: a group entity with members (the `team` component is a
+  side with a leader and reports; a game master's group is lighter and crosses sides).
+- **The panels are rows.** The inspector and the world panel are lists of `{label, value, less,
+  more, act}` where the three are commands (`entity.set_component`, `ai.set`, `gm.order`,
+  `gm.group`, `environment.set`, `objective.set`, `timer.start`, `timer.stop`): the mode adds
+  no rule, the journal holds every change. They are drawn as text lines of a HUD frame of the
+  window's own, in the place of the player's HUD while the free camera is up. Not chosen for
+  now: a menu of `menus.json` (a menu's panel covers the picture, and a game master must see
+  the world); the rows are data already, so a side panel of the menu system can take them.
+- **Keys:** four new actions of the game master's layer (`gm_panel` I, `gm_less` and `gm_more`
+  the left and right arrows, `gm_group` C); Shift on an order makes it wait; Ctrl and a
+  right-click takes a waypoint off; a waypoint is dragged with the left button.
+
 ### 2026-12-16: A world in cells records where it starts, and a window opens from the cells round that place
 
 A window that opens a project in cells should read the cells round its start view first

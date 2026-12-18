@@ -71,6 +71,7 @@ mod mounts;
 mod music;
 mod nav;
 mod nav_flatten;
+mod order_queue;
 mod orientation;
 mod pace_cmds;
 mod panic_hunt;
