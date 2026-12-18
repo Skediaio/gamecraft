@@ -225,6 +225,41 @@ fn a_windows_pictures_draw_the_prefab_and_no_world_on_request() {
 }
 
 #[test]
+fn a_windows_pictures_stream_nothing_so_view_streaming_asks_the_window_s_frame() {
+    // With pictures that draw no world on request, `view.streaming` is as for a host
+    // without pictures: it needs the window's frame, and the tiles are never asked.
+    let mut h = host().with_pictures(Box::new(Tiles {
+        drawn: Rc::new(RefCell::new(Vec::new())),
+    }));
+    let e = err(&mut h, "view.streaming", json!({"on": true}));
+    assert!(
+        e.ends_with("needs one: the command line's pictures, or a window"),
+        "{e}"
+    );
+    let list = commands(&mut h, json!({"id": "view.streaming"}));
+    assert_eq!(list[0]["enabled"], false, "no window frame: {list:?}");
+    assert_eq!(
+        list[0]["disabledReason"],
+        "this host has no renderer, and streaming cells needs one: the command line's pictures, \
+         or a window"
+    );
+    // With the frame, the command is enabled and the window's frame is the one asked: a
+    // frame that was not asked for its streamer before the line says so (the control asks
+    // it, as for `view.screenshot`), where the tiles would have said they cannot stream.
+    let mut h = host_with_frame(
+        host().with_pictures(Box::new(Tiles {
+            drawn: Rc::new(RefCell::new(Vec::new())),
+        })),
+        json!({}),
+    );
+    let list = commands(&mut h, json!({"id": "view.streaming"}));
+    assert_eq!(list[0]["enabled"], true, "{list:?}");
+    let e = err(&mut h, "view.streaming", json!({"on": true}));
+    assert!(e.contains("was not asked for its streamer"), "{e}");
+    assert!(!e.contains("does not stream cells"), "{e}");
+}
+
+#[test]
 fn while_the_world_plays_the_picture_is_asked_and_nothing_of_it_is_journaled() {
     let (mut h, seen) = host_with_pictures(host());
     ok(&mut h, "sim.start", json!({}));

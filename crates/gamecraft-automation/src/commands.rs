@@ -966,7 +966,7 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
-            "view.streaming" if self.pictures.is_none() && self.frame.is_none() => Err(
+            "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
                 "this host has no renderer, and streaming cells needs one: the command line's \
                  pictures, or a window"
                     .into(),
@@ -2482,13 +2482,28 @@ impl Host {
         Ok(Value::Object(out))
     }
 
+    /// Whether the host's pictures stream cells: a renderer that draws a world on request
+    /// ([`Pictures::draws_worlds`]). A window's pictures draw a prefab alone for its catalog
+    /// and no world, so `view.streaming` is then as for a host without pictures: it asks the
+    /// window's frame, and never them.
+    fn pictures_stream(&self) -> bool {
+        self.pictures
+            .as_ref()
+            .is_some_and(|pictures| pictures.draws_worlds())
+    }
+
     /// `view.streaming`: streams cells near the viewer, or says how they are, from the
-    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures sets its
-    /// renderer's streamer and answers from it; a window answers what its control asked the
-    /// window right before the line ran, as `view.screenshot` answers its kept frame.
+    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures that draw a
+    /// world on request sets its renderer's streamer and answers from it; a window, whose
+    /// pictures draw none, answers what its control asked the window right before the line
+    /// ran, as `view.screenshot` answers its kept frame.
     fn view_streaming(&mut self, p: &Fields) -> Result<Value, String> {
         let ask = StreamingAsk::read_fields(p).map_err(strip_owner)?;
-        if let Some(pictures) = self.pictures.as_mut() {
+        if let Some(pictures) = self
+            .pictures
+            .as_mut()
+            .filter(|pictures| pictures.draws_worlds())
+        {
             let current = pictures.streaming().map(|report| report.settings);
             let settings = ask.resolve(current)?;
             if settings != current {
