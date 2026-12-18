@@ -1087,6 +1087,23 @@ mod tests {
         key(&mut gm, &mut session, Command::Redo);
         assert_eq!(pose(&session, first), (moved, 0.0));
         assert_eq!(gm.arrange().depth(), (1, 4));
+        // Removing the copy left nothing selected, and taking an edit back selects nothing:
+        // the game master clicks the crate where it stands again, a moment later and elsewhere
+        // (a second press at once at the same spot would be a double-click, which travels).
+        send(
+            &mut gm,
+            &mut session,
+            Event::Frame(crate::Flight {
+                dt_s: 1.0,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
+        );
+        let back = over(&gm, DVec3::new(moved[0], 0.5, moved[2]));
+        click(&mut gm, &mut session, back);
+        assert_eq!(gm.selection().as_slice(), [first]);
         key(&mut gm, &mut session, Command::Rotate);
         assert_eq!(gm.arrange().depth(), (2, 0));
         // Every step was a command: the journal replays what the mouse did.
