@@ -3142,4 +3142,62 @@ mod tests {
             "the ring is on the side"
         );
     }
+
+    #[test]
+    fn the_catalog_takes_the_keys_while_it_is_shown_although_a_panel_is_open_behind_it() {
+        // Card 4 gives Enter to a field under the inspector's ring and the arrows to the
+        // focused row. While it is shown the catalog stands in for the left panel and its
+        // search takes the keys (card 5): Enter is the catalog's, the highlighted prefab is
+        // taken and no field opens behind it, and the arrows step no hidden row.
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        assert!(
+            control_of(&gm, &session, "row:1").3,
+            "the ring is on the name, a field"
+        );
+        key(&mut gm, &mut session, Command::Place);
+        assert!(gm.is_typing(), "the catalog's search");
+        assert!(gm.screen.editing.is_none());
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(
+            gm.hud().title.contains("placing crate"),
+            "Enter took the highlighted prefab: {}",
+            gm.hud().title
+        );
+        assert!(!gm.is_typing(), "no field opened behind the catalog");
+        assert!(gm.screen.editing.is_none());
+        // The arrows: the world panel's ring on the time of day, behind the catalog.
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        assert!(
+            control_of(&gm, &session, "row:0").3,
+            "the ring is on the time of day"
+        );
+        let before = session.current_world().environment.time_of_day_h;
+        let entries = session.journal().unwrap().entries.len();
+        key(&mut gm, &mut session, Command::Place);
+        assert!(gm.is_typing(), "the catalog's search");
+        key(&mut gm, &mut session, Command::More);
+        key(&mut gm, &mut session, Command::Less);
+        assert_eq!(
+            session.current_world().environment.time_of_day_h,
+            before,
+            "no hidden row was stepped"
+        );
+        assert!(changes(&session, entries).is_empty());
+        // The ring's row is stepped again once the catalog is gone.
+        key(&mut gm, &mut session, Command::Place);
+        assert!(!gm.is_typing());
+        key(&mut gm, &mut session, Command::More);
+        assert_eq!(
+            session.current_world().environment.time_of_day_h,
+            before + 0.5,
+            "the panel's key is the panel's again"
+        );
+    }
 }

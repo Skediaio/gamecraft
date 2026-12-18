@@ -200,6 +200,12 @@ impl Gm {
         if self.screen.editing.is_some() {
             return self.edit_key(command, ctx);
         }
+        // While a prefab is being placed the catalog stands in for the left panel and its
+        // search takes the keys (card 5): Enter is nobody's to open a field with, and the
+        // arrows step no row behind the catalog.
+        if self.placing.is_some() {
+            return false;
+        }
         // Enter on a field opens it (a patrol under way keeps Enter for itself).
         if command == Command::Confirm && self.patrol.is_none() {
             let texts = ctx.session.texts();

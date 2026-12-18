@@ -855,9 +855,6 @@ impl Gm {
             self.toggle(ctx, effects);
             return;
         }
-        if self.panel_command(command, ctx) {
-            return;
-        }
         if command == Command::TakeOver {
             // A letter typed into the search is no take-over.
             if !self.is_typing() {
@@ -869,7 +866,13 @@ impl Gm {
             return;
         }
         let typing = self.is_typing();
+        // The order bar's keys are the bar's while it is open, before the panels take theirs
+        // (card 4): Enter and the arrows are both of theirs, and the bar is held at the
+        // pointer. While a field is typed into, every key is the field's.
         if !typing && self.bar_key(command, ctx) {
+            return;
+        }
+        if self.panel_command(command, ctx) {
             return;
         }
         if !typing && self.direct_command(command, ctx) {
