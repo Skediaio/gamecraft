@@ -178,12 +178,34 @@ fn press(game: &mut Game, input: Input) {
     game.input(input, false);
 }
 
-/// Where the first line of the mode's text starts in the picture, pixels from its left edge.
-fn text_left(game: &Game) -> f64 {
-    let frame = game
-        .gm_hud_frame(960, 540)
-        .expect("the mode shows its lines");
-    frame.profile.widgets[0].offset[0] * SIZE[1]
+/// The catalog's panel alone, of all the screen's panels: the strips and the chips are
+/// always in the picture while the free camera is up (2026-12-19), the catalog only while
+/// something is placed.
+fn catalog(game: &Game) -> Option<gamecraft_render::panel::PanelFrame> {
+    let frame = game.gm_panels(960, 540)?;
+    let panels: Vec<_> = frame
+        .panels
+        .iter()
+        .filter(|panel| panel.rows.iter().any(|row| row.id.starts_with("prefab:")))
+        .cloned()
+        .collect();
+    (!panels.is_empty()).then_some(gamecraft_render::panel::PanelFrame {
+        panels,
+        pointer: frame.pointer,
+    })
+}
+
+/// Where the screen's bottom band starts, pixels from the picture's left edge: its first
+/// chip.
+fn band_left(game: &Game) -> f64 {
+    game.gm_panels(960, 540)
+        .expect("the screen")
+        .panels
+        .iter()
+        .flat_map(|panel| panel.rows.iter())
+        .filter(|row| row.id.starts_with("chip:"))
+        .map(|row| f64::from(row.area.x))
+        .fold(f64::MAX, f64::min)
 }
 
 /// The commands the journal holds since the game started: (command, params).
@@ -463,8 +485,9 @@ fn a_click_selects_shift_adds_and_a_box_takes_several() {
         game.gm_markers(game.session().current_world()).len(),
         3 * 16
     );
-    // A click on the sky empties it; Shift and the same keeps it.
-    click(&mut game, Input::MouseLeft, [480.0, 2.0]);
+    // A click on the sky empties it; Shift and the same keeps it. Under the top strip of
+    // the screen (2026-12-19), which takes the clicks on it: the sky is below it.
+    click(&mut game, Input::MouseLeft, [480.0, 40.0]);
     assert!(game.game_master().unwrap().selection().is_empty());
     assert_eq!(game.gm_markers(game.session().current_world()).len(), 0);
 }
@@ -635,7 +658,7 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     assert!(game.hud_text().contains("> crate (Crate)"));
     // Enter: the crate is chosen and its ghost follows the cursor; nothing is spawned yet.
     // The catalog is a panel of the picture while the list is open.
-    let panel = game.gm_panels(960, 540).expect("the catalog's panel");
+    let panel = catalog(&game).expect("the catalog's panel");
     assert!(panel.row("prefab:crate").is_some() && panel.row("prefab:barrel").is_some());
     press(&mut game, Input::Enter);
     assert!(!game.game_master().unwrap().is_typing());
@@ -671,7 +694,7 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     // A plain click ends the placing (Shift and a click keeps the ghost for the next one,
     // since 2026-12-16; `gamecraft-gm`'s own tests place a row that way).
     assert!(!game.hud_text().contains("placing"));
-    assert!(game.gm_panels(960, 540).is_none());
+    assert!(catalog(&game).is_none());
     // Tab again lists what stands now.
     press(&mut game, Input::Tab);
     assert!(game.hud_text().contains("crate (Crate) x1"));
@@ -679,35 +702,35 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
 
 #[test]
 fn the_panel_of_words_stands_to_the_right_of_the_catalog() {
-    // Both are at the left of the picture on their own: the steering's lines of text and the
-    // catalog's panel (each built 2026-12-16). While the catalog is shown the lines start to
+    // Both are at the left of the picture on their own: the screen's bottom band and the
+    // catalog's panel (each built 2026-12-16). While the catalog is shown the band starts to
     // the right of it; merged, they overprinted each other first (2026-12-18).
     let mut game = playing();
     camera_up(&mut game);
     overview(&mut game);
-    assert!(game.gm_panels(960, 540).is_none());
-    let at_the_left = text_left(&game);
+    assert!(catalog(&game).is_none());
+    let at_the_left = band_left(&game);
     assert!(
         at_the_left < 20.0,
         "{at_the_left} px from the left, the catalog away"
     );
     // Tab: the catalog.
     press(&mut game, Input::Tab);
-    let catalog = game.gm_panels(960, 540).expect("the catalog's panel");
-    let right = catalog
+    let shown = catalog(&game).expect("the catalog's panel");
+    let right = shown
         .panels
         .iter()
         .map(|panel| f64::from(panel.area.x + panel.area.w))
         .fold(0.0, f64::max);
-    let beside = text_left(&game);
+    let beside = band_left(&game);
     assert!(
         beside > right,
-        "the lines start at {beside} px, the catalog ends at {right} px"
+        "the band starts at {beside} px, the catalog ends at {right} px"
     );
-    // Tab again: the catalog is away, and the lines are back where they were.
+    // Tab again: the catalog is away, and the band is back where it was.
     press(&mut game, Input::Tab);
-    assert!(game.gm_panels(960, 540).is_none());
-    assert_eq!(text_left(&game), at_the_left);
+    assert!(catalog(&game).is_none());
+    assert_eq!(band_left(&game), at_the_left);
 }
 
 #[test]

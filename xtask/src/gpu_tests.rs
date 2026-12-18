@@ -228,6 +228,9 @@ const GPU: &[Gpu] = &[
     // beside `gm_pictures`' 210 s for its 53 s. An estimate at that; its first gate in CI
     // replaces it with what it reports.
     gpu("gamecraft", "gm_direct_pictures", 25),
+    // Five stills of 960x540 of the game master's screen (nothing selected, a selection, an
+    // order's journal line, the keys panel, nl-BE): an estimate until its first gate in CI.
+    gpu("gamecraft", "gm_frame_pictures", 20),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),

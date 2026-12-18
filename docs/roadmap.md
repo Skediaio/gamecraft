@@ -317,7 +317,20 @@ Shift queues, the waypoints of the selection drawn as one chain a group, dragged
 with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
 world panel as rows that change through commands, drawn in the picture. Open: a hold for a
 time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
-count of a magazine, the panels as a side panel of the menu system, a click on a row.
+count of a magazine, the panels as controls (the side panel exists since the placing half,
+grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
+layout), a click on a row.
+
+Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; nothing of
+it is built): the screen as data the mode lays out and the renderer paints, two strips, chips and
+a journal line at the edges, panels with controls at the left, the world clear in the middle;
+badges over every character that read from 25 m and from 150 m up (side, order state, health,
+group); an order bar at the cursor on a held right button, the formation and its ways previewed
+before the click (`query.plan`, new); the inspector and the world panel as sliders, segmented
+controls, buttons and a dial, each with its key; a catalog of tiles with a picture the engine
+renders (`prefab.picture`, new), a ghost whose heading reads from the side, and the reason a
+place is refused at the cursor. The panels are grown from `gamecraft_render::panel`, not from
+the menu system's layout. In five cards, in that file's *The steps*.
 
 Scenarios, and the game master who steers them.
 

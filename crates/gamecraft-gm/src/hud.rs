@@ -1,7 +1,9 @@
-//! The game master's heads-up display as plain text: a short title for the window and the
-//! lines of the panel, for the console and the page's corner. The window has no text in its
-//! picture yet (that is the versatile engine track), so the mode draws no HUD of its own: it
-//! hands the window words.
+//! The game master's screen as plain text: a short title for the window, the strips and the
+//! journal line of the screen ([`crate::screen`]) and the lines of the panels, for the
+//! console and the page's corner (`docs/design/game-master-ui.md`, §9 *What the web page
+//! shares*). The picture is drawn from the screen's data by the renderer; this is the same
+//! said in words, for a test or a tool that reads along, and for a page too small to read
+//! the picture.
 
 use gamecraft_world::{Entity, Objective, ObjectiveStatus};
 use serde_json::Value;
@@ -11,8 +13,14 @@ use serde_json::Value;
 pub struct Hud {
     /// One short line for the window's title: the mode and what it is about.
     pub title: String,
+    /// The top strip's other segments: the world's clock with whether it runs and its
+    /// weather, the camera over the ground with the state hash; in the language in use.
+    pub strip: Vec<String>,
     /// The panel: the selection, the objectives, the list, the keys.
     pub lines: Vec<String>,
+    /// The journal line: the last command with its tick and what it was, as the screen
+    /// shows it at the bottom centre; empty before the first.
+    pub journal: String,
 }
 
 impl Hud {
@@ -20,50 +28,20 @@ impl Hud {
     /// console is told when it changes.
     pub fn text(&self) -> String {
         std::iter::once(self.title.as_str())
+            .chain(self.strip.iter().map(String::as_str))
             .chain(self.lines.iter().map(String::as_str))
+            .chain(std::iter::once(self.journal.as_str()))
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    /// Everything as lines of at most `chars` characters, broken between words (a line that
-    /// continues is indented), at most `most` lines: what a window draws as the mode's panel
-    /// in its picture.
-    pub fn wrapped(&self, chars: usize, most: usize) -> Vec<String> {
-        let chars = chars.max(8);
-        let mut out: Vec<String> = Vec::new();
-        for line in std::iter::once(&self.title).chain(self.lines.iter()) {
-            if line.is_empty() {
-                continue;
-            }
-            let lead: String = line.chars().take_while(|c| *c == ' ').collect();
-            let mut now = lead.clone();
-            let mut empty = true;
-            for word in line.split_whitespace() {
-                let fits =
-                    now.chars().count() + word.chars().count() + usize::from(!empty) <= chars;
-                if !fits && !empty {
-                    out.push(std::mem::replace(&mut now, format!("{lead}    ")));
-                    empty = true;
-                }
-                if !empty {
-                    now.push(' ');
-                }
-                // A word longer than a line is cut to it.
-                now.extend(word.chars().take(chars));
-                empty = false;
-            }
-            if !empty {
-                out.push(now);
-            }
-        }
-        out.truncate(most);
-        out
-    }
-
     /// Whether it says nothing.
     pub fn is_empty(&self) -> bool {
-        self.title.is_empty() && self.lines.iter().all(String::is_empty)
+        self.title.is_empty()
+            && self.strip.iter().all(String::is_empty)
+            && self.lines.iter().all(String::is_empty)
+            && self.journal.is_empty()
     }
 
     /// Forgets everything.
@@ -351,37 +329,35 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_wraps_between_words_and_keeps_a_row_s_mark() {
-        let hud = Hud {
-            title: "Game master".into(),
-            lines: vec![
-                "one two three four five six".into(),
-                String::new(),
-                "> Health: 95".into(),
-                "  Side: red blue".into(),
-            ],
-        };
+    fn the_strips_and_the_journal_line_are_lines_after_the_title() {
+        // The text is the screen's: the title (the strip's left segment), its other segments,
+        // the panel's lines, and the journal line last; what the page's corner shows.
+        let mut hud = Hud::default();
+        assert!(hud.is_empty());
+        assert_eq!(hud.text(), "");
+        hud.title = "Game master · free camera".into();
+        hud.strip = vec![
+            "17:30 · running · rain 40 % · mist 0 · sight 85 m".into(),
+            "111 m · 20 m/s · 3f9c1a02".into(),
+        ];
+        hud.lines = vec!["Selected 1: `Sentry`".into(), String::new()];
+        hud.journal = "T4120 · gm.order · 1 character moves to (12, -48)".into();
         assert_eq!(
-            hud.wrapped(12, 10),
-            [
-                "Game master",
-                "one two",
-                "    three",
-                "    four",
-                "    five six",
-                "> Health: 95",
-                "  Side: red",
-                "      blue",
-            ]
+            hud.text(),
+            "Game master · free camera\n17:30 · running · rain 40 % · mist 0 · sight 85 m\n\
+             111 m · 20 m/s · 3f9c1a02\nSelected 1: `Sentry`\nT4120 · gm.order · 1 character \
+             moves to (12, -48)"
         );
-        assert_eq!(hud.wrapped(12, 2), ["Game master", "one two"]);
-        assert!(Hud::default().wrapped(40, 10).is_empty());
-        // A width of nothing is a narrow one, and a long word is cut, never a panic.
-        let long = Hud {
-            title: "abcdefghijklmnop".into(),
-            lines: Vec::new(),
+        assert!(!hud.is_empty());
+        hud.clear();
+        assert!(hud.is_empty() && hud.lines.is_empty() && hud.strip.is_empty());
+        // Only the journal line: not empty.
+        let hud = Hud {
+            journal: "nothing to undo".into(),
+            ..Hud::default()
         };
-        assert_eq!(long.wrapped(0, 3), ["abcdefgh"]);
+        assert!(!hud.is_empty());
+        assert_eq!(hud.text(), "nothing to undo");
     }
 
     #[test]

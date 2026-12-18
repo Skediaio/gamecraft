@@ -1,0 +1,2025 @@
+//! The game master's screen (`docs/design/game-master-ui.md`, §1 *The screen's layout* and §6
+//! *Feedback*): the top strip, the chips, the journal line, the take-back chips and the left
+//! panels (the inspector and the world panel as plain rows, the keys panel), laid out in shares
+//! of the picture as a [`PanelFrame`] the renderer paints (`gamecraft_render::panel`). The mode
+//! keeps the look and never a rule: a chip sends the command its key sends, the journal line is
+//! the journal's own last entry, and nothing enters [`KEEP_CLEAR`], the middle of the picture
+//! the world keeps.
+//!
+//! Every word is a key of the language in use (`gm.*` in the engine's language files, and the
+//! actions' own `action.*`), read through the session's texts; every colour is the renderer's,
+//! a role or the chrome of the palette. The widths are estimates without a font
+//! ([`gamecraft_render::panel::text_w`]), the same in the layout and in the painter, so what is
+//! drawn stays in what was laid out and a click, a test and a picture agree.
+
+use crate::controls::{Command, KeyCaps, actions};
+use crate::place::Edit;
+use crate::{Ctx, Gm, PANEL_REFRESH_S};
+use gamecraft_project::locale::Translate;
+use gamecraft_render::inventory::Area;
+use gamecraft_render::panel::{self, PanelFrame, PanelRow, PanelRowKind};
+use gamecraft_world::World;
+use serde_json::{Value, json};
+
+/// The middle of the picture no panel enters: the central half of the width and the central
+/// 60 % of the height, as `[x, y, width, height]` in shares of the picture.
+pub const KEEP_CLEAR: [f64; 4] = [0.25, 0.2, 0.5, 0.6];
+
+/// The capital heights as shares of the frame's height: the strips and the chips, the panels;
+/// and the least, in pixels, that a short frame raises them to.
+const STRIP_CAPS: f64 = 0.018;
+const PANEL_CAPS: f64 = 0.022;
+pub const MIN_CAPS_PX: f64 = 9.0;
+
+/// The top strip: its height in capitals, and where its middle and its right segments start,
+/// as shares of the width.
+const STRIP_ROW: f64 = 2.4;
+const SEGMENT_MIDDLE_X: f64 = 0.27;
+const SEGMENT_RIGHT_X: f64 = 0.6;
+
+/// The bottom band: its three rows (the journal line, the chips, the take-back chips), a row
+/// in capitals, the padding above and below and around a chip, and the gap between chips, all
+/// in capitals of the strips.
+const BAND_ROWS: f64 = 3.0;
+const BAND_ROW: f64 = 2.0;
+const BAND_PAD: f64 = 0.5;
+const CHIP_PAD: f64 = 0.35;
+const CHIP_GAP: f64 = 0.5;
+
+/// The left panels: where they start, at the left edge, and that they end where [`KEEP_CLEAR`]
+/// begins, under the top strip and over the bottom band, at most this tall (a share of the
+/// height); a row, the title's band and the padding at the sides, in capitals, as the
+/// catalog's are.
+const LEFT_X: f64 = 0.012;
+const PANEL_MAX_H: f64 = 0.86;
+const PANEL_ROW: f64 = 2.0;
+/// The keys panel's rows: the strip's capitals and a denser row, so the mode's twenty-odd
+/// actions fit at 540 lines.
+const KEY_ROW: f64 = 1.6;
+const TITLE_BAND: f64 = 3.2;
+const ROW_PAD: f64 = 0.7;
+/// Most rows the keys panel lists: the game master's group has a few over twenty.
+const MAX_KEY_ROWS: usize = 64;
+
+/// How long the journal line stays, seconds, and over how many it fades; a refusal stays
+/// until the next command.
+pub const JOURNAL_S: f64 = 4.0;
+pub const JOURNAL_FADE_S: f64 = 0.5;
+
+/// The mode's own asks, journaled as every command is: they change nothing, so the journal
+/// line passes over them to the last command that did.
+const ASKS: [&str; 2] = ["gm.overview", "prefab.list"];
+
+/// The journal line as it stands: what the screen shows at the bottom centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JournalLine {
+    /// The tick of the entry; 0 for a refusal, which was not journaled.
+    pub tick: u64,
+    /// The command; empty for a refusal.
+    pub command: String,
+    /// What it was, a sentence in the language in use; for a refusal, why it was refused.
+    pub text: String,
+    /// Whether it is a refusal.
+    pub warning: bool,
+    /// The mode's clock when it came, seconds.
+    pub at_s: f64,
+}
+
+impl JournalLine {
+    /// `T4120 · gm.order · `, the tick and the command; nothing for a refusal.
+    pub fn head(&self) -> String {
+        if self.command.is_empty() {
+            String::new()
+        } else {
+            format!("T{} · {} · ", self.tick, self.command)
+        }
+    }
+
+    /// The whole line as text, for the console and the page's corner.
+    pub fn line(&self) -> String {
+        format!("{}{}", self.head(), self.text)
+    }
+
+    /// How opaque it is at `now_s`: whole until it begins to go [`JOURNAL_FADE_S`] before
+    /// [`JOURNAL_S`] is up, then fading to nothing; a refusal stays whole.
+    pub fn alpha(&self, now_s: f64) -> f32 {
+        if self.warning {
+            return 1.0;
+        }
+        let left = JOURNAL_S - (now_s - self.at_s);
+        ((left / JOURNAL_FADE_S).clamp(0.0, 1.0)) as f32
+    }
+}
+
+/// What the mode keeps for the screen between its layouts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Screen {
+    /// The key caps as the host binds the mode's actions; empty, the mode's own layer.
+    pub(crate) keys: KeyCaps,
+    /// The player's text size (0 or not a number: 1).
+    pub(crate) scale: f64,
+    /// Whether the window is paused.
+    pub(crate) paused: bool,
+    /// Whether the keys panel is open.
+    pub(crate) help: bool,
+    /// The journal line.
+    pub(crate) journal: Option<JournalLine>,
+    /// The first eight signs of the state hash, read once a second.
+    pub(crate) hash: Option<String>,
+    pub(crate) hash_at_s: Option<f64>,
+}
+
+/// A chip before it is placed: a key cap, a verb, what a click sends.
+struct Chip {
+    /// Its id in the frame: the action's, or `mouse.<what>` for one that says what a button
+    /// does.
+    id: String,
+    /// The key cap; empty for none.
+    key: String,
+    /// The verb.
+    verb: String,
+    /// Whether a click is its command (the dispatch reads the id).
+    click: bool,
+}
+
+/// [`KEEP_CLEAR`] in pixels of a picture of `size`.
+pub fn keep_clear(size: [f64; 2]) -> Area {
+    let [x, y, w, h] = KEEP_CLEAR;
+    Area {
+        x: (size[0] * x) as f32,
+        y: (size[1] * y) as f32,
+        w: (size[0] * w) as f32,
+        h: (size[1] * h) as f32,
+    }
+}
+
+/// Whether the two rectangles share a pixel.
+fn meet(a: &Area, b: &Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// The capital height of a text: `share` of the picture's height, times the player's text
+/// size, and never under [`MIN_CAPS_PX`].
+fn caps(height: f64, share: f64, scale: f64) -> f64 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    (height * share * scale).max(MIN_CAPS_PX)
+}
+
+/// The width a chip is given: what the painter needs for its key, its verb and its note
+/// ([`panel::chip_w`]), and a breath round it, so no verb is cut.
+fn chip_width(key: &str, verb: &str, detail: &str, caps: f64) -> f64 {
+    f64::from(panel::chip_w(key, verb, detail, caps as f32)) + CHIP_PAD * 2.0 * caps
+}
+
+/// The bottom band's place in the picture, in pixels: its width and height, where it starts
+/// (to the right of the catalog while that is shown), its top, and its capitals.
+struct Band {
+    w: f64,
+    h: f64,
+    x0: f64,
+    y: f64,
+    caps: f64,
+}
+
+/// What a command that places an entity again names it: a prefab's own name, or the
+/// entity's.
+fn named_again(command: &str, params: &Value, world: &World) -> Option<String> {
+    if command == "prefab.spawn" {
+        params
+            .get("prefab")
+            .and_then(Value::as_str)
+            .and_then(|id| world.prefabs.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone())
+    } else {
+        params
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_string)
+    }
+}
+
+/// What the redo chip says: the redo stack keeps the reverse of the edit it brings back
+/// (the undo of a placing is a removal), and the chip says it as it was first done.
+fn again_said(edit: &Edit, world: &World, texts: &dyn Translate) -> String {
+    match edit {
+        Edit::Removed { again, .. } => match again.as_slice() {
+            [(command, params)] => {
+                let named = named_again(command, params, world);
+                named.map_or_else(
+                    || texts.text("gm.edit.placed", &[("count", json!(1))]),
+                    |name| texts.text("gm.edit.named_placed", &[("name", json!(name))]),
+                )
+            }
+            many => texts.text("gm.edit.placed", &[("count", json!(many.len()))]),
+        },
+        other => edit_said(other, world, texts),
+    }
+}
+
+/// What an edit was, as the take-back chips say it.
+fn edit_said(edit: &Edit, world: &World, texts: &dyn Translate) -> String {
+    let count = |ids: &[gamecraft_world::EntityId]| json!(ids.len());
+    let name = |id: gamecraft_world::EntityId| match world.entity(id) {
+        Some(entity) if !entity.name.trim().is_empty() => json!(entity.name),
+        _ => json!(format!("entity {}", id.0)),
+    };
+    match edit {
+        Edit::Placed { ids } => match ids.as_slice() {
+            [one] => texts.text("gm.edit.named_placed", &[("name", name(*one))]),
+            _ => texts.text("gm.edit.placed", &[("count", count(ids))]),
+        },
+        Edit::Removed { ids, again } => match (ids.as_slice(), again.as_slice()) {
+            // One removed: its name while it stands, else the name it is given again.
+            ([one], _) => {
+                let named = world
+                    .entity(*one)
+                    .filter(|e| !e.name.trim().is_empty())
+                    .map(|e| e.name.clone())
+                    .or_else(|| {
+                        again
+                            .first()
+                            .and_then(|(command, params)| named_again(command, params, world))
+                    });
+                named.map_or_else(
+                    || texts.text("gm.edit.removed", &[("count", json!(1))]),
+                    |name| texts.text("gm.edit.named_removed", &[("name", json!(name))]),
+                )
+            }
+            _ => texts.text("gm.edit.removed", &[("count", count(ids))]),
+        },
+        Edit::Posed { from, .. } => texts.text("gm.edit.posed", &[("count", json!(from.len()))]),
+    }
+}
+
+/// What a journaled command was, as a sentence in the language in use: the tick and the
+/// command are the journal's own, this says what they did. A command it does not know, or a
+/// parameter it cannot read, says nothing (the head alone says it).
+pub fn journal_sentence(command: &str, params: &Value, texts: &dyn Translate) -> String {
+    let arg = |name: &str| params.get(name).cloned();
+    let said = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+    let len = |v: Option<Value>| v.and_then(|v| v.as_array().map(|a| json!(a.len())));
+    let count = || len(arg("entity")).unwrap_or(Value::Null);
+    let point = |v: Option<Value>| -> Option<(Value, Value)> {
+        let v = v?;
+        let x = v.get(0).and_then(Value::as_f64)?;
+        let z = v.get(1).and_then(Value::as_f64)?;
+        Some((json!(x), json!(z)))
+    };
+    match command {
+        "gm.order" => match arg("order").as_ref().and_then(Value::as_str) {
+            Some("move") => match point(arg("point")) {
+                Some((x, z)) => said(
+                    "gm.journal.gm.order.move",
+                    &[("count", count()), ("x", x), ("z", z)],
+                ),
+                None => String::new(),
+            },
+            Some("patrol") => said(
+                "gm.journal.gm.order.patrol",
+                &[
+                    ("count", count()),
+                    ("points", len(arg("route")).unwrap_or(Value::Null)),
+                ],
+            ),
+            Some("hold") => said("gm.journal.gm.order.hold", &[("count", count())]),
+            Some("guard") => said("gm.journal.gm.order.guard", &[("count", count())]),
+            _ => String::new(),
+        },
+        "gm.waypoint" => match (arg("remove"), point(arg("by"))) {
+            (Some(Value::Bool(true)), _) => said(
+                "gm.journal.gm.waypoint.removed",
+                &[("index", arg("index").unwrap_or(Value::Null))],
+            ),
+            (_, Some((x, z))) => said("gm.journal.gm.waypoint", &[("x", x), ("z", z)]),
+            _ => String::new(),
+        },
+        "gm.group" => match arg("formation") {
+            Some(formation) => said("gm.journal.gm.group.formation", &[("formation", formation)]),
+            None if arg("group").as_ref().and_then(Value::as_str) == Some("") => {
+                said("gm.journal.gm.group.left", &[("count", count())])
+            }
+            None => said(
+                "gm.journal.gm.group",
+                &[
+                    ("count", count()),
+                    ("group", arg("group").unwrap_or(Value::Null)),
+                ],
+            ),
+        },
+        "entity.remove_many" => said(
+            "gm.journal.entity.remove_many",
+            &[("count", len(arg("ids")).unwrap_or(Value::Null))],
+        ),
+        "entity.set" => said("gm.journal.entity.set", &[]),
+        "entity.set_component" => said(
+            "gm.journal.entity.set_component",
+            &[(
+                "component",
+                arg("component")
+                    .and_then(|c| c.get("type").cloned())
+                    .unwrap_or(Value::Null),
+            )],
+        ),
+        "ai.set" => said(
+            "gm.journal.ai.set",
+            &[("state", arg("state").unwrap_or(Value::Null))],
+        ),
+        "prefab.spawn" => said(
+            "gm.journal.prefab.spawn",
+            &[("prefab", arg("prefab").unwrap_or(Value::Null))],
+        ),
+        "entity.add" => said("gm.journal.entity.add", &[]),
+        "environment.set" => params
+            .as_object()
+            .and_then(|o| o.iter().find(|(_, v)| !v.is_null()))
+            .map_or_else(String::new, |(key, value)| {
+                said(
+                    "gm.journal.environment.set",
+                    &[("key", json!(key)), ("value", value.clone())],
+                )
+            }),
+        "objective.set" => said(
+            "gm.journal.objective.set",
+            &[
+                ("id", arg("id").unwrap_or(Value::Null)),
+                ("status", arg("status").unwrap_or(Value::Null)),
+            ],
+        ),
+        "timer.start" => said(
+            "gm.journal.timer.start",
+            &[("id", arg("id").unwrap_or(Value::Null))],
+        ),
+        "timer.stop" => said(
+            "gm.journal.timer.stop",
+            &[("id", arg("id").unwrap_or(Value::Null))],
+        ),
+        "edit.undo" => said("gm.journal.edit.undo", &[]),
+        "edit.redo" => said("gm.journal.edit.redo", &[]),
+        "sim.release" => said(
+            "gm.journal.sim.release",
+            &[("id", arg("entity").unwrap_or(Value::Null))],
+        ),
+        _ => String::new(),
+    }
+}
+
+impl Gm {
+    /// The window hands over the key caps of the mode's actions as its controls bind them
+    /// ([`KeyCaps::of`]) whenever the layers change: the chips show the keys a player
+    /// rebound. A host that gave none has the mode's own layer.
+    pub fn set_key_labels(&mut self, keys: KeyCaps) {
+        self.screen.keys = keys;
+    }
+
+    /// The player's text size, as the interface's settings give it (1 is the pack's own).
+    pub fn set_text_scale(&mut self, scale: f64) {
+        self.screen.scale = scale;
+    }
+
+    /// Whether the window is paused (its own `P`): the strip says whether the world runs.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.screen.paused = paused;
+    }
+
+    /// Whether the keys panel is open.
+    pub fn help_open(&self) -> bool {
+        self.screen.help
+    }
+
+    /// The journal line as it stands, for a test or a tool.
+    pub fn journal_line(&self) -> Option<&JournalLine> {
+        self.screen.journal.as_ref()
+    }
+
+    /// The keys panel opens or closes (the `gm_help` key, a click on the chips' last chip);
+    /// one panel of the left at a time.
+    pub(crate) fn help_key(&mut self) {
+        self.screen.help = !self.screen.help;
+        if self.screen.help {
+            self.set_panel(crate::Panel::Closed);
+        }
+    }
+
+    /// The screen's panels in a picture (or the window) of `size` pixels, with the pointer
+    /// in the same pixels: the catalog's when it is shown, then the top strip, the bottom
+    /// band and the left panel. `None` while the camera is not up or the size is not one.
+    pub fn panels(
+        &self,
+        world: &World,
+        size: [f64; 2],
+        pointer: Option<[f64; 2]>,
+        texts: &dyn Translate,
+    ) -> Option<PanelFrame> {
+        if !self.state.is_camera() {
+            return None;
+        }
+        let cursor = pointer;
+        let [w, h] = size;
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let caps = caps(h, STRIP_CAPS, self.screen.scale);
+        let mut frame = self.catalog_panel(size, cursor).unwrap_or_default();
+        // The catalog stands in for the left panel, and the bottom band starts to its right.
+        let catalog_shown = !frame.panels.is_empty();
+        let beside = frame
+            .panels
+            .iter()
+            .map(|p| f64::from(p.area.x + p.area.w))
+            .fold(0.0, f64::max);
+        let strip_h = (caps * STRIP_ROW).min(h * KEEP_CLEAR[1] * 0.5);
+        let band_h = (caps * (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0)).min(h * KEEP_CLEAR[1]);
+        self.top_strip(w, strip_h, caps, texts, &mut frame.panels);
+        self.bottom_band(
+            world,
+            Band {
+                w,
+                h,
+                x0: beside,
+                y: h - band_h,
+                caps,
+            },
+            texts,
+            &mut frame.panels,
+        );
+        if !catalog_shown {
+            self.left_panel(
+                world,
+                [w, h],
+                strip_h + caps * 0.6,
+                h - band_h - caps * 0.6,
+                texts,
+                &mut frame.panels,
+            );
+        }
+        // The rule holds whatever came: no panel enters the middle of the picture.
+        let clear = keep_clear(size);
+        frame.panels.retain(|p| !meet(&p.area, &clear));
+        frame.pointer = cursor.map(|[x, y]| [x as f32, y as f32]);
+        Some(frame)
+    }
+
+    /// The three texts of the top strip: the mode and what is under way; the world's clock
+    /// with whether it runs and its weather; the camera over the ground and the state hash.
+    fn strip_texts(&self, texts: &dyn Translate) -> [String; 3] {
+        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+        let what = match (&self.placing, &self.patrol) {
+            (Some(crate::Placing::Ghost(ghost)), _) => t(
+                "gm.what.placing",
+                &[(
+                    "prefab",
+                    json!(
+                        self.prefabs
+                            .get(ghost.prefab)
+                            .map_or("?", |p| p.id.as_str())
+                    ),
+                )],
+            ),
+            (Some(crate::Placing::Listing(_)), _) => t("gm.what.list", &[]),
+            (None, Some(points)) => t("gm.what.patrol", &[("count", json!(points.len()))]),
+            (None, None) if !self.selection.is_empty() => t(
+                "gm.what.selected",
+                &[("count", json!(self.selection.len()))],
+            ),
+            (None, None) => t("gm.what.free_camera", &[]),
+        };
+        let left = format!("{} · {}", t("gm.title", &[]), what);
+        let weather = self.overview().get("weather").filter(|w| w.is_object());
+        let number = |key: &str| {
+            weather
+                .and_then(|w| w.get(key))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+        };
+        let clock = crate::world_panel::clock_text(number("time_of_day_h"));
+        let running = t(
+            if self.screen.paused {
+                "gm.clock.paused"
+            } else {
+                "gm.clock.running"
+            },
+            &[],
+        );
+        let short = weather.map(|_| {
+            let percent = |value: f64| {
+                json!(t(
+                    "menu.percent",
+                    &[("percent", json!((value * 100.0).round()))]
+                ))
+            };
+            let said = t(
+                "gm.weather.short",
+                &[
+                    ("rain", percent(number("rain"))),
+                    ("mist", percent(number("mist"))),
+                ],
+            );
+            // How far can be seen, when the weather says so (0: it does not).
+            if number("visibility_m") > 0.0 {
+                format!(
+                    "{said}{}",
+                    t(
+                        "gm.weather.sight",
+                        &[("sight", json!(number("visibility_m").round()))]
+                    )
+                )
+            } else {
+                said
+            }
+        });
+        let short = short.unwrap_or_else(|| t("gm.weather.none", &[]));
+        let middle = [Some(clock), Some(running), Some(short)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let height = self
+            .above_ground_m()
+            .unwrap_or_else(|| self.camera.position().y);
+        let flight = t(
+            "gm.flight",
+            &[
+                ("height", json!(height.round().max(0.0))),
+                ("speed", json!(self.camera.speed_mps().round().max(0.0))),
+            ],
+        );
+        let right = match &self.screen.hash {
+            Some(hash) if !hash.is_empty() => format!("{flight} · {hash}"),
+            _ => flight,
+        };
+        [left, middle, right]
+    }
+
+    /// The top strip: three segments over the full width. The left one opens the inspector
+    /// (or calls a patrol off), the middle one the world panel; the right says and does
+    /// nothing.
+    fn top_strip(
+        &self,
+        w: f64,
+        height: f64,
+        caps: f64,
+        texts: &dyn Translate,
+        panels: &mut Vec<panel::Panel>,
+    ) {
+        let [left, middle, right] = self.strip_texts(texts);
+        let pad = caps * 0.7;
+        let segment =
+            |id: &str, x: f64, width: f64, text: String, detail: String, kind: PanelRowKind| {
+                PanelRow {
+                    id: id.into(),
+                    area: Area {
+                        x: x as f32,
+                        y: 0.0,
+                        w: width as f32,
+                        h: height as f32,
+                    },
+                    text,
+                    detail,
+                    kind,
+                }
+            };
+        let rows = vec![
+            segment(
+                "strip:mode",
+                pad,
+                (w * SEGMENT_MIDDLE_X - pad).max(caps),
+                left,
+                String::new(),
+                PanelRowKind::Choice { chosen: false },
+            ),
+            segment(
+                "strip:world",
+                w * SEGMENT_MIDDLE_X,
+                (w * (SEGMENT_RIGHT_X - SEGMENT_MIDDLE_X)).max(caps),
+                middle,
+                String::new(),
+                PanelRowKind::Choice { chosen: false },
+            ),
+            segment(
+                "strip:flight",
+                w * SEGMENT_RIGHT_X,
+                (w - w * SEGMENT_RIGHT_X - pad).max(caps),
+                String::new(),
+                right,
+                PanelRowKind::Line,
+            ),
+        ];
+        panels.push(panel::Panel {
+            area: Area {
+                x: 0.0,
+                y: 0.0,
+                w: w as f32,
+                h: height as f32,
+            },
+            title: String::new(),
+            caps: caps as f32,
+            rows,
+        });
+    }
+
+    /// The chips of the moment, what can be done now and only that: with a ghost, with the
+    /// list, with a patrol under way, with a selection, with nothing; the keys chip last.
+    fn chips(&self, texts: &dyn Translate) -> Vec<Chip> {
+        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+        let key = |action: &str| self.screen.keys.get(action).unwrap_or_default();
+        let act = |command: Command, verb: String| Chip {
+            id: command.id().into(),
+            key: key(command.id()),
+            verb,
+            click: true,
+        };
+        let mouse = |what: &str, verb: String, key: String, click: bool| Chip {
+            id: format!("mouse.{what}"),
+            key,
+            verb,
+            click,
+        };
+        let esc = || (t("gm.chip.cancel", &[]), t("gm.key.escape", &[]));
+        let mut chips = Vec::new();
+        match (&self.placing, &self.patrol) {
+            (Some(crate::Placing::Ghost(_)), _) => {
+                chips.push(mouse(
+                    "place",
+                    t("gm.gm_place", &[]),
+                    t("gm.key.lmb", &[]),
+                    false,
+                ));
+                chips.push(mouse(
+                    "keep",
+                    t("gm.mouse.keep", &[]),
+                    t("gm.key.shift", &[]),
+                    false,
+                ));
+                chips.push(act(
+                    Command::Rotate,
+                    t(
+                        "gm.mouse.turn",
+                        &[("deg", json!(crate::spawn::ROTATE_STEP_DEG))],
+                    ),
+                ));
+                chips.push(mouse(
+                    "turn",
+                    t("gm.mouse.turn", &[("deg", json!(crate::TURN_FINE_DEG))]),
+                    t("gm.key.wheel", &[]),
+                    false,
+                ));
+                let (verb, cap) = esc();
+                chips.push(mouse("cancel", verb, cap, true));
+            }
+            (Some(crate::Placing::Listing(_)), _) => {
+                chips.push(act(Command::Confirm, t("gm.chip.take", &[])));
+                let (verb, cap) = esc();
+                chips.push(mouse("cancel", verb, cap, true));
+            }
+            (None, Some(_)) => {
+                chips.push(mouse(
+                    "point",
+                    t("gm.chip.point", &[]),
+                    t("gm.key.lmb", &[]),
+                    false,
+                ));
+                chips.push(act(Command::Confirm, t("gm.chip.send", &[])));
+                let (verb, cap) = esc();
+                chips.push(mouse("cancel", verb, cap, true));
+            }
+            (None, None) => {
+                chips.push(mouse(
+                    "select",
+                    t("gm.mouse.select", &[]),
+                    t("gm.key.lmb", &[]),
+                    false,
+                ));
+                if self.selection.is_empty() {
+                    chips.push(act(Command::Place, t("gm.gm_place", &[])));
+                    chips.push(act(Command::Toggle, t("gm.game_master", &[])));
+                } else {
+                    chips.push(mouse(
+                        "move",
+                        t("gm.mouse.move", &[]),
+                        t("gm.key.rmb", &[]),
+                        false,
+                    ));
+                    chips.push(act(Command::Hold, t("gm.gm_hold", &[])));
+                    chips.push(act(Command::Patrol, t("gm.gm_patrol", &[])));
+                    chips.push(act(
+                        Command::Formation,
+                        t(&format!("gm.formation.{}", self.formation().said()), &[]),
+                    ));
+                    chips.push(act(Command::Group, t("gm.gm_group", &[])));
+                    chips.push(act(Command::TakeOver, t("gm.gm_take_over", &[])));
+                }
+            }
+        }
+        chips.push(Chip {
+            id: actions::HELP.into(),
+            key: key(actions::HELP),
+            verb: t("gm.gm_help", &[]),
+            click: true,
+        });
+        chips
+    }
+
+    /// The bottom band: the journal line centred, the chips from the left (those that fit),
+    /// the take-back chips from the right, in a strip that starts at `x0` (to the right of
+    /// the catalog while it is shown) and stands on the bottom edge.
+    fn bottom_band(
+        &self,
+        world: &World,
+        band: Band,
+        texts: &dyn Translate,
+        panels: &mut Vec<panel::Panel>,
+    ) {
+        let Band { w, h, x0, y, caps } = band;
+        let band_h = h - y;
+        let row_h = caps * BAND_ROW;
+        let pad = caps * BAND_PAD;
+        let mut rows = Vec::new();
+        if let Some(line) = &self.screen.journal {
+            let alpha = line.alpha(self.clock_s);
+            if alpha > 0.0 {
+                let head = line.head();
+                let width = f64::from(
+                    panel::text_w(&head, caps as f32) + panel::text_w(&line.text, caps as f32),
+                ) + pad * 2.0;
+                let width = width.min((w - x0 - pad * 2.0).max(caps));
+                let x = x0 + ((w - x0 - width) * 0.5).max(0.0);
+                rows.push(PanelRow {
+                    id: "journal".into(),
+                    area: Area {
+                        x: x as f32,
+                        y: (y + pad) as f32,
+                        w: width as f32,
+                        h: row_h as f32,
+                    },
+                    text: line.text.clone(),
+                    detail: String::new(),
+                    kind: PanelRowKind::Journal {
+                        head,
+                        warning: line.warning,
+                        alpha,
+                    },
+                });
+            }
+        }
+        let mut x = x0 + pad;
+        for chip in self.chips(texts) {
+            let width = chip_width(&chip.key, &chip.verb, "", caps);
+            if x + width > w - pad {
+                break;
+            }
+            rows.push(PanelRow {
+                id: format!("chip:{}", chip.id),
+                area: Area {
+                    x: x as f32,
+                    y: (y + pad + row_h) as f32,
+                    w: width as f32,
+                    h: row_h as f32,
+                },
+                text: chip.verb,
+                detail: String::new(),
+                kind: PanelRowKind::Chip {
+                    key: chip.key,
+                    dim: false,
+                    click: chip.click,
+                },
+            });
+            x += width + caps * CHIP_GAP;
+        }
+        let mut right = w - pad;
+        for (command, edit, said) in [
+            (
+                Command::Redo,
+                self.arrange.last_redo(),
+                again_said as fn(&Edit, &World, &dyn Translate) -> String,
+            ),
+            (
+                Command::Undo,
+                self.arrange.last_undo(),
+                edit_said as fn(&Edit, &World, &dyn Translate) -> String,
+            ),
+        ] {
+            let what = edit.map_or_else(String::new, |e| said(e, world, texts));
+            let detail = if what.is_empty() {
+                String::new()
+            } else {
+                format!("· {what}")
+            };
+            let verb = texts.text(&format!("gm.{}", command.id()), &[]);
+            let key = self.screen.keys.get(command.id()).unwrap_or_default();
+            let width = chip_width(&key, &verb, &detail, caps);
+            let x = (right - width).max(x0 + pad);
+            rows.push(PanelRow {
+                id: format!("chip:{}", command.id()),
+                area: Area {
+                    x: x as f32,
+                    y: (y + pad + row_h * 2.0) as f32,
+                    w: width as f32,
+                    h: row_h as f32,
+                },
+                text: verb,
+                detail,
+                kind: PanelRowKind::Chip {
+                    key,
+                    dim: what.is_empty(),
+                    click: true,
+                },
+            });
+            right = x - caps * CHIP_GAP;
+        }
+        panels.push(panel::Panel {
+            area: Area {
+                x: x0 as f32,
+                y: y as f32,
+                w: (w - x0) as f32,
+                h: band_h as f32,
+            },
+            title: String::new(),
+            caps: caps as f32,
+            rows,
+        });
+    }
+
+    /// The title and the rows of the left panel, unplaced: the keys panel's, or the open
+    /// panel's rows as they are (a label and its value; the chosen row marked).
+    fn left_rows(&self, world: &World, texts: &dyn Translate) -> Option<(String, Vec<PanelRow>)> {
+        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+        let unplaced = |id: String, text: String, detail: String, kind: PanelRowKind| PanelRow {
+            id,
+            area: Area::default(),
+            text,
+            detail,
+            kind,
+        };
+        if self.screen.help {
+            let rows = gamecraft_engine::controls::ACTIONS
+                .iter()
+                .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
+                .take(MAX_KEY_ROWS)
+                .map(|a| {
+                    let bound = self
+                        .screen
+                        .keys
+                        .get(a.id.as_ref())
+                        .unwrap_or_else(|| t("menu.not_bound", &[]));
+                    // Its label as the menus show it: the language's `action.<id>`, else the
+                    // action's own.
+                    let key = format!("action.{}", a.id);
+                    let label = t(&key, &[]);
+                    let label = if label == key {
+                        a.label.to_string()
+                    } else {
+                        label
+                    };
+                    unplaced(format!("key:{}", a.id), label, bound, PanelRowKind::Line)
+                })
+                .collect();
+            return Some((t("gm.panel.keys", &[]), rows));
+        }
+        let title = match self.panel() {
+            crate::Panel::Closed => return None,
+            crate::Panel::Inspector => t("gm.panel.inspector", &[]),
+            crate::Panel::World => t("gm.panel.world", &[]),
+        };
+        let rows = self.panel_rows(world);
+        if rows.is_empty() {
+            if self.panel() != crate::Panel::Inspector {
+                return None;
+            }
+            return Some((
+                title,
+                vec![unplaced(
+                    "row:none".into(),
+                    t("gm.panel.inspector.empty", &[]),
+                    String::new(),
+                    PanelRowKind::Line,
+                )],
+            ));
+        }
+        let chosen = self.chosen_row();
+        Some((
+            title,
+            rows.iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    unplaced(
+                        format!("row:{i}"),
+                        row.label.clone(),
+                        row.value.clone(),
+                        PanelRowKind::Choice {
+                            chosen: i == chosen,
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    /// The left panel between `top` and `bottom`, as tall as its rows, at most
+    /// [`PANEL_MAX_H`]: the rows that fit, and how many more there are.
+    fn left_panel(
+        &self,
+        world: &World,
+        [w, h]: [f64; 2],
+        top: f64,
+        bottom: f64,
+        texts: &dyn Translate,
+        panels: &mut Vec<panel::Panel>,
+    ) {
+        let Some((title, lines)) = self.left_rows(world, texts) else {
+            return;
+        };
+        let keys = self.screen.help;
+        let caps = caps(
+            h,
+            if keys { STRIP_CAPS } else { PANEL_CAPS },
+            self.screen.scale,
+        );
+        let row_h = caps * if keys { KEY_ROW } else { PANEL_ROW };
+        let pad = caps * ROW_PAD;
+        let max_h = (bottom - top).min(h * PANEL_MAX_H);
+        let fit = ((max_h - caps * TITLE_BAND - pad) / row_h).floor();
+        if !fit.is_finite() || fit < 1.0 {
+            return;
+        }
+        let fit = fit as usize;
+        let (shown, more) = if lines.len() > fit {
+            (fit.saturating_sub(1), lines.len() - fit + 1)
+        } else {
+            (lines.len(), 0)
+        };
+        let x = w * LEFT_X;
+        // It ends a breath before the middle of the picture, never on its line (a sum that
+        // rounds could step over it).
+        let width = (w * KEEP_CLEAR[0] - x - caps * 0.8).max(caps);
+        let row_area = |k: usize| Area {
+            x: (x + pad) as f32,
+            y: (top + caps * TITLE_BAND + row_h * k as f64) as f32,
+            w: (width - pad * 2.0) as f32,
+            h: (row_h * 0.92) as f32,
+        };
+        let mut rows: Vec<PanelRow> = lines
+            .into_iter()
+            .take(shown)
+            .enumerate()
+            .map(|(k, mut row)| {
+                row.area = row_area(k);
+                row
+            })
+            .collect();
+        if more > 0 {
+            rows.push(PanelRow {
+                id: "row:more".into(),
+                area: row_area(shown),
+                text: texts.text("menu.more_lines", &[("count", json!(more))]),
+                detail: String::new(),
+                kind: PanelRowKind::Line,
+            });
+        }
+        let height = caps * TITLE_BAND + row_h * rows.len() as f64 + pad;
+        panels.push(panel::Panel {
+            area: Area {
+                x: x as f32,
+                y: top as f32,
+                w: width as f32,
+                h: height as f32,
+            },
+            title,
+            caps: caps as f32,
+            rows,
+        });
+    }
+
+    /// After every event: the journal line (the last command the event sent, as the journal
+    /// holds it; a refusal it told), the state hash once a second, one panel of the left at
+    /// a time, and the text of the strips and the line for the console and the page's corner.
+    pub(crate) fn screen_after(
+        &mut self,
+        session: &gamecraft_engine::Session,
+        entries_before: usize,
+        told_before: usize,
+    ) {
+        let texts = session.texts();
+        let last = session
+            .journal()
+            .and_then(|j| j.entries.get(entries_before..))
+            .and_then(|new| {
+                new.iter()
+                    .rev()
+                    .find(|e| !ASKS.contains(&e.command.as_str()))
+            })
+            .map(|e| (e.tick, e.command.clone(), e.params.clone()));
+        if let Some((tick, command, params)) = last {
+            self.screen.journal = Some(JournalLine {
+                tick,
+                text: journal_sentence(&command, &params, &texts),
+                command,
+                warning: false,
+                at_s: self.clock_s,
+            });
+        } else if let Some(error) = self
+            .told
+            .get(told_before..)
+            .and_then(|new| new.iter().rev().find(|line| line.starts_with("Error: ")))
+        {
+            self.screen.journal = Some(JournalLine {
+                tick: 0,
+                command: String::new(),
+                text: error.get("Error: ".len()..).unwrap_or_default().to_string(),
+                warning: true,
+                at_s: self.clock_s,
+            });
+        }
+        if self
+            .screen
+            .hash_at_s
+            .is_none_or(|at| self.clock_s - at >= PANEL_REFRESH_S)
+        {
+            self.screen.hash_at_s = Some(self.clock_s);
+            self.screen.hash = session
+                .live()
+                .map(|sim| format!("{:016x}", sim.state_hash()))
+                .map(|hash| hash.chars().take(8).collect());
+        }
+        if self.panel() != crate::Panel::Closed {
+            self.screen.help = false;
+        }
+        // The strips and the journal line go with the rest of the text, while the camera is
+        // up; playing or off, the text is the player's own and says nothing of the mode.
+        if !self.state.is_camera() {
+            return;
+        }
+        let [left, middle, right] = self.strip_texts(&texts);
+        // The title is the strip's first segment, in the language in use (the text's own
+        // English one stands until the first event).
+        self.hud.title = left;
+        self.hud.strip = vec![middle, right];
+        self.hud.journal = self
+            .screen
+            .journal
+            .as_ref()
+            .map(JournalLine::line)
+            .unwrap_or_default();
+    }
+
+    /// A click on a row of the screen (not the catalog's): a chip sends its key's command,
+    /// the top strip's segments open a panel or call a patrol off, a row of the inspector
+    /// or the world panel becomes the one the keys act on. Whether it was one of these.
+    pub(crate) fn screen_click(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        row: &PanelRow,
+        effects: &mut Vec<crate::Effect>,
+    ) -> bool {
+        let Some((kind, id)) = row.id.split_once(':') else {
+            return false;
+        };
+        match kind {
+            "chip" => match Command::of(id) {
+                Some(command) => {
+                    self.command(command, ctx, effects);
+                    true
+                }
+                None if id == "mouse.cancel" => {
+                    let world = ctx.session.current_world();
+                    self.cancel(world);
+                    true
+                }
+                None => false,
+            },
+            "strip" => match id {
+                "mode" => {
+                    let world = ctx.session.current_world();
+                    if self.patrol.is_some() {
+                        self.cancel(world);
+                    } else if self.placing.is_none() {
+                        let next = if self.panel() == crate::Panel::Inspector {
+                            crate::Panel::Closed
+                        } else {
+                            crate::Panel::Inspector
+                        };
+                        self.set_panel(next);
+                    }
+                    true
+                }
+                "world" => {
+                    let next = if self.panel() == crate::Panel::World {
+                        crate::Panel::Closed
+                    } else {
+                        crate::Panel::World
+                    };
+                    self.set_panel(next);
+                    true
+                }
+                _ => false,
+            },
+            "row" => match id.parse::<usize>() {
+                Ok(at) => {
+                    self.choose_row(at);
+                    true
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Event, Flight, State, pixel};
+    use gamecraft_engine::Session;
+    use gamecraft_engine::controls::Input;
+    use gamecraft_render::Camera;
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Prefab as WorldPrefab, Shape, Terrain, TerrainSource,
+    };
+
+    /// The window the clicks are placed in, pixels.
+    const SIZE: [f64; 2] = [960.0, 540.0];
+
+    fn view() -> Camera {
+        Camera {
+            position: [2.5, 5.0, 10.0],
+            target: [2.5, 0.0, 0.0],
+            fov_y_deg: 60.0,
+        }
+    }
+
+    /// Two characters on flat ground and a crate to place, a timer for the world panel; the
+    /// game runs and the free camera is up.
+    fn directing() -> (Gm, Session) {
+        let mut world = World::new("Screen", 3);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        world.view.game_master = true;
+        for (name, x) in [("Scout", 0.0), ("Sentry", 5.0)] {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: [x, 0.0, 0.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        world.prefabs.push(WorldPrefab {
+            id: "crate".into(),
+            name: "Crate".into(),
+            components: vec![Component::Shape(Shape::default())],
+            children: Vec::new(),
+        });
+        let mut session = Session::new(world);
+        session
+            .run("timer.add", &json!({"id": "bell", "duration_s": 40}))
+            .unwrap();
+        session.run("sim.start", &json!({})).unwrap();
+        let mut gm = Gm::new(true);
+        send(&mut gm, &mut session, Event::Command(Command::Toggle));
+        assert_eq!(gm.state(), State::Camera);
+        (gm, session)
+    }
+
+    fn send(gm: &mut Gm, session: &mut Session, event: Event) -> Vec<crate::Effect> {
+        let mut ctx = Ctx {
+            session,
+            view: view(),
+        };
+        gm.handle(event, &mut ctx)
+    }
+
+    fn frame(gm: &mut Gm, session: &mut Session, dt_s: f64) {
+        send(
+            gm,
+            session,
+            Event::Frame(Flight {
+                dt_s,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
+        );
+    }
+
+    fn cursor(gm: &mut Gm, session: &mut Session, [x, y]: [f64; 2]) {
+        send(
+            gm,
+            session,
+            Event::Cursor {
+                x,
+                y,
+                width: SIZE[0],
+                height: SIZE[1],
+            },
+        );
+    }
+
+    fn button(
+        gm: &mut Gm,
+        session: &mut Session,
+        input: Input,
+        pressed: bool,
+    ) -> Vec<crate::Effect> {
+        send(gm, session, Event::Button(input, pressed))
+    }
+
+    fn click(gm: &mut Gm, session: &mut Session, at: [f64; 2]) -> Vec<crate::Effect> {
+        cursor(gm, session, at);
+        button(gm, session, Input::MouseLeft, true);
+        button(gm, session, Input::MouseLeft, false)
+    }
+
+    fn click_world(gm: &mut Gm, session: &mut Session, point: gamecraft_math::DVec3) {
+        let [x, y] = pixel(&gm.camera().unwrap(), point, SIZE).unwrap();
+        click(gm, session, [x, y]);
+    }
+
+    fn key(gm: &mut Gm, session: &mut Session, command: Command) -> Vec<crate::Effect> {
+        send(gm, session, Event::Command(command))
+    }
+
+    /// The screen as the window lays it out, with the cursor over nothing.
+    fn screen(gm: &Gm, session: &Session) -> PanelFrame {
+        gm.panels(session.current_world(), SIZE, None, &session.texts())
+            .expect("the camera is up")
+    }
+
+    /// The centre of a row of the screen, in its pixels.
+    fn centre(gm: &Gm, session: &Session, id: &str) -> [f64; 2] {
+        let [x, y] = screen(gm, session).row(id).expect(id).area.centre();
+        [f64::from(x), f64::from(y)]
+    }
+
+    fn chip(gm: &Gm, session: &Session, id: &str) -> (String, String) {
+        match &screen(gm, session).row(id).expect(id).kind {
+            PanelRowKind::Chip { key, dim, .. } => (key.clone(), dim.to_string()),
+            other => panic!("{id} is not a chip: {other:?}"),
+        }
+    }
+
+    fn chip_said(gm: &Gm, session: &Session, id: &str) -> (String, String) {
+        let row = screen(gm, session).row(id).expect(id).clone();
+        assert!(matches!(row.kind, PanelRowKind::Chip { .. }), "{id}");
+        (row.text.clone(), row.detail.clone())
+    }
+
+    /// The controls as a host binds them with two of the mode's actions rebound.
+    fn rebound() -> gamecraft_engine::controls::ActionMap {
+        let mut map = gamecraft_engine::controls::ActionMap::defaults();
+        crate::install(&mut map, true);
+        let hold = gamecraft_engine::controls::Binding::press(Input::KeyJ);
+        let help = gamecraft_engine::controls::Binding::press(Input::F2);
+        let _ = map.bind(actions::HOLD, hold, true);
+        let _ = map.bind(actions::HELP, help, true);
+        map
+    }
+
+    fn scout(session: &Session) -> gamecraft_world::EntityId {
+        session
+            .current_world()
+            .entities()
+            .find(|e| e.name == "Scout")
+            .unwrap()
+            .id
+    }
+
+    fn select_scout(gm: &mut Gm, session: &mut Session) {
+        click_world(gm, session, gamecraft_math::DVec3::new(0.0, 0.9, 0.0));
+        assert_eq!(gm.selection().as_slice(), [scout(session)]);
+    }
+
+    /// The ids of the chips, in the band's order.
+    fn chip_ids(gm: &Gm, session: &Session) -> Vec<String> {
+        screen(gm, session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .filter(|r| r.id.starts_with("chip:"))
+            .map(|r| r.id.trim_start_matches("chip:").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_layout_never_enters_keep_clear_and_no_text_is_under_nine_pixels() {
+        // Every state of the screen at three sizes: nothing enters the middle of the picture
+        // (the central half of the width and the central 60 % of the height), and no text is
+        // under 9 pixels, the shares raised to reach it on a short frame.
+        for size in [[960.0, 540.0], [1280.0, 720.0], [640.0, 360.0]] {
+            let (mut gm, mut session) = directing();
+            let clear = keep_clear(size);
+            let check = |gm: &Gm, session: &Session, what: &str| {
+                let frame = gm
+                    .panels(session.current_world(), size, None, &session.texts())
+                    .expect("the camera is up");
+                assert!(!frame.panels.is_empty(), "{what}: the screen is laid out");
+                for panel in &frame.panels {
+                    assert!(
+                        !meet(&panel.area, &clear),
+                        "{what} at {size:?}: {:?} enters KEEP_CLEAR",
+                        panel.area
+                    );
+                    assert!(panel.caps >= 9.0, "{what} at {size:?}: caps {}", panel.caps);
+                    for row in &panel.rows {
+                        assert!(row.area.w >= 0.0 && row.area.h > 0.0, "{what}: {row:?}");
+                    }
+                }
+            };
+            check(&gm, &session, "nothing selected");
+            select_scout(&mut gm, &mut session);
+            frame(&mut gm, &mut session, 0.5);
+            check(&gm, &session, "a selection");
+            key(&mut gm, &mut session, Command::Panel);
+            check(&gm, &session, "the inspector");
+            key(&mut gm, &mut session, Command::Panel);
+            frame(&mut gm, &mut session, 0.1);
+            check(&gm, &session, "the world panel");
+            key(&mut gm, &mut session, Command::Panel);
+            key(&mut gm, &mut session, Command::Help);
+            assert!(gm.help_open());
+            check(&gm, &session, "the keys panel");
+            key(&mut gm, &mut session, Command::Help);
+            key(&mut gm, &mut session, Command::Place);
+            check(&gm, &session, "the catalog");
+            let row = screen(&gm, &session)
+                .row("prefab:crate")
+                .unwrap()
+                .area
+                .centre();
+            click(
+                &mut gm,
+                &mut session,
+                [f64::from(row[0]), f64::from(row[1])],
+            );
+            assert!(gm.hud().title.contains("placing crate"));
+            check(&gm, &session, "a ghost");
+            // The same with the player's text size at its most.
+            gm.set_text_scale(2.0);
+            check(&gm, &session, "a ghost, text size 2");
+            gm.set_text_scale(f64::NAN);
+            check(&gm, &session, "a ghost, a text size that is not one: 1");
+            // Not a size, or the camera down: no screen.
+            assert!(
+                gm.panels(
+                    session.current_world(),
+                    [0.0, 540.0],
+                    None,
+                    &session.texts()
+                )
+                .is_none()
+            );
+            assert!(
+                gm.panels(
+                    session.current_world(),
+                    [f64::NAN, 540.0],
+                    None,
+                    &session.texts()
+                )
+                .is_none()
+            );
+            key(&mut gm, &mut session, Command::Toggle);
+            assert!(gm.state() == State::Playing);
+            assert!(
+                gm.panels(session.current_world(), size, None, &session.texts())
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn the_chips_are_what_can_be_done_now_and_only_that_with_the_host_s_keys() {
+        let (mut gm, mut session) = directing();
+        // Nothing selected: place, play, and the keys chip last, unbound.
+        assert_eq!(
+            chip_ids(&gm, &session),
+            [
+                "mouse.select",
+                "gm_place",
+                "game_master",
+                "gm_help",
+                "gm_redo",
+                "gm_undo",
+            ]
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_place"),
+            ("Tab".into(), "false".into())
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_help"),
+            (String::new(), "false".into())
+        );
+        assert_eq!(chip_said(&gm, &session, "chip:gm_help").0, "keys");
+        // The take-back chips are there, dim, with nothing to take back.
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_undo"),
+            ("Z".into(), "true".into())
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_redo"),
+            ("Y".into(), "true".into())
+        );
+        // A selection: the row of the sketch, the formation chip in the formation of the next order.
+        select_scout(&mut gm, &mut session);
+        assert_eq!(
+            chip_ids(&gm, &session),
+            [
+                "mouse.select",
+                "mouse.move",
+                "gm_hold",
+                "gm_patrol",
+                "gm_formation",
+                "gm_group",
+                "gm_take_over",
+                "gm_help",
+                "gm_redo",
+                "gm_undo",
+            ]
+        );
+        let (cap, _) = chip(&gm, &session, "chip:mouse.select");
+        assert_eq!(
+            cap, "LMB",
+            "a mouse chip says the button, not an action's key"
+        );
+        assert_eq!(chip_said(&gm, &session, "chip:gm_formation").0, "none");
+        key(&mut gm, &mut session, Command::Formation);
+        assert_eq!(chip_said(&gm, &session, "chip:gm_formation").0, "line");
+        assert_eq!(chip_said(&gm, &session, "chip:mouse.move").0, "move");
+        // A patrol under way: a point, send, cancel.
+        key(&mut gm, &mut session, Command::Patrol);
+        assert_eq!(
+            chip_ids(&gm, &session),
+            [
+                "mouse.point",
+                "gm_confirm",
+                "mouse.cancel",
+                "gm_help",
+                "gm_redo",
+                "gm_undo"
+            ]
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_confirm"),
+            ("Enter".into(), "false".into())
+        );
+        key(&mut gm, &mut session, Command::Help);
+        assert!(chip_ids(&gm, &session).contains(&"mouse.cancel".to_string()));
+        // The list: take, cancel; the ghost: place, keep, turn, turn, cancel.
+        gm.cancel(session.current_world());
+        key(&mut gm, &mut session, Command::Place);
+        assert_eq!(
+            chip_ids(&gm, &session),
+            [
+                "gm_confirm",
+                "mouse.cancel",
+                "gm_help",
+                "gm_redo",
+                "gm_undo"
+            ]
+        );
+        let row = screen(&gm, &session)
+            .row("prefab:crate")
+            .unwrap()
+            .area
+            .centre();
+        click(
+            &mut gm,
+            &mut session,
+            [f64::from(row[0]), f64::from(row[1])],
+        );
+        let ids = chip_ids(&gm, &session);
+        assert_eq!(
+            ids[..6],
+            [
+                "mouse.place",
+                "mouse.keep",
+                "gm_rotate",
+                "mouse.turn",
+                "mouse.cancel",
+                "gm_help"
+            ],
+            "{ids:?}"
+        );
+        assert_eq!(
+            chip_said(&gm, &session, "chip:gm_rotate"),
+            ("turn 90°".into(), String::new())
+        );
+        assert_eq!(chip_said(&gm, &session, "chip:mouse.turn").0, "turn 15°");
+        assert_eq!(
+            chip(&gm, &session, "chip:mouse.keep"),
+            ("Shift".into(), "false".into())
+        );
+        // The host's bindings show: a rebound hold, and a bound keys action.
+        let map = rebound();
+        gm.set_key_labels(KeyCaps::of(&map));
+        gm.cancel(session.current_world());
+        select_scout(&mut gm, &mut session);
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_hold"),
+            ("J".into(), "false".into())
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_help"),
+            ("F2".into(), "false".into())
+        );
+    }
+
+    #[test]
+    fn a_chip_s_click_is_its_key_s_command_and_the_journal_line_says_it() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        assert!(
+            gm.journal_line().is_none(),
+            "nothing was sent by the screen yet"
+        );
+        // The hold chip: a click sends the hold the H key sends.
+        let at = centre(&gm, &session, "chip:gm_hold");
+        assert!(click(&mut gm, &mut session, at).is_empty());
+        let entries = &session.journal().unwrap().entries;
+        let last = entries.last().unwrap();
+        assert_eq!(last.command, "gm.order");
+        assert_eq!(last.params["order"], "hold");
+        assert_eq!(last.params["entity"], json!([scout(&session).0]));
+        let line = gm.journal_line().expect("the journal line").clone();
+        assert_eq!(line.tick, last.tick);
+        assert_eq!(line.command, "gm.order");
+        assert_eq!(
+            line.line(),
+            format!("T{} · gm.order · 1 character holds", last.tick)
+        );
+        assert_eq!(
+            gm.hud().journal,
+            line.line(),
+            "the page's corner has the same line"
+        );
+        // The same as the key: a right-click's move is the journal's own entry, with its point.
+        let before = entries.len();
+        let [x, y] = pixel(
+            &gm.camera().unwrap(),
+            gamecraft_math::DVec3::new(2.0, 0.0, -6.0),
+            SIZE,
+        )
+        .unwrap();
+        cursor(&mut gm, &mut session, [x, y]);
+        button(&mut gm, &mut session, Input::MouseRight, true);
+        button(&mut gm, &mut session, Input::MouseRight, false);
+        let entries = &session.journal().unwrap().entries;
+        assert_eq!(entries.len(), before + 1, "one command, no ask between");
+        assert_eq!(entries.last().unwrap().command, "gm.order");
+        let line = gm.journal_line().unwrap().clone();
+        assert_eq!(line.text, "1 character moves to (2, -6)");
+        // A frame reads the panel (gm.overview, the mode's own ask): the line stays.
+        let said = line.line();
+        frame(&mut gm, &mut session, 0.5);
+        assert_eq!(gm.journal_line().unwrap().line(), said);
+        // The line is in the picture, whole, then fades out over the last half second of four.
+        let row = screen(&gm, &session)
+            .row("journal")
+            .cloned()
+            .expect("the line is shown");
+        let PanelRowKind::Journal {
+            alpha,
+            warning,
+            head,
+            ..
+        } = row.kind
+        else {
+            panic!("not the journal line");
+        };
+        assert!(!warning);
+        assert_eq!(head, format!("T{} · gm.order · ", line.tick));
+        assert!((alpha - 1.0).abs() < 1e-6);
+        // Three seconds on it begins to go: at 3.8 it is two fifths opaque.
+        frame(&mut gm, &mut session, 3.3);
+        let row = screen(&gm, &session)
+            .row("journal")
+            .cloned()
+            .expect("still shown, fading");
+        let PanelRowKind::Journal { alpha, .. } = row.kind else {
+            panic!("not the journal line");
+        };
+        assert!((alpha - 0.4).abs() < 0.05, "{alpha}");
+        frame(&mut gm, &mut session, 0.5);
+        assert!(
+            screen(&gm, &session).row("journal").is_none(),
+            "gone after four seconds"
+        );
+        assert_eq!(
+            gm.hud().journal,
+            said,
+            "the text keeps it until the next command"
+        );
+        // A mouse chip takes no click: a press on `LMB select` selects nothing and sends nothing.
+        let sent = session.journal().unwrap().entries.len();
+        let at = centre(&gm, &session, "chip:mouse.select");
+        click(&mut gm, &mut session, at);
+        assert_eq!(session.journal().unwrap().entries.len(), sent);
+        assert_eq!(gm.selection().len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_stays_in_the_journal_line_as_a_warning() {
+        let (mut gm, mut session) = directing();
+        // Nothing plays and nothing was taken back: the redo key's `edit.redo` is refused,
+        // and the refusal is the journal line until the next command.
+        session.run("sim.stop", &json!({})).unwrap();
+        key(&mut gm, &mut session, Command::Redo);
+        let line = gm.journal_line().expect("the refusal is shown").clone();
+        assert!(line.warning);
+        assert_eq!(line.command, "");
+        assert!(line.text.contains("nothing to redo"), "{}", line.text);
+        assert_eq!(line.head(), "");
+        assert_eq!(gm.hud().journal, line.text);
+        frame(&mut gm, &mut session, 10.0);
+        let row = screen(&gm, &session)
+            .row("journal")
+            .cloned()
+            .expect("a refusal stays");
+        assert!(
+            matches!(row.kind, PanelRowKind::Journal { warning: true, alpha, .. } if alpha == 1.0)
+        );
+    }
+
+    #[test]
+    fn the_take_back_chips_say_what_and_how_many_and_a_click_takes_it_back() {
+        let (mut gm, mut session) = directing();
+        // A crate is placed: the undo chip says what, the redo chip nothing (dim).
+        key(&mut gm, &mut session, Command::Place);
+        let row = screen(&gm, &session)
+            .row("prefab:crate")
+            .unwrap()
+            .area
+            .centre();
+        click(
+            &mut gm,
+            &mut session,
+            [f64::from(row[0]), f64::from(row[1])],
+        );
+        click_world(
+            &mut gm,
+            &mut session,
+            gamecraft_math::DVec3::new(8.0, 0.0, -4.0),
+        );
+        assert_eq!(gm.arrange().depth(), (1, 0));
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_undo"),
+            ("Z".into(), "false".into())
+        );
+        assert_eq!(
+            chip_said(&gm, &session, "chip:gm_undo"),
+            ("take back".into(), "· Crate placed".into())
+        );
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_redo"),
+            ("Y".into(), "true".into())
+        );
+        assert_eq!(chip_said(&gm, &session, "chip:gm_redo").1, "");
+        let crates = session.current_world().prefab_instances("crate").len();
+        assert_eq!(crates, 1);
+        // A click on the undo chip is the undo key: the crate is taken back with a command,
+        // the journal line says which, and the redo chip says what was taken back.
+        let at = centre(&gm, &session, "chip:gm_undo");
+        click(&mut gm, &mut session, at);
+        assert_eq!(session.current_world().prefab_instances("crate").len(), 0);
+        assert_eq!(gm.arrange().depth(), (0, 1));
+        assert_eq!(gm.journal_line().unwrap().command, "entity.remove_many");
+        assert_eq!(gm.journal_line().unwrap().text, "1 removed");
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_undo"),
+            ("Z".into(), "true".into())
+        );
+        // The redo chip says what it brings back, as it was first done.
+        assert_eq!(
+            chip_said(&gm, &session, "chip:gm_redo"),
+            ("again".into(), "· Crate placed".into())
+        );
+        // The redo chip does it again.
+        let at = centre(&gm, &session, "chip:gm_redo");
+        click(&mut gm, &mut session, at);
+        assert_eq!(session.current_world().prefab_instances("crate").len(), 1);
+        assert_eq!(gm.arrange().depth(), (1, 0));
+        assert_eq!(chip_said(&gm, &session, "chip:gm_undo").1, "· Crate placed");
+        // A selection dragged: one moved or turned.
+        click_world(
+            &mut gm,
+            &mut session,
+            gamecraft_math::DVec3::new(8.0, 0.5, -4.0),
+        );
+        frame(&mut gm, &mut session, 1.0);
+        let on = pixel(
+            &gm.camera().unwrap(),
+            gamecraft_math::DVec3::new(8.0, 0.5, -4.0),
+            SIZE,
+        )
+        .unwrap();
+        let to = pixel(
+            &gm.camera().unwrap(),
+            gamecraft_math::DVec3::new(8.0, 0.5, -2.0),
+            SIZE,
+        )
+        .unwrap();
+        cursor(&mut gm, &mut session, on);
+        button(&mut gm, &mut session, Input::MouseLeft, true);
+        cursor(&mut gm, &mut session, to);
+        button(&mut gm, &mut session, Input::MouseLeft, false);
+        assert!(gm.arrange().depth().0 >= 2);
+        assert_eq!(
+            chip_said(&gm, &session, "chip:gm_undo").1,
+            "· 1 moved or turned"
+        );
+        // A character removed: 1 removed, with its name when it was one.
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Delete);
+        assert_eq!(
+            chip_said(&gm, &session, "chip:gm_undo").1,
+            "· Scout removed"
+        );
+    }
+
+    #[test]
+    fn the_keys_panel_lists_the_mode_s_actions_with_their_keys_and_one_panel_of_the_left_at_a_time()
+    {
+        let (mut gm, mut session) = directing();
+        let ids = |gm: &Gm, session: &Session| -> Vec<String> {
+            screen(gm, session)
+                .panels
+                .iter()
+                .flat_map(|p| p.rows.iter())
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        // The keys chip (unbound by default) opens it; it lists the game master's actions.
+        assert!(!gm.help_open());
+        let at = centre(&gm, &session, "chip:gm_help");
+        click(&mut gm, &mut session, at);
+        assert!(gm.help_open());
+        let frame = screen(&gm, &session);
+        let keys = frame
+            .panels
+            .iter()
+            .find(|p| p.title == "keys")
+            .expect("the keys panel");
+        let listed: Vec<&str> = keys
+            .rows
+            .iter()
+            .map(|r| r.id.trim_start_matches("key:"))
+            .collect();
+        let actions: Vec<&str> = gamecraft_engine::controls::ACTIONS
+            .iter()
+            .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
+            .map(|a| a.id.as_ref())
+            .collect();
+        assert_eq!(listed, actions, "every action of the group, once");
+        let hold = keys.rows.iter().find(|r| r.id == "key:gm_hold").unwrap();
+        assert_eq!(hold.text, "Game master: hold where they stand");
+        assert_eq!(hold.detail, "H");
+        let help = keys.rows.iter().find(|r| r.id == "key:gm_help").unwrap();
+        assert_eq!(help.detail, "not bound");
+        assert!(matches!(hold.kind, PanelRowKind::Line));
+        // Opening the inspector closes it, and the other way round.
+        key(&mut gm, &mut session, Command::Panel);
+        assert!(!gm.help_open());
+        assert!(ids(&gm, &session).iter().any(|id| id.starts_with("row:")));
+        let _ = ids(&gm, &session);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Help);
+        assert!(gm.help_open());
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        assert!(!gm.help_open() && ids(&gm, &session).iter().any(|id| id.starts_with("row:")));
+        // The host's bindings are the keys panel's.
+        gm.set_key_labels(KeyCaps::of(&rebound()));
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Help);
+        let frame = screen(&gm, &session);
+        let help = frame
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .find(|r| r.id == "key:gm_help")
+            .unwrap();
+        assert_eq!(help.detail, "F2");
+    }
+
+    #[test]
+    fn the_inspector_and_the_world_panel_are_plain_rows_and_a_row_is_chosen() {
+        let (mut gm, mut session) = directing();
+        // Nothing to inspect: the panel says so, in one row.
+        key(&mut gm, &mut session, Command::Panel);
+        let layout = screen(&gm, &session);
+        let panel = layout
+            .panels
+            .iter()
+            .find(|p| p.title == "inspector")
+            .unwrap();
+        assert_eq!(panel.rows.len(), 1);
+        assert_eq!(panel.rows[0].id, "row:none");
+        assert_eq!(panel.rows[0].text, "Select something to inspect it.");
+        assert!(layout.row("row:none").is_some());
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        // A character selected: its attributes as label and value, the chosen row marked.
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        let rows = |gm: &Gm, session: &Session| -> Vec<(String, String, bool)> {
+            screen(gm, session)
+                .panels
+                .iter()
+                .flat_map(|p| p.rows.iter())
+                .filter(|r| r.id.starts_with("row:"))
+                .map(|r| {
+                    let chosen = matches!(&r.kind, PanelRowKind::Choice { chosen: true });
+                    (r.text.clone(), r.detail.clone(), chosen)
+                })
+                .collect()
+        };
+        let shown = rows(&gm, &session);
+        assert!(shown.len() >= 4, "{shown:?}");
+        // The rows are the inspector's own (its words are its own until card 4).
+        assert!(shown.iter().any(|(label, ..)| label == "Name"), "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|(label, value, _)| label == "Name" && value.starts_with("Scout (entity")),
+            "{shown:?}"
+        );
+        assert!(shown.iter().any(|(label, ..)| label == "Side"), "{shown:?}");
+        assert!(
+            shown.iter().any(|(.., chosen)| *chosen),
+            "a row is the one the keys act on"
+        );
+        // The down key moves the mark; a click on a row chooses it.
+        let marked = |gm: &Gm, session: &Session| -> usize {
+            rows(gm, session)
+                .iter()
+                .position(|(.., chosen)| *chosen)
+                .unwrap()
+        };
+        let before = marked(&gm, &session);
+        key(&mut gm, &mut session, Command::ListDown);
+        assert_ne!(marked(&gm, &session), before);
+        let at = centre(&gm, &session, "row:0");
+        click(&mut gm, &mut session, at);
+        assert_eq!(marked(&gm, &session), 0);
+        // The world panel: the mode's overview as rows, the first the one the keys act on.
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        let layout = screen(&gm, &session);
+        let world = layout.panels.iter().find(|p| p.title == "world").unwrap();
+        assert!(!world.rows.is_empty());
+        let chosen: Vec<usize> = world
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match &r.kind {
+                PanelRowKind::Choice { chosen: true } => Some(i),
+                PanelRowKind::Choice { chosen: false } => None,
+                other => panic!("a plain row: {other:?}"),
+            })
+            .collect();
+        assert_eq!(chosen, [0]);
+        let labels: Vec<&str> = world.rows.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            labels.contains(&"Rain") && labels.contains(&"Timer `bell`"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn the_top_strip_says_the_mode_the_clock_and_the_flight_and_its_segments_open_the_panels() {
+        let (mut gm, mut session) = directing();
+        gm.set_paused(true);
+        // A frame reads the ground under the camera: the strip says how high it flies.
+        frame(&mut gm, &mut session, 0.1);
+        let [left, middle, right] = gm.strip_texts(&session.texts());
+        assert_eq!(left, "Game master · free camera");
+        assert_eq!(middle, "14:00 · paused · rain 0 % · mist 0 %", "{middle}");
+        assert!(right.starts_with("5 m · 20 m/s"), "{right}");
+        assert!(!right.contains("·  ·"));
+        // A frame reads the state hash: the first eight signs, at the end of the strip.
+        frame(&mut gm, &mut session, 0.1);
+        let [_, _, right] = gm.strip_texts(&session.texts());
+        let hash = right.rsplit(" · ").next().unwrap();
+        assert_eq!(hash.len(), 8, "{right}");
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{hash}");
+        assert_eq!(gm.hud().strip.len(), 2);
+        // The flight follows the camera; a ghost, a patrol, a selection say what is under way.
+        gm.set_paused(false);
+        key(&mut gm, &mut session, Command::Place);
+        let row = screen(&gm, &session)
+            .row("prefab:crate")
+            .unwrap()
+            .area
+            .centre();
+        click(
+            &mut gm,
+            &mut session,
+            [f64::from(row[0]), f64::from(row[1])],
+        );
+        assert!(gm.strip_texts(&session.texts())[0].contains("placing crate"));
+        gm.cancel(session.current_world());
+        select_scout(&mut gm, &mut session);
+        assert_eq!(
+            gm.strip_texts(&session.texts())[0],
+            "Game master · 1 selected"
+        );
+        key(&mut gm, &mut session, Command::Patrol);
+        assert_eq!(
+            gm.strip_texts(&session.texts())[0],
+            "Game master · patrol: 0 points"
+        );
+        assert!(gm.patrol.is_some());
+        // The strip is three segments; the left opens the inspector (a patrol: calls it off).
+        let ids: Vec<String> = screen(&gm, &session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .map(|r| r.id.clone())
+            .collect();
+        assert!(ids.contains(&"strip:mode".to_string()));
+        assert!(ids.contains(&"strip:world".to_string()));
+        assert!(ids.contains(&"strip:flight".to_string()));
+        let at = centre(&gm, &session, "strip:mode");
+        click(&mut gm, &mut session, at);
+        assert!(
+            gm.patrol.is_none(),
+            "the strip's left segment calls a patrol off"
+        );
+        let at = centre(&gm, &session, "strip:mode");
+        click(&mut gm, &mut session, at);
+        assert!(
+            screen(&gm, &session).row("row:0").is_some(),
+            "the inspector"
+        );
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        // The middle segment opens the world panel.
+        let at = centre(&gm, &session, "strip:world");
+        click(&mut gm, &mut session, at);
+        frame(&mut gm, &mut session, 0.1);
+        assert!(
+            screen(&gm, &session)
+                .panels
+                .iter()
+                .any(|p| p.title == "world"),
+            "the world panel"
+        );
+        click(&mut gm, &mut session, at);
+        assert!(
+            screen(&gm, &session)
+                .panels
+                .iter()
+                .all(|p| p.title != "world")
+        );
+    }
+
+    #[test]
+    fn the_screen_speaks_the_language_in_use() {
+        let (mut gm, mut session) = directing();
+        session
+            .run("ui.setting", &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}))
+            .unwrap();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Help);
+        let frame = screen(&gm, &session);
+        let keys = frame
+            .panels
+            .iter()
+            .find(|p| p.title == "toetsen")
+            .expect("toetsen");
+        let hold = keys.rows.iter().find(|r| r.id == "key:gm_hold").unwrap();
+        assert_eq!(
+            (hold.text.as_str(), hold.detail.as_str()),
+            ("Spelleider: ter plaatse houden", "H")
+        );
+        key(&mut gm, &mut session, Command::Help);
+        assert_eq!(chip_said(&gm, &session, "chip:gm_hold").0, "vasthouden");
+        assert_eq!(chip_said(&gm, &session, "chip:gm_help").0, "toetsen");
+        let [left, _, _] = gm.strip_texts(&session.texts());
+        assert_eq!(left, "Spelleider · 1 geselecteerd");
+        // The journal line is a sentence of the language too.
+        let at = centre(&gm, &session, "chip:gm_hold");
+        click(&mut gm, &mut session, at);
+        let line = gm.journal_line().unwrap().clone();
+        assert!(line.text.contains("1 personage"), "{}", line.text);
+        assert_eq!(gm.hud().journal, line.line());
+        // Every text of the screen is one of the language's: none still says the key it asked.
+        for row in screen(&gm, &session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+        {
+            assert!(!row.text.contains('.'), "a key leaked: {:?}", row.text);
+        }
+    }
+}

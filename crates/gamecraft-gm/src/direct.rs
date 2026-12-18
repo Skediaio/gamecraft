@@ -109,6 +109,37 @@ impl Gm {
         self.direct.panel
     }
 
+    /// Opens `panel` in place of the one open (the screen's strips do; the key cycles), the
+    /// chosen row back to the first and the world panel's numbers read again.
+    pub(crate) fn set_panel(&mut self, panel: Panel) {
+        self.direct.panel = panel;
+        self.direct.row = 0;
+        self.direct.read_at_s = None;
+    }
+
+    /// The row of the open panel the keys act on.
+    pub(crate) fn chosen_row(&self) -> usize {
+        self.direct.row
+    }
+
+    /// The row of the open panel the keys act on from now (a click on a row).
+    pub(crate) fn choose_row(&mut self, row: usize) {
+        self.direct.row = row;
+    }
+
+    /// The last `gm.overview` the world panel and the screen's strips read.
+    pub(crate) fn overview(&self) -> &Value {
+        &self.direct.overview
+    }
+
+    /// How high the camera is over the ground, from the last frame.
+    pub(crate) fn above_ground_m(&self) -> Option<f64> {
+        self.direct
+            .above_m
+            .is_finite()
+            .then_some(self.direct.above_m)
+    }
+
     /// The rows of the open panel, for `world`.
     pub fn panel_rows(&self, world: &World) -> Vec<Row> {
         match self.direct.panel {
