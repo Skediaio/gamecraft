@@ -37,6 +37,15 @@ pub struct Prefab {
     pub kind: Kind,
     /// The tags an instance gets: the search finds a prefab by them too.
     pub tags: Vec<String>,
+    /// A hash of what the prefab is (its components and children, and those of the prefabs
+    /// nested in it): the key its picture is kept by, with its id and the picture's size
+    /// (`prefab.picture`). An edit gives another one.
+    pub content: u64,
+    /// The half extents `[x, z]` of its footprint when a click picks what it places as a box
+    /// (a shape, a model): its ghost is the turned rectangle of it, its front edge bold.
+    /// `None` for what has no box to show (a character's capsule, a zone, nothing
+    /// measurable): a ring then.
+    pub box_half: Option<[f64; 2]>,
 }
 
 /// The prefabs of the `prefab.list` answer (its `prefabs: [{id, name, instances, ...}]`) with
@@ -70,9 +79,66 @@ pub fn prefabs(world: &World, listed: &Value) -> Vec<Prefab> {
                 height_m,
                 kind: catalog::kind_of(world, prefab, 0),
                 tags: catalog::tags_of(prefab),
+                content: gamecraft_engine::prefab_content(world, id),
+                box_half: box_half(world, prefab),
             })
         })
         .collect()
+}
+
+/// The half extents of the box `prefab` takes on the ground, in its own frame, when a click
+/// would pick it as a box ([`crate::pick::Volume::Box`]): a model's measured bounds (times
+/// its scale), a shape's (a prism's: its outline's bounds when they are a box). `None` when a
+/// character comes first (a click picks a capsule: its ghost is a ring) or nothing draws.
+fn box_half(world: &World, prefab: &WorldPrefab) -> Option<[f64; 2]> {
+    let first_child = prefab
+        .children
+        .first()
+        .map(|child| child.components.as_slice())
+        .unwrap_or(&[]);
+    let mut drawn = prefab.components.iter().chain(first_child);
+    if drawn
+        .clone()
+        .any(|component| matches!(component, Component::Character(_)))
+    {
+        return None;
+    }
+    drawn.find_map(|component| match component {
+        Component::Model(model) => world.model_bounds(&model.asset).map(|b| {
+            let [min_x, _, min_z] = b.min;
+            let [max_x, _, max_z] = b.max;
+            [
+                (max_x - min_x) * 0.5 * model.scale,
+                (max_z - min_z) * 0.5 * model.scale,
+            ]
+        }),
+        Component::Shape(shape) => {
+            let span = match shape.kind {
+                gamecraft_world::ShapeKind::Prism => {
+                    let mut lo = DVec3::splat(f64::INFINITY);
+                    let mut hi = DVec3::splat(f64::NEG_INFINITY);
+                    for point in &shape.outline {
+                        let at = DVec3::new(
+                            point.first().copied().unwrap_or(0.0),
+                            0.0,
+                            point.get(1).copied().unwrap_or(0.0),
+                        );
+                        lo = lo.min(at);
+                        hi = hi.max(at);
+                    }
+                    let span = (hi - lo) * 0.5;
+                    (span.x.is_finite() && span.z.is_finite() && span.x > 0.0 && span.z > 0.0)
+                        .then_some([span.x, span.z])
+                }
+                _ => None,
+            };
+            span.or_else(|| {
+                let [sx, _, sz] = shape.size;
+                Some([sx * 0.5, sz * 0.5])
+            })
+        }
+        _ => None,
+    })
 }
 
 /// The reach in the ground plane and the height of one component: a shape's footprint and

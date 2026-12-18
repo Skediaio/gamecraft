@@ -10,8 +10,10 @@
 //! id). While nothing plays, the keys are the session's own `edit.undo` and `edit.redo`.
 
 use crate::pick::{self, Volume};
+use crate::spawn::Prefab;
 use crate::{CLICK_SLOP_PX, Ctx, Gm, Placing, apart};
 use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
+use gamecraft_project::locale::Translate;
 use gamecraft_render::{Tracer, TracerLook};
 use gamecraft_world::{Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
@@ -39,11 +41,30 @@ pub const MOVE_MIN_M: f64 = 0.05;
 const SLOPE_SAMPLES: u32 = 8;
 /// Segments of a footprint's ring.
 const RING_SEGMENTS: u32 = 24;
+/// The segments round the heading that are the bold front: a third of the ring.
+const FRONT_SEGMENTS: u32 = 8;
+/// How many lines, side by side, a bold line is drawn with.
+const BOLD_LINES: u32 = 3;
+/// How far apart a bold line's lines are, as a share of the radius (of the narrower half of
+/// a rectangle).
+const BOLD_GAP: f64 = 0.05;
+/// The arrowhead at the front: its base is this share of the radius (of the rectangle's
+/// narrowest half, times two) wide, and it is nearly as long as that.
+const HEAD_SHARE: f64 = 1.0 / 6.0;
 /// How far the ghost's lines are lifted off the ground, metres.
 const LIFT_M: f64 = 0.06;
 /// The ghost where it can stand and where it cannot, linear RGB.
 const FREE_RGB: [f64; 3] = [0.15, 1.0, 0.25];
 const BLOCKED_RGB: [f64; 3] = [1.0, 0.05, 0.05];
+/// The ring round what stands in a refused ghost's way: the `warning` role of the default
+/// palette, as the overlay's lines take a colour and not a role.
+pub fn blocker_look() -> TracerLook {
+    TracerLook::of_color(
+        gamecraft_project::palette::Palette::Default
+            .colors()
+            .warning,
+    )
+}
 
 /// Why a prefab cannot stand at a place.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +84,22 @@ pub enum Blocked {
 }
 
 impl Blocked {
+    /// The sentence the cursor card tells, in the language in use (`gm.blocked.*`).
+    pub fn said_in(&self, texts: &dyn Translate) -> String {
+        match self {
+            Blocked::Steep { rise_m } => texts.text(
+                "gm.blocked.steep",
+                &[("rise", json!(format!("{rise_m:.1}")))],
+            ),
+            Blocked::Occupied { by, name } if name.trim().is_empty() => {
+                texts.text("gm.blocked.unnamed", &[("id", json!(by.0))])
+            }
+            Blocked::Occupied { name, .. } => {
+                texts.text("gm.blocked.occupied", &[("name", json!(name))])
+            }
+        }
+    }
+
     /// The sentence the panel tells.
     pub fn said(&self) -> String {
         match self {
@@ -155,46 +192,185 @@ fn line(from: DVec3, to: DVec3, look: TracerLook, out: &mut Vec<Tracer>) {
     }
 }
 
-/// The lines of a footprint at `at`: a ring of `radius_m`, a post of `height_m`, a heading
-/// along `yaw_deg`, green where it can stand; red, with a cross over the ring, where not.
-pub fn footprint(
+/// The lines of the ghost of `prefab` at `at`, turned `yaw_deg` (`docs/design/game-master-ui.md`,
+/// §5). What the prefab is decides the shape: the turned rectangle of its footprint
+/// ([`Prefab::box_half`]) for a box, a ring of its reach for the rest; either way its front
+/// third is bold, centred on its heading, an arrowhead lies on the ground pointing out of it,
+/// and there is no post (the height is in the card at the cursor). Green where it can stand;
+/// red, with a cross over the footprint, where not.
+pub fn ghost_footprint(
+    prefab: &Prefab,
     at: DVec3,
-    radius_m: f64,
-    height_m: f64,
     yaw_deg: f64,
     blocked: bool,
     out: &mut Vec<Tracer>,
 ) {
+    match prefab.box_half {
+        Some(half) if half.iter().all(|v| v.is_finite() && *v > 0.0) => {
+            rectangle(at, half, yaw_deg, blocked, out);
+        }
+        _ => footprint(at, prefab.radius_m, yaw_deg, blocked, out),
+    }
+}
+
+/// A linear colour channel to its byte on the sRGB curve (IEC 61966-2-1), as a tracer's
+/// colours are given.
+fn byte(linear: f64) -> u8 {
+    let l = if linear.is_finite() {
+        linear.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let e = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.ppowf(1.0 / 2.4) - 0.055
+    };
+    (e * 255.0).round() as u8
+}
+
+/// The looks of a ghost: its thin lines, in the colour itself and dim, and its bold ones,
+/// bright and lightened halfway to white ([`TracerLook::of_color`]).
+fn looks(blocked: bool) -> (TracerLook, TracerLook) {
+    let colour = if blocked { BLOCKED_RGB } else { FREE_RGB };
+    let thin = TracerLook {
+        glow_rgb: colour.map(|c| byte(c * 0.3)),
+        core_rgb: colour.map(|c| byte(c * 0.7)),
+    };
+    (thin, TracerLook::of_color(colour))
+}
+
+/// The vector to the right of a yaw, on the ground.
+fn right_of(yaw_deg: f64) -> DVec3 {
+    let (s, c) = gamecraft_math::deg_to_rad(yaw_deg).psin_cos();
+    DVec3::new(c, 0.0, -s)
+}
+
+/// A line as several side by side, each a parallel of it: a bold one.
+fn bold_line(from: DVec3, to: DVec3, gap: f64, look: TracerLook, out: &mut Vec<Tracer>) {
+    let along = to - from;
+    let across = DVec3::new(along.z, 0.0, -along.x);
+    let len = across.length();
+    if !(len.is_finite() && len > 0.0 && gap.is_finite() && gap > 0.0) {
+        line(from, to, look, out);
+        return;
+    }
+    let across = across / len;
+    let spread = gap * f64::from(BOLD_LINES - 1) * 0.5;
+    for i in 0..BOLD_LINES {
+        let offset = across * (spread - gap * f64::from(i));
+        line(from + offset, to + offset, look, out);
+    }
+}
+
+/// The arrowhead on the ground whose base is centred on `front`, across the heading `yaw_deg`,
+/// `width` wide: its outline and two lines within, all bold.
+fn arrowhead(front: DVec3, yaw_deg: f64, width: f64, look: TracerLook, out: &mut Vec<Tracer>) {
+    if !(width.is_finite() && width > 0.0) {
+        return;
+    }
+    let forward = yaw_forward(yaw_deg);
+    let right = right_of(yaw_deg);
+    let half = width * 0.5;
+    let tip = front + forward * (width * 0.9);
+    let left = front - right * half;
+    let r = front + right * half;
+    let inner_l = front - right * (half / 3.0);
+    let inner_r = front + right * (half / 3.0);
+    for (a, b) in [
+        (left, tip),
+        (r, tip),
+        (left, r),
+        (inner_l, tip),
+        (inner_r, tip),
+    ] {
+        bold_line(a, b, width * BOLD_GAP, look, out);
+    }
+}
+
+/// The lines of a ring footprint at `at`: the ghost of what has no box to show (a character's
+/// capsule, a zone, a trigger), and the mark of an entity being dragged from where it stood.
+/// A ring of `radius_m` with its front third bold, centred on the heading `yaw_deg`, and an
+/// arrowhead pointing out of it.
+pub fn footprint(at: DVec3, radius_m: f64, yaw_deg: f64, blocked: bool, out: &mut Vec<Tracer>) {
     if !(at.is_finite() && radius_m.is_finite() && radius_m > 0.0) {
         return;
     }
-    let look = TracerLook::of_color(if blocked { BLOCKED_RGB } else { FREE_RGB });
+    let (thin, bold) = looks(blocked);
     let base = at + DVec3::Y * LIFT_M;
-    let point = |k: u32| {
-        let angle = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(RING_SEGMENTS);
-        base + DVec3::new(angle.pcos() * radius_m, 0.0, angle.psin() * radius_m)
+    let middle = i64::from(RING_SEGMENTS / 2);
+    let point = |k: i64| {
+        let turned = 360.0 * (k - middle) as f64 / f64::from(RING_SEGMENTS);
+        base + yaw_forward(yaw_deg + turned) * radius_m
     };
+    let front_from = middle - i64::from(FRONT_SEGMENTS / 2);
+    let front_to = middle + i64::from(FRONT_SEGMENTS / 2);
     for k in 0..RING_SEGMENTS {
-        line(point(k), point(k + 1), look, out);
+        let k = i64::from(k);
+        let (from, to) = (point(k), point(k + 1));
+        if (front_from..front_to).contains(&k) {
+            bold_line(from, to, radius_m * BOLD_GAP, bold, out);
+        } else {
+            line(from, to, thin, out);
+        }
     }
-    if height_m.is_finite() {
-        line(at, at + DVec3::Y * height_m, look, out);
-    }
-    line(base, base + yaw_forward(yaw_deg) * radius_m, look, out);
+    let width = radius_m * HEAD_SHARE;
+    arrowhead(
+        base + yaw_forward(yaw_deg) * radius_m,
+        yaw_deg,
+        width,
+        bold,
+        out,
+    );
     if blocked {
         let d = radius_m * core::f64::consts::FRAC_1_SQRT_2;
         line(
             base + DVec3::new(-d, 0.0, -d),
             base + DVec3::new(d, 0.0, d),
-            look,
+            bold,
             out,
         );
         line(
             base + DVec3::new(-d, 0.0, d),
             base + DVec3::new(d, 0.0, -d),
-            look,
+            bold,
             out,
         );
+    }
+}
+
+/// The lines of the ghost of a box: the turned rectangle of its footprint, its front edge
+/// bold, an arrowhead in front of it, a cross over it where it cannot stand.
+fn rectangle(at: DVec3, half: [f64; 2], yaw_deg: f64, blocked: bool, out: &mut Vec<Tracer>) {
+    let [hx, hz] = half;
+    if !(at.is_finite() && hx.is_finite() && hz.is_finite() && hx > 0.0 && hz > 0.0) {
+        return;
+    }
+    let (thin, bold) = looks(blocked);
+    let base = at + DVec3::Y * LIFT_M;
+    let forward = yaw_forward(yaw_deg);
+    let right = right_of(yaw_deg);
+    // A local point `[x, z]` of the footprint: its front is -Z, its right is +X.
+    let local = |x: f64, z: f64| base + right * x - forward * z;
+    let front_l = local(-hx, -hz);
+    let front_r = local(hx, -hz);
+    let back_r = local(hx, hz);
+    let back_l = local(-hx, hz);
+    let narrow = hx.min(hz);
+    bold_line(front_l, front_r, narrow * BOLD_GAP, bold, out);
+    for (from, to) in [(front_r, back_r), (back_r, back_l), (back_l, front_l)] {
+        line(from, to, thin, out);
+    }
+    arrowhead(
+        local(0.0, -hz),
+        yaw_deg,
+        narrow * HEAD_SHARE * 2.0,
+        bold,
+        out,
+    );
+    if blocked {
+        line(front_l, back_r, bold, out);
+        line(front_r, back_l, bold, out);
     }
 }
 
@@ -791,7 +967,7 @@ impl Gm {
         }
         for (pose, reach) in &moving.starts {
             let at = DVec3::from_array(pose.position) + moving.delta;
-            footprint(at, *reach + 0.25, f64::NAN, pose.yaw_deg, false, out);
+            footprint(at, *reach + 0.25, pose.yaw_deg, false, out);
         }
     }
 }
@@ -803,6 +979,7 @@ mod tests {
     use gamecraft_engine::Session;
     use gamecraft_engine::controls::Input;
     use gamecraft_render::Camera;
+    use gamecraft_render::panel::PanelRowKind;
     use gamecraft_world::{
         Character, Component, EntityDraft, Prefab as WorldPrefab, Shape, Terrain, TerrainSource,
     };
@@ -921,11 +1098,13 @@ mod tests {
     fn a_row_of_the_catalog_is_clicked_and_the_prefab_placed_where_it_can_stand() {
         let (mut gm, mut session) = directing();
         assert!(
-            gm.catalog_panel(SIZE, None).is_none(),
+            gm.catalog_panel(SIZE, None, &session.texts()).is_none(),
             "no catalog until it is asked"
         );
         key(&mut gm, &mut session, Command::Place);
-        let panel = gm.catalog_panel(SIZE, None).expect("the catalog is open");
+        let panel = gm
+            .catalog_panel(SIZE, None, &session.texts())
+            .expect("the catalog is open");
         let ids: Vec<&str> = panel.panels[0].rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -947,7 +1126,7 @@ mod tests {
         );
         assert!(!gm.is_typing());
         assert!(gm.hud().title.contains("placing crate"), "{:?}", gm.hud());
-        assert!(gm.catalog_panel(SIZE, None).is_some());
+        assert!(gm.catalog_panel(SIZE, None, &session.texts()).is_some());
         assert!(commands(&session).is_empty(), "choosing places nothing");
         // Over the panel there is no ghost; over free ground a green one.
         assert!(gm.markers(session.current_world()).is_empty());
@@ -955,10 +1134,28 @@ mod tests {
         let at = over(&gm, free);
         cursor(&mut gm, &mut session, at);
         assert_eq!(gm.ghost_blocked(), None);
-        let green = TracerLook::of_color(FREE_RGB);
         let lines = gm.markers(session.current_world());
-        assert_eq!(lines.len(), 24 + 2);
-        assert!(lines.iter().all(|t| t.look == green));
+        assert_eq!(
+            lines.len(),
+            3 + 3 + 5 * 3,
+            "its rectangle, its front edge in three lines, its arrow"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|t| t.look.glow_rgb[1] > t.look.glow_rgb[0])
+        );
+        // The cursor card beside the pointer: what, how tall, how far turned; no refusal.
+        let frame = gm
+            .panels(session.current_world(), SIZE, Some(at), &session.texts())
+            .expect("the camera is up");
+        let card = frame.row("cursor").expect("the cursor card");
+        assert_eq!(card.text, "Crate");
+        assert!(card.detail.contains(" m · "), "{}", card.detail);
+        assert!(card.detail.ends_with('°'), "{}", card.detail);
+        assert!(frame.row("cursor:why").is_none());
+        let [cx, cy] = card.area.centre();
+        assert!((f64::from(cx) - at[0]).abs() < 300.0 && (f64::from(cy) - at[1]).abs() < 120.0);
         // The wheel turns it 15 degrees a notch; Shift and a click places and keeps the ghost.
         send(&mut gm, &mut session, Event::Wheel(true));
         send(&mut gm, &mut session, Event::Wheel(true));
@@ -981,8 +1178,70 @@ mod tests {
         assert!(matches!(gm.ghost_blocked(), Some(Blocked::Occupied { .. })));
         let red = TracerLook::of_color(BLOCKED_RGB);
         let lines = gm.markers(session.current_world());
-        assert_eq!(lines.len(), 24 + 2 + 2);
-        assert!(lines.iter().all(|t| t.look == red));
+        let (blocker, ghost): (Vec<&Tracer>, Vec<&Tracer>) =
+            lines.iter().partition(|t| t.look == blocker_look());
+        assert_eq!(
+            ghost.len(),
+            3 + 3 + 5 * 3 + 2,
+            "the red ghost with its cross"
+        );
+        assert_eq!(blocker.len(), 16, "the footprint of what stands in the way");
+        assert!(ghost.iter().any(|t| t.look == red));
+        // From the moment the ghost is red, before any click, the cursor card says why,
+        // in the warning role, beside the pointer; the rest of the screen keeps the middle
+        // of the picture clear.
+        let frame = gm
+            .panels(session.current_world(), SIZE, Some(at), &session.texts())
+            .expect("the camera is up");
+        let why = frame.row("cursor:why").expect("the refusal");
+        assert_eq!(why.kind, PanelRowKind::Warning);
+        assert!(
+            why.text.starts_with("Cannot stand here: ") && why.text.contains("stands in the way"),
+            "{}",
+            why.text
+        );
+        let [cx, cy] = why.area.centre();
+        assert!(
+            (f64::from(cx) - at[0]).abs() < 300.0 && (f64::from(cy) - at[1]).abs() < 120.0,
+            "the reason is beside the cursor {at:?}: {:?}",
+            why.area
+        );
+        let clear = crate::keep_clear(SIZE);
+        for panel in frame
+            .panels
+            .iter()
+            .filter(|p| !p.rows.is_empty() && p.rows[0].id != "cursor")
+        {
+            assert!(
+                !(f64::from(panel.area.x) < f64::from(clear.x + clear.w)
+                    && f64::from(clear.x) < f64::from(panel.area.x + panel.area.w)
+                    && f64::from(panel.area.y) < f64::from(clear.y + clear.h)
+                    && f64::from(clear.y) < f64::from(panel.area.y + panel.area.h)),
+                "a panel enters KEEP_CLEAR: {:?}",
+                panel.area
+            );
+        }
+        // In Flemish Dutch the same, in so many words.
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        let frame = gm
+            .panels(session.current_world(), SIZE, Some(at), &session.texts())
+            .expect("the camera is up");
+        let said = frame.row("cursor:why").expect("the refusal").text.clone();
+        assert!(
+            said.starts_with("Kan hier niet staan: ") && said.contains("staat in de weg"),
+            "{said}"
+        );
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "en", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
         let _ = gm.take_told();
         click(&mut gm, &mut session, at);
         assert_eq!(crates(&session).len(), 2);
@@ -1002,7 +1261,7 @@ mod tests {
         let third = over(&gm, DVec3::new(8.0, 0.0, 4.0));
         click(&mut gm, &mut session, third);
         assert_eq!(crates(&session).len(), 3);
-        assert!(gm.catalog_panel(SIZE, None).is_none());
+        assert!(gm.catalog_panel(SIZE, None, &session.texts()).is_none());
         assert!(!gm.hud().title.contains("placing"));
         // The journal holds the three commands an agent would have sent.
         let journal = commands(&session);
@@ -1187,8 +1446,192 @@ mod tests {
             let _ = standing(world, heights, at, r, &[]);
         }
         let mut out = Vec::new();
-        footprint(DVec3::NAN, 1.0, 2.0, 0.0, true, &mut out);
-        footprint(free, f64::NAN, 2.0, 0.0, true, &mut out);
+        footprint(DVec3::NAN, 1.0, 0.0, true, &mut out);
+        footprint(free, f64::NAN, 0.0, true, &mut out);
+        assert!(out.is_empty());
+    }
+
+    /// A prefab as the catalog lists it, with what its ghost is.
+    fn ghost_prefab(radius_m: f64, box_half: Option<[f64; 2]>) -> Prefab {
+        Prefab {
+            id: "thing".into(),
+            name: "Thing".into(),
+            instances: 0,
+            radius_m,
+            height_m: 2.0,
+            kind: crate::catalog::Kind::Objects,
+            tags: Vec::new(),
+            content: 0,
+            box_half,
+        }
+    }
+
+    /// Where the lines of a ghost lie: the midpoint of every line.
+    fn mids(tracers: &[&Tracer]) -> Vec<DVec3> {
+        tracers
+            .iter()
+            .map(|t| {
+                let (from, to) = (DVec3::from(t.from), DVec3::from(t.to));
+                (from + to) * 0.5
+            })
+            .collect()
+    }
+
+    /// A point of the ground plane as it lies from `of`.
+    fn flat(from: DVec3, of: DVec3) -> f64 {
+        DVec3::new(from.x - of.x, 0.0, from.z - of.z).length()
+    }
+
+    #[test]
+    fn the_ghost_has_a_bold_front_an_arrowhead_and_no_post() {
+        let at = DVec3::new(10.0, 2.0, -3.0);
+        let free = ghost_prefab(0.5, None);
+        let mut out = Vec::new();
+        ghost_footprint(&free, at, 0.0, false, &mut out);
+        // No post: every line lies on the ground, a little above it.
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|t| {
+            let (from, to) = (DVec3::from(t.from), DVec3::from(t.to));
+            (from.y - (at.y + LIFT_M)).abs() < 1e-9 && (to.y - (at.y + LIFT_M)).abs() < 1e-9
+        }));
+        let bold = TracerLook::of_color(FREE_RGB);
+        let (thin, thick): (Vec<&Tracer>, Vec<&Tracer>) = out.iter().partition(|t| t.look != bold);
+        assert_eq!(
+            thick.len(),
+            39,
+            "eight segments and the arrowhead, three lines each"
+        );
+        assert_eq!(
+            thin.len(),
+            16,
+            "the other two thirds of the ring, one line each"
+        );
+        let thick_mid = mids(&thick);
+        let thin_mid = mids(&thin);
+        // The bold lines are the front third (within 60° of the heading, -Z) and the
+        // arrowhead in front of it; every other segment of the ring is thin.
+        assert!(
+            thick_mid
+                .iter()
+                .all(|m| (m - at).z < -0.2 && (m - at).x.abs() < 0.45)
+        );
+        assert!(thin_mid.iter().all(|m| (m - at).z > -0.26));
+        // The arrowhead: a triangle as wide as a sixth of the ring, pointing north out of it.
+        let half = 0.5 / 6.0 * 0.5;
+        let tip = DVec3::new(at.x, at.y + LIFT_M, at.z - (0.5 + 0.5 / 6.0 * 0.9));
+        let left = DVec3::new(at.x - half, at.y + LIFT_M, at.z - 0.5);
+        assert!(
+            thick
+                .iter()
+                .any(|t| (DVec3::from(t.to) - tip).length() < 1e-3),
+            "a line ends at the tip {tip:?}"
+        );
+        assert!(
+            thick
+                .iter()
+                .any(|t| (DVec3::from(t.from) - left).length() < 1e-3),
+            "a line starts at the base's left corner {left:?}"
+        );
+        // Turned a quarter: the front faces west (-X).
+        out.clear();
+        ghost_footprint(&free, at, 90.0, false, &mut out);
+        let thick: Vec<&Tracer> = out.iter().filter(|t| t.look == bold).collect();
+        assert!(mids(&thick).iter().all(|m| (m - at).x < -0.2));
+        // Blocked: red, with a cross over the ring.
+        out.clear();
+        ghost_footprint(&free, at, 0.0, true, &mut out);
+        let red = TracerLook::of_color(BLOCKED_RGB);
+        assert!(out.iter().any(|t| t.look == red));
+        let cross: Vec<&Tracer> = out
+            .iter()
+            .filter(|t| {
+                let mid = (DVec3::from(t.from) + DVec3::from(t.to)) * 0.5;
+                t.look == red && flat(mid, at) < 0.1
+            })
+            .collect();
+        assert_eq!(
+            cross.len(),
+            2,
+            "the two diagonals of the cross, through the centre"
+        );
+        // A box (a wall 2 m by 1 m): the turned rectangle of its footprint, its front edge
+        // bold, an arrowhead before the middle of it, and nothing beyond its arrow.
+        let wall = ghost_prefab(1.1, Some([1.0, 0.5]));
+        let head = 0.5 / 6.0 * 2.0;
+        let reach = 0.5 + head * 0.9 + head * BOLD_GAP;
+        out.clear();
+        ghost_footprint(&wall, at, 0.0, false, &mut out);
+        let strays: Vec<&Tracer> = out
+            .iter()
+            .filter(|t| {
+                let from = DVec3::from(t.from) - at;
+                let to = DVec3::from(t.to) - at;
+                from.x.abs() > 1.0 + 0.01
+                    || to.x.abs() > 1.0 + 0.01
+                    || from.z.abs() > reach + 1e-6
+                    || to.z.abs() > reach + 1e-6
+            })
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "lines beyond the rectangle or its arrow: {strays:?} (reach {reach})"
+        );
+        fn is_corner(out: &[Tracer], p: DVec3) -> bool {
+            out.iter().any(|t| {
+                (DVec3::from(t.from) - p).length() < 1e-6 || (DVec3::from(t.to) - p).length() < 1e-6
+            })
+        }
+        for x in [-1.0, 1.0] {
+            for z in [-0.5, 0.5] {
+                let corner = DVec3::new(at.x + x, at.y + LIFT_M, at.z + z);
+                assert!(is_corner(&out, corner), "the corner {corner:?}");
+            }
+        }
+        let front: Vec<&Tracer> = out
+            .iter()
+            .filter(|t| {
+                let from = DVec3::from(t.from);
+                let to = DVec3::from(t.to);
+                (from.z - (at.z - 0.5)).abs() < 0.03
+                    && (to.z - (at.z - 0.5)).abs() < 0.03
+                    && (from.x - to.x).abs() > 1.9
+            })
+            .collect();
+        assert_eq!(front.len(), 3, "the front edge, three lines");
+        assert!(front.iter().all(|t| t.look == bold));
+        let tip = DVec3::new(at.x, at.y + LIFT_M, at.z - 0.5 - head * 0.9);
+        assert!(
+            out.iter()
+                .any(|t| (DVec3::from(t.to) - tip).length() < 1e-3),
+            "the arrow's tip {tip:?}"
+        );
+        // Turned 90° the rectangle's long side lies along Z and its front faces west.
+        out.clear();
+        ghost_footprint(&wall, at, 90.0, false, &mut out);
+        assert!(is_corner(
+            &out,
+            DVec3::new(at.x - 0.5, at.y + LIFT_M, at.z - 1.0)
+        ));
+        assert!(is_corner(
+            &out,
+            DVec3::new(at.x + 0.5, at.y + LIFT_M, at.z + 1.0)
+        ));
+        assert!(out.iter().any(|t| {
+            let mid = (DVec3::from(t.from) + DVec3::from(t.to)) * 0.5;
+            t.look == bold && (mid.x - (at.x - 0.5)).abs() < 0.03 && (mid.z - at.z).abs() < 1e-6
+        }));
+        // A box with a hostile measure draws a ring instead; a hostile place draws nothing.
+        out.clear();
+        ghost_footprint(
+            &ghost_prefab(0.5, Some([f64::NAN, 0.5])),
+            at,
+            0.0,
+            false,
+            &mut out,
+        );
+        assert_eq!(out.len(), 16 + 8 * 3 + 5 * 3);
+        out.clear();
+        ghost_footprint(&wall, DVec3::NAN, 0.0, false, &mut out);
         assert!(out.is_empty());
     }
 }

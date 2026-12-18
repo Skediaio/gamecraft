@@ -246,6 +246,25 @@
     "report.sighting_at.south": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuid",
     "report.sighting_at.south_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuidwest",
     "report.sighting_at.west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, west",
-    "report.sighting_at.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordwest"
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordwest",
+    "gm.catalog.title": "Plaatsen",
+    "gm.catalog.search": "Zoeken: {query}_",
+    "gm.catalog.click": "Klik op de grond: plaatsen",
+    "gm.catalog.none": "Niets komt overeen met de zoekopdracht",
+    "gm.catalog.shown": "{shown} van {total}",
+    "gm.catalog.count": "x{count}",
+    "gm.kind.vehicles": "Voertuigen",
+    "gm.kind.characters": "Personages",
+    "gm.kind.items": "Items",
+    "gm.kind.objects": "Voorwerpen",
+    "gm.kind.lights": "Lichten",
+    "gm.kind.zones": "Zones",
+    "gm.kind.other": "Andere",
+    "gm.place.height": "{height} m",
+    "gm.place.heading": "{deg}°",
+    "gm.place.blocked": "Kan hier niet staan: {reason}",
+    "gm.blocked.steep": "de grond is hier te steil (ze stijgt {rise} m binnen de voetafdruk)",
+    "gm.blocked.occupied": "`{name}` staat in de weg",
+    "gm.blocked.unnamed": "entiteit {id} staat in de weg"
   }
 }

@@ -54,6 +54,7 @@ pub use waypoints::{Chain, Group, Stop};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::Input;
 use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
+use gamecraft_project::locale::Translate;
 use gamecraft_render::panel::PanelFrame;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{EntityId, World};
@@ -1123,8 +1124,13 @@ impl Gm {
 
     /// The catalog's panel in a window or a picture of `size` pixels, while the list is open
     /// or a ghost is under the cursor; `None` otherwise. `pointer` is the cursor in pixels of
-    /// the same size (the rows light under it).
-    pub fn catalog_panel(&self, size: [f64; 2], pointer: Option<[f64; 2]>) -> Option<PanelFrame> {
+    /// the same size (the tiles light under it). `texts` is the language in use.
+    pub fn catalog_panel(
+        &self,
+        size: [f64; 2],
+        pointer: Option<[f64; 2]>,
+        texts: &dyn Translate,
+    ) -> Option<PanelFrame> {
         if !self.state.is_camera() {
             return None;
         }
@@ -1140,6 +1146,7 @@ impl Gm {
                 query: &listing.query,
                 highlight: listing.highlight,
                 placing,
+                texts,
             },
             size,
             pointer,
@@ -1600,6 +1607,7 @@ impl Gm {
             return out;
         }
         let mut plants = BTreeMap::new();
+        let mut blocked = Vec::new();
         for entity in self.selection.entities(shown).take(MAX_MARKERS) {
             let Some(volume) = pick::volume(shown, entity, &mut plants) else {
                 continue;
@@ -1633,14 +1641,30 @@ impl Gm {
         if let Some(Placing::Ghost(ghost)) = &self.placing
             && let (Some(at), Some(prefab)) = (ghost.at, self.prefabs.get(ghost.prefab))
         {
-            place::footprint(
-                at,
-                prefab.radius_m,
-                prefab.height_m,
-                ghost.yaw_deg,
-                ghost.blocked.is_some(),
-                &mut out,
-            );
+            place::ghost_footprint(prefab, at, ghost.yaw_deg, ghost.blocked.is_some(), &mut out);
+            // What stands in the way: its footprint in the ghost's refusal colour, so the
+            // game master sees what the cursor card names.
+            if let Some(place::Blocked::Occupied { by, .. }) = &ghost.blocked
+                && let Some(entity) = shown.entity(*by)
+                && let Some(volume) = pick::volume(shown, entity, &mut plants)
+            {
+                let base = match volume {
+                    Volume::Cylinder { base, .. } => base,
+                    Volume::Box { centre, half } => centre - DVec3::Y * half.y,
+                };
+                ring(
+                    base + DVec3::Y * RING_LIFT_M,
+                    volume.radius() + RING_PAD_M,
+                    &mut blocked,
+                );
+            }
+        }
+        if !blocked.is_empty() {
+            let look = place::blocker_look();
+            for tracer in &mut blocked {
+                tracer.look = look;
+            }
+            out.extend(blocked);
         }
         self.arrange_markers(&mut out);
         out

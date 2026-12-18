@@ -424,7 +424,7 @@ impl Gm {
             return None;
         }
         let caps = caps(h, STRIP_CAPS, self.screen.scale);
-        let mut frame = self.catalog_panel(size, cursor).unwrap_or_default();
+        let mut frame = self.catalog_panel(size, cursor, texts).unwrap_or_default();
         // The catalog stands in for the left panel, and the bottom band starts to its right.
         let catalog_shown = !frame.panels.is_empty();
         let beside = frame
@@ -457,11 +457,124 @@ impl Gm {
                 &mut frame.panels,
             );
         }
-        // The rule holds whatever came: no panel enters the middle of the picture.
+        // The rule holds whatever came: no panel enters the middle of the picture. The cursor
+        // card comes after it, where the pointer is: it is the one thing that follows the
+        // pointer (as the order bar will), a line or two that leave with the ghost.
         let clear = keep_clear(size);
         frame.panels.retain(|p| !meet(&p.area, &clear));
+        self.cursor_card(size, cursor, caps, texts, &mut frame.panels);
         frame.pointer = cursor.map(|[x, y]| [x as f32, y as f32]);
         Some(frame)
+    }
+
+    /// The cursor card (`docs/design/game-master-ui.md`, §5): while a ghost is under the
+    /// pointer, a small panel beside it that says what is placed, how tall it is and how it is
+    /// turned, and, from the moment the ghost is red, why it cannot stand there in the
+    /// `warning` role (`gm.place.blocked`). Below and to the right of the pointer, turned back
+    /// at the window's edges so it stays whole.
+    fn cursor_card(
+        &self,
+        size: [f64; 2],
+        pointer: Option<[f64; 2]>,
+        caps: f64,
+        texts: &dyn Translate,
+        panels: &mut Vec<panel::Panel>,
+    ) {
+        let (Some([px, py]), Some(crate::Placing::Ghost(ghost))) = (pointer, &self.placing) else {
+            return;
+        };
+        let (Some(prefab), true) = (self.prefabs.get(ghost.prefab), ghost.at.is_some()) else {
+            return;
+        };
+        if !(px.is_finite() && py.is_finite() && caps.is_finite() && caps > 0.0) {
+            return;
+        }
+        let [w, h] = size;
+        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+        let name = if prefab.name.is_empty() {
+            &prefab.id
+        } else {
+            &prefab.name
+        };
+        let height = t(
+            "gm.place.height",
+            &[("height", json!(format!("{:.1}", prefab.height_m)))],
+        );
+        let heading = t("gm.place.heading", &[("deg", json!(ghost.yaw_deg.round()))]);
+        let nowhere = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+        let mut rows = vec![PanelRow {
+            id: "cursor".into(),
+            area: nowhere,
+            text: name.to_string(),
+            detail: format!("{height} · {heading}"),
+            kind: PanelRowKind::Line,
+        }];
+        if let Some(why) = &ghost.blocked {
+            rows.push(PanelRow {
+                id: "cursor:why".into(),
+                area: nowhere,
+                text: t("gm.place.blocked", &[("reason", json!(why.said_in(texts)))]),
+                detail: String::new(),
+                kind: PanelRowKind::Warning,
+            });
+        }
+        let pad = caps * ROW_PAD;
+        let row_h = caps * BAND_ROW;
+        // Wide enough for a row's words and its detail: a line's detail is drawn in at most
+        // two fifths of the row (`gamecraft_render::panel`), so the row is at least two and
+        // a half times the detail.
+        let card_w = rows
+            .iter()
+            .map(|row| {
+                let detail = f64::from(panel::text_w(&row.detail, caps as f32 * 0.8));
+                let text = f64::from(panel::text_w(&row.text, caps as f32));
+                (text + detail + caps * 2.0).max(detail * 2.5)
+            })
+            .fold(0.0, f64::max)
+            .min(w * 0.45)
+            .max(caps * 6.0)
+            + pad * 2.0;
+        let card_h = row_h * rows.len() as f64 + pad;
+        let gap = caps * 1.2;
+        let mut x = px + gap;
+        let mut y = py + gap;
+        if x + card_w > w {
+            x = px - gap - card_w;
+        }
+        if y + card_h > h {
+            y = py - gap - card_h;
+        }
+        let x = x.max(0.0);
+        let y = y.max(0.0);
+        for (at, row) in rows.iter_mut().enumerate() {
+            row.area = Area {
+                x: (x + pad) as f32,
+                y: (y + pad * 0.5 + row_h * at as f64) as f32,
+                w: (card_w - pad * 2.0) as f32,
+                h: (row_h * 0.92) as f32,
+            };
+        }
+        // Under the other panels ([`PanelFrame::hit`] takes the top-most): it takes no
+        // click, and must not shield a tile it lies over.
+        panels.insert(
+            0,
+            panel::Panel {
+                area: Area {
+                    x: x as f32,
+                    y: y as f32,
+                    w: card_w as f32,
+                    h: card_h as f32,
+                },
+                title: String::new(),
+                caps: caps as f32,
+                rows,
+            },
+        );
     }
 
     /// The three texts of the top strip: the mode and what is under way; the world's clock

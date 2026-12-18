@@ -246,6 +246,25 @@
     "report.sighting_at.south": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south",
     "report.sighting_at.south_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south-west",
     "report.sighting_at.west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, west",
-    "report.sighting_at.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-west"
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-west",
+    "gm.catalog.title": "Place",
+    "gm.catalog.search": "Search: {query}_",
+    "gm.catalog.click": "Click the ground to place",
+    "gm.catalog.none": "Nothing matches the search",
+    "gm.catalog.shown": "{shown} of {total}",
+    "gm.catalog.count": "x{count}",
+    "gm.kind.vehicles": "Vehicles",
+    "gm.kind.characters": "Characters",
+    "gm.kind.items": "Items",
+    "gm.kind.objects": "Objects",
+    "gm.kind.lights": "Lights",
+    "gm.kind.zones": "Zones",
+    "gm.kind.other": "Other",
+    "gm.place.height": "{height} m",
+    "gm.place.heading": "{deg}°",
+    "gm.place.blocked": "Cannot stand here: {reason}",
+    "gm.blocked.steep": "the ground is too steep here (it rises {rise} m within the footprint)",
+    "gm.blocked.occupied": "`{name}` stands in the way",
+    "gm.blocked.unnamed": "entity {id} stands in the way"
   }
 }
