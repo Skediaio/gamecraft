@@ -961,7 +961,7 @@ fn shin_end(sk: &Skeleton, pose: &StancePose, i: usize) -> Vec3 {
 /// leg again with `two_bone`, and the knee joint's rotation is what carries the shin's
 /// vertices: the shin, drawn from the knee by that rotation, must end on the ankle wherever
 /// the solve put it, within 1 cm, however far the clip bent the knee. (Reported by the
-/// sandbox game, 2026-12-11: a crouch bent a knee 127 degrees and the shins lay along the
+/// sandbox game, 2026-12-17: a crouch bent a knee 127 degrees and the shins lay along the
 /// thighs, the boots stretched from the ground to the knees: through the solve the knee took
 /// the hip's rotation.)
 #[test]
