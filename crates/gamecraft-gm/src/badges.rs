@@ -42,26 +42,24 @@ pub const MAX_BADGES: usize = 200;
 /// The camera's height over the ground from which the badges are the far band's, metres: the
 /// height from which a group is one mark ([`GROUP_VIEW_HEIGHT_M`]).
 pub const BAND_EDGE_M: f64 = GROUP_VIEW_HEIGHT_M;
-/// The plate's height, as a share of the picture's height, in both bands: the badge reads the
-/// same from 25 m and from 150 m up.
-pub const PLATE_SHARE: f64 = 0.02;
+/// The plate's height near (up to [`BAND_EDGE_M`]) and far, as a share of the picture's
+/// height: a constant size on the screen, whatever the character's distance from the camera,
+/// so it reads the same over a soldier 20 m away and over one 200 m away.
+pub const PLATE_NEAR_SHARE: f64 = 0.026;
+pub const PLATE_FAR_SHARE: f64 = 0.02;
 /// The health bar's height, as a share of the picture's height.
 pub const BAR_SHARE: f64 = 0.006;
-/// The name lines' capitals near and far, as a share of the picture's height.
-pub const NEAR_CAPS_SHARE: f64 = 0.026;
-pub const FAR_CAPS_SHARE: f64 = 0.02;
+/// The name line's capitals over the plate's height.
+pub const CAPS_OVER_PLATE: f64 = 0.8;
 /// No plate and no text under this, pixels, whatever the picture's height.
 pub const MIN_PX: f64 = 9.0;
-/// Most badges a badge without a name line steps over to make room, one a step; after them it
-/// is not drawn and is counted (the design's four steps).
-pub const MAX_STEPS: usize = 4;
-/// Most badges a badge with a name line steps over: a selected or a hovered character, or
-/// one that is down, is what the game master looks for, so it climbs further; after them it
-/// is not drawn and is counted.
-pub const MAX_NAMED_STEPS: usize = 12;
+/// Most badges a character's badge steps over to make room, one a step; after them it is not
+/// drawn and is counted. The design says four steps of a plate's height; a step here goes over
+/// a whole badge, with its name line, so twice as many reaches as high.
+pub const MAX_STEPS: usize = 8;
 /// Most badges a group's badge steps over: it is never counted out, and it has to climb over
-/// its members' badges, which are taller while they are selected (a name line each).
-pub const MAX_GROUP_STEPS: usize = 24;
+/// its members' badges.
+pub const MAX_GROUP_STEPS: usize = 32;
 /// Most characters the scan a second looks at; the rest is counted as not marked.
 pub const MAX_SCAN: usize = 4_000;
 /// How far the badge stands above the top of the character's volume, metres.
@@ -339,10 +337,10 @@ impl Placer {
     /// Places the badge of `c`: its plate's bottom a gap above the head. While it overlaps a
     /// badge placed before it (the plate with what hangs under it, as wide as its name line),
     /// it moves up in a step over that one, to just above it, at most `steps` times
-    /// ([`MAX_STEPS`] for a character's, [`MAX_NAMED_STEPS`] for one with a name line,
-    /// [`MAX_GROUP_STEPS`] for a group's); the stem shows whose it is. A character's badge
-    /// (`counted`) that comes after [`MAX_BADGES`] is counted. `None` when it would leave the
-    /// top of the picture or found no room; a character's is counted then too.
+    /// ([`MAX_STEPS`] for a character's, [`MAX_GROUP_STEPS`] for a group's); the stem shows
+    /// whose it is. A character's badge (`counted`) that comes after [`MAX_BADGES`] is
+    /// counted. `None` when it would leave the top of the picture or found no room; a
+    /// character's is counted then too.
     fn place(
         &mut self,
         c: Candidate,
@@ -768,9 +766,14 @@ impl Gm {
             let px = share * f64::from(height) * f64::from(ui_scale);
             if px.is_finite() { px as f32 } else { 0.0 }
         };
-        frame.caps_px = px(if far { FAR_CAPS_SHARE } else { NEAR_CAPS_SHARE }).max(MIN_PX as f32);
+        let plate_h = px(if far {
+            PLATE_FAR_SHARE
+        } else {
+            PLATE_NEAR_SHARE
+        })
+        .max(MIN_PX as f32);
+        frame.caps_px = (plate_h * CAPS_OVER_PLATE as f32).max(MIN_PX as f32);
         frame.bar_px = px(BAR_SHARE).max(2.0);
-        let plate_h = px(PLATE_SHARE).max(MIN_PX as f32);
         let eye = DVec3::from_array(camera.position);
         let pixels = [f64::from(width), f64::from(height)];
         let selected = self.selection.len();
@@ -909,12 +912,7 @@ impl Gm {
             let Some(id) = c.id else {
                 continue;
             };
-            let steps = if c.name.is_some() {
-                MAX_NAMED_STEPS
-            } else {
-                MAX_STEPS
-            };
-            if let Some(badge) = placer.place(c, Subject::Character(id.0), true, steps) {
+            if let Some(badge) = placer.place(c, Subject::Character(id.0), true, MAX_STEPS) {
                 frame.badges.push(badge);
             }
         }
@@ -1206,25 +1204,24 @@ mod tests {
     }
 
     #[test]
-    fn a_badge_is_as_many_pixels_high_at_25_m_and_at_150_m_and_the_bands_change_at_40_m() {
+    fn a_badge_is_as_many_pixels_high_whatever_the_distance_and_the_bands_change_at_40_m() {
         let (mut gm, mut session) = up(world(), 25.0);
         tick(&mut gm, &mut session, 0.5);
         assert_eq!(gm.overview_asks(), 1, "one ask at the first frame");
-        // Near: the plate is 2 % of 540 pixels under Alpha 1 and under Bravo 2, farther.
+        // Near: the plate is 2.6 % of 540 pixels (the design's table), as many under Alpha 1,
+        // 33 m from the camera, as under Bravo 2, farther.
         let frame = overlay(&gm, &session);
         let (a, b) = (
             badge(&frame, &session, "Alpha 1").area.h,
             badge(&frame, &session, "Bravo 2").area.h,
         );
-        assert!((a - 10.8).abs() < 1e-3, "{a}");
+        assert!((a - 14.04).abs() < 1e-3, "{a}");
         assert_eq!(a, b, "the distance from the camera changes nothing");
-        assert!(
-            (frame.caps_px - 14.04).abs() < 1e-3,
-            "the name lines are 2.6 %: {}",
-            frame.caps_px
-        );
+        assert!((frame.caps_px - 11.232).abs() < 1e-3, "{}", frame.caps_px);
         assert!((frame.bar_px - 3.24).abs() < 1e-3, "{}", frame.bar_px);
-        // Far: the plate is the same; the name lines are 2 %.
+        assert!((badge(&frame, &session, "Alpha 1").area.w - 23.868).abs() < 1e-2);
+        // Far, 150 m up: the plate is 2 % (the design's far band), the name lines 0.8 of it
+        // but never under 9 pixels.
         gm.look_from(DVec3::new(0.0, 150.0, 8.0), DVec3::new(0.0, 0.0, 0.0));
         tick(&mut gm, &mut session, 1.1);
         assert_eq!(gm.overview_asks(), 2, "one ask a second");
@@ -1233,31 +1230,38 @@ mod tests {
             badge(&frame, &session, "Alpha 1").area.h,
             badge(&frame, &session, "Bravo 2").area.h,
         );
-        assert!(
-            (a - 10.8).abs() < 1e-3,
-            "{a} {b} caps {} bar {}: {:?}",
-            frame.caps_px,
-            frame.bar_px,
-            frame.badges
-        );
+        assert!((a - 10.8).abs() < 1e-3, "{a} {b} caps {}", frame.caps_px);
         assert_eq!(a, b);
-        assert!((frame.caps_px - 10.8).abs() < 1e-3, "{}", frame.caps_px);
+        assert!((frame.caps_px - 9.0).abs() < 1e-3, "{}", frame.caps_px);
         assert_eq!(frame.badges.len(), 5, "four characters and a group");
+        // Near again, but 200 m south: the same plate as at 33 m, in the same band.
+        gm.look_from(DVec3::new(0.0, 25.0, 200.0), DVec3::new(0.0, 2.0, 0.0));
+        tick(&mut gm, &mut session, 1.1);
+        let frame = overlay(&gm, &session);
+        assert_eq!(
+            frame.badges.len(),
+            5,
+            "all five in view from 200 m: {:?}",
+            frame.not_marked
+        );
+        assert!((badge(&frame, &session, "Alpha 1").area.h - 14.04).abs() < 1e-3);
+        assert!((frame.caps_px - 11.232).abs() < 1e-3, "{}", frame.caps_px);
         // 40 m is the edge: 39.9 is near, 40 far.
         gm.look_from(DVec3::new(0.0, 39.9, 8.0), DVec3::new(0.0, 0.0, 0.0));
         tick(&mut gm, &mut session, 0.2);
-        assert!((overlay(&gm, &session).caps_px - 14.04).abs() < 1e-3);
+        assert!((overlay(&gm, &session).caps_px - 11.232).abs() < 1e-3);
         gm.look_from(DVec3::new(0.0, 40.0, 8.0), DVec3::new(0.0, 0.0, 0.0));
         tick(&mut gm, &mut session, 0.2);
-        assert!((overlay(&gm, &session).caps_px - 10.8).abs() < 1e-3);
+        assert!((overlay(&gm, &session).caps_px - 9.0).abs() < 1e-3);
         // The player's text size scales everything, and nothing is under 9 pixels on a small
         // picture.
         let texts = session.texts();
         let world = session.current_world();
         let small = gm.overlay(world, [640.0, 360.0], 1.0, &texts);
         assert!((small.caps_px - 9.0).abs() < 1e-3, "{}", small.caps_px);
+        assert!((badge(&small, &session, "Alpha 1").area.h - 9.0).abs() < 1e-3);
         let big = gm.overlay(world, SIZE, 2.0, &texts);
-        assert!((big.caps_px - 21.6).abs() < 1e-3, "{}", big.caps_px);
+        assert!((big.caps_px - 17.28).abs() < 1e-3, "{}", big.caps_px);
         assert!((badge(&big, &session, "Alpha 1").area.h - 21.6).abs() < 1e-3);
     }
 
@@ -1394,6 +1398,59 @@ mod tests {
             glyph_of(w.entity(EntityId(3)).unwrap(), None).0,
             Glyph::Cross
         );
+    }
+
+    #[test]
+    fn a_badge_finds_room_over_a_column_of_badges_whose_edges_touch() {
+        // 150 m up these four stand in a line towards the camera, half a pixel apart on the
+        // screen, so their badges pile up in a column: each one that comes later steps over
+        // the ones before it, and lands on the top edge of the last one. That edge is a sum in
+        // floating point, a hundredth of a pixel off at most; it is not a shared point, or a
+        // badge that lands there would take the same step for ever and be counted as not
+        // marked.
+        let mut w = World::new("Column", 1);
+        w.terrain = Some(Terrain {
+            size_m: 400.0,
+            cell_m: 1.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        w.view.game_master = true;
+        for (name, x, z, team, tags) in [
+            ("Alpha 1", 0.0, 0.0, "blue", vec![]),
+            ("Alpha 2", 0.3, 0.0, "blue", vec![]),
+            ("Bravo 1", -0.3, 2.0, "red", vec![]),
+            ("Bravo 2", 0.0, 4.0, "red", vec![]),
+        ] {
+            w.add_entity(character(name, [x, 0.0, z], team, &tags))
+                .unwrap();
+        }
+        let (mut gm, mut session) = up(w, 150.0);
+        gm.selection
+            .set([id_of(&session, "Alpha 1"), id_of(&session, "Alpha 2")]);
+        tick(&mut gm, &mut session, 0.5);
+        let frame = overlay(&gm, &session);
+        for name in ["Alpha 1", "Alpha 2", "Bravo 1", "Bravo 2"] {
+            let _ = badge(&frame, &session, name);
+        }
+        assert_eq!(frame.badges.len(), 4, "{:?}", frame.badges);
+        assert_eq!(gm.not_marked(), 0);
+        // In a column, from the head up: each over the one before, none sharing a point with
+        // another (the plate with what hangs under it), and each above its own head.
+        let tops: Vec<f32> = frame.badges.iter().map(|b| b.area.y).collect();
+        assert!(
+            tops.windows(2).all(|p| p[1] < p[0]),
+            "each over the one before it, in the order they were placed: {tops:?}"
+        );
+        for (i, a) in frame.badges.iter().enumerate() {
+            assert!(a.area.y + a.area.h <= a.head[1], "{a:?}");
+            for b in &frame.badges[i + 1..] {
+                assert!(
+                    !overlaps(&grown(a.hit, -CLICK_PX), &grown(b.hit, -CLICK_PX)),
+                    "{a:?} and {b:?}"
+                );
+            }
+        }
     }
 
     #[test]

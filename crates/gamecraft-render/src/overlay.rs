@@ -384,9 +384,17 @@ impl OverlayFrame {
     }
 }
 
-/// Whether the two rectangles share a point (their edges touching is not sharing).
+/// Less than this, a pixel's hundredth, is the rounding of a sum of pixels, not a shared
+/// point: a badge laid just above another, as a sum, lands this far from its edge at most.
+pub const EDGE_PX: f32 = 0.01;
+
+/// Whether the two rectangles share a point (their edges touching is not sharing, and within
+/// [`EDGE_PX`] of touching is not either).
 pub fn overlaps(a: &Area, b: &Area) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    a.x < b.x + b.w - EDGE_PX
+        && b.x < a.x + a.w - EDGE_PX
+        && a.y < b.y + b.h - EDGE_PX
+        && b.y < a.y + a.h - EDGE_PX
 }
 
 /// A share of white as a byte.
@@ -799,6 +807,45 @@ mod tests {
         // The font's glyphs are not uploaded here: nothing of the frame is kept.
         output.textures_delta.clear();
         Painted { texts, triangles }
+    }
+
+    #[test]
+    fn edges_that_touch_after_a_sum_do_not_share_a_point() {
+        // A badge with a bar, laid just above another one from 150 m up (a picture of the
+        // 18th of December 2026): the sum of its top, its height and the room round it came
+        // out a hundred-thousandth of a pixel over the other's edge, and the badge took the
+        // same step again and again until it was counted as not marked.
+        let over = Area {
+            x: 440.61526,
+            y: 247.26216,
+            w: 121.61,
+            h: 28.55,
+        };
+        let (block_h, room) = (15.04_f32, 1.0_f32);
+        let top = over.y - room - block_h;
+        let laid = grown(
+            Area {
+                x: 440.61526,
+                y: top,
+                w: 18.36,
+                h: block_h,
+            },
+            room,
+        );
+        assert!(
+            laid.y + laid.h > over.y,
+            "the sum rounds up: {}",
+            laid.y + laid.h - over.y
+        );
+        assert!(!overlaps(&laid, &over));
+        assert!(!overlaps(&over, &laid));
+        // Sharing a point is sharing: a pixel into it.
+        let into = Area {
+            y: over.y - 1.0,
+            h: 2.0,
+            ..over
+        };
+        assert!(overlaps(&into, &over));
     }
 
     #[test]
