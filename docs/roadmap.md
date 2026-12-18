@@ -317,11 +317,10 @@ that the engine advances when a move arrived), `gm.waypoint` (shift or take off 
 `gm.group` (a group as tags, with the formation and the stance it keeps), and in the window:
 Shift queues, the waypoints of the selection drawn as one chain a group, dragged and taken off
 with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
-world panel as rows that change through commands, drawn in the picture. Open: a hold for a
-time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
-count of a magazine, the panels as controls (the side panel exists since the placing half,
-grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
-layout), a click on a row.
+world panel as rows that change through commands, drawn in the picture. Since card 4 of the
+game master's screen (below) the inspector renames and is a panel of controls a row of which is
+clicked; it says how many rounds a magazine holds when it is full, not how many are in it. Open:
+a hold for a time and "get in the vehicle" as queued orders, the live round count of a magazine.
 
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
 cards, all five are built: 1, the frame, and 2, the badges, 2026-12-18: the strips, the chips,
@@ -351,6 +350,12 @@ and content hash), the catalog as tiles with those pictures and the glyph of a k
 are there, the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the
 height and the heading in a cursor card, and from the moment the ghost is red the reason at the
 cursor (`gm.place.blocked`) with the blocker's footprint ringed; stills in `gm_placing_pictures`.
+The five cards met in batch18 (2026-12-11) with `edit.undo` and `edit.redo` as the engine's own
+commands (above): every take-back of the window, Z, Y and the chips, sends them by id, also in
+play once the mode's own edits are gone, where the engine refuses them and the journal line says
+in the player's words that a control's change is not taken back while the world plays
+(`gm.take_back.playing`); while the order bar is open its keys are the bar's before the panels',
+and while the catalog is shown its search takes them.
 
 Scenarios, and the game master who steers them.
 
