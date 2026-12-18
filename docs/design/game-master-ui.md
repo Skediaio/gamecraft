@@ -418,10 +418,11 @@ A refusal (a command's error) is the panel's **foot line** in the `warning` role
 
 The catalog keeps its groups, its search and its hit-tested rows
 (`feat/gm-place` `crates/gamecraft-gm/src/catalog.rs:122-267`), and its rows become **tiles**: a
-square picture of the prefab, its name under it, the count of its instances in a corner, four or
-five tiles across the 27 % panel, the search above, the groups as headings. With five prefabs the
-panel is as short as five tiles instead of a mostly empty column; with a hundred it scrolls. The
-arrows walk the tiles in reading order.
+square picture of the prefab, its name under it (centred, cut with an ellipsis before the tile's
+edge), the count of its instances in a corner, four or five tiles across the 27 % panel, the
+search above, the groups as headings. With five prefabs the panel is as short as five tiles
+instead of a mostly empty column; with a hundred it scrolls. The arrows walk the tiles in reading
+order.
 
 The picture is **rendered by the engine**: the prefab alone, standing at the origin of an empty
 world on a plain backdrop, seen from a fixed three-quarter view that frames its reach and height

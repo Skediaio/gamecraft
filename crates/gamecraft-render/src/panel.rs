@@ -471,13 +471,15 @@ pub fn paint(
                             glyph.paint(painter, inset, role(Role::Objective, 1.0), caps);
                         }
                     }
-                    // Its name under it, centred and cut with an ellipsis.
-                    let name_w = text_w(&row.text, caps * 0.9).min(row.area.w);
+                    // Its name under it, centred and cut with an ellipsis, inside the
+                    // picture's inset: it never runs to the tile's edge.
+                    let room = (row.area.w - caps * TILE_INSET * 2.0).max(0.0);
+                    let name_w = text_w(&row.text, caps * 0.9).min(room);
                     text_at(
                         painter,
                         &row.text,
                         (
-                            row.area.x + (row.area.w - name_w) * 0.5,
+                            row.area.x + caps * TILE_INSET + (room - name_w) * 0.5,
                             row.area.y + side + caps * TILE_NAME * 0.5,
                         ),
                         caps * 0.9,
@@ -486,7 +488,7 @@ pub fn paint(
                         } else {
                             text
                         },
-                        row.area.w,
+                        room,
                     );
                     // How many stand in the world, in the picture's corner.
                     text_right_cut(
@@ -745,5 +747,98 @@ mod tests {
         // The journal line takes no click, and a plain line neither.
         assert!(!frame.row("journal").unwrap().takes_click());
         assert!(!frame.row("line").unwrap().takes_click());
+    }
+
+    /// What [`paint`] paints of one row, without a GPU: each text's words, its left edge
+    /// and its width.
+    fn painted(row: PanelRow, caps: f32) -> Vec<(String, f32, f32)> {
+        let ctx = egui::Context::default();
+        let frame = PanelFrame {
+            panels: vec![Panel {
+                area: Area {
+                    x: 90.0,
+                    y: 90.0,
+                    w: 80.0,
+                    h: 80.0,
+                },
+                title: String::new(),
+                caps,
+                rows: vec![row],
+            }],
+            pointer: None,
+        };
+        let theme = Theme::new(gamecraft_project::palette::Palette::Default, 1.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 360.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            paint(&ui.painter().clone(), &frame, &theme, &|_| None);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_string(), t.pos.x, t.galley.size().x))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tile_s_name_is_cut_with_an_ellipsis_inside_the_tile() {
+        // A tile of 60 pixels with capitals of 9.7: a name too long for it is cut with an
+        // ellipsis, and what stays lies inside the picture's inset, never at the tile's
+        // edge; a short name is whole, and inside the inset too.
+        let caps = 9.7;
+        let inset = caps * TILE_INSET;
+        let tile = |name: &str| PanelRow {
+            id: "prefab:crate".into(),
+            area: Area {
+                x: 100.0,
+                y: 100.0,
+                w: 60.0,
+                h: 60.0,
+            },
+            text: name.into(),
+            detail: String::new(),
+            kind: PanelRowKind::Tile {
+                image: String::new(),
+                glyph: TileGlyph::Crate,
+                chosen: false,
+            },
+        };
+        let name = |texts: &[(String, f32, f32)]| {
+            texts
+                .iter()
+                .find(|(t, ..)| t.ends_with('…') || t == "Marker")
+                .unwrap_or_else(|| panic!("the tile's name among {texts:?}"))
+                .clone()
+        };
+        let inside = |text: &(String, f32, f32)| {
+            text.1 >= 100.0 + inset - 0.01 && text.1 + text.2 <= 160.0 - inset + 0.01
+        };
+        let long = name(&painted(tile("A name far too long for the tile"), caps));
+        assert!(long.0.ends_with('…'), "{long:?}");
+        assert!(
+            long.0.chars().count() >= 8,
+            "most of the tile is used: {long:?}"
+        );
+        assert!(
+            inside(&long),
+            "the cut name leaves the tile's inset: {long:?}"
+        );
+        let short = name(&painted(tile("Marker"), caps));
+        assert_eq!(short.0, "Marker");
+        assert!(
+            inside(&short),
+            "the whole name leaves the tile's inset: {short:?}"
+        );
     }
 }
