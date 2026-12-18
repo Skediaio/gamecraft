@@ -323,16 +323,18 @@ count of a magazine, the panels as controls (the side panel exists since the pla
 grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
 layout), a click on a row.
 
-Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; nothing of
-it is built): the screen as data the mode lays out and the renderer paints, two strips, chips and
-a journal line at the edges, panels with controls at the left, the world clear in the middle;
-badges over every character that read from 25 m and from 150 m up (side, order state, health,
-group); an order bar at the cursor on a held right button, the formation and its ways previewed
-before the click (`query.plan`, new); the inspector and the world panel as sliders, segmented
-controls, buttons and a dial, each with its key; a catalog of tiles with a picture the engine
-renders (`prefab.picture`, new), a ghost whose heading reads from the side, and the reason a
-place is refused at the cursor. The panels are grown from `gamecraft_render::panel`, not from
-the menu system's layout. In five cards, in that file's *The steps*.
+Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
+cards, 1, the frame, and 2, the badges, are built, 2026-12-18: the strips, the chips, the journal
+line and the left panels as rows, and the badges over the characters in view that stay out of the
+screen's rectangles; cards 3 to 5 are not): the screen as data the mode lays out and the renderer
+paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
+world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
+order state, health, group); an order bar at the cursor on a held right button, the formation and
+its ways previewed before the click (`query.plan`, new); the inspector and the world panel as
+sliders, segmented controls, buttons and a dial, each with its key; a catalog of tiles with a
+picture the engine renders (`prefab.picture`, new), a ghost whose heading reads from the side, and
+the reason a place is refused at the cursor. The panels are grown from `gamecraft_render::panel`,
+not from the menu system's layout. In five cards, in that file's *The steps*.
 
 Scenarios, and the game master who steers them.
 

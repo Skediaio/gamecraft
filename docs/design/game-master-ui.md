@@ -1,8 +1,8 @@
 # The game master's screen
 
 Designed 2026-12-18 on `docs/gm-visual`. Card 1, the frame (§7: the strips, the chips, the
-journal line, the take-back chips and the keys panel), is built on it (2026-12-18); cards 2 to 5
-are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
+journal line, the take-back chips and the keys panel), and card 2, the badges (§2), are built on
+it (2026-12-18); cards 3 to 5 are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
 window sees and does while players play. It is written against the two halves that exist on
 branches, `feat/gm-direct` (49ce70f, steering, this worktree) and `feat/gm-place` (a0c9344,
 placing, read in `gamecraft-gmplace`), as the one screen they make together; a path of the
