@@ -28,7 +28,7 @@
 //! # Where a new command goes
 //!
 //! Commands live in one module per area, each with its own `SPECS` list of
-//! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`,
+//! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`, `plan_cmds.rs`,
 //! `inspect_cmds.rs`, `scenario_cmds.rs`, `timer_cmds.rs`, `aim_cmds.rs`, `gm_cmds.rs`,
 //! `terrain_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `marking_cmds.rs`, `water_cmds.rs`,
 //! `attachment_cmds.rs`,
@@ -91,6 +91,7 @@ mod order_queue;
 mod params;
 mod parts_cmds;
 mod physics_cmds;
+mod plan_cmds;
 pub mod plants;
 mod plate_cmds;
 mod play_cmds;

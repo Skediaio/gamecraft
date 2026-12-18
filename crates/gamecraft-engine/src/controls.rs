@@ -1962,6 +1962,15 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    action(
+        "gm_badges",
+        "Game master: show or hide the badges over the characters",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
 ];
 
 /// The action of an id.

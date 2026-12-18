@@ -21,6 +21,8 @@
 //!   left panels, laid out as data the renderer paints (`docs/design/game-master-ui.md`).
 //! - [`badges`]: the badges over the characters in view and their lines
 //!   (`gamecraft_render::overlay`), laid out in pixels and hit-tested by the mode.
+//! - [`order_bar`]: orders by mouse: the order bar on a held right button, the preview of
+//!   what an order would do (`query.plan`), the cursor card.
 //!
 //! All of it is display and interaction: nothing here is in a state hash.
 
@@ -31,6 +33,7 @@ mod catalog;
 mod controls;
 mod direct;
 mod hud;
+mod order_bar;
 mod orders;
 mod pick;
 mod place;
@@ -50,6 +53,10 @@ pub use catalog::Kind;
 pub use controls::{Command, KeyCaps, MODE, actions, install, layer};
 pub use direct::Panel;
 pub use hud::Hud;
+pub use order_bar::{
+    MAX_NAMED_REFUSALS, ORDER_BAR_S, Order, PREVIEW_ASKS_PER_S, PREVIEW_MAX, PREVIEW_MOVE_M,
+    PREVIEW_REST_S, Slot,
+};
 pub use orders::Formation;
 pub use pick::{Picked, Ray, Volume, ground, in_box, pick, pixel, ray};
 pub use place::{Arrange, Blocked, Edit, Pose, TURN_FINE_DEG, standing};
@@ -279,6 +286,17 @@ pub struct Gm {
     arrange: Arrange,
     /// The screen: its key caps, its journal line, the keys panel ([`screen`]).
     screen: screen::Screen,
+    /// The right button held on the ground: the order bar's hold ([`order_bar`]).
+    hold: Option<order_bar::Hold>,
+    /// How long the right button is held before the order bar springs, seconds: the mode's
+    /// own [`ORDER_BAR_S`], or the controls' hold as the host binds it ([`Gm::set_hold_s`]).
+    hold_s: f64,
+    /// Where the cursor came to rest last, and when: the preview's cue.
+    rest: Option<([f64; 2], f64)>,
+    /// The preview as last asked (`query.plan`), while the cursor rests or the bar is open.
+    preview: Option<order_bar::Preview>,
+    /// How many asks the preview made.
+    preview_asked: u64,
 }
 
 /// A pixel position as the mode takes it: both finite, else `None`.
@@ -356,6 +374,11 @@ impl Gm {
             badges: badges::Badges::default(),
             arrange: Arrange::default(),
             screen: screen::Screen::default(),
+            hold: None,
+            hold_s: ORDER_BAR_S,
+            rest: None,
+            preview: None,
+            preview_asked: 0,
         }
     }
 
@@ -403,7 +426,7 @@ impl Gm {
     /// Whether the mode looks with the mouse now (the right button is held in the camera):
     /// the platform that can, locks the pointer meanwhile.
     pub fn is_looking(&self) -> bool {
-        self.state.is_camera() && self.right
+        self.state.is_camera() && self.right && !self.order_bar_open()
     }
 
     /// Whether the pointer is the mode's to click the world with (the camera is up): the
@@ -457,6 +480,9 @@ impl Gm {
         self.arrange.clear();
         self.screen.journal = None;
         self.screen.hash = None;
+        self.hold = None;
+        self.rest = None;
+        self.preview = None;
     }
 
     /// Handles one event; returns what it asks of the window. Never panics: a command that
@@ -482,7 +508,7 @@ impl Gm {
             } => self.cursor(x, y, width, height, ctx),
             Event::Motion(dx, dy) => self.motion(dx, dy),
             Event::Wheel(up) => {
-                self.wheel(up);
+                self.wheel(up, ctx);
                 self.after_change(ctx.session.current_world());
             }
             Event::Text(text) => {
@@ -499,6 +525,10 @@ impl Gm {
     pub fn cancel(&mut self, world: &World) {
         if !self.state.is_camera() {
             return;
+        }
+        if self.order_bar_open() {
+            self.bar_cancel();
+            self.tell("Game master: the order bar is called off.");
         }
         if self.placing.is_some() || self.patrol.is_some() {
             self.placing = None;
@@ -525,6 +555,7 @@ impl Gm {
         self.right = false;
         self.drag = None;
         self.arrange.release();
+        self.hold_released();
     }
 
     /// Puts the free camera at `position`, looking at `target`: where a test or a script wants
@@ -596,8 +627,10 @@ impl Gm {
             self.read_panel(ctx);
             self.panel_at_s = Some(self.clock_s);
         }
+        self.hold_frame();
         self.direct_frame(ctx);
         self.badges_frame(ctx);
+        self.preview_frame(ctx);
         self.after_change(ctx.session.current_world());
     }
 
@@ -812,6 +845,9 @@ impl Gm {
             return;
         }
         let typing = self.is_typing();
+        if !typing && self.bar_key(command, ctx) {
+            return;
+        }
         if !typing && self.direct_command(command, ctx) {
             return;
         }
@@ -819,10 +855,20 @@ impl Gm {
             self.help_key();
             return;
         }
+        if command == Command::Badges && !typing {
+            self.show_badges(!self.badges_shown());
+            return;
+        }
         match command {
             Command::Toggle | Command::TakeOver => {}
-            Command::Hold if !typing => self.hold(ctx),
-            Command::Patrol if !typing => self.patrol_key(ctx),
+            Command::Hold if !typing => {
+                self.hold(ctx);
+                self.bar_done();
+            }
+            Command::Patrol if !typing => {
+                self.patrol_key(ctx);
+                self.bar_done();
+            }
             Command::Formation if !typing => {
                 self.formation = self.formation.next();
                 self.tell(format!(
@@ -873,7 +919,8 @@ impl Gm {
             | Command::Less
             | Command::More
             | Command::Group
-            | Command::Help => {}
+            | Command::Help
+            | Command::Badges => {}
         }
     }
 
@@ -915,6 +962,7 @@ impl Gm {
         self.drag = None;
         self.right = false;
         self.arrange.release();
+        self.hold_released();
         if self.state.is_camera() {
             self.state = State::Playing;
             effects.push(Effect::Resume);
@@ -1006,7 +1054,12 @@ impl Gm {
     fn patrol_key(&mut self, ctx: &mut Ctx<'_>) {
         match &self.patrol {
             None => {
-                self.patrol = Some(Vec::new());
+                // From the order bar the pressed point is the patrol's first point.
+                self.patrol = Some(
+                    self.order_bar_point(ctx)
+                        .map(|p| vec![p])
+                        .unwrap_or_default(),
+                );
                 self.placing = None;
                 self.tell(
                     "Game master: click the points of the patrol on the ground; Enter or T \
@@ -1248,9 +1301,13 @@ impl Gm {
         self.refilter();
     }
 
-    /// The wheel: the speed of the camera, or the choice in the list.
-    fn wheel(&mut self, up: bool) {
+    /// The wheel: the speed of the camera, the choice in the list, or the order bar's
+    /// highlight.
+    fn wheel(&mut self, up: bool, ctx: &Ctx<'_>) {
         if !self.state.is_camera() {
+            return;
+        }
+        if self.bar_wheel(up, ctx) {
             return;
         }
         if self.is_typing() {
@@ -1318,8 +1375,23 @@ impl Gm {
         }
     }
 
+    /// How long the right button is held before the order bar springs, from the controls'
+    /// hold (`ActionMap::hold_ms`: the user's, a pack's or the engine's default): the window
+    /// hands it over with the keys. A time that is not a positive number leaves the mode's
+    /// own; one over the controls' largest is that largest.
+    pub fn set_hold_s(&mut self, hold_s: f64) {
+        if hold_s.is_finite() && hold_s > 0.0 {
+            self.hold_s = hold_s.min(gamecraft_engine::controls::HOLD_MS_MAX / 1000.0);
+        }
+    }
+
+    /// How long the right button is held before the order bar springs, seconds.
+    pub fn hold_s(&self) -> f64 {
+        self.hold_s
+    }
+
     /// Whether Shift is held.
-    fn shift(&self) -> bool {
+    pub(crate) fn shift(&self) -> bool {
         self.shift_left || self.shift_right
     }
 
@@ -1482,11 +1554,24 @@ impl Gm {
             button: Input::MouseRight,
             from: at,
         });
+        // Held still, the button springs the order bar ([`order_bar`]).
+        self.hold_pressed(at);
     }
 
     /// The right button went up without moving: the selected characters move to the point
     /// under the cursor, in the formation chosen, over the navigation mesh where there is one.
     fn right_up(&mut self, ctx: &mut Ctx<'_>) {
+        // A hold that sprung the bar is never a quick click, whatever the bar sent (its
+        // chips, the mode's keys): the drag of the press ends with it.
+        let bar = self.order_bar_open();
+        let handled = self.bar_release(ctx);
+        self.hold_released();
+        if bar {
+            self.drag = None;
+        }
+        if handled {
+            return;
+        }
         let Some(drag) = self.drag.take().filter(|d| d.button == Input::MouseRight) else {
             return;
         };
@@ -1541,6 +1626,16 @@ impl Gm {
             let (dx, dy) = (at[0] - was[0], at[1] - was[1]);
             self.moved_px += dx.abs() + dy.abs();
             self.camera.look(dx, dy);
+        }
+        // The cursor came here now: the preview waits for it to rest, and a held right
+        // button that moved is a look, never a bar; with the bar open the pointer steers its
+        // highlight.
+        if before != Some(at) || before.is_none() {
+            self.rest = Some((at, self.clock_s));
+        }
+        self.hold_moved();
+        if self.order_bar_open() {
+            self.bar_pointer(at, &ctx.session.texts());
         }
         self.ghost_follows_cursor(ctx);
         self.arrange_drag(ctx);

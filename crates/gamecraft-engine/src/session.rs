@@ -230,6 +230,7 @@ const MODULES: &[&[Registration]] = &[
     crate::save_cmds::SPECS,
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
+    crate::plan_cmds::SPECS,
     crate::order_queue::SPECS,
     crate::gm_group_cmds::SPECS,
     crate::ai_cmds::SPECS,

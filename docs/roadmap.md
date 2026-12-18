@@ -326,7 +326,12 @@ layout), a click on a row.
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
 cards, 1, the frame, and 2, the badges, are built, 2026-12-18: the strips, the chips, the journal
 line and the left panels as rows, and the badges over the characters in view that stay out of the
-screen's rectangles; cards 3 to 5 are not): the screen as data the mode lays out and the renderer
+screen's rectangles; 3, the orders, is built, 2026-12-11: `query.plan` answers what an order
+would do without doing it, the order bar springs from a held right button, the preview draws the
+places and the ways with a refused place in the warning role and its reason at the cursor,
+waypoints carry numbers and chevrons, the cursor card names a character under its badge, and the
+`gm_badges` action and its chip hide the badges while the strip counts those not marked; cards 4
+and 5 are not): the screen as data the mode lays out and the renderer
 paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
 world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
 order state, health, group); an order bar at the cursor on a held right button, the formation and
