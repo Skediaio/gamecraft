@@ -3314,6 +3314,66 @@ fn distance(a: [f64; 3], b: DVec3) -> f64 {
     (DVec3::from_array(a) - b).length()
 }
 
+/// A window opens a project in cells from the cells round its world's start view: the files
+/// round the start are read first, the far one after, and the game that starts is whole.
+#[test]
+fn a_project_in_cells_opens_from_the_cells_round_its_start() {
+    let dir = cell_project("opens-at-start", true);
+    // No start recorded (the files were written by hand): the open is whole, and says nothing.
+    let game = Game::from_project(&dir, &play()).unwrap();
+    assert_eq!(game.start_timings().near, None);
+    // The start a save records, and a cell far beyond the radius a window reads first.
+    let world_json = dir.join("worlds/main/world.json");
+    let text = std::fs::read_to_string(&world_json).unwrap();
+    std::fs::write(
+        &world_json,
+        text.replace(
+            r#""cell_size_m": 256.0,"#,
+            r#""cell_size_m": 256.0, "start": [10.0, 20.0],"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("worlds/main/layers/main/10_0.json"),
+        "{\"gamecraft_layer\": 1, \"entities\": [\n    {\"id\":\"far\",\"name\":\"Far\",\"position\":[2600.0,0.0,10.0],\"scale\":1.0,\"components\":[{\"type\":\"shape\",\"kind\":\"box\",\"size\":[1.0,1.0,1.0],\"color\":[0.1,0.1,0.1]}]}\n]}\n",
+    )
+    .unwrap();
+    let game = Game::from_project(&dir, &play()).unwrap();
+    let near = game
+        .start_timings()
+        .near
+        .clone()
+        .expect("opened at its start");
+    assert_eq!(near["at"], json!([10.0, 20.0]));
+    assert_eq!(near["from"], "start");
+    assert_eq!(near["read_first"], json!([[0, 0], [1, 0]]), "{near}");
+    assert_eq!(near["unread"], 1, "the far cell was read after them");
+    // The game is whole: the far entity is there, and the player is the resident.
+    let world = game.session().current_world();
+    assert!(world.entities().any(|e| e.name == "Far"));
+    assert_eq!(world.entity_count(), 43);
+    let player = game.player().expect("the character is the player");
+    assert_eq!(world.entity(player).unwrap().name, "Resident");
+    assert!(game.session().is_playing());
+    let line = game.open_line();
+    assert!(
+        line.contains("the 2 cell files round its start [10.0,20.0] read first and 1 after them"),
+        "{line}"
+    );
+    // Told to follow a character by name, the window opens whole.
+    let follow = Start {
+        follow: Some("Resident".into()),
+        ..play()
+    };
+    assert_eq!(
+        Game::from_project(&dir, &follow)
+            .unwrap()
+            .start_timings()
+            .near,
+        None
+    );
+}
+
 #[test]
 fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character() {
     let dir = cell_project("one-character", true);
@@ -3421,9 +3481,25 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
     assert!(added["id"].is_u64(), "{added}");
     let saved = host.execute("project.save", &json!({})).unwrap();
     let written = saved["written"].as_array().unwrap().clone();
-    assert_eq!(written.len(), 1, "{saved}");
+    // The character's cell file, and since 2026-12-16 the world.json: the world has a
+    // player now, so the save records where its start view stands.
+    assert_eq!(
+        written,
+        [
+            json!("worlds/main/layers/main/0_0.json"),
+            json!("worlds/main/world.json")
+        ],
+        "{saved}"
+    );
     drop(host);
     let mut game = Game::from_project(&dir, &play()).unwrap();
+    // The window opened from the cells round that start.
+    let near = game
+        .start_timings()
+        .near
+        .clone()
+        .expect("opened at its start");
+    assert_eq!(near["at"], json!([10.0, 20.0]));
     let player = game
         .player()
         .expect("the saved character is the player at the next open");

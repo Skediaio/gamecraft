@@ -129,6 +129,11 @@ worlds/city/
   from the `pack.json` and `world.json` files alone, and `cells_round` lists the cells within
   a radius of a place in the order they are read. `cells_in_area` (`project.cells`) lists the
   cells an area touches.
+- **A world in cells records where it starts**: a save writes `start: [x, z]` in the root
+  pack's `world.json`, the place of the world's start view (the player's character, else the
+  camera the world names; `design/streaming.md`, *A window opens at the world's start*), so
+  that a host reads the cells round it first without reading a cell to find it
+  (`project.open` with `at_start`). It is a key of the project, in no document and no hash.
 - **Saving** splits each layer by cell, writes the cells whose text changed and removes the files
   of cells that became empty; `project.save {cell_size_m}` switches between one file per layer
   and cells (0 for one file), removing the files of the old layout. The same world saves to the

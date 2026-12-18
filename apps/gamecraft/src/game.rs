@@ -97,6 +97,11 @@ pub struct StartTimings {
     /// terrain, document, index, total}`, a phase the project does not have being null;
     /// `None` for a world that was not opened from a project.
     pub project: Option<Value>,
+    /// `project.open`'s `near` when the project was opened from the cells round its world's
+    /// start view (`at_start`): `{at, from, radius_m, read_first: [[cx, cz]], unread}`, the
+    /// cell files read first and how many were read after them. `None` for a world that is
+    /// not saved in cells or records no start, and for anything but a project.
+    pub near: Option<Value>,
     /// The whole of `project.open` or `file.open`: 0 for a world given as it is.
     pub open_ms: f64,
     /// `sim.start` at the game's start (0 until it ran).
@@ -131,6 +136,20 @@ impl StartTimings {
                 ));
             }
             _ => line.push_str(&format!(" in {:.0} ms", self.open_ms)),
+        }
+        if let Some(near) = &self.near {
+            let count = |key: &str| {
+                near.get(key).map_or(0, |v| {
+                    v.as_array()
+                        .map_or_else(|| v.as_u64().unwrap_or(0), |list| list.len() as u64)
+                })
+            };
+            line.push_str(&format!(
+                ", the {} cell files round its start {} read first and {} after them",
+                count("read_first"),
+                near.get("at").unwrap_or(&Value::Null),
+                count("unread"),
+            ));
         }
         line.push_str(&format!(
             " and started its simulation in {:.0} ms (the document validated and hashed, the \
@@ -745,7 +764,17 @@ impl Game {
         if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
             map.insert("world".into(), json!(world));
         }
+        // The cells round the world's start view are read first (`project.open` with
+        // `at_start`; `docs/design/streaming.md`, *A window opens at the world's start*): the
+        // start is the player's character, the first in id order, so a window told to follow
+        // another character opens whole.
+        if let (None, Some(map)) = (&start.follow, params.as_object_mut()) {
+            map.insert("at_start".into(), json!(true));
+        }
         let opened = host.execute("project.open", &params)?;
+        // A game plays the whole document: the rest of the cells is read before it starts.
+        host.read_the_rest()?;
+        let near = opened.get("near").filter(|near| !near.is_null()).cloned();
         let (follow, asked) = resolve(start, host.session().current_world())?;
         let mut game = Game::with_host(
             host,
@@ -755,6 +784,7 @@ impl Game {
             asked,
             start,
         );
+        game.start.near = near;
         game.sound_from_host();
         Ok(game)
     }
@@ -1028,6 +1058,7 @@ impl Game {
             searches: 0,
             start: StartTimings {
                 project,
+                near: None,
                 open_ms,
                 sim_start_ms: 0.0,
             },

@@ -183,8 +183,8 @@ pub use streaming::{
     CellCost, DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELL_BYTES, DEFAULT_CELLS_PER_FRAME,
     DEFAULT_MEMORY_BYTES, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_BUDGET_BYTES, MAX_CELLS_PER_FRAME,
     MAX_KNOWN_CELLS, MAX_MEMORY_BYTES, MAX_RADIUS_M, MIN_BAND_M, MIN_BUDGET_BYTES,
-    MIN_CELLS_PER_FRAME, MIN_MEMORY_BYTES, MIN_RADIUS_M, MemoryBudget, MemoryReport, StreamCost,
-    Streamer, StreamingReport, StreamingSettings, cells_round,
+    MIN_CELLS_PER_FRAME, MIN_MEMORY_BYTES, MIN_RADIUS_M, MemoryBudget, MemoryReport, StartFrom,
+    StartView, StreamCost, Streamer, StreamingReport, StreamingSettings, cells_round, start_view,
 };
 pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

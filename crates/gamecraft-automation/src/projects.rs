@@ -275,16 +275,28 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
                      part is not the whole's): by name. Not with `cells`.",
                 ),
                 param(
+                    "at_start",
+                    T::Boolean,
+                    "Open in two steps as `near` does, round the world's own start view: the \
+                     place its world.json records as `start` (project.save writes it for a \
+                     world saved in cells: where the player's character stands, the first \
+                     character in id order, else the place of the camera the world names). \
+                     What a window does when it opens a project. A world that records no \
+                     start opens whole, with a warning. Not with `near` or `cells`.",
+                )
+                .default(json!(false)),
+                param(
                     "radius_m",
                     T::Number,
-                    "How far round `near` cells are read first, 16 to 20000 metres.",
+                    "How far round `near` (or the start) cells are read first, 16 to 20000 \
+                     metres.",
                 )
                 .unit("m")
                 .default(json!(gamecraft_project::DEFAULT_RADIUS_M)),
             ],
             "{path, root, world, worlds, packs: [ids in load order], entities, cell_size_m, \
-             cells: null | [[cx, cz]], near: null | {at, radius_m, read_first: [[cx, cz]], \
-             unread}, warnings, index, terrain: null | {tiles, from_cache, built, written, \
+             cells: null | [[cx, cz]], near: null | {at, from: near | start, radius_m, \
+             read_first: [[cx, cz]], unread}, warnings, index, terrain: null | {tiles, from_cache, built, written, \
              cache, problem, ms, heightmap: null | {tiles, content, from, written, error}}, \
              timings_ms: {packs, cells, assets, heightmap, terrain, document, index, total}}; \
              `near` says which cells round the view were read first and how many cell files \
@@ -2146,6 +2158,16 @@ impl Host {
                     .into(),
             );
         }
+        let at_start = p.bool("at_start").map_err(strip_owner)?.unwrap_or(false);
+        if at_start && (cells.is_some() || near.is_some()) {
+            return Err(
+                "give `at_start` alone, not with `near` or `cells`: `at_start` reads the cells \
+                 round the start the world records first, `near` those round the place you \
+                 give, and `cells` loads those cells only"
+                    .into(),
+            );
+        }
+        let two_steps = near.is_some() || at_start;
         // Each phase is timed: reading the files, resolving the cells into one world, then
         // what `take_project` times (the models, the heightmap, the tile cache, the document,
         // the index).
@@ -2157,7 +2179,7 @@ impl Host {
             mut packs,
             budget,
             cells: listed,
-        } = read_packs(&self.access, &dir, true, near.is_some())?;
+        } = read_packs(&self.access, &dir, true, two_steps)?;
         // The controls of the packs, before anything else can fail: a bad file is a warning.
         let mut warnings = self.take_pack_controls(&packs);
         timings.insert("packs".into(), lap(&mut clock));
@@ -2167,24 +2189,39 @@ impl Host {
         let mut near_said = Value::Null;
         // The world, the cell files not read yet, and what may still be read, for the rest.
         let mut pending: Option<Unread> = None;
-        let (project, loaded) = match near {
-            None => {
+        let (project, loaded) = match two_steps {
+            false => {
                 let (project, loaded) = Project::load_cells(&root, &packs, world, cells.as_ref())
                     .map_err(|e| e.to_string())?;
                 (project, loaded)
             }
-            Some(at) => {
-                // Which world opens and the side of its cells, from the small files alone:
-                // the grid is known before any cell is read.
+            true => {
+                // Which world opens, the side of its cells and where it starts, from the
+                // small files alone: the grid is known before any cell is read.
                 let which = Project::opening(&root, &packs, world).map_err(|e| e.to_string())?;
                 let radius_m = radius_m.unwrap_or(gamecraft_project::DEFAULT_RADIUS_M);
+                // The view: the place given, else the start the world records.
+                let view = near.or(which.start);
+                let from = if near.is_some() { "near" } else { "start" };
+                let at = view.unwrap_or_default();
                 // The cells round the view, nearest first: the order their files are read in.
-                let round = match which.cell_size_m {
-                    Some(size) => Some(
+                let round = match (which.cell_size_m, view) {
+                    (Some(size), Some(at)) => Some(
                         gamecraft_project::cells_round([at[0], 0.0, at[1]], radius_m, size)
                             .map_err(|e| e.to_string())?,
                     ),
-                    None => {
+                    (Some(_), None) => {
+                        warnings.push(format!(
+                            "the world `{}` records no start (`start` in its world.json, which \
+                             project.save writes for a world in cells that has a character or \
+                             a camera with a position), so there was no place to read cells \
+                             round first: the project was opened whole (nothing is lost by \
+                             it); save it once, or give `near`",
+                            which.world
+                        ));
+                        None
+                    }
+                    (None, _) => {
                         warnings.push(format!(
                             "the world `{}` is not saved in cells, so there were no cells to \
                              read round the view first: the project was opened whole (nothing \
@@ -2231,6 +2268,7 @@ impl Host {
                 if round.is_some() {
                     near_said = json!({
                         "at": at,
+                        "from": from,
                         "radius_m": radius_m,
                         "read_first": near.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>(),
                         "unread": rest.len(),
