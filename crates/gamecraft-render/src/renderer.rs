@@ -3256,8 +3256,13 @@ pub struct WorldRenderer {
     flash_instances: Vec<Mat4>,
 }
 
-/// What a build kept of the world for the streamer's sake and left out: entities (plants are
-/// entities) and terrain chunks.
+/// What the scene kept of the world for the streamer's sake and left out: entities (plants
+/// are entities) and terrain chunks. They are two counts with two owners. The entities are
+/// the resident cells' view's, said when the view is made or brought level
+/// ([`WorldRenderer::restream`]): no build changes them, a whole one the least, since it
+/// builds that same view. The chunks are a build's, said when they are made ([
+/// `Scene::terrain`], [`WorldRenderer::stream_chunks`]), and none is held from the moment the
+/// parts are freed ([`WorldRenderer::free_parts`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct StreamingCounts {
     entities: usize,
@@ -3281,6 +3286,16 @@ impl StreamingCounts {
 
     fn reset(&mut self) {
         *self = StreamingCounts::default();
+    }
+
+    /// The terrain chunks went, with the parts that held them ([`WorldRenderer::free_parts`]):
+    /// nothing holds a chunk until a build makes them again. The entities are the view's,
+    /// which stays, so their count stays said: clearing them here read 0 in `view.streaming`
+    /// and in a picture's `stats.streaming` after every whole build of the parts, until the
+    /// cells changed (found 2026-12-16).
+    fn free_chunks(&mut self) {
+        self.chunks = 0;
+        self.chunks_left_out = 0;
     }
 }
 

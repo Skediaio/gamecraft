@@ -1334,3 +1334,78 @@ fn a_picture_holds_the_cells_its_cameras_frustum_meets() {
 fn camera_back() -> Camera {
     camera([-180.0, 6.0, 8.0], [-360.0, 2.0, 8.0])
 }
+
+/// What the last build kept and left out, as a picture and the report say it: the entities
+/// of the view, and the rest.
+fn kept_counts(picture: &Picture, renderer: &WorldRenderer) -> [usize; 4] {
+    let stats = picture.stats.streaming;
+    let report = renderer.streaming().unwrap();
+    [
+        stats.entities,
+        stats.entities_left_out,
+        report.entities,
+        report.entities_left_out,
+    ]
+}
+
+/// A whole build of the parts says what the view keeps, as the build before did. The parts
+/// are built whole when the rule is set again and when a standing entity changed; the count
+/// is the view's, which the parts do not change.
+///
+/// Regression test (2026-12-16): the count read 0 after every whole build of the parts, until
+/// the cells changed. Free the parts cleared all the counts, the entities' with the chunks',
+/// and nothing counted the entities again: only a change of cells does.
+#[test]
+fn a_whole_build_of_the_parts_keeps_saying_what_the_view_keeps() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (size, spacing) = (256.0, 16);
+    let (mut world, heights) = yard(size, spacing, |_, _| true);
+    // From the south-west, high: the yard's far half is beyond the radius.
+    let camera = camera([-120.0, 18.0, -70.0], [0.0, 0.0, 0.0]);
+    let (radius, cell) = (64.0, 32.0);
+    let rule = settings(radius, 0.0, cell, 4);
+    renderer.set_streaming(rule).unwrap();
+    let first = take(&mut renderer, &world, &heights, camera, "count-first.png");
+    // The oracle, by the test's own arithmetic: the cubes that stand in the resident cells.
+    let resident = within(radius, cell, camera.position[0], camera.position[2]);
+    let keeps = in_cells(&resident, cell, size, spacing);
+    let count = (size / spacing as f64) as usize;
+    let kept = (0..count)
+        .flat_map(|i| (0..count).map(move |j| (i, j)))
+        .filter(|(i, j)| keeps(*i, *j))
+        .count();
+    let total = world.entity_count();
+    assert!(kept > 0 && kept < total, "{kept} of {total} cubes kept");
+    let counts = [kept, total - kept, kept, total - kept];
+    assert_eq!(kept_counts(&first, &renderer), counts);
+
+    // The same rule again: the parts are built whole, and the count says the same.
+    renderer.set_streaming(rule).unwrap();
+    let again = take(&mut renderer, &world, &heights, camera, "count-again.png");
+    assert_eq!(
+        kept_counts(&again, &renderer),
+        counts,
+        "the rule set again: the parts were built whole"
+    );
+    assert_eq!(again.rgba, first.rgba, "the same picture");
+
+    // A standing entity changed: the parts are built whole again. The cubes take a colour of
+    // their own, so the picture says the edit was drawn.
+    let cubes: Vec<EntityId> = world
+        .entities()
+        .filter(|e| e.shape().is_some())
+        .map(|e| e.id)
+        .collect();
+    for id in cubes {
+        world.entity_mut(id).unwrap().shape_mut().unwrap().color = [1.0, 0.0, 1.0];
+    }
+    let edited = take(&mut renderer, &world, &heights, camera, "count-edited.png");
+    assert_eq!(
+        kept_counts(&edited, &renderer),
+        counts,
+        "a standing entity changed: the parts were built whole"
+    );
+    assert_ne!(edited.rgba, again.rgba, "the cubes' new colour is drawn");
+}
