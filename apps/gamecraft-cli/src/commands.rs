@@ -181,7 +181,7 @@ pub fn opened(
         .and_then(|h| h.get("error"))
         .and_then(Value::as_str);
     if let Some(error) = missing {
-        eprintln!("gamecraft-cli: note: `{file}` has no ground: {error}");
+        crate::say!("gamecraft-cli: note: `{file}` has no ground: {error}");
     }
     Ok(host)
 }

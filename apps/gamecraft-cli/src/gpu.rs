@@ -54,7 +54,7 @@ impl FarLevelFiles for FarLevelFolder {
 
     fn store(&mut self, name: &str, bytes: &[u8]) {
         if let Err(e) = gamecraft_automation::far_cache::store(&self.cache, name, bytes) {
-            eprintln!("GameCraft: a cooked far level was not kept: {e}");
+            crate::say!("GameCraft: a cooked far level was not kept: {e}");
         }
     }
 

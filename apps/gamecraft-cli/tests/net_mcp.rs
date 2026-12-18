@@ -18,7 +18,7 @@
 
 mod common;
 
-use common::{Server, Temp, run};
+use common::{Log, Server, Temp, run};
 use gamecraft_world::{Character, Component, EntityDraft, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -47,16 +47,20 @@ fn world(name: &str) -> String {
     world.to_json().unwrap()
 }
 
-/// A served world: the server's process, its standard input and output, and the address it
-/// is served at.
+/// A served world: the server's process, its standard input and output, the address it
+/// is served at, and what it says on standard error.
 struct Served {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     stdout: BufReader<std::process::ChildStdout>,
     url: String,
+    log: Log,
 }
 
-/// Starts `serve --net` on `file` and waits for the line that says where.
+/// Starts `serve --net` on `file` and waits for the line that says where. What the server says
+/// on standard error after it is read to the end on a thread of its own: the pipe keeps a
+/// reader, so it neither fills nor breaks the server's next line (a reader that went away
+/// killed the server until 2026-12-18).
 fn served(file: &str, temp: &Temp) -> Served {
     let mut child = Command::new(common::BIN)
         .args([
@@ -82,11 +86,13 @@ fn served(file: &str, temp: &Temp) -> Served {
         .find(|word| word.starts_with("ws://"))
         .unwrap_or_else(|| panic!("no address in `{line}`"))
         .to_string();
+    let log = Log::drain(errors);
     Served {
         stdin: child.stdin.take().unwrap(),
         stdout: BufReader::new(child.stdout.take().unwrap()),
         child,
         url,
+        log,
     }
 }
 
@@ -144,8 +150,8 @@ fn ran(s: &mut Server, id: u64, command: &str, params: Value) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{command}: `{text}` is not JSON: {e}"))
 }
 
-/// `net.state` of the seat once `ready` accepts it.
-fn once_seated(s: &mut Server, ready: impl Fn(&Value) -> bool) -> Value {
+/// `net.state` of the seat once `ready` accepts it; `log` is what the server said meanwhile.
+fn once_seated(s: &mut Server, log: &Log, ready: impl Fn(&Value) -> bool) -> Value {
     let started = Instant::now();
     loop {
         let state = ran(s, 100, "net.state", json!({}));
@@ -154,7 +160,7 @@ fn once_seated(s: &mut Server, ready: impl Fn(&Value) -> bool) -> Value {
         }
         assert!(
             started.elapsed() < Duration::from_secs(20),
-            "the seat is still `{}` after 20 s: {state}",
+            "the seat is still `{}` after 20 s: {state}\nthe server said: {log}",
             state["state"]
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -176,7 +182,7 @@ fn the_mcp_server_is_a_seat_whose_tools_answer_from_the_server() {
     assert!(init["result"]["instructions"].as_str().is_some(), "{init}");
 
     // The server gives the seat a character.
-    let state = once_seated(&mut agent, |state| state["state"] == "seated");
+    let state = once_seated(&mut agent, &server.log, |state| state["state"] == "seated");
     assert_eq!(state["role"], "client", "{state}");
     assert_eq!(state["seat"], 1, "{state}");
     assert!(
@@ -204,7 +210,9 @@ fn the_mcp_server_is_a_seat_whose_tools_answer_from_the_server() {
         "net.role",
         json!({"seat": 1, "role": "game_master"}),
     );
-    let state = once_seated(&mut agent, |state| state["seat_role"] == "game_master");
+    let state = once_seated(&mut agent, &server.log, |state| {
+        state["seat_role"] == "game_master"
+    });
     assert_eq!(state["role_changes"], 1, "{state}");
 
     // Its tools answer from the server: the crate is added there, and read there.
@@ -298,11 +306,16 @@ fn a_seat_that_opens_another_world_is_refused_and_says_so() {
         "--file",
         other.to_str().unwrap(),
     ]);
-    assert_eq!(stranger.code, 1, "{}", stranger.err);
+    assert_eq!(
+        stranger.code, 1,
+        "{}\nthe server said: {}",
+        stranger.err, server.log
+    );
     assert!(
         stranger.err.contains("refused this seat") && stranger.err.contains("fingerprint"),
-        "{}",
-        stranger.err
+        "{}\nthe server said: {}",
+        stranger.err,
+        server.log
     );
     let Served {
         stdin,

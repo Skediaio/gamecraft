@@ -133,15 +133,15 @@ fn epoch_due(host: &mut Host, serving: &Rc<RefCell<Serving>>, now: u64) {
     match &due {
         Epoch::Keep => return,
         Epoch::Save(dir) => match host.execute("net.save", &json!({"dir": dir})) {
-            Ok(saved) => eprintln!(
+            Ok(saved) => crate::say!(
                 "gamecraft-cli: saved {}",
                 saved.get("path").unwrap_or(&Value::Null)
             ),
-            Err(e) => eprintln!("gamecraft-cli: the epoch was not saved: {e}"),
+            Err(e) => crate::say!("gamecraft-cli: the epoch was not saved: {e}"),
         },
         Epoch::Drop => {
             if host.session_mut().begin_epoch().is_ok() {
-                eprintln!(
+                crate::say!(
                     "gamecraft-cli: warning: the journal was full; a new epoch starts and the \
                      old one is dropped (net.state counts them), so this run can no longer be \
                      replayed or recovered: give --epoch-dir to keep its epochs"
@@ -164,10 +164,11 @@ pub fn serve(mut host: Host, addr: &str, ticks: Option<u64>, epoch_dir: Option<&
     let started_at = host.session().live().map_or(0, |sim| sim.tick());
     let mut bound = Serving::bind(addr, started_at, host.session().document())
         .map_err(|e| CliError::Failed(e.to_string()))?;
-    eprintln!("gamecraft-cli: serving the world on {}", bound.url());
+    // Said, not required: a server whose standard error nobody reads keeps serving.
+    crate::say!("gamecraft-cli: serving the world on {}", bound.url());
     bound.set_epoch_dir(epoch_dir.map(str::to_string));
     if epoch_dir.is_none() {
-        eprintln!(
+        crate::say!(
             "gamecraft-cli: no --epoch-dir: the journal's epochs are not kept, and a run long \
              enough to fill the journal drops its oldest epoch (net.state counts them)"
         );
@@ -734,7 +735,7 @@ pub fn seated(mut host: Host, url: &str, name: &str, role: Role, ticks: Option<u
     };
     host.set_net(Some(Box::new(shared.clone())));
     host.set_remote(Some(Box::new(shared)));
-    eprintln!("gamecraft-cli: the MCP server is a seat of the session at {url}");
+    crate::say!("gamecraft-cli: the MCP server is a seat of the session at {url}");
     let (notes, inbox) = channel();
     std::thread::spawn(move || read_stdin(notes));
     let mut out = std::io::stdout().lock();

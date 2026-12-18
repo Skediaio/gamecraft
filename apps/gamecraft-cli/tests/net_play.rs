@@ -19,7 +19,7 @@ mod common;
 
 use common::*;
 use gamecraft_world::{Character, Component, EntityDraft, Terrain, TerrainSource, World};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
@@ -96,6 +96,9 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         .find(|word| word.starts_with("ws://"))
         .unwrap_or_else(|| panic!("no address in `{line}`"))
         .to_string();
+    // What else the server says is read to the end on a thread: the pipe keeps a reader, so
+    // it neither fills nor breaks the server's next line to it.
+    let log = Log::drain(errors);
 
     // A plain HTTP request is refused at the handshake, with a sentence.
     let authority = url.trim_start_matches("ws://").trim_end_matches('/');
@@ -159,7 +162,7 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
-            "{}",
+            "{}\nthe server said: {log}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).unwrap()
@@ -239,7 +242,46 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     let mut fifth = String::new();
     replies.read_line(&mut fifth).unwrap();
     let shown: Value = serde_json::from_str(&fifth).unwrap();
-    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["ok"], true, "{shown}\nthe server said: {log}");
     let _ = server.kill();
     let _ = server.wait();
+}
+
+/// A server nobody reads the standard error of keeps serving: what it says there (its address,
+/// its note on epochs) is a diagnostic, not a lifeline. Its standard error is a pipe whose
+/// reading end is gone before it starts, so every write to it fails; the address is asked with
+/// `net.state` instead. Until 2026-12-18 `eprintln!` panicked on the broken pipe, and a test
+/// that had read the address line and dropped the pipe was then refused its seat's connection
+/// on a slow runner.
+#[test]
+fn a_server_nobody_reads_the_standard_error_of_keeps_serving() {
+    let temp = Temp::new("net-unread-stderr");
+    let file = temp.write("arena.gamecraft", &world("arena"));
+    let file = file.to_str().unwrap();
+    let (unread, errors) = std::io::pipe().unwrap();
+    drop(unread);
+    let mut server = Server::spawn(
+        "serve",
+        &["--file", file, "--net", "127.0.0.1:0", "--ticks", "1800"],
+        &temp.0,
+        Stdio::from(errors),
+    );
+    let state = server.ok("net.state", json!({}));
+    let url = state["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no address in {state}"));
+    let player = Command::new(BIN)
+        .args(["join", url, "--file", file, "--ticks", "60"])
+        .current_dir(&temp.0)
+        .output()
+        .unwrap();
+    assert!(
+        player.status.success(),
+        "{}",
+        String::from_utf8_lossy(&player.stderr)
+    );
+    let report: Value = serde_json::from_slice(&player.stdout).unwrap();
+    assert_eq!(report["net"]["state"], "seated", "{report}");
+    assert!(server.running(), "the server stopped");
+    server.kill();
 }

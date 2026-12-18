@@ -38,11 +38,11 @@ fn send(stdin: &mut impl Write, id: u64, command: &str, params: &Value) {
     stdin.flush().unwrap();
 }
 
-fn report(child: Child) -> Value {
+fn report(child: Child, server: &Log) -> Value {
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
-        "{}\n{}",
+        "{}\n{}\nthe server said: {server}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -79,6 +79,9 @@ fn hearthward_is_played_to_its_end_over_sockets_by_two_keepers_and_a_warden() {
     let mut warning = String::new();
     errors.read_line(&mut warning).unwrap();
     assert!(warning.contains("--epoch-dir"), "{warning}");
+    // What else the server says is read to the end on a thread: the pipe keeps a reader, so
+    // it neither fills nor breaks the server's next line to it.
+    let log = Log::drain(errors);
 
     let join = |name: &str, plan: &str| {
         Command::new(BIN)
@@ -117,7 +120,7 @@ fn hearthward_is_played_to_its_end_over_sockets_by_two_keepers_and_a_warden() {
         }
     }
 
-    let (first, second) = (report(first), report(second));
+    let (first, second) = (report(first, &log), report(second, &log));
     println!("first: {}\nsecond: {}", first["plan"], second["plan"]);
     for (who, r) in [("first", &first), ("second", &second)] {
         assert_eq!(r["net"]["state"], "seated", "{who}: {r}");
@@ -164,7 +167,11 @@ fn hearthward_is_played_to_its_end_over_sockets_by_two_keepers_and_a_warden() {
         }
         answers.push(serde_json::from_str(&reply).unwrap());
     }
-    assert_eq!(answers.len(), id as usize, "{answers:?}");
+    assert_eq!(
+        answers.len(),
+        id as usize,
+        "{answers:?}\nthe server said: {log}"
+    );
     for answer in &answers[..answers.len() - 2] {
         assert_eq!(answer["ok"], true, "{answer}");
     }

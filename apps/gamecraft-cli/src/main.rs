@@ -6,15 +6,26 @@
 //!
 //! Shaped after 3DCraft's `craft3d-cli` and VisionCraft's `visioncraft-cli` (MIT): results as
 //! JSON on stdout, diagnostics on stderr; exit code 0 on success, 1 when a command or file
-//! failed, 2 for a mistake in the command line.
+//! failed, 2 for a mistake in the command line. What it says on stderr goes through `say!`:
+//! nobody reading it never stops a command (`diag`).
 
 // This app is outside the deterministic core (layers L0 to L3): it reads the clock, files and
 // the GPU, and its float rounding never reaches a simulation result.
 #![allow(clippy::disallowed_methods)]
 
+/// Says a line on standard error, and lets a failed write go: a diagnostic nobody reads is not
+/// a reason to stop (`diag`).
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => {
+        $crate::diag::say(format_args!($($arg)*))
+    };
+}
+
 mod args;
 mod asset;
 mod commands;
+mod diag;
 mod gpu;
 mod help;
 mod index;

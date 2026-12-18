@@ -162,6 +162,19 @@ release bench that is ignored otherwise:
 cargo test --release -p gamecraft-engine --test it tick_walks:: -- --ignored --nocapture
 ```
 
+A test that starts a program with a piped standard error reads that pipe to the end
+(`apps/gamecraft-cli/tests/common/mod.rs`, `Log::drain`): a pipe nobody reads fills, and a
+reader that goes away fails the program's next write to it. The command line says its
+diagnostics through `say!` (`apps/gamecraft-cli/src/diag.rs`), which lets a failed write go, so
+a server whose standard error nobody reads keeps serving (`net_play`, 2026-12-18): `eprintln!`
+panics on a broken pipe, and `net_mcp`'s tests, which read the server's address line and
+dropped the pipe, failed on GitHub's four-vCPU runner (the woken reader closed the pipe before
+the server wrote its second line: `Connection refused`, in two runs of two) and passed on the
+build server's thirty-two cores. A race that shows on a hosted runner and not on the build
+server is reproduced there with the runner's userland and CPUs: in an `ubuntu:24.04` container
+(`--network=host`, a toolchain of its own, `taskset -c 0-3` on the test binary and its programs)
+that test failed 11 of 20 runs with the base and 0 of 20 with the fix (2026-12-18).
+
 ### The AppImage
 
 A release also ships one file that runs the window and the CLI without an install, the AppImage
