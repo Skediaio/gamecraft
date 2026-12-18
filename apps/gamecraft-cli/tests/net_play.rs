@@ -96,6 +96,10 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         .find(|word| word.starts_with("ws://"))
         .unwrap_or_else(|| panic!("no address in `{line}`"))
         .to_string();
+    // What else the server says is read to the end on a thread: the pipe keeps a reader, so
+    // it neither fills nor breaks the server's next line to it.
+    let log = Log::drain(errors);
+
     // A plain HTTP request is refused at the handshake, with a sentence.
     let authority = url.trim_start_matches("ws://").trim_end_matches('/');
     let mut plain = TcpStream::connect(authority).unwrap();
@@ -158,7 +162,7 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
         let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
-            "{}",
+            "{}\nthe server said: {log}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).unwrap()
@@ -238,7 +242,7 @@ fn two_clients_join_a_served_world_walk_and_see_each_other() {
     let mut fifth = String::new();
     replies.read_line(&mut fifth).unwrap();
     let shown: Value = serde_json::from_str(&fifth).unwrap();
-    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["ok"], true, "{shown}\nthe server said: {log}");
     let _ = server.kill();
     let _ = server.wait();
 }

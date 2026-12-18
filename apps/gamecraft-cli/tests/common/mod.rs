@@ -13,10 +13,12 @@
 pub mod geotiff;
 
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::fmt;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The built binary.
 pub const BIN: &str = env!("CARGO_BIN_EXE_gamecraft-cli");
@@ -101,7 +103,8 @@ impl Server {
         Server::spawn(subcommand, args, dir, Stdio::null())
     }
 
-    /// Starts with its standard error as `stderr` ([`Server::start`] throws it away).
+    /// Starts with its standard error as `stderr`: a pipe that [`Log::drain`] reads, or a
+    /// pipe nobody reads.
     pub fn spawn(subcommand: &str, args: &[&str], dir: &Path, stderr: Stdio) -> Server {
         let mut child = Command::new(BIN)
             .arg(subcommand)
@@ -164,6 +167,45 @@ impl Server {
     pub fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// What a program said on standard error, read to its end on a thread of its own. A spawned
+/// program's standard error is never left with no reader: a pipe nobody reads fills, and one
+/// whose reader went away fails the program's next write to it (`serve` died of that until
+/// 2026-12-18: `eprintln!` panics on a broken pipe).
+#[derive(Clone)]
+pub struct Log(Arc<Mutex<String>>);
+
+impl Log {
+    /// Reads `stderr` to its end and keeps what it said, as it comes.
+    pub fn drain(stderr: impl Read + Send + 'static) -> Log {
+        let said = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut stderr = stderr;
+            let mut bytes = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut bytes) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut text) = kept.lock() {
+                    text.push_str(&String::from_utf8_lossy(&bytes[..n]));
+                }
+            }
+        });
+        Log(said)
+    }
+
+    /// What was said so far.
+    pub fn text(&self) -> String {
+        self.0.lock().map(|text| text.clone()).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for Log {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
     }
 }
 
