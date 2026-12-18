@@ -513,6 +513,9 @@ impl GameView {
         self.renderer.set_menu(game.menu_frame(width, height));
         // The game master's screen over them all, at the edges of the picture.
         self.renderer.set_panels(game.gm_panels(width, height));
+        // The game master's badges over the characters in view, and their lines.
+        self.renderer
+            .set_overlay(game.gm_overlay(&world, width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

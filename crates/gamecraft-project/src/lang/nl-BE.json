@@ -246,6 +246,18 @@
     "report.sighting_at.south": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuid",
     "report.sighting_at.south_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, zuidwest",
     "report.sighting_at.west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, west",
-    "report.sighting_at.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordwest"
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# vijand} other {# vijanden}} bij {place}, {distance} m, noordwest",
+    "gm.dead": "dood",
+    "gm.down": "neergehaald",
+    "gm.down_bleeds": "neergehaald, bloedt uit in {s} s",
+    "gm.down_stabilised": "neergehaald, gestabiliseerd",
+    "gm.group_up": "{name} · {up} op de been",
+    "gm.not_marked": "+{count} niet gemarkeerd",
+    "gm.order_guard": "bewaken",
+    "gm.order_hold": "houden",
+    "gm.order_move": "verplaatsen",
+    "gm.order_patrol": "patrouilleren",
+    "gm.taken_over": "gespeeld",
+    "gm.waiting": "{count} wachtend"
   }
 }

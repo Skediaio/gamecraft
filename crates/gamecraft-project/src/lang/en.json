@@ -246,6 +246,18 @@
     "report.sighting_at.south": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south",
     "report.sighting_at.south_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, south-west",
     "report.sighting_at.west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, west",
-    "report.sighting_at.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-west"
+    "report.sighting_at.north_west": "{who}: {count, plural, one {# enemy} other {# enemies}} at {place}, {distance} m, north-west",
+    "gm.dead": "dead",
+    "gm.down": "down",
+    "gm.down_bleeds": "down, bleeds out in {s} s",
+    "gm.down_stabilised": "down, stabilised",
+    "gm.group_up": "{name} · {up} up",
+    "gm.not_marked": "+{count} not marked",
+    "gm.order_guard": "guard",
+    "gm.order_hold": "hold",
+    "gm.order_move": "move",
+    "gm.order_patrol": "patrol",
+    "gm.taken_over": "played",
+    "gm.waiting": "{count} waiting"
   }
 }

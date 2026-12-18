@@ -80,6 +80,11 @@ impl Game {
         None
     }
 
+    /// No mode.
+    pub fn game_master_mut(&mut self) -> Option<&mut std::convert::Infallible> {
+        None
+    }
+
     /// Nothing moves.
     pub fn place_free_camera(&mut self, _position: DVec3, _target: DVec3) {}
 
@@ -131,5 +136,15 @@ impl Game {
     /// Nothing is drawn.
     pub fn gm_markers(&self, _shown: &World) -> Vec<Tracer> {
         Vec::new()
+    }
+
+    /// No badges without the mode.
+    pub fn gm_overlay(
+        &self,
+        _shown: &World,
+        _width: u32,
+        _height: u32,
+    ) -> Option<gamecraft_render::overlay::OverlayFrame> {
+        None
     }
 }

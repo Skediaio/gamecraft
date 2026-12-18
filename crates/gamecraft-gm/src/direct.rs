@@ -242,17 +242,10 @@ impl Gm {
             waypoints::groups(world.entities().filter(|e| e.character().is_some()));
     }
 
-    /// The overlay lines of the waypoints and of the groups' marks.
+    /// The overlay lines of the waypoints. A group is no line of the mode's: it is a badge
+    /// of the overlay with a box on the ground from high up ([`crate::badges`]).
     pub(crate) fn direct_markers(&self, out: &mut Vec<Tracer>) {
         waypoints::lines(&self.direct.chains, out);
-        let seen: Vec<DVec3> = self
-            .direct
-            .middles
-            .iter()
-            .copied()
-            .filter(|m| m.is_finite())
-            .collect();
-        waypoints::group_marks(&seen, self.direct.above_m, out);
     }
 
     /// The lines of the open panel, and of the waypoints, for the HUD.
@@ -778,7 +771,8 @@ mod tests {
             DVec3::new(2.0, 0.0, -6.0),
         );
         assert_eq!(journal(&session, "gm.order")[0]["formation"], "column");
-        // From high up the group is one mark, and a click on it selects its members.
+        // From high up the group is one badge of the overlay (with a box on the ground), no
+        // line of the mode's, and a click on its middle selects its members.
         click(
             &mut gm,
             &mut session,
@@ -789,7 +783,10 @@ mod tests {
         gm.look_from(DVec3::new(2.5, 90.0, 1.0), DVec3::new(2.5, 0.0, 0.0));
         frame(&mut gm, &mut session, 1.1);
         let marks = gm.markers(session.current_world());
-        assert_eq!(marks.len(), 9, "one mark for the group and nothing else");
+        assert!(
+            marks.is_empty(),
+            "a group is a badge and a box of the overlay: {marks:?}"
+        );
         assert!(gm.hud().text().contains("Groups: `group-1` (2)"));
         let middle = {
             let world = session.current_world();

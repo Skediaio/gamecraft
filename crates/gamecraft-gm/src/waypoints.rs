@@ -31,14 +31,10 @@ const MARK_HALF_M: f64 = 0.7;
 const POST_M: f64 = 1.6;
 /// How far over the ground the lines are drawn, metres.
 const LIFT_M: f64 = 0.08;
-/// A group's mark is this share of the camera's height wide, so it reads from any height.
-const GROUP_MARK_SHARE: f64 = 0.03;
 /// The colour of the order a group follows, linear RGB.
 const FOLLOWED_RGB: [f64; 3] = [0.2, 0.9, 1.0];
 /// The colour of the orders that wait.
 const WAITING_RGB: [f64; 3] = [1.0, 0.8, 0.2];
-/// The colour of a group's mark.
-const GROUP_RGB: [f64; 3] = [0.5, 1.0, 0.4];
 
 /// The parameters of an order with `queue: true`: it waits behind the ones before it.
 pub fn queued(mut params: Value) -> Value {
@@ -318,19 +314,9 @@ pub fn middle(
     mean.at(height)
 }
 
-/// One mark a group at `middles` (each group's [`middle`]), as wide as the camera's height
-/// `above_m` over the ground asks, so a group reads as one thing from high up.
-pub fn group_marks(middles: &[DVec3], above_m: f64, out: &mut Vec<Tracer>) {
-    let look = TracerLook::of_color(GROUP_RGB);
-    let above = if above_m.is_finite() { above_m } else { 0.0 };
-    let half = (above * GROUP_MARK_SHARE).max(MARK_HALF_M * 2.0);
-    for &at in middles {
-        mark(at, half, half * 2.0, look, out);
-        mark(at, half * 0.5, 0.0, look, out);
-    }
-}
-
-/// The group whose mark is under the cursor: its index among `middles`.
+/// The group whose middle is under the cursor: its index among `middles`. A group is drawn
+/// as a badge of the overlay at its middle, with a box on the ground round its members from
+/// high up (`badges`), and this finds it for a click.
 pub fn group_under(
     middles: &[DVec3],
     camera: &Camera,
@@ -502,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_are_read_from_the_tags_and_marked_at_their_middle() {
+    fn groups_are_read_from_the_tags_and_their_middle_is_clicked() {
         let mut world = World::new("groups", 1);
         let a = add(
             &mut world,
@@ -554,12 +540,6 @@ mod tests {
             middles,
             [DVec3::new(50.0, 2.0, 0.0), DVec3::new(5.0, 2.0, 2.0)]
         );
-        let mut out = Vec::new();
-        group_marks(&middles, 200.0, &mut out);
-        assert_eq!(out.len(), 2 * 9);
-        // The mark grows with the camera's height: 3 % of 200 m is 6 m to a corner.
-        assert!((out[0].from[0] - 56.0).abs() < 1e-9);
-        group_marks(&middles, f64::NAN, &mut out);
         let camera = Camera {
             position: [5.0, 200.0, 2.0],
             target: [5.0, 0.0, 1.0],
