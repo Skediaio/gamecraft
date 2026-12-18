@@ -17,10 +17,13 @@
 //! - [`orders`], [`spawn`]: the parameters of the commands the clicks send.
 //! - [`controls`]: the mode's actions and the layer that binds them while the mode is on.
 //! - [`hud`]: the text of the mode for the window's title, the console and the page's corner.
+//! - [`badges`]: the badges over the characters in view and their lines
+//!   (`gamecraft_render::overlay`), laid out in pixels and hit-tested by the mode.
 //!
 //! All of it is display and interaction: nothing here is in a state hash.
 
 mod attributes;
+mod badges;
 mod camera;
 mod catalog;
 mod controls;
@@ -35,6 +38,10 @@ mod waypoints;
 mod world_panel;
 
 pub use attributes::{Act, Row};
+pub use badges::{
+    ANCHOR_ABOVE_M, BAND_EDGE_M, FAR_CAPS_SHARE, MAX_BADGES, MAX_GROUP_STEPS, MAX_NAMED_LINES,
+    MAX_NAMED_STEPS, MAX_SCAN, MAX_STEPS, MIN_PX, NEAR_CAPS_SHARE, PLATE_SHARE, SCAN_S,
+};
 pub use camera::FreeCamera;
 pub use catalog::Kind;
 pub use controls::{Command, MODE, actions, install, layer};
@@ -262,6 +269,8 @@ pub struct Gm {
     told_hud: Option<(String, String)>,
     /// Steering: the waypoints, the groups and the panels of rows ([`direct`]).
     direct: direct::Direct,
+    /// The badges over the characters in view ([`badges`]).
+    badges: badges::Badges,
     /// Arranging: the drag of the selection, and the mode's own edits to take back.
     arrange: Arrange,
 }
@@ -338,6 +347,7 @@ impl Gm {
             panel_at_s: None,
             told_hud: None,
             direct: direct::Direct::default(),
+            badges: badges::Badges::default(),
             arrange: Arrange::default(),
         }
     }
@@ -436,6 +446,7 @@ impl Gm {
         self.panel_at_s = None;
         self.told_hud = None;
         self.direct.restart();
+        self.badges.restart();
         self.arrange.clear();
     }
 
@@ -573,6 +584,7 @@ impl Gm {
             self.panel_at_s = Some(self.clock_s);
         }
         self.direct_frame(ctx);
+        self.badges_frame(ctx);
         self.after_change(ctx.session.current_world());
     }
 
@@ -1353,6 +1365,10 @@ impl Gm {
         if self.arrange_end(ctx, drag.from) {
             self.read_panel(ctx);
             self.after_change(ctx.session.current_world());
+            return;
+        }
+        // A click on a badge is the badge's: it selects what it marks (a character, a group).
+        if click && self.badge_clicked(ctx) {
             return;
         }
         if click && self.click_group(ctx) {

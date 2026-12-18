@@ -463,8 +463,10 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     let world_panel = read_back(&device, &queue, &texture);
     save("gm-direct-world.png", &world_panel);
 
-    // From high up: one mark a group. The panel closed, and a click on the open ground south
-    // of the soldiers, inside the first camera's picture, selects nothing.
+    // From high up: one badge a group, with a box on the ground round its members (the
+    // badges of the mode, `gm_badges_pictures`), and no line of the mode's for it. The panel
+    // closed, and a click on the open ground south of the soldiers, inside the first
+    // camera's picture, selects nothing.
     press(&mut game, Input::KeyI);
     let nowhere = at(&game, 6.0, 8.0);
     click(&mut game, Input::MouseLeft, nowhere);
@@ -476,7 +478,36 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         text.contains("Groups: `group-1` (2), `group-2` (2)"),
         "{text}"
     );
-    assert_eq!(game.gm_markers(game.session().current_world()).len(), 2 * 9);
+    assert!(
+        game.gm_markers(game.session().current_world()).is_empty(),
+        "a group is a badge and a box of the overlay, no tracer line"
+    );
+    let overlay = game
+        .gm_overlay(game.session().current_world(), WIDTH, HEIGHT)
+        .expect("badges from high up");
+    for group in ["group-1", "group-2"] {
+        let badge = overlay
+            .badge(&gamecraft_render::overlay::Subject::Group(group.into()))
+            .unwrap_or_else(|| panic!("a badge for {group}"));
+        assert!(
+            badge
+                .name
+                .as_ref()
+                .is_some_and(|n| n.text.starts_with(group)),
+            "{:?}",
+            badge.name
+        );
+    }
+    let boxes = overlay
+        .ground
+        .iter()
+        .filter(|line| matches!(line.ink, gamecraft_render::overlay::Ink::Hue(_)))
+        .count();
+    assert_eq!(
+        boxes,
+        2 * 4,
+        "a box of four lines round each group's members"
+    );
     draw(&mut game, &mut view);
     let groups = read_back(&device, &queue, &texture);
     save("gm-direct-groups.png", &groups);
