@@ -91,6 +91,7 @@ binary_id(=gamecraft-render::stills_first) |
 binary_id(=gamecraft::effect_pictures) |
 binary_id(=gamecraft::far_levels) |
 binary_id(=gamecraft::frame_bench) |
+binary_id(=gamecraft::gm_badges_pictures) |
 binary_id(=gamecraft::gm_direct_pictures) |
 binary_id(=gamecraft::gm_pictures) |
 binary_id(=gamecraft::net_pictures) |
