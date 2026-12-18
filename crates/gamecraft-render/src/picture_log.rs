@@ -13,7 +13,9 @@
 
 use std::time::Instant;
 
-/// The environment variable that names the log: a path that is appended to.
+/// The environment variable that names the log: a path that is appended to. Native only:
+/// on wasm32 nothing is counted, so nothing reads it.
+#[cfg(not(target_arch = "wasm32"))]
 pub const ENV: &str = "GAMECRAFT_PICTURE_LOG";
 
 /// One piece of work, timed from [`scope`] until dropped: the line is written when it ends,

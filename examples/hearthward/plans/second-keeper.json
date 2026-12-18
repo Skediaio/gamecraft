@@ -1,0 +1,32 @@
+[
+  {
+    "walk_to": [
+      2.0,
+      1.0
+    ],
+    "within_m": 0.6
+  },
+  {
+    "wait_near": "Ember",
+    "to": [
+      0.0,
+      0.5
+    ],
+    "within_m": 2.5,
+    "max_ticks": 7200
+  },
+  {
+    "take": "Ember",
+    "max_ticks": 1800
+  },
+  {
+    "walk_to": [
+      16.0,
+      0.0
+    ],
+    "within_m": 0.8
+  },
+  {
+    "wait": 90
+  }
+]

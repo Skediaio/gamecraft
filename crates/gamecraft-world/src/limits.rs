@@ -123,6 +123,12 @@ pub const DATE_YEAR_MIN: i32 = 1;
 pub const DATE_YEAR_MAX: i32 = 9999;
 /// Strongest wind, metres per second.
 pub const WIND_SPEED_MAX_MPS: f64 = 100.0;
+/// Fastest wetting of the ground (`environment.wetting_rate_per_s`), wetness a second: the
+/// whole range, dry to soaked, in one second.
+pub const WETTING_RATE_MAX_PER_S: f64 = 1.0;
+/// Fastest drying of the ground (`environment.drying_rate_per_s`), wetness a second: the
+/// whole range, soaked to dry, in one second.
+pub const DRYING_RATE_MAX_PER_S: f64 = 1.0;
 
 /// Smallest walkable slope limit of a character, degrees.
 pub const MAX_SLOPE_MIN_DEG: f64 = 1.0;
@@ -275,6 +281,9 @@ pub const ZONE_DOWN_AFTER_MAX_S: f64 = 3600.0;
 pub const ZONE_FRACTURE_MAX_J: f64 = 1e9;
 /// Largest rate at which a hit zone bleeds (`bleed_ml_per_min`), millilitres per minute.
 pub const ZONE_BLEED_MAX_ML_PER_MIN: f64 = 2000.0;
+/// Longest a limb is without blood before it is lost (`ischaemia.lost_after_s` of a hit
+/// zone), seconds: a day.
+pub const ZONE_ISCHAEMIA_MAX_S: f64 = 86_400.0;
 /// Largest blood volume of a character (`health.blood_volume_ml`), millilitres.
 pub const BLOOD_VOLUME_MAX_ML: f64 = 1.0e6;
 /// Smallest share of its blood a character loses before it goes down
@@ -293,6 +302,8 @@ pub const INCAPACITATION_DAMAGE_MAX: f64 = HEALTH_MAX;
 pub const MAX_PLATES: usize = 16;
 /// Thickest plate (`thickness_m`), metres.
 pub const PLATE_THICKNESS_MAX_M: f64 = 0.2;
+/// Widest plate (`width_m`), metres: more than any zone of a body is wide.
+pub const PLATE_WIDTH_MAX_M: f64 = 2.0;
 /// Most materials a world defines.
 pub const MAX_MATERIALS: usize = 256;
 /// Most surfaces a world defines in its `surfaces` table (`docs/design/vehicle-dynamics.md`,
@@ -401,6 +412,23 @@ pub const TEAM_BOUND_MIN_S: f64 = 1.0;
 /// The step of a `team`'s bounding overwatch when none is given, seconds: long enough to
 /// reach the next cover and to fire from it.
 pub const TEAM_BOUND_DEFAULT_S: f64 = 20.0;
+/// Closest an enemy must stand from where it was reported for a `team` to report it again,
+/// metres.
+pub const TEAM_REPORT_MOVED_MIN_M: f64 = 1.0;
+/// Farthest, metres.
+pub const TEAM_REPORT_MOVED_MAX_M: f64 = 1000.0;
+/// How far an enemy must have moved from where it was reported for a `team` to report it
+/// again, metres, when none is given: about the width of a fire fight's slice of ground, far
+/// enough that a soldier working a wall is not a report every second.
+pub const TEAM_REPORT_MOVED_DEFAULT_M: f64 = 50.0;
+/// Least time between two reports of one `team`, seconds (a tenth: a report waits for nothing
+/// that comes sooner).
+pub const TEAM_REPORT_EVERY_MIN_S: f64 = 0.1;
+/// The least time between two reports of one `team` when none is given, seconds: long enough
+/// that a count that flickers is not said, short enough that a move is news when it comes.
+pub const TEAM_REPORT_EVERY_DEFAULT_S: f64 = 5.0;
+/// Whether a `team` reports an enemy that went down, when none is given.
+pub const TEAM_REPORT_DEFAULT_DOWN: bool = true;
 /// Most characters that may work on one `task` at once.
 pub const TASK_SLOTS_MAX: u32 = 32;
 /// Longest one work on a `task` takes, seconds.
@@ -592,6 +620,26 @@ pub const RIVER_WIDTH_MIN_M: f64 = 0.1;
 pub const RIVER_WIDTH_MAX_M: f64 = 500.0;
 /// Width of a river that does not say it, metres: as wide as the default road.
 pub const RIVER_WIDTH_DEFAULT_M: f64 = 6.0;
+/// Deepest the water over the centre line of a river's bed (`water.river.bed.depth_m`) before
+/// its entity's scale, metres.
+pub const RIVER_BED_DEPTH_MAX_M: f64 = 1000.0;
+/// The `bank_slope` of a river's bed left out: the banks run out two metres for every metre
+/// they rise, a bank of one in two.
+pub const RIVER_BANK_SLOPE_DEFAULT: f64 = 2.0;
+/// Steepest bank of a river's bed (`bank_slope`, metres out for every metre of rise): a wall.
+pub const RIVER_BANK_SLOPE_MIN: f64 = 0.1;
+/// Flattest bank of a river's bed.
+pub const RIVER_BANK_SLOPE_MAX: f64 = 100.0;
+/// The `blend_m` of a river's bed left out, metres: the ground beside the river comes back to
+/// the terrain over a strip 2 m wide.
+pub const RIVER_BED_BLEND_DEFAULT_M: f64 = 2.0;
+/// Furthest a river's bed (`blend_m`) blends the ground back to the terrain beyond its bank,
+/// metres.
+pub const RIVER_BED_BLEND_MAX_M: f64 = 1000.0;
+/// Most work one river may take to cut its bed: the terrain samples under its pieces' boxes,
+/// grown by half its width and its blend. About a second of work; like
+/// [`ROAD_FLATTEN_WORK_MAX`] it is checked before anything is built.
+pub const RIVER_BED_WORK_MAX: u64 = 1 << 24;
 
 /// Largest sag of a `cable`: how far it hangs below the middle of the line between its ends
 /// (before its entity's scale), metres.
@@ -872,6 +920,14 @@ pub const BODY_MASS_MIN_KG: f64 = 0.001;
 pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
 /// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
 pub const BODY_FRICTION_MAX: f64 = 2.0;
+/// Farthest a rigid body's `centre_of_mass_offset_m` moves its centre of mass along one of
+/// its own axes, metres: half the length of the largest ship.
+pub const BODY_CENTRE_OFFSET_MAX_M: f64 = 100.0;
+/// Farthest the centre of mass a `centre_of_mass_offset_m` asks for may lie outside the box
+/// around the body's colliders, metres, along each of the body's own axes: room for a keel or
+/// a ballast below the floor, and no more. Beyond it the simulation refuses the body: a
+/// centre of mass far outside what collides turns every contact into a lever.
+pub const BODY_CENTRE_BEYOND_BOUNDS_MAX_M: f64 = 1.0;
 
 /// Fewest voxels along the longest side of a mesh that a `decomposed` collider finds the
 /// convex parts of a body on ([`crate::decompose`]).

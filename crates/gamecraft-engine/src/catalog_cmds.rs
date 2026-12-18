@@ -1070,7 +1070,7 @@ const WATER_FIELDS: &[Field] = &[
     ),
     field(
         "river",
-        "{points, levels_m, width_m?, speed_mps?}|null",
+        "{points, levels_m, width_m?, speed_mps?, widths_m?, bed?}|null",
         None,
         "A river instead of an area. points: the course, [[x, z], ...] offsets from the entity's \
          position (turned by its rotation_y_deg, times its scale along x and z), 2 to 256 \
@@ -1082,7 +1082,13 @@ const WATER_FIELDS: &[Field] = &[
          default 0 (still water); a quarter of it at the banks. Water lies within half the width \
          of the course, and its level and flow there follow the nearest piece of the course. \
          With a river, level_m is 0, the outline is empty and the flow is [0, 0]: a water is an \
-         area or a river, never both. water.add takes world points and makes the offsets. Left \
+         area or a river, never both. water.add takes world points and makes the offsets. bed: \
+         null, or {depth_m: 0 to 1000 metres of water over the centre line, bank_slope? = 2, \
+         blend_m? = 2}: the river cuts its bed into the ground under its water, a profile \
+         across its width that is `depth_m` deep in mid-stream and comes up to the water's edge \
+         at the bank; the ground beside it blends back to the terrain over `blend_m`. Derived, \
+         never stored: every reader of the ground sees it (query.ground_height, characters, \
+         vehicles, nav.path, the picture). Without a `bed` the river cuts nothing. Left \
          out: the water is an area.",
     ),
 ];
@@ -1220,6 +1226,29 @@ const TEAM_FIELDS: &[Field] = &[
          of it), \"wedge\" (in pairs behind the leader, a spacing farther back and out each) or \
          \"line\" (in pairs beside the leader). Left out: \"file\"; written only when it is not \
          the file.",
+    ),
+    field(
+        "report_moved_m",
+        "number",
+        Some("m"),
+        "How far from where it was reported an enemy must stand for a member to report it \
+         again, 1 to 1000 (design/ai.md, Reporting what was seen). Left out: 50; written only \
+         when it is not 50.",
+    ),
+    field(
+        "report_every_s",
+        "number",
+        Some("s"),
+        "The least time between two reports of the team, 0.1 to 3600: a move, a changed count \
+         or an enemy down is said when it is up; a new enemy does not wait. Left out: 5; \
+         written only when it is not 5.",
+    ),
+    field(
+        "report_down",
+        "boolean",
+        None,
+        "Whether a member reports that an enemy the team reported went down. Left out: true; \
+         written only when it is false.",
     ),
 ];
 
@@ -1712,10 +1741,11 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         "crouch_when_wary",
         "boolean",
         None,
-        "Whether a patrol crouches while it is wary or alert, from wary_at until it is calm \
-         again, in whatever state it is; a stance ordered with gm.order wins. One of the AI \
-         numbers: a behaviour that sets only this one knows its enemies gradually. Default \
-         false; written only when true.",
+        "Whether a patrol, or a guard (2026-12-11), crouches while it is wary or alert, from \
+        wary_at until it is calm again, in whatever state it is; a stance ordered with \
+        gm.order wins, and so does a cover that names a stance (a fallen trunk's, a low \
+        wall's). One of the AI numbers: a behaviour that sets only this one knows its enemies \
+        gradually. Default false; written only when true.",
     ),
 ];
 
@@ -1764,6 +1794,18 @@ const BODY_FIELDS: &[Field] = &[
         "The impulse a contact of a tick must carry for its event; a softer contact is silent. \
          0 to 1e9. Left out: 50 (heavier than the touch of a resting body, lighter than a box of \
          10 kg falling from a metre). Written only when set.",
+    ),
+    field(
+        "centre_of_mass_offset_m",
+        "[x, y, z]",
+        Some("m"),
+        "How far the body's centre of mass lies from where its shape and what is mounted on it \
+         put it: an offset along the body's own axes (x right, y up, z back), each -100 to 100. \
+         The mass and the inertia about the centre stay the same. A vehicle's body with its \
+         centre lowered (`[0, -0.3, 0]`) pitches less under braking. The simulation leaves out \
+         a body whose centre would lie more than 1 m outside the box around its colliders \
+         (`problems` say so). Left out: `[0, 0, 0]`, the centre the physics derives. Written \
+         only when it is not zero.",
     ),
 ];
 
@@ -2404,7 +2446,7 @@ const KINDS: &[Kind] = &[
                   of them may hold a collider or be a character.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80, "centre_of_mass_offset_m": [0, -0.1, 0]}),
     },
     Kind {
         kind: "audio_zone",
@@ -2485,12 +2527,14 @@ const KINDS: &[Kind] = &[
                   spacing apart, and the leader waits for a follower that falls more than 15 m \
                   behind its place; what one member knows of an enemy is told to the others \
                   after share_delay_s, less share_loss, and a contact event says when the squad \
-                  first knows an enemy; in contact the squad bounds, one half from cover to \
-                  cover while the other holds and fires, swapping every bound_s. Its entity is \
-                  the team itself: it collides with nothing and is drawn nowhere.",
+                  first knows an enemy and a member reports what it sees, again when the \
+                  contact changed (report_moved_m, report_every_s, report_down); in contact the \
+                  squad bounds, one half from cover to cover while the other holds and fires, \
+                  swapping every bound_s. Its entity is the team itself: it collides with \
+                  nothing and is drawn nowhere.",
         fields: TEAM_FIELDS,
         minimal: || json!({"type": "team", "members": [3]}),
-        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12, "formation": "wedge"}),
+        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12, "report_moved_m": 25, "report_every_s": 10, "report_down": false, "formation": "wedge"}),
     },
     Kind {
         kind: "joint",
@@ -2737,7 +2781,8 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
     ),
-    // A water is an area or a river: the example shows an area, this one a river.
+    // A water is an area or a river: the example shows an area, this one a river that cuts its
+    // bed a metre deep into the ground.
     (
         "water",
         &[|| {
@@ -2748,6 +2793,7 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
                     "levels_m": [0.0, -0.6, -1.5],
                     "width_m": 5.0,
                     "speed_mps": 1.2,
+                    "bed": {"depth_m": 1.0, "blend_m": 3.0},
                 },
             })
         }],
@@ -2964,7 +3010,7 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
     "zones",
     "[{name, from, to, radius, offset?, damage?, down_above_j?, down_after_s?, \
      down_after_above_j?, limb?, bone_radius?, fracture_above_j?, bleed_ml_per_min?, \
-     bleed_above_j?, junctional?}, ...]",
+     bleed_above_j?, junctional?, ischaemia?}, ...]",
     None,
     "The zones that replace a default of the same name or add one, at most 24 beside the \
      eight defaults. Each: `name` (a plain name, at most 32 characters: the events say it and \
@@ -2986,7 +3032,19 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
      (design/ballistics.md, Bodies, A wound's clock and Bleeding); `junctional`, true for a zone \
      of the body's junctions (the groin, the axilla, the neck) that a dressing made for them is \
      for: without a `limb` such a zone is truncal otherwise. Default false; written only when \
-     true (design/ballistics.md, Treatment and healing).",
+     true (design/ballistics.md, Treatment and healing); `ischaemia`, on a zone with a `limb` \
+     only, `{suffers_after_s, lost_after_s, reperfusion?: {above_s, worst_at_s, takes}}`: how \
+     long the limb is without blood under a \
+     tourniquet before it loses function, in a straight line to 0, and before it is lost for \
+     good (seconds above 0 and at most a day, the second at least the first). Left out, a \
+     limb under a tourniquet loses nothing. `reperfusion`, what taking the tourniquet off \
+     costs the body once the limb was long without blood, at once: nothing up to `above_s`, a \
+     straight line up to `takes` of its `max` health (above 0 and at most 1) at `worst_at_s` \
+     (seconds above 0 and at most a day, at least `above_s`), and no more after; a `reperfused` \
+     event says it, and a character that loses its last health to it goes down with the cause \
+     `reperfusion` (design/ballistics.md, Reperfusion). Left out, a release costs nothing. \
+     Written only when given; refused on a zone without \
+     a `limb` (design/ballistics.md, Treatment and healing).",
 )];
 
 const TREATMENT_FIELDS: &[Field] = &[
@@ -3061,7 +3119,7 @@ const TREATMENT_FIELDS: &[Field] = &[
 
 const PLATES_FIELDS: &[Field] = &[field(
     "plates",
-    "[{zone, facing?, material, thickness_m, from?, to?}, ...]",
+    "[{zone, facing?, material, thickness_m, from?, to?, width_m?, bands?}, ...]",
     Some("m"),
     "The plates worn, at most 16. Each: `zone`, a zone of this character's body by name; \
      `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all`, or \
@@ -3075,6 +3133,13 @@ const PLATES_FIELDS: &[Field] = &[field(
      `from` and at most 1: left out, the whole zone. A combat helmet on the default `head` is \
      two plates: `front` from 0.6 (its rim at the brow, 1.70 m on a 1.8 m body: the eyes and the \
      face open) and `[back, left, right]` from 0.45 (the openings of the ears and the occiput). \
+     `width_m` (since 2026-12-09), above 0 and at most 2: how wide the plate is across the \
+     zone's axis, centred on each side it lies on (a medium SAPI 0.241 on the thorax: 10 cm \
+     beside the axis is under it, 15 cm is the open flank); left out, the quadrant of each \
+     side; not with `all`. `bands` (since 2026-12-09): a band per side, `{side: {from?, to?}}` \
+     for sides the plate lies on (with `all`, any of front, back, left, right), each value left \
+     out the plate's own: a high-cut helmet is `all` from 0.6 with `{\"left\": {\"from\": \
+     0.8}, \"right\": {\"from\": 0.8}}`, the ears open. \
      Where a plate does not cover, the round meets the zone as if it wore nothing; plates may \
      share a zone (a helmet and a visor below it, from 0.2 to 0.6) \
      (design/ballistics.md, Bodies).",

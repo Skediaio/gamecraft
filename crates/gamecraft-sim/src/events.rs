@@ -1,6 +1,7 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
 //! a character held back on its way over the navigation mesh, a team or a behaviour on its
-//! own coming into contact and losing it ([`crate::teams`]),
+//! own coming into contact and losing it ([`crate::teams`]) and a member saying what it sees
+//! ([`crate::reports`]),
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
@@ -49,6 +50,27 @@ pub enum Cause {
     /// The character ran out of breath under water until its health was used up
     /// (`docs/design/water.md`, *Diving and breath*); the character is its own `who`.
     Drowning,
+    /// The blood came back to a limb of the character that was long without it, when a
+    /// tourniquet was taken off, and used up its health
+    /// (`docs/design/ballistics.md`, *Reperfusion*); the character is its own `who`.
+    Reperfusion,
+}
+
+/// Why a contact was reported again ([`crate::reports`], *Reported again*): what changed of
+/// it since the team's last report. A first sighting says nothing of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Again {
+    /// An enemy the team reported stands `report_moved_m` or farther from where it was
+    /// reported last: the report says where it is now.
+    Moved,
+    /// A member sees a number of enemies that differs from the `count` it said last (the
+    /// team's last report, for a member that said nothing yet): the report says how many it
+    /// sees now, about the nearest of them.
+    Count,
+    /// An enemy the team reported went down: the report says where it lies. Nothing more is
+    /// said of that enemy.
+    Down,
 }
 
 /// Where an item is in a container: the container, the slot by its name and the item's index
@@ -417,9 +439,10 @@ pub enum EventKind {
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
-    /// ([`EventKind::Wounded`]), the character bled out ([`EventKind::Bleeding`]) or it ran
-    /// out of breath under water until its health was used up ([`crate::dive`]); `who` fired
-    /// the round that caused it, or is the character itself for a drowning.
+    /// ([`EventKind::Wounded`]), the character bled out ([`EventKind::Bleeding`]), it ran
+    /// out of breath under water until its health was used up ([`crate::dive`]) or the blood
+    /// coming back to a limb used up its health ([`crate::ischaemia`]); `who` fired the round
+    /// that caused it, or is the character itself for a drowning or a reperfusion.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
@@ -435,8 +458,9 @@ pub enum EventKind {
         /// it.
         #[serde(skip_serializing_if = "is_false")]
         delayed: bool,
-        /// `bleed` when the character bled out and `drowning` when it ran out of breath under
-        /// water; left out for every other down, so their JSON is as it was.
+        /// `bleed` when the character bled out, `drowning` when it ran out of breath under
+        /// water and `reperfusion` when the blood coming back to a limb used up its health;
+        /// left out for every other down, so their JSON is as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
@@ -700,6 +724,46 @@ pub enum EventKind {
         /// Where it last knew the enemy, world metres.
         position: [f64; 3],
     },
+    /// A member of a team, or a behaviour on its own, says what it sees ([`crate::reports`],
+    /// `docs/design/ai.md`, *Teams*, *Reporting what was seen*): the tick it first sees, by
+    /// its own eyes, an enemy it has noticed that nobody of its team reported in this
+    /// contact. Said once per enemy per contact: the others it is the first to tell of in
+    /// the same tick are this report's too. `team` is the entity with the `team` component,
+    /// left out for a behaviour in no team; `entity` (`$who`) the member that reports;
+    /// `enemy` (`$target`) the nearest of the enemies it is the first to tell of (the lowest
+    /// id on a tie); `position` where it sees that enemy (its chest), world metres; `count`
+    /// how many enemies it sees now; `bearing_deg` and `distance_m` from the reporter to that
+    /// enemy: a compass bearing, clockwise from north (0 north, 90 east), and the horizontal
+    /// distance; `place` the smallest named `zone` entity that holds the point, `None` in the
+    /// open; `again` says why it was said again (`moved`, `count` or `down`), and is left
+    /// out of a first sighting. Everything of it is what the simulation already knew, so it
+    /// is in no hash. A trigger waits for it with `{"event": "report", "who"?, "target"?}`;
+    /// the session adds the words, by key (`docs/design/locale.md`).
+    Report {
+        /// The team, for a member of one; `None` for a behaviour on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<EntityId>,
+        /// The member that reports (`$who`).
+        entity: EntityId,
+        /// The enemy it reports (`$target`).
+        enemy: EntityId,
+        /// Where it sees the enemy (its chest), world metres.
+        position: [f64; 3],
+        /// How many enemies it sees now.
+        count: u32,
+        /// From the reporter to the enemy: a compass bearing, clockwise from north, degrees.
+        bearing_deg: f64,
+        /// From the reporter to the enemy, horizontally, metres.
+        distance_m: f64,
+        /// The smallest named `zone` entity that holds the enemy's place; `None` in the open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<EntityId>,
+        /// Why a contact was reported **again** ([`crate::reports`], 2026-12-11): the enemy
+        /// moved, the count of enemies seen changed, or it went down. `None` for the first
+        /// sighting of an enemy in a contact, and then left out, so that JSON is as it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<Again>,
+    },
     /// The character `who` took the rigid body `target` in its hands
     /// (`crate::throw` docs): by a press of `interact` or by `body.pick_up`. The body meets
     /// nothing until it leaves them.
@@ -742,6 +806,44 @@ pub enum EventKind {
         zone: String,
         /// Where the round met the bone, world metres.
         point: [f64; 3],
+    },
+    /// The limb `limb` of the character `target` is lost for good: it had been
+    /// `without_blood_s` seconds without blood under a tourniquet on the zone `zone` of its
+    /// body, as long as that zone's `ischaemia.lost_after_s` says ([`crate::ischaemia`]). From
+    /// this tick the limb works at 0, whatever is done to it; a lost leg puts the character
+    /// on the ground. Said once per limb.
+    LimbLost {
+        /// The character (`$target`).
+        target: EntityId,
+        /// The limb, as its zone names it (`leg_right`).
+        limb: Limb,
+        /// The zone of its body the tourniquet that starved it is on.
+        zone: String,
+        /// How long it had been without blood, added up over the tourniquets on it.
+        without_blood_s: f64,
+    },
+    /// A tourniquet was taken off the `limb` of the character `target`, off the zone `zone`,
+    /// after the limb had been `without_blood_s` without blood since the blood last came
+    /// back to it, and the blood coming back took `damage` of the target's health, in health
+    /// points, at once ([`crate::ischaemia`], *Reperfusion*): the `reperfusion` block of the
+    /// zone says what a release takes. `who` took the tourniquet off (the character itself
+    /// for self-aid). Said only when it took something: a `down` event follows in the same
+    /// tick where that used up the character's health, or a `died` where it finished one
+    /// that was down and alive.
+    Reperfused {
+        /// The character that took the tourniquet off (`$who`).
+        who: EntityId,
+        /// The character whose limb it is (`$target`).
+        target: EntityId,
+        /// The limb, as its zone names it (`leg_right`).
+        limb: Limb,
+        /// The zone of its body the tourniquet that came off was on.
+        zone: String,
+        /// How long the limb had been without blood, since the blood last came back to it.
+        without_blood_s: f64,
+        /// What the release took off the target's health: what the zone's block makes of
+        /// that time, whatever health there was.
+        damage: f64,
     },
     /// The action `name` a pack declares turned on or off for the character `who`
     /// ([`crate::actions`]): `on` says which, `value` is what it is on with (1 for a button,
@@ -941,7 +1043,9 @@ pub enum EventKind {
     },
     /// The character `who` went under the surface of the water area `target`: its eye is
     /// below the surface (`docs/design/water.md`, *Diving and breath*), and from this tick it
-    /// spends its breath. Said once a dive, the tick the eye went under; the `surfaced` of the
+    /// spends its breath, whether it dived or waded into it (a character on its feet, with
+    /// the `swim` block or without since 2026-12-09). Said once a going under, the tick the
+    /// eye went under; the `surfaced` of the
     /// same water says when it is over. A trigger waits for it with `{"event": "dived",
     /// "who"?, "target"?}`.
     Dived {
@@ -951,9 +1055,10 @@ pub enum EventKind {
         target: EntityId,
     },
     /// The character `who` came out of the water area `target`: its eye was under its surface
-    /// and no longer is (it rose, walked ashore from under, or the water went), and from this
-    /// tick its breath comes back (`docs/design/water.md`, *Diving and breath*). Said once a
-    /// dive, the tick the eye came out. A trigger waits for it with `{"event": "surfaced",
+    /// and no longer is (it rose, walked ashore from under, stood up, or the water went), and
+    /// from this tick its breath comes back (`docs/design/water.md`, *Diving and breath*).
+    /// Said once a going under, the tick the eye came out. A trigger waits for it with
+    /// `{"event": "surfaced",
     /// "who"?, "target"?}`.
     Surfaced {
         /// The character (`$who`).
@@ -1100,6 +1205,8 @@ impl EventKind {
             EventKind::PutDown { .. } => "put_down",
             EventKind::Thrown { .. } => "thrown",
             EventKind::Fracture { .. } => "fracture",
+            EventKind::LimbLost { .. } => "limb_lost",
+            EventKind::Reperfused { .. } => "reperfused",
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
             EventKind::Weapon { .. } => "weapon",
@@ -1121,6 +1228,7 @@ impl EventKind {
             EventKind::NavHeld { .. } => "nav.held",
             EventKind::Contact { .. } => "contact",
             EventKind::ContactLost { .. } => "contact_lost",
+            EventKind::Report { .. } => "report",
             EventKind::VehicleHit { .. } => "vehicle_hit",
             EventKind::VehicleDisabled { .. } => "vehicle_disabled",
         }
@@ -1157,6 +1265,7 @@ impl EventKind {
             | EventKind::InventoryFailed { who, .. }
             | EventKind::Died { who, .. }
             | EventKind::Revived { who, .. }
+            | EventKind::Reperfused { who, .. }
             | EventKind::Dived { who, .. }
             | EventKind::Surfaced { who, .. }
             | EventKind::Entered { who, .. }
@@ -1165,6 +1274,7 @@ impl EventKind {
             | EventKind::NavHeld { who, .. }
             | EventKind::Contact { entity: who, .. }
             | EventKind::ContactLost { entity: who, .. }
+            | EventKind::Report { entity: who, .. }
             | EventKind::VehicleDisabled { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. }
@@ -1185,7 +1295,7 @@ impl EventKind {
             // A splash: the shooter of the round, or the character that landed.
             EventKind::Splash { who, .. } => Some(*who),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
-            EventKind::Fracture { .. } => None,
+            EventKind::Fracture { .. } | EventKind::LimbLost { .. } => None,
         }
     }
 
@@ -1210,7 +1320,9 @@ impl EventKind {
             | EventKind::Thrown { target, .. }
             | EventKind::Fragment { target, .. }
             | EventKind::Spall { target, .. }
-            | EventKind::Fracture { target, .. } => Some(*target),
+            | EventKind::Fracture { target, .. }
+            | EventKind::LimbLost { target, .. }
+            | EventKind::Reperfused { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
                 Some(*target)
             }
@@ -1241,7 +1353,9 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::NavHeld { target, .. } => *target,
-            EventKind::Contact { enemy, .. } | EventKind::ContactLost { enemy, .. } => Some(*enemy),
+            EventKind::Contact { enemy, .. }
+            | EventKind::ContactLost { enemy, .. }
+            | EventKind::Report { enemy, .. } => Some(*enemy),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

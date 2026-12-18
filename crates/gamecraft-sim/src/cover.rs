@@ -34,7 +34,10 @@
 //!    any shape or model ([`ray::line_of_sight_in`], through the spatial index: the same rays
 //!    as the simulation's sight and its rounds). A place that hides only the chest (a post, a
 //!    wall to the neck, the gap of a lattice at eye height) is no cover: the threat sees the
-//!    character there and fires (2026-12-06).
+//!    character there and fires (2026-12-06). Where the terrain hides the place, the lines are
+//!    blocked from the highest ground within [`ARRIVAL_SLACK_M`] of it as well (2026-12-11): a
+//!    character stops that far from the place it was bound to, on a slope that raises or
+//!    lowers it, and dead ground by a hand's breadth is no cover to hold.
 //! 3. **Concealment**, 0 to 1: over the same threats, the mean of what the plants leave of
 //!    the threat's sight of the point: `1 - visibility`, the visibility of
 //!    [`vegetation::visibility`] on the best of the lines from the threat's point to the
@@ -51,7 +54,11 @@
 //!    to bound to that gain the most ground towards it, in steps of
 //!    [`crate::teams::BOUND_BAND_M`], of equal step the nearer (the best covers by score are
 //!    the nearest ones, and a row of cover ahead never was among them: a team could not bound
-//!    through two rows, 2026-12-07): clear at knee height ([`KNEE_HEIGHT_M`], against solids
+//!    through two rows, 2026-12-07), among the covers to bound to: behind a solid, or hidden
+//!    by the relief of the terrain ([`CoverPoint::hidden_by_the_relief`], 2026-12-11: where
+//!    more than eight candidates were hidden, the dead ground ahead was never among the eight
+//!    best by score, its way was never looked for, and a team could not bound along it): clear
+//!    at knee height ([`KNEE_HEIGHT_M`], against solids
 //!    only), straight or round one or two corners of the solid in the way; the distance is
 //!    then the length of that way, and a point it cannot reach scores [`UNREACHABLE_PENALTY`]
 //!    less.
@@ -84,6 +91,27 @@
 //! long). The place is weighed with that body, and a behaviour that takes it goes down into
 //! the stance when it hides there, and up again to fire.
 //!
+//! **A low wall** (2026-12-11) hides a crouched character and not a standing one. The places
+//! around a solid are weighed with the body as it is; where a threat sees it there, the place
+//! is weighed again with the same body crouched, and when that body is the better hidden
+//! there the candidate says `crouch` ([`Picker::behind_a_wall`]): the character's own crouched
+//! eyes and chest against the top of the solid, no height of a wall assumed. A character that
+//! is asked with its body down (ordered into a stance, or on its way into one) gets the same
+//! answer: a place is cover standing where it hides the body standing tall, and the crouch's
+//! where only a crouched body is hidden there. A behaviour that takes the place goes down into
+//! the crouch to hide and rises where it is to fire.
+//!
+//! **A seated character** (since 2026-12-09) is asked with its body where it sits
+//! (`CoverAsk::seated`: the eyes and the chest its seat gives it, `docs/design/physics.md`,
+//! *Seats*): the candidate where it is is weighed as it sits, by those; every other candidate
+//! is a place it goes to on foot, weighed as its posture puts it. A threat that is an entity
+//! sees from where the simulation has its eyes, seated or not (`Sim::eye`), and a behaviour
+//! adds a seated enemy's rise to where it last knew it (`Sim::eye_rise`).
+//!
+//! **The work is counted** ([`CoverWork`], 2026-12-11): a query says how many places it
+//! weighed and how many rays it cast; what the behaviours' queries did is the tick's work
+//! (`sim.state`, `work.cover_rays` and `work.cover_weighs`).
+//!
 //! The candidates come back best first (equal scores keep the order they were made in). A
 //! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
 //! the best reachable candidate that protects from any threat, and only without one the best
@@ -91,12 +119,14 @@
 //! them by what bounding needs ([`crate::behaviour`], *Teams*). A read: nothing of it is in
 //! the state hash.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::Portable;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, ShapeKind, World};
 use serde::Serialize;
 
+use crate::SeatedBody;
 use crate::index::SpatialIndex;
 use crate::ray;
 use crate::solid::Solids;
@@ -111,6 +141,12 @@ pub const RING_SAMPLES: usize = 12;
 pub const MAX_COVER_CANDIDATES: usize = 64;
 /// Most threats one query weighs.
 pub const MAX_COVER_THREATS: usize = 4;
+/// How far from the place it was bound to a character may stop when it arrives there
+/// ([`crate::ai::COVER_ARRIVE_M`]). Where the relief of the terrain hides a place, the
+/// character must be hidden from the highest ground within this of the place too (2026-12-11):
+/// it does not stand on the point but within this of it, and on a slope that raises it. The
+/// dead ground a team bounds along is judged as the threat will see the soldier that arrives.
+pub const ARRIVAL_SLACK_M: f64 = crate::ai::COVER_ARRIVE_M;
 /// Most candidates whose way there one query checks.
 pub const MAX_PATH_CHECKS: usize = 8;
 /// Most candidates whose peek one query looks for.
@@ -218,6 +254,13 @@ pub struct CoverAsk<'a> {
     /// sizes, it says how tall it stands when it stands tall, as the place behind a fallen
     /// trunk asks ([`CoverAsk::standing_upright`]). 1 for a character asked for by `position`.
     pub upright: f64,
+    /// How its body is where it is, when it does not stand there as its posture says: the
+    /// eyes and the chest, world metres, of a character seated in a seat that says where its
+    /// eyes are ([`crate::Sim::seated_body`]). The candidate where it is (`CoverSource::Here`)
+    /// is weighed by them, as it sits; every other candidate is a place it goes to on foot,
+    /// weighed as its posture puts it. `None`: over `feet`, as `height_m`, `chest_m` and
+    /// `eye_m` say.
+    pub seated: Option<SeatedBody>,
 }
 
 impl CoverAsk<'_> {
@@ -240,7 +283,8 @@ pub struct CoverPoint {
     /// Where it comes from.
     pub source: CoverSource,
     /// The stance the place was weighed in and asks for: [`Stance::Stand`] for every place
-    /// but a fallen trunk's, which hides a character only down in the stance it names.
+    /// but a fallen trunk's or a low wall's, which hide a character only down in the stance
+    /// it names.
     pub stance: Stance,
     /// The share of the threats that cannot see it there, neither its eyes nor its chest, 0 to 1.
     pub protection: f64,
@@ -267,6 +311,20 @@ pub struct CoverPoint {
     /// The solid the point was made around (`source: Solid`, and a trunk's: the trunk);
     /// `None` for every other source.
     pub around: Option<EntityId>,
+}
+
+impl CoverPoint {
+    /// Whether the relief of the terrain hides it (2026-12-11): it protects, and no solid
+    /// blocks the lines of the threats it is hidden from, the most of them at least
+    /// (`protected_by` is null: what `query.cover` calls the relief of the terrain). The
+    /// height field blocks the lines to the eyes and to the chest as the threat sees it, by
+    /// the rays the query casts for every candidate, from the place and from the highest
+    /// ground within [`ARRIVAL_SLACK_M`] of it: dead ground behind a rise, and a cover to
+    /// bound to where no solid is, where the bound closes on the threat ([`crate::teams`],
+    /// *Teams*).
+    pub fn hidden_by_the_relief(&self) -> bool {
+        self.protection > 0.0 && self.protected_by.is_none()
+    }
 }
 
 /// The unit bearing on the ground from `from` to `to`; `None` for a `to` that is not finite
@@ -370,6 +428,48 @@ fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
+/// The work of a cover query (AGENTS.md rule 18): what one query did, as counts a machine
+/// can check on every target.
+///
+/// A **weigh** is a place weighed for one body ([`Picker::weigh`] that got as far as the
+/// threats): one a candidate, and up to two more a place around a low wall (crouched where a
+/// standing body is seen; standing first where a body that is down is asked for), three a
+/// fallen trunk's. A **ray** is one line the query casts through the spatial index: of sight
+/// to the eyes and to the chest of every threat a place is weighed against, again from the
+/// highest ground within [`ARRIVAL_SLACK_M`] where the relief hides it, through the leaves
+/// for concealment, the way to a place at knee height, and a peek.
+///
+/// What the behaviours' queries did in the ticks is the tick's work
+/// ([`crate::TickWork::cover_rays`], [`crate::TickWork::cover_weighs`]) and the sums of the
+/// run ([`crate::Sim::cover_rays`], [`crate::Sim::cover_weighs`]); a query of a caller's
+/// ([`crate::Sim::cover_counted`]) is a read and counts nowhere. In no hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoverWork {
+    /// The lines cast.
+    pub rays: u64,
+    /// The places weighed.
+    pub weighs: u64,
+}
+
+impl CoverWork {
+    /// The work of nothing.
+    pub const ZERO: CoverWork = CoverWork { rays: 0, weighs: 0 };
+
+    /// One ray.
+    const RAY: CoverWork = CoverWork { rays: 1, weighs: 0 };
+
+    /// One weigh.
+    const WEIGH: CoverWork = CoverWork { rays: 0, weighs: 1 };
+
+    /// The two added, count by count (saturating: a query never overflows).
+    pub fn plus(self, other: CoverWork) -> CoverWork {
+        CoverWork {
+            rays: self.rays.saturating_add(other.rays),
+            weighs: self.weighs.saturating_add(other.weighs),
+        }
+    }
+}
+
 /// The whole query (see the module docs) on a world that is not running: the shapes and
 /// models of `world`, an index built for it with the plants of `plants` (a session's table of
 /// species: what a simulation is handed), and the concealment they give.
@@ -384,12 +484,22 @@ pub fn evaluate_world(
         solids.add(world, entity);
     }
     let index = SpatialIndex::build_with_plants(world, std::sync::Arc::new(plants.clone()));
-    evaluate(world, heights, Some(&index), &solids, plants, ask)
+    let mut work = CoverWork::ZERO;
+    evaluate(
+        world,
+        heights,
+        Some(&index),
+        &solids,
+        plants,
+        ask,
+        &mut work,
+    )
 }
 
 /// The whole query (see the module docs) with the shapes and models `solids` of the world, its
-/// index and the plant species `plants` the engine handed over (empty: nothing conceals).
-/// Empty without threats or with a position or sizes that are not finite.
+/// index and the plant species `plants` the engine handed over (empty: nothing conceals),
+/// adding what it did to `work` ([`CoverWork`]). Empty without threats or with a position or
+/// sizes that are not finite.
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
@@ -397,6 +507,7 @@ pub(crate) fn evaluate(
     solids: &Solids,
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
+    work: &mut CoverWork,
 ) -> Vec<CoverPoint> {
     let threats: Vec<Threat> = ask
         .threats
@@ -420,6 +531,10 @@ pub(crate) fn evaluate(
         return Vec::new();
     }
     let solid_ids: BTreeSet<EntityId> = solids.with_owners().map(|(id, _)| id).collect();
+    // A seated body that is not numbers weighs nothing: the character is weighed as it stands.
+    let seated = ask
+        .seated
+        .filter(|body| body.eye.iter().chain(&body.chest).all(|v| v.is_finite()));
     let picker = Picker {
         world,
         heights,
@@ -429,8 +544,12 @@ pub(crate) fn evaluate(
         ask,
         threats: &threats,
         solid_ids,
+        seated,
+        work: Cell::new(CoverWork::ZERO),
     };
-    picker.run()
+    let found = picker.run();
+    *work = work.plus(picker.work.get());
+    found
 }
 
 struct Picker<'a> {
@@ -442,6 +561,11 @@ struct Picker<'a> {
     ask: &'a CoverAsk<'a>,
     threats: &'a [Threat],
     solid_ids: BTreeSet<EntityId>,
+    /// The character's body where it sits, for the candidate where it is ([`CoverAsk::seated`]).
+    seated: Option<SeatedBody>,
+    /// What the query did so far ([`CoverWork`]); the picker only reads its world, so the
+    /// counts are kept apart from it.
+    work: Cell<CoverWork>,
 }
 
 /// A candidate before it is weighed: a point to stand at, or the place along a lying trunk
@@ -473,6 +597,9 @@ struct Body {
     chest_ahead: f64,
     eye_ahead: f64,
     stance: Stance,
+    /// Where its eyes and chest are, world metres, when it is not a body over its feet
+    /// ([`CoverAsk::seated`]).
+    at: Option<SeatedBody>,
 }
 
 impl Body {
@@ -485,6 +612,21 @@ impl Body {
             chest_ahead: 0.0,
             eye_ahead: 0.0,
             stance: Stance::Stand,
+            at: None,
+        }
+    }
+
+    /// The character as it sits where it is: the body the simulation gives it in its seat
+    /// ([`CoverAsk::seated`]), as tall as `ask` says for what it overlaps.
+    fn as_seated(ask: &CoverAsk<'_>, seated: SeatedBody) -> Self {
+        Body {
+            height_m: ask.height_m,
+            chest_rise: 0.0,
+            eye_rise: 0.0,
+            chest_ahead: 0.0,
+            eye_ahead: 0.0,
+            stance: Stance::Stand,
+            at: Some(seated),
         }
     }
 
@@ -509,11 +651,16 @@ impl Body {
             chest_ahead: reach * 0.8,
             eye_ahead: reach,
             stance,
+            at: None,
         }
     }
 
-    /// Its chest over `feet`, looking along `face` (a unit vector on the ground).
+    /// Its chest over `feet`, looking along `face` (a unit vector on the ground); where it
+    /// sits when it is a seated body.
     fn chest(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        if let Some(at) = self.at {
+            return at.chest;
+        }
         [
             feet[0] + face[0] * self.chest_ahead,
             feet[1] + self.chest_rise,
@@ -521,8 +668,11 @@ impl Body {
         ]
     }
 
-    /// Its eyes over `feet`, looking along `face`.
+    /// Its eyes over `feet`, looking along `face`; where it sits when it is a seated body.
     fn eyes(&self, feet: [f64; 3], face: [f64; 2]) -> [f64; 3] {
+        if let Some(at) = self.at {
+            return at.eye;
+        }
         [
             feet[0] + face[0] * self.eye_ahead,
             feet[1] + self.eye_rise,
@@ -532,13 +682,28 @@ impl Body {
 }
 
 impl Picker<'_> {
+    /// Adds `done` to the query's work ([`CoverWork`]).
+    fn count(&self, done: CoverWork) {
+        self.work.set(self.work.get().plus(done));
+    }
+
     fn run(&self) -> Vec<CoverPoint> {
         let mut points: Vec<CoverPoint> = self
             .candidates()
             .into_iter()
             .filter_map(|seed| match seed {
                 Seed::Point { xz, source, around } => {
-                    self.weigh(xz, source, around, &Body::as_asked(self.ask))
+                    // Where it sits, it sits: a seated body is weighed as it sits there.
+                    let body = match (source, self.seated) {
+                        (CoverSource::Here, Some(seated)) => Body::as_seated(self.ask, seated),
+                        _ => Body::as_asked(self.ask),
+                    };
+                    match around {
+                        // Behind a solid: the place for the body that fits behind it (a low
+                        // wall hides a crouched body where it sees a standing one).
+                        Some(owner) => self.behind_a_wall(xz, source, owner),
+                        None => self.weigh(xz, source, None, &body),
+                    }
                 }
                 Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
             })
@@ -592,24 +757,82 @@ impl Picker<'_> {
         points
     }
 
-    /// Whether a candidate is a cover to bound to: it rings a solid and lies at least
-    /// [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it (that it
-    /// is protected is asked in the score, and by the member that chooses). A point on the
-    /// enemy's side of a wall is protected too where a further row shades it, and by progress
-    /// it comes first: a bound there is a bound past the row, into the open.
+    /// The place at `xz` by the solid `owner` for the body that fits behind it (the module
+    /// docs), `None` where it cannot stand. Weighed as the character is, the place is what it
+    /// always was while that body is fully hidden there and stands tall. A body that is down
+    /// (ordered into a stance, or on its way into one: a character is asked with the posture
+    /// it has) is hidden where a standing one is seen, so the place is weighed again for the
+    /// body standing tall, and where that one is hidden it is cover standing, as for anybody.
+    /// Where the standing body is seen there, the place is weighed for the crouched body
+    /// ([`Body::in_stance`]) and is the crouched body's when that is hidden there at least as
+    /// well as the character is (a low wall); else it is the place as it was, in the stance
+    /// the character is in. A fallen trunk says the stance of its places by its own rule
+    /// ([`Picker::trunk_place`]) and the places around it are left as they were.
+    fn behind_a_wall(
+        &self,
+        xz: [f64; 2],
+        source: CoverSource,
+        owner: EntityId,
+    ) -> Option<CoverPoint> {
+        let found = self.weigh(xz, source, Some(owner), &Body::as_asked(self.ask))?;
+        if self.world.entity(owner).and_then(trunk).is_some() {
+            return Some(found);
+        }
+        let down = self.ask.upright.is_finite() && self.ask.upright < 1.0;
+        if found.protection >= 1.0 && !down {
+            return Some(found);
+        }
+        if down {
+            // A wall, whoever asks: standing where it hides a standing body.
+            let standing = self.weigh(
+                xz,
+                source,
+                Some(owner),
+                &Body::in_stance(self.ask, Stance::Stand),
+            );
+            if let Some(s) = standing.filter(|s| s.protection >= 1.0) {
+                return Some(if found.protection >= 1.0 { found } else { s });
+            }
+        }
+        match self.weigh(
+            xz,
+            source,
+            Some(owner),
+            &Body::in_stance(self.ask, Stance::Crouch),
+        ) {
+            // Hidden as it is and crouched, a body that is down has the crouch's place: it
+            // rises to fire from it as a standing body does.
+            Some(c) if c.protection > found.protection || (down && found.protection >= 1.0) => {
+                Some(c)
+            }
+            _ => Some(found),
+        }
+    }
+
+    /// Whether a candidate is a cover to bound to: a place that rings a solid and lies at
+    /// least [`crate::teams::BOUND_BEHIND_M`] behind the solid's centre as `threat` sees it
+    /// (that it is protected is asked in the score, and by the member that chooses), or a
+    /// place the relief hides ([`CoverPoint::hidden_by_the_relief`], 2026-12-11: before, only
+    /// a solid's places had their way looked for for a bound, and where more than eight
+    /// candidates were hidden the dead ground ahead was never among the eight best by score,
+    /// so it could not be reached). A point on the enemy's side of a wall is protected too
+    /// where a further row shades it, and by progress it comes first: a bound there is a
+    /// bound past the row, into the open.
     fn a_bound_cover(&self, c: &CoverPoint, threat: [f64; 3]) -> bool {
-        c.around.is_some()
-            && shelter_m(self.world, self.solids, c, threat)
-                .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M)
+        c.hidden_by_the_relief()
+            || (c.around.is_some()
+                && shelter_m(self.world, self.solids, c, threat)
+                    .is_some_and(|s| s >= crate::teams::BOUND_BEHIND_M))
     }
 
     /// The candidates whose way is checked (and whose peek is looked for when they can be
     /// reached): the [`MAX_PATH_CHECKS`] best by score, and, when the ask names a `towards`
     /// (the next cover of a team's bound), as many more among the covers to bound to
-    /// ([`Picker::a_bound_cover`]) that gain the most ground towards it: by step of
-    /// [`crate::teams::BOUND_BAND_M`] of progress, of equal step the nearer, then the order
-    /// they were made in. The best by score are the nearest: with cover in depth, the row
-    /// ahead was never among them, and its way was never checked (2026-12-07).
+    /// ([`Picker::a_bound_cover`]: behind a solid, or hidden by the relief) that gain the
+    /// most ground towards it: by step of [`crate::teams::BOUND_BAND_M`] of progress, of
+    /// equal step the nearer, then the order they were made in. The best by score are the
+    /// nearest: with cover in depth, the row ahead was never among them, and its way was
+    /// never checked (2026-12-07).
     fn checked(&self, points: &[CoverPoint]) -> Vec<usize> {
         let mut checked: Vec<usize> = (0..points.len().min(MAX_PATH_CHECKS)).collect();
         let Some(towards) = self.ask.towards.filter(|p| p.iter().all(|v| v.is_finite())) else {
@@ -925,6 +1148,28 @@ impl Picker<'_> {
         [x, y, z]
     }
 
+    /// The highest ground on the ring of `within` around `feet`, eight points, when it is
+    /// higher than the ground `feet` stands on: where a character that stops short of a place
+    /// may stand instead. `None` on ground as high or lower, and without a terrain.
+    fn highest_ground_within(&self, feet: [f64; 3], within: f64) -> Option<[f64; 3]> {
+        let heights = self.heights?;
+        let mut highest = feet;
+        for step in 1..8 {
+            let angle = f64::from(step) * (core::f64::consts::FRAC_PI_2 / 2.0);
+            let (dx, dz) = (within * angle.pcos(), within * angle.psin());
+            let at = [feet[0] + dx, feet[2] + dz];
+            if at.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            if let Some(y) = heights.height_at(at[0], at[1])
+                && y > highest[1]
+            {
+                highest = [at[0], y, at[1]];
+            }
+        }
+        (highest[1] > feet[1]).then_some(highest)
+    }
+
     /// Whether a character `height_m` tall standing at `feet` overlaps a solid.
     fn blocked(&self, feet: [f64; 3], height_m: f64) -> bool {
         self.solids.with_owners().any(|(_, s)| {
@@ -1014,8 +1259,10 @@ impl Picker<'_> {
 
     /// A candidate with its stance, protection, the shape that gives it, crowding and first
     /// score, the character's body being `body`; `None` where it cannot stand. Two lines are
-    /// cast per threat (eyes and chest), twice the rays of the chest alone: a query stays well
-    /// within its budget ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
+    /// cast per threat (eyes and chest), twice the rays of the chest alone, and two more per
+    /// threat the relief hides it from, from the highest ground within [`ARRIVAL_SLACK_M`]
+    /// when that is higher than the place: a query stays well within its budget
+    /// ([`MAX_COVER_CANDIDATES`] candidates, [`MAX_COVER_THREATS`] threats).
     fn weigh(
         &self,
         xz: [f64; 2],
@@ -1027,6 +1274,7 @@ impl Picker<'_> {
         if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet, body.height_m) {
             return None;
         }
+        self.count(CoverWork::WEIGH);
         // A lying body lies along the way to the threat: its head end towards it.
         let face = self.facing(xz).unwrap_or([0.0; 2]);
         let chest = body.chest(feet, face);
@@ -1037,7 +1285,9 @@ impl Picker<'_> {
         // chest.
         let mut hidden = 0usize;
         let mut blockers: BTreeMap<EntityId, usize> = BTreeMap::new();
-        for t in self.threats {
+        // The threats the relief hides it from (no solid in the way), one bit each.
+        let mut by_relief = 0u32;
+        for (i, t) in self.threats.iter().enumerate() {
             let to_eyes = self.sight(t, eyes);
             let to_chest = self.sight(t, chest);
             // Hidden as `sees` is false: blocked by a solid or by the relief, or a line too
@@ -1057,6 +1307,25 @@ impl Picker<'_> {
                 .and_then(|found| found.entity);
             if let Some(id) = blocker {
                 *blockers.entry(id).or_default() += 1;
+            } else if let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) {
+                by_relief |= bit;
+            }
+        }
+        // Dead ground is where the arriving character is hidden, not the point alone: from
+        // the highest ground within the arrival slack, the lines the relief blocked must be
+        // blocked still (2026-12-11).
+        if by_relief != 0
+            && let Some(short) = self.highest_ground_within(feet, ARRIVAL_SLACK_M)
+        {
+            let eyes_short = body.eyes(short, face);
+            let chest_short = body.chest(short, face);
+            for (i, t) in self.threats.iter().enumerate() {
+                let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) else {
+                    continue;
+                };
+                if by_relief & bit != 0 && (self.sees(t, eyes_short) || self.sees(t, chest_short)) {
+                    hidden = hidden.saturating_sub(1);
+                }
             }
         }
         let protection = hidden as f64 / self.threats.len().max(1) as f64;
@@ -1104,6 +1373,7 @@ impl Picker<'_> {
     /// The threat's line of sight to `to` ([`ray::line_of_sight_in`]): the solid in the way,
     /// if a shape or model blocks it. The threat and the character itself block nothing.
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
+        self.count(CoverWork::RAY);
         let me = self.ask.me;
         ray::line_of_sight_in(self.world, self.heights, self.index, t.point, to, |id| {
             Some(id) == me || Some(id) == t.entity
@@ -1138,6 +1408,7 @@ impl Picker<'_> {
                 let seen = [eyes, chest]
                     .into_iter()
                     .map(|to| {
+                        self.count(CoverWork::RAY);
                         vegetation::visibility(self.world, self.index, self.plants, t.point, to)
                     })
                     .fold(0.0, f64::max);
@@ -1159,6 +1430,7 @@ impl Picker<'_> {
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
         let solids = &self.solid_ids;
+        self.count(CoverWork::RAY);
         match ray::line_of_sight_in(self.world, None, self.index, from, to, |id| {
             Some(id) == me || !solids.contains(&id)
         }) {

@@ -64,6 +64,7 @@ fn component_json(body: &Body) -> Value {
         "restitution": body.restitution,
         "events": body.events,
         "events_above_impulse_ns": body.events_above_impulse_ns,
+        "centre_of_mass_offset_m": body.centre_of_mass_offset_m,
     })
 }
 
@@ -150,7 +151,9 @@ fn add_spec() -> CommandSpec {
          stands upright and moves by its input), for a child (its parent moves it), for an \
          entity with a child that holds a collider or is a character, and for an entity with \
          neither a `shape` nor a `model`. A world holds at most {} rigid bodies: one more is \
-         refused, naming the entity and the limit.",
+         refused, naming the entity and the limit. While a simulation runs the command acts \
+         on the running world, as every world command does: the body is made again with what \
+         the component says now, at rest where it is.",
             gamecraft_world::limits::MAX_RIGID_BODIES
         ),
         vec![
@@ -187,10 +190,24 @@ fn add_spec() -> CommandSpec {
                  for that event: 0 to 1e9; left out, 50 (a body put down gently is silent).",
             )
             .unit("N·s"),
+            param(
+                "centre_of_mass_offset_m",
+                T::Point3,
+                "How far the centre of mass lies from where the body's shape and what is \
+                 mounted on it put it: an offset `[x, y, z]` along the body's own axes (x \
+                 right, y up, z back), each -100 to 100; left out, what the component had, \
+                 else `[0, 0, 0]`, which is also how to take an offset off. The mass and the \
+                 inertia about the centre stay the same. `[0, -0.3, 0]` lowers the centre of a \
+                 vehicle's body by 0.3 m, so it pitches less under braking; the body's \
+                 `centre_of_mass` in `sim.state` shows where it is. The simulation leaves out \
+                 a body whose centre would lie more than 1 m outside the box around its \
+                 colliders, and says so in `problems`, naming this field.",
+            )
+            .unit("m"),
         ],
         "{entity, body: {mass_kg: number | null, friction: number | null, restitution: number | \
-         null, events: boolean, events_above_impulse_ns: number | null}}: the component as it \
-         is now (null: the default)",
+         null, events: boolean, events_above_impulse_ns: number | null, \
+         centre_of_mass_offset_m: [x, y, z]}}: the component as it is now (null: the default)",
         json!({"entity": "Crate", "mass_kg": 20}),
     )
 }
@@ -216,6 +233,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.f64("events_above_impulse_ns")? {
         body.events_above_impulse_ns = Some(v);
+    }
+    if let Some(v) = p.point3("centre_of_mass_offset_m")? {
+        body.centre_of_mass_offset_m = v;
     }
     match edit.world.entity_mut(id) {
         Some(entity) => entity.set_component(Component::Body(body.clone())),

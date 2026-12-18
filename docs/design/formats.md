@@ -141,8 +141,10 @@ world document, whose text is hashed: the key is written by a wrapper around the
 read, before the removal marker is checked (a marker is `{"id", "removed": true}` and may say
 the version first).
 
-**Files the engine never writes**: the ammunition catalog, a sheet's vector file, a model's
-joint map and a pack's language files are brought by a pack (an export copies them as they are). Their readers know the key
+**Files the engine never writes for a pack**: the ammunition catalog, a sheet's vector file, a
+model's joint map and a pack's language files are brought by a pack (an export copies them as
+they are, and writes the project's languages layered beside an exported world file,
+`design/locale.md`, *A bundle*). Their readers know the key
 all the same, so that the day their layout changes the version moves and a step is written, as
 for any other file.
 
@@ -162,8 +164,10 @@ root of an AppImage's AppDir two up from its `usr/bin`; the nearest marker wins)
 ```
 
 A web export's marker, which opens a `file`, also names the fonts of the game's interface
-(2026-12-05, `design/ui.md`, *Fonts*) and, when the project's packs name any sound, the
-manifest of the world's sounds (2026-12-06, `design/sound.md`, *The samples a pack gives*):
+(2026-12-05, `design/ui.md`, *Fonts*), when the project's packs name any sound the manifest of
+the world's sounds (2026-12-06, `design/sound.md`, *The samples a pack gives*), and when its
+packs give any language the language files beside the world file (2026-12-11,
+`design/locale.md`, *A bundle*):
 
 ```json
 {
@@ -175,7 +179,10 @@ manifest of the world's sounds (2026-12-06, `design/sound.md`, *The samples a pa
     "body": "fonts/aileron-regular.ttf",
     "title": "fonts/aileron-bold.ttf"
   },
-  "sounds": "pack.json"
+  "sounds": "pack.json",
+  "languages": ["en", "nl-BE"],
+  "hud": {"profiles": ["hud/climb.json"], "default": "climb"},
+  "menus": ["start", "won"]
 }
 ```
 
@@ -197,4 +204,16 @@ export wrote beside the world file (`pack.json`: the `sounds` of every pack of t
 layered, with their files under `assets/`), which the page reads the world's sounds from as
 from a pack (`?sounds=` without the parameter); a native host needs no marker for it, since
 `file.open` finds that manifest above the file. A path that is not a plain relative path to
-a `.json`, or `sounds` beside a `project`, is refused, naming the file.
+a `.json`, or `sounds` beside a `project`, is refused, naming the file. `languages` goes with
+a `file` only: the tags of the language files the export wrote beside the world file
+(`lang/<tag>.json`: the project's languages, every pack's texts layered), each a valid tag in
+the form its file is named by (`nl-BE`), none twice, at most 128; the page fetches them and
+the session speaks them, and a native host needs no marker for them, since `file.open` reads
+the folder beside the file. A tag that is not one, or `languages` beside a `project`, is
+refused, naming the file. `hud` and `menus` go with a `file` only (`design/hud.md`, *A
+bundle*): `hud` is what a `pack.json` writes under that key, the profile files the export wrote
+beside the world file (`hud/<id>.json`) and the id of the one a window starts with, read by
+the same rules; `menus` lists the ids of the menus it wrote (`menus/<id>.json`), plain names,
+none twice, at most 128. The page fetches them and draws the game's own HUD and menus; a
+native host needs no marker for them, since `file.open` reads the manifest and the `menus/`
+beside the file.

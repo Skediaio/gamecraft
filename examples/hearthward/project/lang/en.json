@@ -1,0 +1,27 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "hearthward.title": "Hearthward",
+    "hearthward.rules1": "The warden sets an ember down on the heath. Bring it to the hearth before it goes cold.",
+    "hearthward.rules2": "Walk up to the ember, look at it and press E to take it in your hands.",
+    "hearthward.rules3": "The hearth takes the ember only from the second pair of hands:",
+    "hearthward.rules4": "carry it to the handing stone, put it down (E) and let the other keeper take it on.",
+    "hearthward.rules5": "Two minutes from the moment the ember is set down. A throw is a hand-off too.",
+    "hearthward.keys1": "W A S D: walk.  Mouse: look.  E: take, put down.  Left mouse button: throw.",
+    "hearthward.keys2": "Esc: pause.",
+    "hearthward.again": "Play again",
+    "hearthward.won": "The hearth is lit",
+    "hearthward.won_passes": "The ember changed hands {passes} times.",
+    "hearthward.lost": "The ember went cold",
+    "hearthward.lost_line": "Two minutes passed and the hearth is still dark.",
+    "hearthward.hud_passes": "Hand-offs: {value}",
+    "hearthward.hud_held": "You carry the ember ({value}): E to put it down",
+    "hearthward.msg_welcome": "Two keepers, one ember: wait for the warden to set it down.",
+    "hearthward.msg_placed": "The ember is down. Take it, and hand it on.",
+    "hearthward.msg_passed": "The ember changed hands.",
+    "hearthward.msg_hand_on": "The hearth takes the ember only once it has been handed on.",
+    "hearthward.msg_won": "The hearth is lit!",
+    "hearthward.msg_lost": "The ember went cold before it reached the hearth."
+  }
+}

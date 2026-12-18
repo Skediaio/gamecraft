@@ -176,20 +176,194 @@ pub struct TerrainChunkMesh {
 /// (col, row) to (col + 1, row + 1), so the mesh is exactly the surface `height_at` answers
 /// for. A field with fewer than two samples per side gives no chunks.
 pub fn terrain_chunks(heights: &HeightField) -> Vec<TerrainChunkMesh> {
+    terrain_chunks_kept(heights, &mut |_| true)
+}
+
+/// [`terrain_chunks`] of the chunks `kept` wants: each is asked, before its mesh is made,
+/// with its square on the ground as `[min x, min z, max x, max z]`, metres. A host that
+/// streams cells keeps the chunks of its resident cells and no other (`docs/design/streaming.md`).
+pub fn terrain_chunks_kept(
+    heights: &HeightField,
+    kept: &mut dyn FnMut([f64; 4]) -> bool,
+) -> Vec<TerrainChunkMesh> {
     let (cols, rows) = (heights.cols(), heights.rows());
     if cols < 2 || rows < 2 {
         return Vec::new();
     }
     let (cells_x, cells_z) = (cols - 1, rows - 1);
+    let [x0, z0] = heights.min();
+    let cell = heights.cell_m();
     let mut chunks = Vec::new();
     for first_row in (0..cells_z).step_by(TERRAIN_CHUNK_CELLS) {
         for first_col in (0..cells_x).step_by(TERRAIN_CHUNK_CELLS) {
             let nx = TERRAIN_CHUNK_CELLS.min(cells_x - first_col);
             let nz = TERRAIN_CHUNK_CELLS.min(cells_z - first_row);
-            chunks.push(terrain_chunk(heights, first_col, first_row, nx, nz));
+            let box_xz = [
+                x0 + first_col as f64 * cell,
+                z0 + first_row as f64 * cell,
+                x0 + (first_col + nx) as f64 * cell,
+                z0 + (first_row + nz) as f64 * cell,
+            ];
+            if kept(box_xz) {
+                chunks.push(terrain_chunk(heights, first_col, first_row, nx, nz));
+            }
         }
     }
     chunks
+}
+
+/// The bytes VisionCraft packs a vertex of a mesh into, whoever uploads it: position, normal,
+/// face id, uv and wind. What a host counts for a mesh's upload, with four bytes an index.
+pub const GPU_VERTEX_BYTES: u64 = 44;
+
+/// The bytes a mesh uploads as ([`terrain_chunk_bytes`] for a terrain chunk): its vertices,
+/// packed by the renderer, and its indices.
+pub fn mesh_bytes(mesh: &MeshData) -> u64 {
+    packed_bytes(mesh.positions.len(), mesh.indices.len())
+}
+
+/// The bytes `vertices` vertices and `indices` indices upload as ([`mesh_bytes`]).
+pub fn packed_bytes(vertices: usize, indices: usize) -> u64 {
+    vertices as u64 * GPU_VERTEX_BYTES + indices as u64 * 4
+}
+
+/// The bytes a terrain chunk uploads as: its vertices with the layers' weights (eight bytes a
+/// vertex) and its indices.
+pub fn terrain_chunk_bytes(chunk: &TerrainChunkMesh) -> u64 {
+    mesh_bytes(&chunk.mesh) + chunk.weights.len() as u64 * 8
+}
+
+/// The bytes the chunk of `nx` x `nz` cells uploads as, before its mesh is made.
+pub fn chunk_bytes(nx: usize, nz: usize) -> u64 {
+    let vertices = (nx + 1) * (nz + 1);
+    vertices as u64 * (GPU_VERTEX_BYTES + 8) + (nx * nz * 6) as u64 * 4
+}
+
+/// The bytes the chunk that starts at sample (`first_col`, `first_row`) of a field of `cols` by
+/// `rows` samples uploads as, before it is made.
+pub fn chunk_bytes_of(cols: usize, rows: usize, first_col: usize, first_row: usize) -> u64 {
+    let nx = TERRAIN_CHUNK_CELLS.min(cols.saturating_sub(1).saturating_sub(first_col));
+    let nz = TERRAIN_CHUNK_CELLS.min(rows.saturating_sub(1).saturating_sub(first_row));
+    chunk_bytes(nx, nz)
+}
+
+/// The bytes the chunk that starts at sample (`first_col`, `first_row`) uploads as, before it
+/// is made.
+pub fn chunk_cost(heights: &HeightField, first_col: usize, first_row: usize) -> u64 {
+    chunk_bytes_of(heights.cols(), heights.rows(), first_col, first_row)
+}
+
+/// The cells along x of the chunk that starts at column `first_col`.
+fn chunk_nx(heights: &HeightField, first_col: usize) -> usize {
+    TERRAIN_CHUNK_CELLS.min(heights.cols().saturating_sub(1).saturating_sub(first_col))
+}
+
+/// The cells along z of the chunk that starts at row `first_row`.
+fn chunk_nz(heights: &HeightField, first_row: usize) -> usize {
+    TERRAIN_CHUNK_CELLS.min(heights.rows().saturating_sub(1).saturating_sub(first_row))
+}
+
+/// The chunk of the grid of [`terrain_chunks`] that starts at sample (`first_col`,
+/// `first_row`), `None` for a sample no chunk starts at.
+pub fn terrain_chunk_at(
+    heights: &HeightField,
+    first_col: usize,
+    first_row: usize,
+) -> Option<TerrainChunkMesh> {
+    let (cells_x, cells_z) = (
+        heights.cols().checked_sub(1)?,
+        heights.rows().checked_sub(1)?,
+    );
+    if first_col >= cells_x || first_row >= cells_z {
+        return None;
+    }
+    let nx = chunk_nx(heights, first_col);
+    let nz = chunk_nz(heights, first_row);
+    Some(terrain_chunk(heights, first_col, first_row, nx, nz))
+}
+
+/// The chunks of the grid of [`terrain_chunks`] whose square meets the rectangle from `min`
+/// to `max` on the ground (`[x, z]`, metres, the corners in either order), as the column and
+/// row of the sample each starts at, in (column, row) order: over a field of `cols` by `rows`
+/// samples, `cell_m` metres apart, whose first sample is at `origin`. For a host that streams
+/// cells and keeps a chunk while a resident cell touches it (`docs/design/streaming.md`).
+pub fn chunk_starts(
+    cols: usize,
+    rows: usize,
+    cell_m: f64,
+    origin: [f64; 2],
+    min: [f64; 2],
+    max: [f64; 2],
+) -> Vec<[usize; 2]> {
+    if cols < 2 || rows < 2 {
+        return Vec::new();
+    }
+    let (cells_x, cells_z) = (cols - 1, rows - 1);
+    if !cell_m.is_finite() || cell_m <= 0.0 {
+        return Vec::new();
+    }
+    // The chunks along an axis that meet the rectangle from `lo` to `hi`: by the chunk of
+    // each edge, the first sample of which lies in it (the far edge lies on the first sample
+    // outside the rectangle, and does not reach into the next chunk).
+    let span =
+        |lo: f64, hi: f64, start: f64, cells: usize| -> Option<std::ops::RangeInclusive<usize>> {
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            let most = (cells - 1) / TERRAIN_CHUNK_CELLS;
+            let chunk_of =
+                |metres: f64| ((metres - start) / cell_m / TERRAIN_CHUNK_CELLS as f64).floor();
+            let (first, mut last) = (chunk_of(lo), chunk_of(hi));
+            // The far edge is the first sample outside the rectangle: where it is a chunk's
+            // first sample, exactly (a number, not a hair off it), that chunk is not reached.
+            let samples = (hi - start) / cell_m;
+            if hi > lo
+                && samples.fract() == 0.0
+                && (samples / TERRAIN_CHUNK_CELLS as f64).fract() == 0.0
+            {
+                last -= 1.0;
+            }
+            if !first.is_finite() || !last.is_finite() || last < 0.0 || first > most as f64 {
+                return None;
+            }
+            let first = usize::try_from(first.max(0.0) as i64)
+                .unwrap_or(0)
+                .min(most);
+            let last = usize::try_from(last as i64).unwrap_or(most).min(most);
+            Some(first..=last)
+        };
+    let mut out = Vec::new();
+    if let Some(cols) = span(min[0], max[0], origin[0], cells_x)
+        && let Some(rows) = span(min[1], max[1], origin[1], cells_z)
+    {
+        for col in cols {
+            for row in rows.clone() {
+                // The sample each starts at ([`terrain_chunk_at`]), in (column, row) order.
+                out.push([col * TERRAIN_CHUNK_CELLS, row * TERRAIN_CHUNK_CELLS]);
+            }
+        }
+    }
+    out
+}
+
+/// The chunks of the grid of [`terrain_chunks`] whose square meets the rectangle from `min`
+/// to `max` on the ground: [`chunk_starts`] over `heights`.
+pub fn terrain_chunks_in(heights: &HeightField, min: [f64; 2], max: [f64; 2]) -> Vec<[usize; 2]> {
+    chunk_starts(
+        heights.cols(),
+        heights.rows(),
+        heights.cell_m(),
+        heights.min(),
+        min,
+        max,
+    )
+}
+
+/// How many chunks [`terrain_chunks`] cuts `heights` into, however many are kept.
+pub fn terrain_chunk_count(heights: &HeightField) -> usize {
+    let (cols, rows) = (heights.cols(), heights.rows());
+    if cols < 2 || rows < 2 {
+        return 0;
+    }
+    (cols - 1).div_ceil(TERRAIN_CHUNK_CELLS) * (rows - 1).div_ceil(TERRAIN_CHUNK_CELLS)
 }
 
 /// The chunk of `nx` x `nz` cells starting at sample (`first_col`, `first_row`).
@@ -634,13 +808,21 @@ const WATER_ARC_STEP_RAD: f64 = core::f64::consts::PI / 16.0;
 /// visible of it: a river's planar reflection covers what lies within 5 cm of that top, and the
 /// rest reflects the screen or the sky (`water.rs`). A course that cannot be read gives no
 /// triangles.
+///
+/// A river that widens and narrows ([`RiverCourse::widths_m`]) is drawn as it is read too: each
+/// piece is the trapezoid between its two cross-sections, each of the width at its point, and
+/// the discs at the ends and outside the bends have the width at their point. A bend is cut
+/// only where the river has one width from the point before it to the point after it; where
+/// it widens or narrows through a bend the two pieces keep their overlap inside it.
 pub fn water_strip(course: &RiverCourse) -> MeshData {
     let mut mesh = MeshData::default();
-    let half = course.half_width();
+    let widest = course.max_half_width();
     let points = &course.points;
+    // Half the width at point `i` of the course: the river's own where it has one width.
+    let half_at = |i: usize| course.half_width_at_point(i);
     if points.len() < 2
-        || half <= 0.0
-        || !half.is_finite()
+        || widest <= 0.0
+        || !widest.is_finite()
         || points.iter().flatten().any(|c| !c.is_finite())
     {
         return mesh;
@@ -723,6 +905,12 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         if turn == 0.0 {
             return None;
         }
+        // The cut is that of two strips of one width: a river that widens or narrows from the
+        // point before the bend to the point after it keeps its two whole pieces.
+        let half = half_at(k);
+        if half_at(k - 1) != half || half_at(k.saturating_add(1)) != half {
+            return None;
+        }
         let sine = turn.abs();
         let side = if turn > 0.0 { 1.0 } else { -1.0 };
         // The inside corner of the piece before lies `half sine` along this piece: the piece
@@ -766,10 +954,12 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         let normal = [normal[0] / length, 1.0 / length, normal[2] / length];
         let (ax, az) = (a[0], a[2]);
         let (bx, bz) = (b[0], b[2]);
+        // Half the width at either end of the piece: a trapezoid where the river widens.
+        let (half, half_far) = (half_at(k), half_at(k.saturating_add(1)));
         let near_l = [ax + half * across[0], a[1], az + half * across[1]];
         let near_r = [ax - half * across[0], a[1], az - half * across[1]];
-        let far_l = [bx + half * across[0], b[1], bz + half * across[1]];
-        let far_r = [bx - half * across[0], b[1], bz - half * across[1]];
+        let far_l = [bx + half_far * across[0], b[1], bz + half_far * across[1]];
+        let far_r = [bx - half_far * across[0], b[1], bz - half_far * across[1]];
         let cut = notch(k, before);
         before = cut.as_ref().map(|cut| (cut.miter, cut.side));
         let Some(cut) = cut else {
@@ -819,7 +1009,7 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             *source,
             angle_of(quarter(*d)),
             core::f64::consts::PI,
-            half,
+            half_at(0),
         );
     }
     if let Some((d, _)) = pieces.iter().flatten().next_back() {
@@ -828,15 +1018,16 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
             *mouth,
             angle_of(quarter(*d)),
             -core::f64::consts::PI,
-            half,
+            half_at(points.len().saturating_sub(1)),
         );
     }
     // Where the course bends, the slice beyond both cross-sections on the outside of the bend.
-    for ((v, _), (into, out)) in points
+    for (before, ((v, _), (into, out))) in points
         .iter()
         .skip(1)
         .zip(points.iter().skip(2))
         .zip(pieces.iter().zip(pieces.iter().skip(1)))
+        .enumerate()
     {
         let (Some((d0, _)), Some((d1, _))) = (into, out) else {
             continue;
@@ -867,7 +1058,13 @@ pub fn water_strip(course: &RiverCourse) -> MeshData {
         if cos * d0[0] + sin * d0[1] < 0.0 {
             sweep -= if sweep > 0.0 { full } else { -full };
         }
-        fan(&mut mesh, *v, from, sweep, half);
+        fan(
+            &mut mesh,
+            *v,
+            from,
+            sweep,
+            half_at(before.saturating_add(1)),
+        );
     }
     mesh
 }
@@ -1306,6 +1503,97 @@ mod tests {
         )
     }
 
+    /// A flat field of 2 m cells over `size_m` metres, centred on the origin.
+    fn flat(size_m: f64) -> HeightField {
+        gamecraft_world::Terrain {
+            size_m,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_chunks_bytes_are_counted_from_its_samples_before_it_is_made() {
+        // 300 m of 2 m cells: 150 cells a side, in chunks of 64 cells: two whole chunks and
+        // a 22-cell one along each axis, nine in all.
+        let heights = flat(300.0);
+        let chunks = terrain_chunks(&heights);
+        assert_eq!(chunks.len(), 9);
+        for chunk in &chunks {
+            let vertices = chunk.mesh.positions.len() as u64;
+            let (nx, nz) = (
+                chunk_nx(&heights, chunk.first_col),
+                chunk_nz(&heights, chunk.first_row),
+            );
+            assert_eq!(vertices, ((nx + 1) * (nz + 1)) as u64);
+            // VisionCraft packs a vertex in GPU_VERTEX_BYTES; a chunk's vertex carries the
+            // layers' weights too, eight bytes.
+            let want = vertices * (GPU_VERTEX_BYTES + 8) + chunk.mesh.indices.len() as u64 * 4;
+            assert_eq!(terrain_chunk_bytes(chunk), want);
+            assert_eq!(chunk_bytes(nx, nz), want, "counted from the cells alone");
+        }
+        assert_eq!(mesh_bytes(&MeshData::default()), 0);
+        let mesh = MeshData {
+            positions: vec![[0.0; 3]; 4],
+            normals: vec![[0.0; 3]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            uvs: None,
+        };
+        assert_eq!(mesh_bytes(&mesh), 4 * GPU_VERTEX_BYTES + 6 * 4);
+    }
+
+    #[test]
+    fn the_chunks_a_rectangle_on_the_ground_touches() {
+        let heights = flat(300.0);
+        // The whole field.
+        assert_eq!(
+            terrain_chunks_in(&heights, [-150.0, -150.0], [150.0, 150.0]).len(),
+            9
+        );
+        // A cell of 128 m at the origin: the chunks of samples 0..64 and 64..128 along each
+        // axis: four, as the cell's edge at x = 0 is sample 75, in the second chunk. A cell
+        // whose far edge is a chunk's first sample reaches that chunk's neighbour only.
+        assert_eq!(
+            terrain_chunks_in(&heights, [-64.0, -64.0], [64.0, 64.0]),
+            vec![[0, 0], [0, 64], [64, 0], [64, 64]]
+        );
+        assert_eq!(
+            terrain_chunks_in(&heights, [-22.0, -22.0], [106.0, 106.0]),
+            vec![[64, 64]]
+        );
+        // A rectangle off the field touches nothing.
+        assert!(terrain_chunks_in(&heights, [400.0, 400.0], [500.0, 500.0]).is_empty());
+        // One chunk along x and one along z, whichever corner comes first: the far edge, x =
+        // 106, is the second chunk's first sample (the field starts at -150), and a chunk is
+        // not reached by its first sample alone.
+        assert_eq!(
+            terrain_chunks_in(&heights, [100.0, 100.0], [106.0, 102.0]),
+            vec![[64, 64]]
+        );
+        assert_eq!(
+            terrain_chunks_in(&heights, [106.0, 102.0], [100.0, 100.0]),
+            vec![[64, 64]]
+        );
+        // A hair past that sample reaches it.
+        assert_eq!(
+            terrain_chunks_in(&heights, [100.0, 100.0], [106.001, 102.0]),
+            vec![[64, 64], [128, 64]]
+        );
+        // One chunk, made alone, is the one the walk makes.
+        let alone = terrain_chunk_at(&heights, 64, 128).unwrap();
+        let walked = terrain_chunks(&heights)
+            .into_iter()
+            .find(|c| c.first_col == 64 && c.first_row == 128)
+            .unwrap();
+        assert_eq!(alone, walked);
+        assert!(terrain_chunk_at(&heights, 150, 0).is_none());
+        assert!(terrain_chunk_at(&heights, 0, 150).is_none());
+        assert!(flat(8.0).sample(0, 0).is_some() && terrain_chunk_at(&flat(8.0), 0, 0).is_some());
+    }
+
     /// The height of the surface of `mesh` over (`x`, `z`): of the first of its triangles that
     /// holds the point, by barycentric interpolation; `None` where it holds none.
     fn surface_over(mesh: &MeshData, x: f64, z: f64) -> Option<f64> {
@@ -1484,6 +1772,63 @@ mod tests {
                 twice.len()
             );
         }
+    }
+
+    #[test]
+    fn a_river_that_narrows_is_drawn_where_it_is_wet_and_nowhere_else() {
+        // 8 m wide at its source, 3 m at the bend and 8 m again at its mouth: over a grid, a
+        // point well inside the bank the course says has a surface, at the course's level, and
+        // a point well outside it has none.
+        let narrowing = RiverCourse::new(
+            vec![[0.0, 10.0, 0.0], [40.0, 9.8, 0.0], [70.0, 9.5, 30.0]],
+            8.0,
+            1.0,
+        )
+        .with_widths(vec![8.0, 3.0, 8.0]);
+        // One that only narrows, straight: the trapezoid alone.
+        let funnel = RiverCourse::new(vec![[0.0, 1.0, 0.0], [20.0, 0.5, 0.0]], 6.0, 1.0)
+            .with_widths(vec![6.0, 2.0]);
+        assert_eq!(water_strip(&funnel).triangle_count(), 2 + 16 + 16);
+        for course in [&narrowing, &funnel] {
+            let mesh = water_strip(course);
+            let ([x0, z0], [x1, z1]) = course.bounds().expect("a course has bounds");
+            let (mut wet, mut dry) = (0, 0);
+            let mut x = x0 - 1.0;
+            while x < x1 + 1.0 {
+                let mut z = z0 - 1.0;
+                while z < z1 + 1.0 {
+                    let on = course.nearest(x, z).expect("a course has a nearest piece");
+                    let drawn = surface_over(&mesh, x, z);
+                    if on.across_m < on.half_width_m - 0.05 {
+                        wet += 1;
+                        let y = drawn.unwrap_or_else(|| panic!("({x}, {z}) has no surface"));
+                        // Inside a bend the two pieces overlap, each at its own level:
+                        // centimetres on this fall.
+                        assert!((y - on.level).abs() < 0.05, "({x}, {z}): {y} {}", on.level);
+                    } else if on.across_m > on.half_width_m + 0.05 && !course.covers(x, z) {
+                        dry += 1;
+                        assert!(drawn.is_none(), "({x}, {z}) is drawn and is dry");
+                    }
+                    z += 0.29;
+                }
+                x += 0.37;
+            }
+            assert!(wet > 500 && dry > 500, "{wet} wet, {dry} dry");
+        }
+        // At the narrow point the strip is 3 m wide, where a river of one width is 8 m wide.
+        let mesh = water_strip(&funnel);
+        assert!(surface_over(&mesh, 20.0, 0.9).is_some());
+        assert!(surface_over(&mesh, 20.0, 1.1).is_none());
+        assert!(surface_over(&mesh, 0.0, 2.9).is_some());
+        // A bend the river keeps its width through is still cut, and one it narrows through
+        // is not: the same course with one width draws the same triangles as before.
+        let same = RiverCourse::new(narrowing.points.clone(), 8.0, 1.0);
+        let even = same.clone().with_widths(vec![8.0, 8.0, 8.0]);
+        assert_eq!(water_strip(&same).positions, water_strip(&even).positions);
+        assert!(water_strip(&narrowing).triangle_count() < water_strip(&same).triangle_count());
+        // Widths that cannot be read give no triangles.
+        let broken = same.with_widths(vec![8.0, 0.0, 8.0]);
+        assert_eq!(water_strip(&broken).triangle_count(), 0);
     }
 
     #[test]

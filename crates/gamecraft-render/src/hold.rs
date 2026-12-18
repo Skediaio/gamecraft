@@ -89,11 +89,35 @@ pub const RUN_GRIP_M: [f32; 3] = [0.18, -0.22, -0.16];
 /// The nearest the sight comes to the eye when the support hand cannot reach otherwise, metres
 /// (the weapon's own `eye_relief_m` when the arm reaches), and the step between the tries.
 pub const RELIEF_MIN_M: f32 = 0.07;
-/// The furthest the sight is from the eye in the third person, metres: a stock that reaches
-/// further back than the shoulder pocket does (a long one, looked down at) is not pulled
-/// into it; the first person's comfortable relief (`eye_relief_m`, 0.2) is not searched for.
+/// The furthest the sight is from the eye in the third person for a weapon without a stock
+/// to place (no [`HoldKit::butt`]), metres: the first person's comfortable relief
+/// (`eye_relief_m`, 0.2) is not searched for.
 pub const RELIEF_MAX_M: f32 = 0.18;
+/// The furthest a stock pushes the sight from the eye in the third person, metres: aimed, the
+/// relief that puts the butt in the shoulder pocket is taken up to this (a rear sight far down
+/// a long stock), or up to the weapon's own `eye_relief_m` when that is larger
+/// ([`stock_relief_max`]). It was [`RELIEF_MAX_M`] until 2026-12-09, which pulled a stock that
+/// needs more into the body.
+pub const RELIEF_STOCK_MAX_M: f32 = 0.35;
+/// The largest relief any weapon declares, metres (`gamecraft_world::held::EYE_RELIEF_MAX_M`):
+/// no stock pushes the sight further, whatever a kit says.
+pub const RELIEF_LIMIT_M: f32 = gamecraft_world::held::EYE_RELIEF_MAX_M as f32;
 pub const RELIEF_STEP_M: f32 = 0.02;
+/// The most steps of [`RELIEF_STEP_M`] the relief gives way by while the support hand is out
+/// of reach: more than [`RELIEF_LIMIT_M`] down to [`RELIEF_MIN_M`] takes.
+const RELIEF_TRIES: u32 = 64;
+
+/// The furthest the stock of a weapon with the eye relief `eye_relief_m` may push its sight
+/// from the eye in the aimed third person, metres: the larger of [`RELIEF_STOCK_MAX_M`] and
+/// the weapon's own relief, never past [`RELIEF_LIMIT_M`]. A relief that is not a number
+/// counts as none.
+pub fn stock_relief_max(eye_relief_m: f32) -> f32 {
+    if eye_relief_m.is_finite() {
+        eye_relief_m.clamp(RELIEF_STOCK_MAX_M, RELIEF_LIMIT_M)
+    } else {
+        RELIEF_STOCK_MAX_M
+    }
+}
 /// The share of its length an arm is asked to stretch: further is a stated miss.
 pub const REACH_SHARE: f32 = 0.97;
 /// Aimed, how far the sight is beside the `eyes` joint, metres, along the head's own right:
@@ -105,8 +129,15 @@ pub const WELD_EYE_ASIDE_M: f32 = 0.032;
 /// ahead of it: the shoulder pocket, where the head of the humerus meets the chest (the
 /// sandbox game's estimate, 0.06 m inboard, kept).
 pub const POCKET_M: [f32; 3] = [-0.06, -0.02, 0.02];
-/// Aimed, the right clavicle's shrug, degrees: the shoulder rises towards the stock (7 cm
-/// on the mannequin at 30).
+/// Aimed in the third person, where the stock's butt sits on a shoulder that is not shrugged
+/// (the first person's [`POCKET_M`] goes with [`WELD_SHRUG_DEG`]): high in the pocket, the
+/// centre of the butt at the collarbone's height and its toe in the pocket below, as a modern
+/// stance has it, so that the head comes down to the stock and the shoulder stays low behind
+/// it. From the right shoulder joint, in the posed chest's axes (right, up, forward), metres.
+pub const POCKET_HIGH_M: [f32; 3] = [-0.07, 0.08, 0.02];
+/// Aimed in the first person, the right clavicle's shrug, degrees: the shoulder rises towards
+/// the stock (7 cm on the mannequin at 30). The third person's shoulder stays down
+/// ([`POCKET_HIGH_M`]).
 pub const WELD_SHRUG_DEG: f32 = 30.0;
 /// Aimed, the head's roll towards the stock about the bore through the base of the neck,
 /// degrees (the sandbox game estimated 30; on the mannequin 40 brings the eye over a stock
@@ -122,6 +153,10 @@ pub const PROTRACT_DEG: f32 = 30.0;
 /// the handguard with the stock in the pocket, at most: the share of a clavicle's length it
 /// is short, as an angle, up to this, before the relief gives way instead.
 pub const PROTRACT_MORE_DEG: f32 = 30.0;
+/// Aimed in the third person, how far the trigger arm's elbow hangs below the horizontal
+/// through its shoulder, degrees: a modern stance's low elbow, the upper arm along the body's
+/// side and the shoulder low behind the stock, not winged out and up.
+pub const AIM_ELBOW_BELOW_DEG: f32 = 45.0;
 /// The clavicle's length on the mannequin, metres: how far a swing of the shoulder moves the
 /// support hand's reach.
 pub const CLAVICLE_M: f32 = 0.18;
@@ -392,7 +427,8 @@ impl Skeleton {
     /// cheek weld ([`Skeleton::weld`]: the shoulders, the head's roll and tuck, the right eye
     /// and the shoulder pocket); the weapon's frame is worked out (aimed: its sight in front
     /// of the right eye along the bore, the relief that puts the stock's butt in the pocket
-    /// ([`HoldKit::butt`]), else [`HoldKit::eye_relief_m`], nearer, down to [`RELIEF_MIN_M`],
+    /// ([`HoldKit::butt`], up to [`stock_relief_max`]), else [`HoldKit::eye_relief_m`] (up to
+    /// [`RELIEF_MAX_M`]), nearer, down to [`RELIEF_MIN_M`],
     /// once the support shoulder has swung forward, until the support hand reaches; at the hip:
     /// the grip at [`LOW_GRIP_M`] from the shoulders, the muzzle [`LOW_PITCH_DEG`] down and
     /// [`LOW_YAW_DEG`] across); the right arm reaches the hand frame that puts the grip in the fist and the left
@@ -597,6 +633,7 @@ impl Skeleton {
                 dir,
                 a,
                 sk,
+                given.is_some(),
             )
         });
         let eye_at = weld.as_ref().map_or(origin(&globals, eye), |w| w.eye);
@@ -635,14 +672,14 @@ impl Skeleton {
         };
         let mut relief = kit.eye_relief_m.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
         // Aimed in the third person, the stock decides the relief: the one that puts its butt
-        // in the pocket, as far as the arm allows.
+        // in the pocket, as far as the stock needs ([`stock_relief_max`]) and the arm allows.
         if given.is_none()
             && let (Some(pocket), Some(butt)) = (weld.as_ref().and_then(|w| w.pocket), kit.butt)
         {
             let to_butt = turn * ((butt - kit.sight) * sk);
             let raw = (pocket - eye_at - to_butt).dot(dir);
             if raw.is_finite() {
-                relief = raw.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
+                relief = raw.clamp(RELIEF_MIN_M, stock_relief_max(kit.eye_relief_m));
             }
         }
         // The support shoulder swings further forward, as far as that closes the distance the
@@ -668,7 +705,7 @@ impl Skeleton {
                 }
             }
         }
-        for _ in 0..32 {
+        for _ in 0..RELIEF_TRIES {
             if given.is_some() {
                 break;
             }
@@ -811,12 +848,22 @@ impl Skeleton {
 
         // The hands.
         let right_target = rigid(weapon * kit.in_hand.inverse());
-        let right_miss = self.reach(&mut pose.locals, &mut globals, &right, right_target, 1.0)?;
+        // Aimed in the third person the trigger elbow hangs low; the first person's arm is as
+        // its view has always had it.
+        let hang = if given.is_none() { a } else { 0.0 };
+        let right_miss = self.reach(
+            &mut pose.locals,
+            &mut globals,
+            &right,
+            right_target,
+            1.0,
+            hang,
+        )?;
         let mut left_miss = 0.0;
         let mut left_reached = true;
         let supported = kit.handguard.is_some();
         if let Some(target) = left_target {
-            left_miss = self.reach(&mut pose.locals, &mut globals, &left, target, -1.0)?;
+            left_miss = self.reach(&mut pose.locals, &mut globals, &left, target, -1.0, 0.0)?;
             left_reached = left_miss < 0.01;
         }
         self.close_fingers(&mut pose.locals, &right);
@@ -854,7 +901,8 @@ impl Skeleton {
 
     /// The cheek weld, aimed, for a weapon raised by `share` (0 to 1) with its bore along
     /// `dir` and its turn `turn`: the left shoulder swings forward
-    /// ([`PROTRACT_DEG`]) and the right one shrugs ([`WELD_SHRUG_DEG`]); the neck and the head
+    /// ([`PROTRACT_DEG`]) and, in the first person (`shrug`), the right one shrugs
+    /// ([`WELD_SHRUG_DEG`]); the neck and the head
     /// roll towards the stock about the bore through the base of the neck
     /// ([`WELD_HEAD_ROLL_DEG`]); the chin tucks, the head keeping its look, as far as brings
     /// the right eye ([`WELD_EYE_ASIDE_M`] beside the `eyes` joint) onto the line from the
@@ -876,6 +924,7 @@ impl Skeleton {
         dir: Vec3,
         share: f32,
         sk: f32,
+        shrug: bool,
     ) -> Weld {
         let rest = self.rig.rest_space();
         let mut out = Weld {
@@ -912,11 +961,12 @@ impl Skeleton {
         let above = |arm: &Arm| self.rig.parents.get(arm.upper).copied().flatten();
         out.left_clavicle = above(left);
         out.up = upv;
-        // The support shoulder swings forward; the right one rises towards the stock.
+        // The support shoulder swings forward. In the first person the right one rises towards
+        // the stock; in the third it stays down behind it, the head coming to the stock.
         if let Some(cl) = above(left) {
             turn_by(locals, globals, cl, upv, -PROTRACT_DEG * share);
         }
-        if let Some(cl) = above(right) {
+        if shrug && let Some(cl) = above(right) {
             turn_by(locals, globals, cl, fwdv, -WELD_SHRUG_DEG * share);
         }
         // The base of the neck: the joint of the neck's chain right under the chest.
@@ -945,7 +995,8 @@ impl Skeleton {
         let neck_right =
             rotation_of(globals.get(neck).copied().unwrap_or(Mat4::IDENTITY)) * Vec3::X;
         let shoulder = origin(globals, right.upper);
-        let pocket = shoulder + rightv * POCKET_M[0] + upv * POCKET_M[1] + fwdv * POCKET_M[2];
+        let at = if shrug { POCKET_M } else { POCKET_HIGH_M };
+        let pocket = shoulder + rightv * at[0] + upv * at[1] + fwdv * at[2];
         out.pocket = Some(pocket);
         let to_butt = kit.butt.map(|b| turn * ((b - kit.sight) * sk));
         if to_butt.is_none() {
@@ -994,7 +1045,9 @@ impl Skeleton {
     /// Reaches the hand of `arm` to the frame `target` (the hand joint's model-space matrix):
     /// the two-bone solver puts the wrist on its place as far as the bones reach, a forearm
     /// takes [`FOREARM_ROLL_SHARE`] of the turn the hand needs about it, and the hand takes
-    /// the rest of the frame's rotation. Returns how far the wrist ends from its place;
+    /// the rest of the frame's rotation; `hang` (0 to 1) is the share by which the elbow hangs
+    /// [`AIM_ELBOW_BELOW_DEG`] below its shoulder ([`hanging_pole`]) rather than bends towards
+    /// the at-ease pole. Returns how far the wrist ends from its place;
     /// `None`, nothing written, when the arm cannot be solved.
     fn reach(
         &self,
@@ -1003,12 +1056,29 @@ impl Skeleton {
         arm: &Arm,
         target: Mat4,
         side: f32,
+        hang: f32,
     ) -> Option<f32> {
         let (u, l, h) = (arm.upper, arm.lower, arm.hand);
         let (root, knee, end) = (origin(globals, u), origin(globals, l), origin(globals, h));
         let want = target.w_axis.truncate();
-        let pole = Vec3::new(side * 0.45, -1.0, 0.35);
-        let solved = two_bone(root, knee, end, want, pole, rotation_of(matrix(globals, u)))?;
+        let at_ease = Vec3::new(side * 0.45, -1.0, 0.35);
+        // The shoulder's and the elbow's own rotations: the elbow keeps its turn through the
+        // solve (the forearm is not given the upper arm's).
+        let (upper, lower) = (
+            rotation_of(matrix(globals, u)),
+            rotation_of(matrix(globals, l)),
+        );
+        let hung = (hang > 0.0)
+            .then(|| hanging_pole(root, knee, end, want, side))
+            .flatten()
+            .and_then(|low| {
+                let pole = at_ease.normalize().lerp(low, hang.min(1.0));
+                two_bone(root, knee, end, want, pole, upper, lower)
+            });
+        let solved = match hung {
+            Some(solved) => solved,
+            None => two_bone(root, knee, end, want, at_ease, upper, lower)?,
+        };
         let above = self
             .rig
             .parents
@@ -1069,6 +1139,39 @@ impl Skeleton {
             }
         }
     }
+}
+
+/// The pole that bends the arm `root`–`knee`–`end`, reaching for `want`, so that its elbow
+/// hangs [`AIM_ELBOW_BELOW_DEG`] below the horizontal through the shoulder (`root`), on the
+/// outer side (`side`: 1 the right arm, -1 the left): the elbow lies on a circle about the line
+/// from the shoulder to the hand, and the point of that circle at the wanted height is chosen,
+/// the lowest one when it hangs higher than that, the highest when lower. `None` for an arm
+/// with no bend (straight, or no length) or a reach straight up or down.
+fn hanging_pole(root: Vec3, knee: Vec3, end: Vec3, want: Vec3, side: f32) -> Option<Vec3> {
+    let (l1, l2) = ((knee - root).length(), (end - knee).length());
+    let to = want - root;
+    let d = to.length().clamp((l1 - l2).abs(), l1 + l2);
+    if !(l1 > 1e-6 && l2 > 1e-6 && d > 1e-6 && to.is_finite()) {
+        return None;
+    }
+    let dir = to.normalize_or_zero();
+    // The elbow's place: `dir * cos_a + bend * sin_a` times the upper arm.
+    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    // The plane across the reach: `out` level and to the arm's outer side, `down` below it.
+    let out = dir.cross(Vec3::Y) * side;
+    let flat = out.length();
+    if !(sin_a > 1e-3 && flat > 1e-3) {
+        return None;
+    }
+    let out = out / flat;
+    let down = (dir * dir.y - Vec3::Y) / flat;
+    // bend = out cos(phi) + down sin(phi); its height is `down.y sin(phi)`, `down.y` = -flat.
+    let below = AIM_ELBOW_BELOW_DEG.to_radians().psin();
+    let s = ((dir.y * cos_a + below) / (flat * sin_a)).clamp(-1.0, 1.0);
+    let c = (1.0 - s * s).max(0.0).sqrt();
+    let pole = out * c + down * s;
+    pole.is_finite().then_some(pole)
 }
 
 /// Moves `amount` towards `target` by at most `dt_s` over [`AIM_TIME_S`]: how far a weapon

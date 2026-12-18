@@ -70,6 +70,11 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! A plate's width and a band per side (`plate-width`, 2026-12-09): a plate 24 cm wide over a
+//! thorax stops a round 10 cm beside the axis and leaves one 12.5 cm beside it to the zone; a
+//! high-cut helmet stops a round at the brow and lets one to the temple through, hashing after
+//! each shot and the events at the end.
+//!
 //! The materials table while the world plays (`material-live`, 2026-12-07): a board, a plate
 //! and the ground take a round each, `material.set` changes each of their materials between
 //! two shots, and `material.remove` is refused while the board names its material and takes
@@ -87,6 +92,17 @@
 //! their `health` on are shot down and alive on a clock; a medic stabilises one with a
 //! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
 //! dies of its clock: a hash after each, every event and the state of the revived and the dead.
+//!
+//! Ischaemia (`limb-ischaemia`, 2026-12-11): a medic ties a tourniquet on a soldier's thigh,
+//! whose zone says the limb suffers after 60 s without blood and is lost after 180 s, and
+//! takes it off a tick too late; the hash after each, the checkpoints every second, every
+//! event and the `sim.state` of the limb's count.
+//!
+//! Reperfusion (`limb-reperfusion`, 2026-12-11): the same thigh says a release costs the body
+//! nothing for 30 s and half its health from 60 s on; the medic takes the tourniquet off at
+//! 45 s (a quarter of the health), off again after ten seconds (nothing: the load started
+//! over) and off after a minute and a half (half); the hash after each, the checkpoints
+//! every second, every event and the `sim.state` of what a release would cost.
 //!
 //! Recoil and the sway of the sight line (`recoil-and-sway`, 2026-12-06): a rifleman whose
 //! rifle kicks 2 mrad a shot, back over 0.25 s, fires fifteen rounds, a shot every six ticks,
@@ -116,6 +132,14 @@
 //! after each command, then the headings, the steerings, the speeds and the problems. So the
 //! steering's own step and the slide of a locked contact are the same on every target.
 //!
+//! The surface that dries (`surface-dries`, 2026-12-09): a car on asphalt in a world whose
+//! ground wets in five seconds and dries in ten. The rain comes on, and the car is stopped
+//! by locked brakes four times: while the ground wets, once it is soaked, when it is half
+//! dry after the rain, and when it is dry. The hash every second and after each command,
+//! then the wetness, the grip of a tyre at the start of each stop, how far each one slid
+//! and the problems. So the ground's wetting and drying are the same on every target, and a
+//! tyre reads the wetness and not the rain.
+//!
 //! The triangles (`trimesh-walls`, 2026-12-08): two models with the `trimesh` collider whose
 //! triangles the host hands over, an L-shaped wall and an arch; a character rests in the L's
 //! inner corner, where the box around it had no room, and one walks through the arch's
@@ -144,6 +168,20 @@
 //! scout's way after the mesh was built holds it, it says so by that crate and is got round
 //! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
 //! the two orders, the state at the arrival and at the failure.
+//!
+//! A guard behind a low wall (`ai-low-wall`, 2026-12-11): the place behind the wall as
+//! `query.cover` offers it on the document, then the cover cycle itself, hashed every half
+//! second with the guard's stance at each, the checkpoints down and hidden, up at its peek
+//! and on its way, and the work of the cover queries of the run.
+//!
+//! A bound along the relief (`ai-relief-bound`, 2026-12-11): a team of four bounds over three
+//! crests from fold to fold, under the eyes of an enemy on a plateau, hashed every half second
+//! for 150 s, with the folds every soldier was down behind, when it reached the last one, and
+//! that none was seen at its cover.
+//!
+//! A report in words (`ai-report`, 2026-12-11): a guard's `report` of one enemy and then of
+//! two, its words in English and in Flemish, the radio's notices and a trigger's count, hashed
+//! tick by tick to the reports and then every second.
 //!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
@@ -516,6 +554,14 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::river_carry,
     },
     Scenario {
+        name: "river-narrows",
+        run: scenarios::river_narrows,
+    },
+    Scenario {
+        name: "river-bed",
+        run: scenarios::river_bed,
+    },
+    Scenario {
         name: "fall-into-water",
         run: scenarios::fall_into_water,
     },
@@ -526,6 +572,38 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "sight-water",
         run: scenarios::sight_water,
+    },
+    Scenario {
+        name: "plate-width",
+        run: scenarios::plate_width,
+    },
+    Scenario {
+        name: "centre-of-mass",
+        run: scenarios::centre_of_mass,
+    },
+    Scenario {
+        name: "surface-dries",
+        run: scenarios::surface_dries,
+    },
+    Scenario {
+        name: "ai-low-wall",
+        run: scenarios::ai_low_wall,
+    },
+    Scenario {
+        name: "ai-relief-bound",
+        run: scenarios::ai_relief_bound,
+    },
+    Scenario {
+        name: "ai-report",
+        run: scenarios::ai_report,
+    },
+    Scenario {
+        name: "limb-ischaemia",
+        run: scenarios::limb_ischaemia,
+    },
+    Scenario {
+        name: "limb-reperfusion",
+        run: scenarios::limb_reperfusion,
     },
 ];
 

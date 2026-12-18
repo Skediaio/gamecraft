@@ -401,6 +401,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "cloud_cover": env.cloud_cover,
         "mist": env.mist,
         "rain": env.rain,
+        "wetness": env.ground_wetness(),
         "wind_direction_deg": env.wind_direction_deg,
         "wind_speed_mps": env.wind_speed_mps,
         "temperature_c": env.temperature_c,
@@ -526,13 +527,13 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let me = world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id}")))?;
-    let Some(body) = me.character() else {
+    if me.character().is_none() {
         return Err(failed(format!(
             "`from` names entity {id} (\"{}\"), which is not a character; only characters \
              see (give one a `character` component)",
             me.name
         )));
-    };
+    }
     let (view, fov) = me
         .behaviour()
         .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |b| {
@@ -541,7 +542,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let env = &world.environment;
     let range = effective_range_m(env, view);
     let posture = posture_of(session, id);
-    let eye = posture.eye(me.position, me.rotation_y_deg, body);
+    // Its eyes as the simulation has them: where its posture puts them, and where its seat
+    // does of one seated in a seat that says so (`Sim::eye`; `design/physics.md`, *Seats*).
+    let eye = sim.eye(id).unwrap_or(me.position);
     let looking_deg = look_yaw_deg(me.rotation_y_deg, &posture);
     let mine = team_of(me);
     let characters: Vec<Value> = characters_of(session)

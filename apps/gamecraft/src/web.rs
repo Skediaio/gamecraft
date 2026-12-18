@@ -75,6 +75,20 @@ thread_local! {
     /// the page), when its packs name any.
     static BUNDLE_SOUNDS: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// The languages of the bundled game, as its marker names them (`lang/<tag>.json` beside
+    /// the page), when its packs give any.
+    static BUNDLE_LANGS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The interface of the bundled game, as its marker names it: the HUD profiles
+    /// (`hud/<id>.json` beside the page) with the one a window starts with, and the ids of
+    /// its menus (`menus/<id>.json`).
+    static BUNDLE_INTERFACE: std::cell::RefCell<(Option<gamecraft_project::hud::HudSpec>, Vec<String>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
+pub fn bundle_languages() -> Vec<String> {
+    BUNDLE_LANGS.with_borrow(Clone::clone)
 }
 
 /// The fonts of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -148,12 +162,278 @@ pub fn hud(text: &str) {
     });
 }
 
+/// Tells the page what the game is in the network session (`?net=`): `window.__gcNet` holds
+/// the last text, for a test or a tool that reads the page. The page is told again only when
+/// the text changed.
+pub fn net_state(text: &str) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    SHOWN.with_borrow_mut(|shown| {
+        if shown != text {
+            *shown = text.to_string();
+            call("gcNet", &[text]);
+        }
+    });
+}
+
+/// Tells the page how the window streams its cells: `window.__gcStream` holds the last text,
+/// what `view.streaming` answers as JSON, for a test or a tool that reads the page. The page
+/// is told again only when the text changed.
+pub fn stream_state(text: &str) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    SHOWN.with_borrow_mut(|shown| {
+        if shown != text {
+            *shown = text.to_string();
+            call("gcStream", &[text]);
+        }
+    });
+}
+
+/// What the browser says of the device's memory, GiB (`navigator.deviceMemory`: Chromium
+/// only, in a secure context, rounded down to a power of two and no more than 8); `None`
+/// when the browser says nothing usable.
+pub fn device_memory_gib() -> Option<f64> {
+    let navigator = web_sys::window()?.navigator();
+    let value = js_sys::Reflect::get(&navigator, &JsValue::from_str("deviceMemory")).ok()?;
+    let gib = value.as_f64()?;
+    (gib.is_finite() && gib > 0.0).then_some(gib)
+}
+
 /// Keeps the page's status card over the running game, saying that the world has no ground
 /// and why (`detail`: the tile's file and what is wrong with it). The game runs as the window
 /// does natively without the samples: nothing stands until the tiles are beside the file.
 pub fn ground_missing(detail: &str) {
     call("gcGround", &[detail]);
 }
+
+/// The page's connection to a server of the network session: a WebSocket behind the `Link`
+/// the sockets and the loopback are (`crates/gamecraft-net/src/link.rs`), so the same packets
+/// travel. What comes in is queued between two frames: nothing waits on the socket.
+pub(crate) struct WebLink {
+    socket: web_sys::WebSocket,
+    /// The packets that came, in the order they came.
+    inbox: Packets,
+    /// The packets written before the browser made the connection; they go out once it did.
+    /// A socket's `connect` returns when the handshake is done, a page's does not wait.
+    outbox: Packets,
+    /// Set when the connection ended, from either side, with why.
+    ended: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// Kept so the browser keeps calling them; dropped, the socket calls none of them.
+    handlers: Vec<wasm_bindgen::closure::Closure<dyn FnMut(JsValue)>>,
+}
+
+impl WebLink {
+    /// Opens the connection to the server at `url` (`ws://HOST:PORT/`). The browser makes the
+    /// handshake's key and the frames' masks itself: `seed` is not used here.
+    pub(crate) fn connect(url: &str, seed: u64) -> Result<WebLink, gamecraft_net::NetError> {
+        let _ = seed;
+        let address = gamecraft_net::parse_url(url)?;
+        let socket = web_sys::WebSocket::new(&address.to_string()).map_err(|e| {
+            gamecraft_net::NetError::Session(format!(
+                "cannot open a WebSocket to {address}: {}",
+                describe(&e)
+            ))
+        })?;
+        socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let mut link = WebLink {
+            socket,
+            inbox: Default::default(),
+            outbox: Default::default(),
+            ended: Default::default(),
+            handlers: Vec::new(),
+        };
+        link.listen();
+        Ok(link)
+    }
+
+    /// Takes the socket's events off it, so none reaches a handler that is about to be dropped
+    /// (the browser would throw on it).
+    fn detach(&mut self) {
+        self.socket.set_onopen(None);
+        self.socket.set_onmessage(None);
+        self.socket.set_onclose(None);
+        self.socket.set_onerror(None);
+        self.handlers.clear();
+    }
+
+    /// Hooks the socket's events: a packet is queued, the end is remembered, and the packets
+    /// written while the connection was made go out once it is.
+    fn listen(&mut self) {
+        let outbox = self.outbox.clone();
+        let ended = self.ended.clone();
+        let socket = self.socket.clone();
+        let on_open =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+                flush(&socket, &outbox, &ended);
+            });
+        self.socket
+            .set_onopen(Some(on_open.as_ref().unchecked_ref()));
+        self.handlers.push(on_open);
+
+        let inbox = self.inbox.clone();
+        let ended = self.ended.clone();
+        let on_message =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+                let data = event.unchecked_into::<web_sys::MessageEvent>().data();
+                let bytes = if let Some(buffer) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                    Some(js_sys::Uint8Array::new(buffer).to_vec())
+                } else {
+                    data.dyn_ref::<js_sys::Uint8Array>()
+                        .map(js_sys::Uint8Array::to_vec)
+                };
+                let mut queue = inbox.borrow_mut();
+                // A page that shows no frame reads nothing: the connection ends there, as a
+                // socket's reader waits, instead of memory growing without end. What is
+                // queued stays, the welcome of a seat among it, which a page that returns
+                // needs; what comes now is dropped.
+                if queue.len() >= QUEUED_PACKETS {
+                    ended.borrow_mut().get_or_insert_with(|| {
+                        "the page did not read its packets in time".to_string()
+                    });
+                } else if let Some(bytes) = bytes {
+                    queue.push_back(bytes);
+                }
+            });
+        self.socket
+            .set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        self.handlers.push(on_message);
+
+        let ended = self.ended.clone();
+        let on_close =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+                let event = event.unchecked_into::<web_sys::CloseEvent>();
+                ended.borrow_mut().get_or_insert_with(|| {
+                    format!(
+                        "the server closed the connection (code {}, {})",
+                        event.code(),
+                        event.reason()
+                    )
+                });
+            });
+        self.socket
+            .set_onclose(Some(on_close.as_ref().unchecked_ref()));
+        self.handlers.push(on_close);
+
+        let ended = self.ended.clone();
+        let on_error =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+                ended
+                    .borrow_mut()
+                    .get_or_insert_with(|| "the connection to the server failed".to_string());
+            });
+        self.socket
+            .set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        self.handlers.push(on_error);
+    }
+
+    /// Why the connection ended, once it did; a socket that closed without saying why says
+    /// so now.
+    pub(crate) fn ended(&self) -> Option<String> {
+        if let Some(why) = self.ended.borrow().as_ref() {
+            return Some(why.clone());
+        }
+        match self.socket.ready_state() {
+            web_sys::WebSocket::CLOSED | web_sys::WebSocket::CLOSING => Some(
+                self.ended
+                    .borrow_mut()
+                    .get_or_insert_with(|| "the connection to the server was closed".to_string())
+                    .clone(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Closes the connection; one that is gone already is closed all the same.
+    pub(crate) fn close(&mut self) -> Result<(), gamecraft_net::NetError> {
+        self.ended
+            .borrow_mut()
+            .get_or_insert_with(|| "closed by the window".to_string());
+        self.outbox.borrow_mut().clear();
+        let _ = self.socket.close();
+        self.detach();
+        Ok(())
+    }
+}
+
+/// Writes the packets kept while the connection was made; a write that fails ends the
+/// connection there, as one does in `send`.
+fn flush(
+    socket: &web_sys::WebSocket,
+    outbox: &Packets,
+    ended: &std::cell::RefCell<Option<String>>,
+) {
+    while let Some(frame) = outbox.borrow_mut().pop_front() {
+        if let Err(e) = socket.send_with_u8_array(&frame) {
+            *ended.borrow_mut() = Some(format!(
+                "the connection was lost on a write: {}",
+                describe(&e)
+            ));
+            outbox.borrow_mut().clear();
+        }
+    }
+}
+
+impl gamecraft_net::Link for WebLink {
+    fn send(&mut self, _now: u64, frame: Vec<u8>) -> Result<(), gamecraft_net::NetError> {
+        if frame.len() > gamecraft_net::MAX_PACKET_BYTES {
+            return Err(gamecraft_net::NetError::TooLarge {
+                what: "a packet on a WebSocket, in bytes,",
+                size: frame.len(),
+                max: gamecraft_net::MAX_PACKET_BYTES,
+            });
+        }
+        if self.ended().is_some() {
+            return Err(gamecraft_net::NetError::Session(
+                "the connection is closed; net.join connects again".to_string(),
+            ));
+        }
+        if self.socket.ready_state() != web_sys::WebSocket::OPEN {
+            // The browser is still making the connection: the packet goes out once it is made,
+            // unless the server is never reached and the queue is full.
+            let mut outbox = self.outbox.borrow_mut();
+            if outbox.len() >= QUEUED_PACKETS {
+                *self.ended.borrow_mut() =
+                    Some("the server was not reached: its connection was never made".to_string());
+                outbox.clear();
+                return Err(gamecraft_net::NetError::Session(
+                    "the connection to the server was never made; net.join connects again"
+                        .to_string(),
+                ));
+            }
+            outbox.push_back(frame);
+            return Ok(());
+        }
+        self.socket.send_with_u8_array(&frame).map_err(|e| {
+            self.ended.borrow_mut().get_or_insert_with(|| {
+                format!("the connection was lost on a write: {}", describe(&e))
+            });
+            gamecraft_net::NetError::Session(
+                "the connection to the server was lost on a write".to_string(),
+            )
+        })
+    }
+
+    fn receive(&mut self, _now: u64) -> Option<Vec<u8>> {
+        self.inbox.borrow_mut().pop_front()
+    }
+}
+
+impl Drop for WebLink {
+    fn drop(&mut self) {
+        let _ = self.socket.close();
+        self.detach();
+    }
+}
+
+/// A queue of packets the handlers fill and the game empties.
+type Packets = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>>;
+
+/// The most packets the page's connection keeps for the game between two frames, and the
+/// most it keeps for the server while the connection is made.
+const QUEUED_PACKETS: usize = 512;
 
 /// Waits for the page's WebGPU check (`window.__gcReady`); its error says what is missing.
 pub async fn wait_for_webgpu() -> Result<(), String> {
@@ -169,7 +449,7 @@ pub async fn wait_for_webgpu() -> Result<(), String> {
 }
 
 /// Fetches `url` as text.
-async fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
     let window = web_sys::window().ok_or("the page has no window")?;
     let response = JsFuture::from(window.fetch_with_str(url))
         .await
@@ -318,6 +598,83 @@ pub async fn load_bundle_fonts() -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The interface of the bundled game, as its marker names it: each `hud/<id>.json` and
+/// `menus/<id>.json` fetched from beside the world file and read into the catalogs for the
+/// session ([`crate::bundled::interface`]; `docs/design/hud.md`, *A bundle*). `None` when the
+/// bundle names none, or when a file cannot be fetched or read: that is told on the console
+/// and the page keeps the engine's own HUD and menus, whole, rather than half a game's.
+pub async fn load_bundle_interface() -> Option<(
+    gamecraft_project::hud::HudCatalog,
+    gamecraft_project::menu::Catalog,
+)> {
+    let (hud, menus) = BUNDLE_INTERFACE.with_borrow(Clone::clone);
+    if hud.is_none() && menus.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let base = base.as_str();
+    let read = async {
+        let mut profiles = Vec::new();
+        for path in hud.iter().flat_map(|spec| spec.profiles.iter()) {
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            profiles.push((path.clone(), text));
+        }
+        let mut texts = Vec::new();
+        for id in &menus {
+            let path = gamecraft_project::menu::menu_path(id);
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            texts.push((id.clone(), text));
+        }
+        let default = hud.as_ref().and_then(|spec| spec.default.as_deref());
+        crate::bundled::interface(&profiles, default, &texts)
+    };
+    match read.await {
+        Ok(interface) => Some(interface),
+        Err(why) => {
+            console(&format!(
+                "The HUD and the menus of the bundled game are not loaded: {why}"
+            ));
+            None
+        }
+    }
+}
+
+/// The languages of the bundled game, as its marker names them ([`bundle_languages`]): each
+/// `lang/<tag>.json` fetched from beside the world file and read into one layer for the
+/// session ([`crate::bundled::language_tables`], over the engine's own, as the pack of a world
+/// file gives them to a native host; `docs/design/locale.md`, *A bundle*). `None` when the
+/// bundle names none. A file that cannot be fetched or read is told on the console and left
+/// out: its keys show as themselves, the rest of the languages still speak.
+pub async fn load_bundle_languages()
+-> Option<std::collections::BTreeMap<String, gamecraft_project::locale::Table>> {
+    let tags = bundle_languages();
+    if tags.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let base = base.as_str();
+    let mut tables = std::collections::BTreeMap::new();
+    for tag in &tags {
+        let path = gamecraft_project::locale::language_file(tag);
+        let url = format!("{base}{path}");
+        let read = match fetch_bytes(&url).await {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|why| why.to_string())
+                .and_then(|text| crate::bundled::language_tables(&[(tag.clone(), text)])),
+            Err(why) => Err(why),
+        };
+        match read {
+            Ok(one) => tables.extend(one),
+            Err(why) => console(&format!(
+                "The language {path} of the bundled game is not loaded: {why}"
+            )),
+        }
+    }
+    Some(tables)
+}
+
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
 /// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
 /// [`crate::heightmap::load`], [`crate::heightmap::TILES_IN_FLIGHT`] requests in flight at a
@@ -423,6 +780,10 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                 BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
                 BUNDLE_SOUNDS
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
+                BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
+                BUNDLE_INTERFACE.with_borrow_mut(|kept| {
+                    *kept = (bundled.game.hud.clone(), bundled.game.menus.clone());
+                });
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

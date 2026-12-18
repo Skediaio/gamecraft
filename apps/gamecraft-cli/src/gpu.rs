@@ -5,6 +5,7 @@ use gamecraft_automation::{
     CameraRequest, MapRequest, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered,
     SocketFrame,
 };
+use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
@@ -53,7 +54,7 @@ impl FarLevelFiles for FarLevelFolder {
 
     fn store(&mut self, name: &str, bytes: &[u8]) {
         if let Err(e) = gamecraft_automation::far_cache::store(&self.cache, name, bytes) {
-            eprintln!("GameCraft: a cooked far level was not kept: {e}");
+            crate::say!("GameCraft: a cooked far level was not kept: {e}");
         }
     }
 
@@ -256,17 +257,7 @@ impl GpuPictures {
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming,
-                        seat: match state.seat {
-                            gamecraft_automation::SeatState::None => {
-                                gamecraft_render::seated::Seat::None
-                            }
-                            gamecraft_automation::SeatState::Lap => {
-                                gamecraft_render::seated::Seat::Lap
-                            }
-                            gamecraft_automation::SeatState::Wheel => {
-                                gamecraft_render::seated::Seat::Wheel
-                            }
-                        },
+                        seat: gamecraft_render::seated::Seat::of(state.seat.parts()),
                         swimming: state.swimming,
                         under_water: state.under_water,
                         // Down and alive, dead, or up again from lying: what the picture
@@ -399,15 +390,8 @@ impl GpuPictures {
             marks: request
                 .marks
                 .iter()
-                .map(|m| gamecraft_render::marks::Mark {
-                    point: m.point,
-                    normal: m.normal,
-                    material: m.material.clone(),
-                    calibre_mm: m.calibre_mm,
-                    exit: m.exit,
-                    along: m.along,
-                    age_s: m.age_s(request.tick),
-                })
+                .cloned()
+                .map(gamecraft_render::marks::Mark::placed)
                 .collect(),
         });
         // The particles of the effects on the clock of the picture, in the wind of the world:
@@ -589,6 +573,12 @@ impl GpuPictures {
             );
         }
         let mut scene_ms = None;
+        // With cells streamed, where the picture is looked from is said before the scene is
+        // built (`WorldRenderer::set_view_point`), so a drawn picture finds every cell within
+        // the radius of its eye resident and builds the scene once for them.
+        if draw {
+            gpu.renderer.set_view_point(view.camera.position);
+        }
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
             gpu.renderer.set_natural_heights(request.natural.as_ref());
@@ -670,7 +660,7 @@ impl GpuPictures {
         let exposure = request.exposure.unwrap_or(world.environment.exposure);
         let picture = gpu
             .renderer
-            .render_view(
+            .render_view_over(
                 &PictureRequest {
                     width: request.width,
                     height: request.height,
@@ -680,6 +670,7 @@ impl GpuPictures {
                     exposure: request.exposure,
                 },
                 &view,
+                heights,
             )
             .map_err(|e| e.to_string())?;
         let png =
@@ -687,6 +678,8 @@ impl GpuPictures {
         let stats = gpu.renderer.far_level_cache_stats();
         let (holes, dust_puffs) = gpu.renderer.marks_drawn();
         let scuffs = gpu.renderer.scuffs_drawn();
+        // The marks that stay on what they hit, a body or an entity that can move.
+        let followed = gpu.renderer.followed_drawn();
         // After the picture: what it showed of the shots, counted on its clock (the pose
         // forgot the plays that were over, as it drew).
         let drawn = gpu.renderer.playback().shots_drawn(request.time_s);
@@ -742,9 +735,24 @@ impl GpuPictures {
                         })
                     }).collect::<Vec<_>>(),
                     "water_areas": picture.stats.water_areas,
+                    // What the build of this picture kept of the world for the streamer's
+                    // sake and left out (`view.streaming`): off and all zero while cells are
+                    // not streamed.
+                    "streaming": {
+                        "on": picture.stats.streaming.on,
+                        "entities": picture.stats.streaming.entities,
+                        "entities_left_out": picture.stats.streaming.entities_left_out,
+                        "chunks": picture.stats.streaming.chunks,
+                        "chunks_left_out": picture.stats.streaming.chunks_left_out,
+                    },
                     // The holes and puffs of dust where rounds hit or went through, and the
                     // scuffs where they glanced off.
-                    "marks": {"holes": holes, "scuffs": scuffs, "dust_puffs": dust_puffs},
+                    "marks": {
+                        "holes": holes,
+                        "scuffs": scuffs,
+                        "dust_puffs": dust_puffs,
+                        "followed": followed,
+                    },
                     // What the picture shows of the shots it was handed: the muzzle flashes
                     // that show at its clock, the kicks that hold what fired, and the clips of
                     // the shots that play (`gamecraft_render::Playback::shots_drawn`).
@@ -806,6 +814,33 @@ impl Pictures for GpuPictures {
 
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
         self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
+    }
+
+    fn set_streaming(&mut self, settings: Option<StreamingSettings>) -> Result<(), String> {
+        // The device is opened as a picture opens it: without an adapter this is its error.
+        let gpu = match self.gpu.get_or_insert_with(open_gpu) {
+            Ok(gpu) => gpu,
+            Err(why) => return Err(why.clone()),
+        };
+        match settings {
+            Some(settings) => gpu.renderer.set_streaming(settings)?,
+            None => gpu.renderer.stop_streaming(),
+        }
+        // The scene is the resident cells' (or the whole world's again) from the next picture
+        // on, whatever the world's revision.
+        gpu.synced = None;
+        Ok(())
+    }
+
+    fn set_view_point(&mut self, eye: [f64; 3]) {
+        if let Some(Ok(gpu)) = self.gpu.as_mut() {
+            gpu.renderer.set_view_point(eye);
+        }
+    }
+
+    fn streaming(&mut self) -> Option<StreamingReport> {
+        let gpu = self.gpu.as_ref()?.as_ref().ok()?;
+        gpu.renderer.streaming()
     }
 
     fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {

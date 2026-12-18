@@ -934,7 +934,8 @@ fn river_spans(
         gap2 = gap2.min(segment_gap2(p, q, [a[0], a[2]], [b[0], b[2]]));
         top = top.max(a[1]).max(b[1]);
     }
-    let reach = river.half_width() + 1e-9;
+    // Half the width where the river is widest: one that narrows is no wider anywhere.
+    let reach = river.max_half_width() + 1e-9;
     if gap2 > reach * reach || (way.from[1] > top && way.from[1] + way.delta[1] > top) {
         return;
     }

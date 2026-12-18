@@ -23,7 +23,9 @@
 //! `{target}` the names of the event's entities (their id when nameless). A placeholder
 //! without a value (an unknown variable, `{who}` of an event without one) stays as written
 //! and is reported once per trigger and placeholder in the trigger errors; the trigger still
-//! runs. Other braces are plain text.
+//! runs. Other braces are plain text. A step's parameter that is exactly `$who` or `$target`
+//! is that entity's id, and the `text` of a `message.show` that is exactly `$report`, in a
+//! trigger on a `report` event, is the report's words by key ([`crate::report_cmds`]).
 
 use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
@@ -102,10 +104,13 @@ pub(crate) fn rule_commands() -> String {
 pub(crate) const WHO: &str = "$who";
 /// The placeholder for the entity the event was about.
 pub(crate) const TARGET: &str = "$target";
+/// The placeholder for the words of a `report` event, by key: the whole `text` of a
+/// `message.show` in a trigger on that event ([`crate::report_cmds`]).
+pub(crate) const REPORT: &str = "$report";
 
-/// Who a message is for.
+/// Who a message is for (`message.show`'s `to`).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Recipient {
+pub enum Recipient {
     /// One character.
     Entity(EntityId),
     /// Every character with this tag (without the `tag:` prefix), as the tags are when read.
@@ -139,6 +144,10 @@ impl Recipient {
 /// A line shown to the players.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
+    /// Which message this is since the session began, from 1: never given again, also not
+    /// after a `sim.start` or a `sim.load`. What a host keeps to be given only those shown
+    /// since it last looked ([`Session::messages_since`]).
+    pub(crate) seq: u64,
     /// The words as shown when the message was shown; a message by key resolves them anew in
     /// the language in use whenever it is listed.
     pub(crate) text: String,
@@ -158,9 +167,11 @@ pub(crate) struct Message {
 
 /// A message's text by key: the key and its arguments, as `message.show` gave them.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Keyed {
-    pub(crate) key: String,
-    pub(crate) args: Vec<(String, Value)>,
+pub struct Keyed {
+    /// The key in the language files (`notice.message`).
+    pub key: String,
+    /// The arguments the text names, each a short value.
+    pub args: Vec<(String, Value)>,
 }
 
 impl Message {
@@ -223,6 +234,62 @@ impl Message {
     pub(crate) fn is_for(&self, world: &World, entity: EntityId) -> bool {
         self.to.as_ref().is_none_or(|r| r.includes(world, entity))
     }
+
+    /// This message as a host that shows it to players elsewhere reads it
+    /// ([`ShownMessage`]): the words in the language `texts` gives, and the characters of
+    /// `world` it reaches now, among `characters` (its characters' ids, in id order).
+    pub(crate) fn shown(
+        &self,
+        world: &World,
+        characters: &[EntityId],
+        texts: &dyn Translate,
+    ) -> ShownMessage {
+        ShownMessage {
+            seq: self.seq,
+            text: self.words(texts),
+            by_key: self.by_key.clone(),
+            to: self.to.clone(),
+            recipients: self.to.as_ref().map(|to| {
+                to.characters(world, characters.iter().copied())
+                    .into_iter()
+                    .map(EntityId)
+                    .collect()
+            }),
+            role: self.role,
+            shown_at_s: self.shown_at_s,
+            until_s: self.until_s,
+            until_tick: self.until_tick,
+        }
+    }
+}
+
+/// A message shown to the players, as the host that carries it to players elsewhere reads
+/// it (a network server: `gamecraft-net`). It is the session's presentation, like the
+/// message itself: never in the world, the state hash or the journal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownMessage {
+    /// Which message this is since the session began, from 1: never given again, also not
+    /// after a `sim.start` or a `sim.load`. A host that asks [`Session::messages_since`] keeps
+    /// the newest it was given.
+    pub seq: u64,
+    /// The words, in the language in use when the host reads them.
+    pub text: String,
+    /// The key and arguments the words came from, for a message by key: a host shows them in
+    /// its players' own languages.
+    pub by_key: Option<Keyed>,
+    /// Who it is for; everyone when `None`.
+    pub to: Option<Recipient>,
+    /// The characters of the running world it reaches now, in id order; `None` for everyone.
+    pub recipients: Option<Vec<EntityId>>,
+    /// What it is for, which colours it on the HUD (`message.show`'s `role`); `None`: the
+    /// HUD's own colour.
+    pub role: Option<Role>,
+    /// When it was shown, seconds of the simulation.
+    pub shown_at_s: f64,
+    /// Until when, seconds of the simulation.
+    pub until_s: f64,
+    /// Shown while the simulation's tick is below this.
+    pub until_tick: u64,
 }
 
 /// The events and fired triggers of one `sim.step` or `sim.start`.
@@ -274,6 +341,10 @@ pub(crate) struct PlayLog {
     /// The holes and dust where rounds hit or went through ([`crate::MarkRing`]): a picture's,
     /// never hashed.
     pub(crate) marks: crate::marks::MarkRing,
+    /// How each character's body stood before the tick being stepped, for the marks a round
+    /// leaves on a body that drops within that tick (`play_cmds::note_postures`). Scratch:
+    /// refilled before every tick, never hashed.
+    pub(crate) postures: Vec<(EntityId, gamecraft_sim::Posture)>,
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,
@@ -285,6 +356,10 @@ pub(crate) struct PlayLog {
     /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
     /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
     pub(crate) shots_fresh: Vec<gamecraft_sim::Shots>,
+    /// The last [`crate::report_cmds::REPORTS_KEPT`] `report` events, oldest first, as they
+    /// were raised with their words by key and without a `text` (resolved when listed, in the
+    /// language in use: `ai.reports`). Never hashed.
+    pub(crate) reports: Vec<Value>,
 }
 
 /// How long the launchers' shots are kept for a picture: the kick of a shot is over in half a
@@ -381,10 +456,13 @@ impl Happening {
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
             | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
+            | (Happening::Sim(EventKind::LimbLost { .. }), When::LimbLost { .. })
+            | (Happening::Sim(EventKind::Reperfused { .. }), When::Reperfused { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::NavHeld { .. }), When::NavHeld { .. })
             | (Happening::Sim(EventKind::Contact { .. }), When::Contact { .. })
             | (Happening::Sim(EventKind::ContactLost { .. }), When::ContactLost { .. })
+            | (Happening::Sim(EventKind::Report { .. }), When::Report { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
@@ -520,8 +598,34 @@ pub(crate) fn expire_messages(session: &mut Session, tick: u64) {
     session.play_mut().messages.retain(|m| m.until_tick > tick);
 }
 
+/// The event as an answer lists it: a `report` with its words, by key and in the language
+/// in use ([`crate::report_cmds::words`]).
+fn event_json(session: &Session, tick: u64, happening: &Happening) -> Value {
+    let event = happening.to_json(tick);
+    let words = crate::report_cmds::words(session.current_world(), happening);
+    crate::report_cmds::with_words(event, words.as_ref(), &session.texts())
+}
+
 fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
-    push_event(session.play_mut(), happening.to_json(tick));
+    let event = event_json(session, tick, happening);
+    if matches!(happening, Happening::Sim(EventKind::Report { .. })) {
+        // Kept for `ai.reports` without the words of the moment: they are resolved anew, in
+        // the language in use when listed.
+        let mut kept = event.clone();
+        if let Value::Object(map) = &mut kept {
+            map.remove("text");
+        }
+        let play = session.play_mut();
+        play.reports.push(kept);
+        let over = play
+            .reports
+            .len()
+            .saturating_sub(crate::report_cmds::REPORTS_KEPT);
+        if over > 0 {
+            let _ = play.reports.drain(..over);
+        }
+    }
+    push_event(session.play_mut(), event);
 }
 
 fn push_event(play: &mut PlayLog, event: Value) {
@@ -609,6 +713,8 @@ fn run_triggers(
         .map(|t| t.id.clone())
         .collect();
 
+    // The words of a `report` event, for a step's `$report`; none for any other event.
+    let report = crate::report_cmds::words(session.current_world(), happening);
     // Made when the first expression of this pass needs one.
     let mut evaluator: Option<Evaluator> = None;
     for id in ids {
@@ -648,7 +754,8 @@ fn run_triggers(
             record_fired(session, &id, tick, happening, Err(why));
             continue;
         }
-        match run_actions(session, &mut evaluator, &trigger, tick, who, target) {
+        let report = report.as_ref().map(|words| &words.keyed);
+        match run_actions(session, &mut evaluator, &trigger, tick, who, target, report) {
             Ok(changed) => {
                 record_fired(session, &id, tick, happening, Ok(()));
                 chain.push(id.clone());
@@ -729,14 +836,9 @@ fn run_scripts(
         }
         let used = script_operations(session.play(), tick);
         let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
-        let run = crate::expr::evaluate_script(
-            session,
-            &script.source,
-            happening.to_json(tick),
-            who,
-            target,
-            remaining,
-        );
+        let event = event_json(session, tick, happening);
+        let run =
+            crate::expr::evaluate_script(session, &script.source, event, who, target, remaining);
         session.play_mut().script_operations = Some((tick, used.saturating_add(run.spent)));
         let outcome = run.result.and_then(|steps| {
             if steps.is_empty() {
@@ -1031,7 +1133,10 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Weapon { who, .. }
         | When::ClipEnded { who, .. }
         | When::Fall { who } => (None, who.as_ref(), "who"),
+        // About a character, with nobody acting.
+        When::LimbLost { target } => (target.as_ref(), None, "target"),
         When::Interact { target, who }
+        | When::Reperfused { who, target }
         | When::Entered { who, target }
         | When::Exited { who, target }
         | When::VehicleHit { who, target }
@@ -1044,6 +1149,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::NavHeld { who, target }
         | When::Contact { who, target }
         | When::ContactLost { who, target }
+        | When::Report { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
@@ -1082,12 +1188,15 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
 }
 
 /// `params` with every top-level parameter that is exactly `$who` or `$target` replaced by
-/// that entity's id (as a string, which every entity parameter takes).
+/// that entity's id (as a string, which every entity parameter takes), and one that is
+/// exactly `$report` by the report's words as a text by key (`{key, args}`, which the `text`
+/// of a `message.show` takes).
 fn substitute(
     params: &Value,
     who: Option<EntityId>,
     target: Option<EntityId>,
     event: &str,
+    report: Option<&Keyed>,
 ) -> Result<Value, String> {
     let Value::Object(map) = params else {
         return Ok(params.clone());
@@ -1106,6 +1215,18 @@ fn substitute(
                     .0
                     .to_string()
             ),
+            Some(REPORT) => {
+                let report = report
+                    .ok_or_else(|| format!("`{REPORT}` has no value for a `{event}` event"))?;
+                let args: Map<String, Value> = report
+                    .args
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect();
+                json!({"key": report.key, "args": Value::Object(args)})
+            }
             _ => value.clone(),
         };
         out.insert(key.clone(), replaced);
@@ -1123,9 +1244,10 @@ fn run_actions(
     tick: u64,
     who: Option<EntityId>,
     target: Option<EntityId>,
+    report: Option<&Keyed>,
 ) -> Result<Vec<String>, String> {
     action_transaction(session, |session| {
-        run_steps(session, evaluator, trigger, tick, who, target)
+        run_steps(session, evaluator, trigger, tick, who, target, report)
     })
 }
 
@@ -1260,6 +1382,7 @@ fn run_steps(
     tick: u64,
     who: Option<EntityId>,
     target: Option<EntityId>,
+    report: Option<&Keyed>,
 ) -> Result<(), String> {
     let event = trigger.when.event();
     for (i, step) in trigger.actions.iter().enumerate() {
@@ -1285,8 +1408,8 @@ fn run_steps(
                 ));
             }
         }
-        let mut params =
-            substitute(&step.params, who, target, event).map_err(|why| format!("{at}: {why}"))?;
+        let mut params = substitute(&step.params, who, target, event, report)
+            .map_err(|why| format!("{at}: {why}"))?;
         let spec = has_expression
             .then(|| session.spec(&step.command).cloned())
             .flatten();

@@ -26,8 +26,7 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a seat in the parameters' documentation.
-pub(crate) const SEAT_DOC: &str =
-    "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, mount}";
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera, eye, door, weapons, posture, cushion, feet, mount}";
 
 /// The doc of the `seats` parameter of vehicle.add and vehicle.set.
 pub(crate) fn seats_param_doc() -> String {
@@ -48,6 +47,17 @@ pub(crate) fn seats_param_doc() -> String {
          while the character sits there, whatever its sim.input's `fire`, `aiming` and \
          `reload` say (the picture draws it lowered; it is used again once it gets out), for a \
          driver, a passenger and a gunner alike; entity.get and sim.state say it of the seat. \
+         `posture` (sit; since 2026-12-09) is `sit` or `stand`: a standing occupant (a gunner \
+         in a ring) stands on the floor at `position` with a standing body's eyes, and its own \
+         weapon aims from them. `cushion` ([x, y, z] in the entity's own frame; a seat that \
+         sits only) is where the seated body's hips' joints rest, over the floor (`position`'s \
+         height, or `feet`'s) by more than 0 and at most 1.5 m, at most 1.5 m from `position` \
+         along the floor: the pose puts the hips there and folds the legs to the feet, knees \
+         up on a low seat, and the occupant's eyes (its camera, and the shots of its own \
+         weapon) stand over the cushion by its eye height less 0.52 of its height, unless the \
+         seat has an `eye`. `feet` ([x, y, z], only with `cushion`, at most 1.5 m from it along \
+         the floor) is the point on the floor between the soles; left out, the floor at \
+         `position`'s height, ahead as far as the legs fold. Left out: today's seated pose. \
          `mount` is the ring mount the one seated here \
          serves, a gunner's (design/physics.md, *A ring mount*): {{ring, cradle, trunnion, \
          muzzle, launcher, traverse?, elevation?, traverse_deg_s?, elevation_deg_s?}}, the \

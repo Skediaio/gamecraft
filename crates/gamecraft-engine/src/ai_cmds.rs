@@ -133,8 +133,9 @@ fn set_spec() -> CommandSpec {
          pauses `wary_pause_s` at each corner of its route and looks towards the last shot it \
          heard (remembered for `wary_s`) or the enemy it last knew; from `alert_at` (default \
          combat) it leaves its route to search there for `search_s`, and returns. With \
-         `crouch_when_wary` (default false) that patrol crouches from `wary_at` on, in whatever \
-         state it is, until it is calm again, unless ordered to stand or lie (`gm.order`). \
+         `crouch_when_wary` (default false) that patrol, or a guard (2026-12-11), crouches from \
+         `wary_at` on, in whatever state it is, until it is calm again, unless ordered to stand \
+         or lie (`gm.order`) or held down by a cover that names a stance. \
          Leaves the \
          rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
          behaviour gets one with the defaults. `held_after_s` (0.1 to 60, default 1) is how \
@@ -244,9 +245,10 @@ fn set_spec() -> CommandSpec {
             param(
                 "crouch_when_wary",
                 T::Boolean,
-                "Whether a patrol crouches while it is wary or alert, from `wary_at` until it is \
-                 calm again, in whatever state it is; a stance ordered with `gm.order` wins. \
-                 Default false.",
+                "Whether a patrol, or a guard (2026-12-11), crouches while it is wary or alert, \
+                 from `wary_at` until it is calm again, in whatever state it is; a stance \
+                 ordered with `gm.order` wins, and so does a cover that names a stance (a \
+                 fallen trunk's, a low wall's). Default false.",
             ),
             param(
                 "held_after_s",
@@ -755,7 +757,9 @@ fn cover_spec() -> CommandSpec {
         &format!(
             "Where a character (or a character standing at `position`) can take cover from \
              threats, with the simulation's own cover query, scored best first: candidates \
-             where it stands, around every solid shape and model within `radius_m`, and on \
+             where it stands (of a character seated in a seat that says where its eyes are, \
+             the place it sits, weighed as it sits: by its seated eyes and chest), around \
+             every solid shape and model within `radius_m`, and on \
              two rings at half and all of it; `protection` is the share of the threats (at \
              most {MAX_COVER_THREATS}) that cannot see it there, neither its eyes nor its chest \
              (as a character's sight judges, design/ballistics.md, Perception: the same rays \
@@ -779,8 +783,9 @@ fn cover_spec() -> CommandSpec {
              and `protected_by` the entity of the solid that protects it (the one that blocks \
              the lines of the most threats it is hidden from; null for the relief of the \
              terrain, or with no protection). `threat` is a point [x, y, z] or an entity (a character's eyes: where it sees \
-             from); left out, the threats the character's behaviour knows of while playing \
-             (knowledge from {REACT_KNOWLEDGE}). A read (`design/ai.md`)."
+             from, its seat's too while it sits in one that says where they are); left out, the \
+             threats the character's behaviour knows of while playing (knowledge from \
+             {REACT_KNOWLEDGE}), each from where it sees. A read (`design/ai.md`)."
         ),
         vec![
             param(
@@ -818,18 +823,17 @@ fn cover_spec() -> CommandSpec {
     .query()
 }
 
-/// Where the entity `e` sees from: a character's eyes, where its posture puts them in the
-/// running world `sim`, else where a standing one has them (the simulation's sight starts
-/// there, `design/ballistics.md`, *Perception*; until 2026-12-06 a threat was its chest, half
-/// a metre lower, and a wall to the neck counted as cover from a character that saw over it);
-/// the chest of anything else.
+/// Where the entity `e` sees from: a character's eyes as the running world `sim` has them
+/// (`Sim::eye`: where its posture puts them, and where the seat puts them of one seated in a
+/// seat that says so, `design/physics.md`, *Seats*; since 2026-12-09), else where a standing
+/// one has them (the simulation's sight starts there, `design/ballistics.md`, *Perception*;
+/// until 2026-12-06 a threat was its chest, half a metre lower, and a wall to the neck
+/// counted as cover from a character that saw over it); the chest of anything else.
 fn eye_of(e: &Entity, sim: Option<&gamecraft_sim::Sim>) -> [f64; 3] {
     match e.character() {
-        Some(character) => sim
-            .and_then(|s| s.posture(e.id))
-            .copied()
-            .unwrap_or_default()
-            .eye(e.position, e.rotation_y_deg, character),
+        Some(character) => sim.and_then(|s| s.eye(e.id)).unwrap_or_else(|| {
+            gamecraft_sim::Posture::default().eye(e.position, e.rotation_y_deg, character)
+        }),
         None => aim_point(e),
     }
 }
@@ -950,9 +954,13 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let threats: Vec<Threat> = match threat_param(&p, world, me_id, session.live())? {
         Some(t) => vec![t],
         None => {
+            // Each from where it sees: a standing character's eyes over where it was last
+            // known, and the seated eyes of one that sits in a seat that says where they are.
             let known = me_id
-                .and_then(|id| session.live().and_then(|s| s.ai(id)))
-                .map(|a| a.threats(|id| world.entity(id).map_or(0.0, ai::eye_rise)))
+                .and_then(|id| {
+                    let sim = session.live()?;
+                    Some(sim.ai(id)?.threats(|id| sim.eye_rise(id)))
+                })
                 .unwrap_or_default();
             if known.is_empty() {
                 return Err(bad(
@@ -979,6 +987,10 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .map_or(DEFAULT_CONCEALMENT_WEIGHT, |b| b.concealment_weight),
         towards: None,
         upright: posture.upright,
+        // In a seat that says where its eyes are, where it sits is weighed as it sits.
+        seated: session
+            .live()
+            .and_then(|sim| me_id.and_then(|id| sim.seated_body(id))),
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),

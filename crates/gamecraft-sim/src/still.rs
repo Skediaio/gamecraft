@@ -3,8 +3,11 @@
 //! The static hash (what [`Sim::state_hash`](crate::Sim::state_hash) writes after the tick) is
 //! the hash of the running world's text with every character and every rigid body at the
 //! origin (a body's pose is hashed from the physics' own state), every model
-//! without its distances of detail and every road without its material and wear, then of the
-//! bounds and the parts of the assets that collide. A [`Still`] holds that text in pieces ([`gamecraft_world::Text`]) and which
+//! without its distances of detail and every road without its material and wear, and the
+//! environment without the wetness of the ground (hashed apart, each tick, only while the
+//! ground is not as wet as it rains: [`crate::wetness`]), then of the bounds and the parts
+//! of the assets that collide. A [`Still`] holds that text in pieces
+//! ([`gamecraft_world::Text`]) and which
 //! entities use which colliding asset, so that a World command on a running world costs what
 //! it changed ([`Sim::replace_world`](crate::Sim::replace_world)): the pieces of the entities
 //! the change touched are written again and the rest is kept. The hash is what making all of
@@ -227,7 +230,8 @@ pub(crate) struct Still {
 impl Still {
     /// Everything of `world`, made again: the text written whole, the assets counted.
     pub(crate) fn of(world: &World) -> Result<Still, SimError> {
-        let text = Text::of(world, &at_rest).map_err(|e| SimError::World(e.to_string()))?;
+        let text = Text::of_without_wetness(world, &at_rest)
+            .map_err(|e| SimError::World(e.to_string()))?;
         let mut used = BTreeMap::new();
         let mut meshed = Vec::new();
         let mut hulled = Vec::new();

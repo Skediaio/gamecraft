@@ -214,7 +214,9 @@ trunk build --release                 # or a static build in apps/gamecraft/dist
 ```
 
 The page takes these query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
-or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look; `?fov=DEG` is the player's own field of view, 30 to 120. Click
+or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look; `?fov=DEG` is the player's own field of view, 30 to 120; `?memory=MIB` is the memory budget
+the page streams its cells within, in MiB (`?memory=0`: no streaming; the default is an eighth
+of what the browser says the device has, 256 MiB when it says nothing: below). Click
 the canvas to look around with the mouse (not where the world's camera takes no look:
 `docs/design/camera.md`, *Look*); the keys are the same as natively, and messages go to the
 browser's console. When the browser offers no WebGPU, the page says so and how to turn
@@ -239,6 +241,17 @@ as a project does, in files beside it, and the page fetches them itself before t
   Natively the window takes both from the same folder: `file.open` reads the tiles beside
   the file.
 
+**The page streams within a memory budget** (`docs/design/streaming.md`, *The browser*). A
+page has far less memory than a native host, so the window in a browser keeps only the cells
+of the ground round the view uploaded, within `?memory=MIB` (a whole number of MiB) or, by
+default, an eighth of `navigator.deviceMemory` (what Chromium says of the device, approximate:
+32 MiB to 1 GiB; 256 MiB in a browser that says nothing). The radius in force is chosen at
+every view as the largest whose round of cells fits the budget, by what was uploaded for each
+cell (counted, never timed); the cell the camera stands in always comes in. The decision is
+told on the console, and `window.__gcStream` holds what `view.streaming` answers, as JSON
+text, for a test or a tool that reads the page. The native window streams only when
+`view.streaming` asks for it.
+
 **What a web deployment serves:** the build (`index.html`, the JS shim and the wasm: Trunk
 builds the page and nothing else; no step of the engine's own puts a world into `dist/`) and,
 for each world, the files `project.export {path, with_assets: true}` wrote: the `.gamecraft`
@@ -260,6 +273,9 @@ node apps/gamecraft/browser-smoke/smoke.mjs --dist apps/gamecraft/dist \
   [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
   [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240]
 ```
+
+With `--query "memory=64"` the page's memory budget is 64 MiB and the check reads it back from
+the page; with `memory=0` it checks that the page streams no cells.
 
 It serves the build, opens it in headless Chromium on WebGPU (`--enable-unsafe-webgpu
 --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`, and flags that keep a

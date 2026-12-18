@@ -32,7 +32,7 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `check-windows`, `gpu-tests` in sixteen shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `check-windows`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `browser-smoke`, `native-audio`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. |
 | `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
@@ -44,25 +44,28 @@ are there, whatever the gate is doing; `publish` last, when the gate passed too.
 as long as the longer of the gate and of `build` then `export-games` (the Windows job runs in
 that time too), plus the minute of `publish`: not the sum of them.
 
-The `ci` workflow runs one run at a time for a ref that is pushed to: a push to main cancels the
-run of the push before it, which it supersedes. The gate of a release is called by the `release`
-workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
-no push to main can cancel a release.
+The `ci` workflow runs nothing on a push. A pull request's next push, or its being marked ready,
+cancels its run before it. In a workflow that is called the `github` context is the caller's, so
+the jobs of the full gate run on "not a pull request": `ci.yml` has no other trigger, and only
+the `gate` of the `release` workflow calls it, from a pushed tag or by hand (a test of `xtask`
+keeps both so). The gate of a release has a concurrency group of its own, named after the tag; it
+is never cancelled.
 
 ### Pull requests
 
 A merge reaches main as a pull request (`AGENTS.md`, *Merging*): an epic's branch
-`epic/<name>`, or a branch of a single fix. While it is a draft, the `ci` workflow runs only its
-`quick` job: `cargo fmt --all --check`, clippy over the workspace and over the window with
-`native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask` (among them the
-list of picture binaries against `.config/nextest.toml`): what breaks a merge most often, found
-in about a quarter of an hour without starting the GPU shards. `gh pr ready` starts the full
-gate (every job below). A new push to the pull request, or marking it ready, cancels its run
-before. Main moves to the pull request's head by a fast-forward once the full gate is green;
-GitHub then sees the pull request merged.
+`epic/<name>`, or a branch of a single fix. On GitHub a pull request, draft or ready, runs only
+the two light jobs of the `ci` workflow, to load GitHub as little as possible (owner,
+2026-12-16): `quick` (`cargo fmt --all --check`, clippy over the workspace and over the window
+with `native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask`, among
+them the list of picture binaries against `.config/nextest.toml`) and `quick-tests` (the tests
+of the crates the pull request changes). About a quarter of an hour, without the GPU shards.
 
-A branch named `gate/<name>` still runs the full gate on a push, for a merge that has no pull
-request yet.
+The full gate is not run on GitHub for a merge: it is `cargo xtask ci` on the build server,
+before the merge, and on GitHub only in a release (above), which also runs what `cargo xtask
+ci` does not: `check-windows`, `browser-smoke`, the tests of `native-audio` and `deny`. Main
+moves to the pull request's head by a fast-forward once that gate is green; GitHub then sees
+the pull request merged.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
@@ -185,8 +188,12 @@ wraps it:
 - `credits.txt`, from `asset.credits`: the text of the CC-BY records, the packs with their
   licences and authors, and the assets under other licences with what each asks for.
 - **The check.** The bundle is written apart, opened again with the engine from inside it,
-  and its answer compared with the project's: the packs, the world, the entity count, and the
-  document byte for byte. A file the world uses that was not copied fails here.
+  and its answer compared with the project's: the packs, the world, the entity count, the
+  document byte for byte, and the languages the packs give (a web export: those its world
+  file finds beside it, against the project's `locale.list`), and the menus and the HUD
+  profiles (a web export: those its world file lists, by id, against the project's
+  `menu.list` and `hud.list`). A file the world uses that was
+  not copied fails here.
 
 **The targets.**
 
@@ -216,7 +223,15 @@ wraps it:
   sounds of every pack are among the assets too, and `pack.json` beside the world file names
   them layered (the marker's `sounds`), so the page plays the world's sounds
   (`docs/design/sound.md`, *The samples a pack gives*; a project that names no sound has
-  neither). It is served by any static server and needs WebGPU in the browser; there is no
+  neither). The project's languages are written beside the file too, one `lang/<tag>.json` a
+  language with every pack's texts layered, and the marker names their tags (`languages`), so
+  the page speaks the game's words: its messages by key and its HUD
+  (`docs/design/locale.md`, *A bundle*; a project whose packs give no language has no `lang/`).
+  Its HUD profiles and its menus are written beside the file as well (`hud/<id>.json`,
+  `menus/<id>.json`, layered by id), the `pack.json` beside the file names the profiles and
+  the one a window starts with, and the marker names both (`hud`, `menus`), so the page draws
+  the game's own HUD and opens its own menus (`docs/design/hud.md`, *A bundle*).
+  It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
   the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
 

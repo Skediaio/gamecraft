@@ -11,9 +11,9 @@ use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
-    Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls,
-    ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Terrain, TerrainSource,
-    TriMesh, Vehicle, VehicleZone, Wheel, World,
+    GridHeights, Health, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider,
+    ModelHull, ModelHulls, ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Tags,
+    Team, Terrain, TerrainSource, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -118,7 +118,7 @@ const RIDGEBACK_PLAYTHROUGH: &str =
     include_str!("../../../examples/ridgeback-run/playthrough.json");
 /// The script that loses Ridgeback Run: the car on its roof, and nobody presses R.
 const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/lose-rolled.json");
-/// Ridgeback Run is played to 97 s (its playthrough wins at 94.1 s) and its loss to 14 s: the
+/// Ridgeback Run is played to 97 s (its playthrough wins at 94.0 s) and its loss to 14 s: the
 /// script that rolls the car steps to tick 840 by itself.
 const RIDGEBACK_END_S: u64 = 97;
 const RIDGEBACK_ROOFED_END_S: u64 = 14;
@@ -190,17 +190,23 @@ impl<'a> Play<'a> {
 
     /// Steps `ticks`, stopping at every multiple of [`CHECKPOINT_TICKS`] to record the hash.
     fn step(&mut self, ticks: u64) -> Result<(), String> {
+        self.step_with(ticks, |_| {})
+    }
+
+    /// ... and hands every step's answer to `keep` (a play that tells every event of it).
+    fn step_with(&mut self, ticks: u64, mut keep: impl FnMut(&Value)) -> Result<(), String> {
         let (mut tick, _) = self.state()?;
         let end = tick.saturating_add(ticks);
         while tick < end {
             let next = (tick / CHECKPOINT_TICKS + 1)
                 .saturating_mul(CHECKPOINT_TICKS)
                 .min(end);
-            run(
+            let answer = run(
                 &mut self.session,
                 "sim.step",
                 &json!({"ticks": next - tick}),
             )?;
+            keep(&answer);
             tick = self.state()?.0;
             if tick != next {
                 return Err(format!(
@@ -521,7 +527,7 @@ pub fn lamplighter_crash(hashes: &mut Hashes) -> Result<(), String> {
 }
 
 /// Ridgeback Run won by its playthrough: the lap of the Ridge course through eight gates, over
-/// the ford and the jump, in 95.6 s, the vehicle dynamics the same bit for bit as wasm.
+/// the ford and the jump, in 94.0 s, the vehicle dynamics the same bit for bit as wasm.
 pub fn ridgeback(hashes: &mut Hashes) -> Result<(), String> {
     prototype(
         hashes,
@@ -4090,6 +4096,315 @@ pub fn river_carry(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A river that widens and narrows (`docs/design/water.md`, *Rivers*): a river along the x axis
+/// from (-50, 0) to (50, 0), 8 m wide down to x = -10, narrowing in a straight line to 4 m at
+/// x = 10 and 4 m wide from there on, its surface 2 m over flat ground at the source and falling
+/// 0.2 m from x = -10 to the mouth, running at 1 m/s in mid-stream where it is 8 m wide. It
+/// keeps its discharge, so it runs at 2 m/s where it is 4 m wide. Two swimmers lie in
+/// mid-stream, one in each reach, and nobody gives input. Hashes: what the ground says at five
+/// places, every second for 15 s, then where the two ended (the one in the narrow reach twice
+/// as far as the other).
+pub fn river_narrows(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("river-narrows", 53));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({
+            "name": "Narrows",
+            "level_m": 2,
+            "river": {
+                "points": [[-50, 0], [-10, 0], [10, 0], [50, 0]],
+                "levels_m": [0, 0, -0.1, -0.2],
+                "width_m": 8,
+                "speed_mps": 1,
+                "widths_m": [null, null, 4, 4],
+            },
+        }),
+    )?;
+    for (name, x) in [("Wide", -45.0), ("Narrow", 15.0)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": [x, 0.0, 0.0],
+                "components": [{"type": "character", "swim": {"enabled": true}}],
+            }),
+        )?;
+    }
+    // What the ground says: mid-stream in the wide reach, in the narrow one and halfway down
+    // the narrowing (6 m wide: 8 / 6 of the speed), then just inside the narrow bank (2 m from
+    // the centre line) and just outside it.
+    let mut said = Vec::new();
+    for (x, z) in [
+        (-30.0, 0.0),
+        (30.0, 0.0),
+        (0.0, 0.0),
+        (30.0, 1.9),
+        (30.0, 2.1),
+    ] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": z}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("water_depth_m"),
+            ground.get("water_flow_mps")
+        ]));
+    }
+    let flows = Value::Array(said);
+    let number = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    let along = |row: usize| {
+        number(
+            flows
+                .get(row)
+                .and_then(|one| one.get(2))
+                .and_then(|f| f.get(0)),
+        )
+    };
+    let surface = |row: usize| flows.get(row).and_then(|one| one.get(0)).cloned();
+    // At the narrow bank: the profile's quarter and the rest by 1 - (1.9 / 2)^2, of 2 m/s.
+    let bank = 2.0 * (0.25 + 0.75 * (1.0 - (1.9 / 2.0) * (1.9 / 2.0)));
+    if !near(along(0), 1.0)
+        || !near(along(1), 2.0)
+        || !near(along(2), 8.0 / 6.0)
+        || !near(along(3), bank)
+        || surface(3) != Some(json!("water"))
+        || surface(4) != Some(json!("ground"))
+    {
+        return Err(format!(
+            "the ground does not read the narrowing river as designed: {flows}"
+        ));
+    }
+    hashes.push(("the ground".to_owned(), hash_text(&flows.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    for _ in 0..15 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 15 s: both afloat and in the river still, the one in the wide
+    // reach 15 m on and the one in the narrow reach 30 m on.
+    let mut ended = Vec::new();
+    for name in ["Wide", "Narrow"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        let position = e.get("position").cloned().unwrap_or(Value::Null);
+        let ground = run(
+            &mut play,
+            "query.ground_height",
+            &json!({"x": position.get(0), "z": position.get(2)}),
+        )?;
+        ended.push(json!([name, position, ground.get("surface")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let (wide_went, narrow_went) = (x_of(0)? + 45.0, x_of(1)? - 15.0);
+    let afloat = ended.iter().all(|one| one.get(2) == Some(&json!("water")));
+    if !afloat || !(14.0..15.5).contains(&wide_went) || !(28.0..31.0).contains(&narrow_went) {
+        return Err(format!(
+            "the narrowing river did not carry them as designed: {ended:?}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
+    Ok(())
+}
+
+/// A river cuts its bed (`docs/design/water.md`, *A river cuts its bed*): a meadow 1 m over the
+/// water, 128 m at cells of 2 m, and a river along the z axis from one side of it to the other,
+/// 12 m wide, its surface at 0, that cuts 3 m deep with banks of one in two and a blend of 2 m
+/// (too narrow for a flat: a V). A walker and a swimmer start on the west bank and walk east
+/// for 25 s: the walker is refused where the water is deeper than wading, 3 m from the centre
+/// line, and the swimmer floats over the middle and walks out. Hashes: what the ground says at
+/// seven places across the river, the ways the navigation mesh finds from bank to bank for
+/// either of them, every second of the play, then where they ended.
+pub fn river_bed(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("river-bed", 57));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 1}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({
+            "name": "River",
+            "level_m": 0,
+            "river": {
+                "points": [[0, -200], [0, 200]],
+                "levels_m": [0, 0],
+                "width_m": 12,
+                "bed": {"depth_m": 3, "blend_m": 2},
+            },
+        }),
+    )?;
+    for (name, swim) in [
+        ("Walker", None),
+        ("Swimmer", Some(json!({"enabled": true}))),
+    ] {
+        let mut character = json!({"type": "character"});
+        if let (Some(fields), Some(swim)) = (character.as_object_mut(), swim) {
+            fields.insert("swim".to_owned(), swim);
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [-12, 1, 0], "components": [character]}),
+        )?;
+    }
+    // What the ground says across the river: 3 m down in mid-stream, a metre less at every
+    // 2 m out (the bank of one in two) to dry ground where it comes up to the surface, at the
+    // water's edge 6 m out; half way up the blend at 7; the meadow from 8 m out.
+    let mut said = Vec::new();
+    for x in [0.0, 2.0, 4.0, 5.0, 6.0, 7.0, 8.0] {
+        let ground = run(
+            &mut session,
+            "query.ground_height",
+            &json!({"x": x, "z": 0}),
+        )?;
+        said.push(json!([
+            ground.get("surface"),
+            ground.get("height_m"),
+            ground.get("water_depth_m")
+        ]));
+    }
+    let ground = Value::Array(said);
+    let height = |row: usize| {
+        ground
+            .get(row)
+            .and_then(|one| one.get(1))
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::NAN)
+    };
+    let depth = |row: usize| {
+        ground
+            .get(row)
+            .and_then(|one| one.get(2))
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::NAN)
+    };
+    // The ground keeps its samples as `f32`.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-5;
+    let wet = |row: usize| ground.get(row).and_then(|one| one.get(0)) == Some(&json!("water"));
+    if !near(height(0), -3.0)
+        || !near(depth(0), 3.0)
+        || !near(height(1), -2.0)
+        || !near(depth(1), 2.0)
+        || !near(height(2), -1.0)
+        || !near(depth(2), 1.0)
+        || !near(height(3), -0.5)
+        || !near(depth(3), 0.5)
+        || !(0..4).all(wet)
+        || !near(height(4), 0.0)
+        || wet(4)
+        || !near(height(5), 0.5)
+        || !near(height(6), 1.0)
+        || wet(5)
+        || wet(6)
+    {
+        return Err(format!(
+            "the ground does not read the bed as designed: {ground}"
+        ));
+    }
+    hashes.push(("the ground".to_owned(), hash_text(&ground.to_string())));
+    // The ways over the mesh from bank to bank: the river runs from one side of the meadow to
+    // the other, so one that does not swim finds no way; one that swims crosses straight,
+    // swimming the 6 m that are deeper than wading.
+    let round = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-12, 0], "to": [12, 0]}),
+    )?;
+    let across = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-12, 0], "to": [12, 0], "agent": {"swim": true}}),
+    )?;
+    let ways = json!([
+        round.get("ok"),
+        across.get("ok"),
+        across.get("length_m"),
+        across.get("swim_m")
+    ]);
+    let number = |i: usize| ways.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
+    if round.get("ok") == Some(&json!(true))
+        || across.get("ok") != Some(&json!(true))
+        || !(23.5..=24.5).contains(&number(2))
+        || !(5.5..=6.5).contains(&number(3))
+    {
+        return Err(format!(
+            "the ways over the river are not as designed: {ways}"
+        ));
+    }
+    hashes.push(("ways".to_owned(), hash_text(&ways.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    for name in ["Walker", "Swimmer"] {
+        run(
+            &mut play,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": -90}),
+        )?;
+    }
+    checkpoint(&play, hashes)?;
+    for _ in 0..25 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    // Where they ended after 25 s: the walker stopped where the water is 1.5 m deep, 3 m from
+    // the centre line; the swimmer over the middle and out on the far bank, on dry ground,
+    // well on its way east.
+    let mut ended = Vec::new();
+    for name in ["Walker", "Swimmer"] {
+        let e = run(&mut play, "entity.get", &json!({"id": name}))?;
+        let position = e.get("position").cloned().unwrap_or(Value::Null);
+        let ground = run(
+            &mut play,
+            "query.ground_height",
+            &json!({"x": position.get(0), "z": position.get(2)}),
+        )?;
+        ended.push(json!([name, position, ground.get("surface")]));
+    }
+    let x_of = |who: usize| -> Result<f64, String> {
+        ended
+            .get(who)
+            .and_then(|one| one.get(1))
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {ended:?}"))
+    };
+    let (walker, swimmer) = (x_of(0)?, x_of(1)?);
+    // (The swimmer loses time swimming, and walks on for the rest of the 25 s.)
+    if !(-3.25..-2.75).contains(&walker) || !(20.0..=24.0).contains(&swimmer) {
+        return Err(format!(
+            "the bed did not stop and carry them as designed: {ended:?}"
+        ));
+    }
+    hashes.push((
+        "where they ended".to_owned(),
+        hash_text(&Value::Array(ended).to_string()),
+    ));
+    Ok(())
+}
+
 /// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
 /// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
 /// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where
@@ -5865,6 +6180,7 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
             restitution: Some(0.1),
             events: false,
             events_above_impulse_ns: None,
+            centre_of_mass_offset_m: [0.0; 3],
         },
     )?;
     let mut rng = Rng::new(BODIES_SEED ^ 0xB0D1_B0D1_B0D1_B0D1);
@@ -6454,6 +6770,169 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A plate's width and a band per side (`docs/design/ballistics.md`, *Bodies*, 2026-12-09): a
+/// soldier 10 m from four guns wears a steel plate 24 cm wide over the front of its thorax and
+/// a high-cut helmet of 20 mm of steel all around its head from 0.6 of the head's band, its
+/// sides from 0.8. A
+/// round 10 cm beside the thorax's axis is stopped by the plate and one 12.5 cm beside it
+/// meets the thorax (inside the front's quadrant, outside the plate's width); a round at the
+/// brow is stopped by the helmet and one at the temple, from the side at the same height,
+/// enters the head. The hash after each shot, then every event's text.
+pub fn plate_width(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("plate-width", 47);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    world.materials.insert(
+        "steel".to_string(),
+        gamecraft_world::Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 5400.0,
+            hard: true,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    let launcher = |muzzle_height_m: f64| Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.15),
+        muzzle_height_m,
+        ..Launcher::default()
+    };
+    // The thorax's centre on a 1.8 m body, and the brow.
+    let (chest, brow) = (1.404, 1.72);
+    for (name, at, height) in [
+        ("Plate", [0.10, 0.0, 0.0], chest),
+        ("Beside", [0.125, 0.0, 0.0], chest),
+        ("Brow", [0.0, 0.0, 0.0], brow),
+        ("Temple", [10.0, 0.0, -10.0], brow),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher(height))],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))?;
+    }
+    let mut helmet = gamecraft_world::Plate {
+        zone: "head".to_string(),
+        facing: gamecraft_world::PlateFacing::All.into(),
+        material: "steel".to_string(),
+        // 20 mm: at 10 m a round goes through 6.35 mm of steel at the curve of the brow.
+        thickness_m: 0.02,
+        from: 0.6,
+        ..gamecraft_world::Plate::default()
+    };
+    for side in [
+        gamecraft_world::PlateFacing::Left,
+        gamecraft_world::PlateFacing::Right,
+    ] {
+        helmet.bands.insert(
+            side,
+            gamecraft_world::PlateBand {
+                from: Some(0.8),
+                to: None,
+            },
+        );
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health::default()),
+                Component::HitZones(gamecraft_world::HitZones::default()),
+                Component::Plates(gamecraft_world::Plates {
+                    plates: vec![
+                        gamecraft_world::Plate {
+                            zone: "thorax".to_string(),
+                            facing: gamecraft_world::PlateFacing::Front.into(),
+                            material: "steel".to_string(),
+                            thickness_m: 0.00635,
+                            width_m: Some(0.24),
+                            ..gamecraft_world::Plate::default()
+                        },
+                        helmet,
+                    ],
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    for (gun, yaw_deg, label) in [
+        ("Plate", 0.0, "plate stopped"),
+        ("Beside", 0.0, "thorax beside the plate"),
+        ("Brow", 0.0, "helmet stopped"),
+        ("Temple", 90.0, "temple open"),
+    ] {
+        run(
+            &mut play.session,
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": yaw_deg}),
+        )?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 10, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        play.mark(label)?;
+    }
+    // The hits in order: on a plate, beside it, on the helmet, under it.
+    let hits: Vec<bool> = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"hit\""))
+        .map(|e| e.contains("\"plate\":\"steel\""))
+        .collect();
+    if hits != [true, false, true, false] {
+        return Err(format!(
+            "the shots did not go as told: plates {hits:?} in {events:?}"
+        ));
+    }
+    if !events.iter().any(|e| e.contains("\"event\":\"down\"")) {
+        return Err(format!("the temple shot did not down: {events:?}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    play.hashes
+        .push((format!("{} events", events.len()), hex(all.finish())));
+    Ok(())
+}
+
 /// Treatment as data (`docs/design/ballistics.md`, *Treatment and healing*): a round breaks
 /// a soldier's thigh and opens a wound that bleeds 200 mL/min; a medic within reach dresses
 /// the thigh with an item (nine tenths stopped, in 4 s), splints the leg (one half, in 8 s),
@@ -6778,6 +7257,429 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
     }
     hashes.push((format!("{} events", events.len()), hex(all.finish())));
     hashes.push(("wounds".to_owned(), hash_text(&target.to_string())));
+    Ok(())
+}
+
+/// Ischaemia (`docs/design/ballistics.md`, *Treatment and healing*): a soldier's right
+/// thigh says its limb suffers after 60 s without blood and is lost after 180 s. A medic
+/// within reach ties a tourniquet on it in no time, from the second tick; at half past two
+/// minutes the leg works at one half, at the tick it has been 180 s without blood it is lost
+/// for good, and the tourniquet comes off a tick later, to no effect. The hash after each,
+/// the checkpoints every second, every event and the `sim.state` of what the limb remembers:
+/// the same natively and in wasm.
+pub fn limb_ischaemia(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("limb-ischaemia", 46);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        ischaemia: Some(gamecraft_world::Ischaemia {
+            suffers_after_s: 60.0,
+            lost_after_s: 180.0,
+            reperfusion: None,
+        }),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 100.0,
+                    current: 100.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    let keep = |answer: &Value, events: &mut Vec<String>| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+    };
+    // One tick for the bodies to settle; the tourniquet is asked for in tick 1 and goes on
+    // in no time: on from the start of tick 2. By the end of tick t the limb was t - 1
+    // ticks without blood: 3600 at tick 3601, 7200 at 7201, 10800 at 10801.
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "kind": "tourniquet", "duration_s": 0}}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("tourniquet on")?;
+    // Tick 3601: one second short of what the limb bears, sound still.
+    play.step(3_599)?;
+    play.mark("sixty seconds")?;
+    // Tick 7201: two minutes without blood, one minute of them on the line: one half.
+    play.step(3_600)?;
+    play.mark("half")?;
+    // Tick 10801: three minutes without blood. Lost, for good.
+    play.step(3_599)?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("lost")?;
+    // Off a tick later: nothing comes back.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "kind": "tourniquet", "duration_s": 0, "remove": true}}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("tourniquet off")?;
+    play.step(58)?;
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            ["treating", "treated", "limb_lost"]
+                .iter()
+                .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+                .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = ["treating", "treated", "limb_lost", "treating", "treated"];
+    if story != told {
+        return Err(format!(
+            "the ischaemia did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let mut lost = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"limb_lost\""));
+    let as_told = lost.next().is_some_and(|e| {
+        e.contains("\"tick\":10801")
+            && e.contains("\"limb\":\"leg_right\"")
+            && e.contains("\"without_blood_s\":180.0")
+    });
+    if !as_told || lost.next().is_some() {
+        return Err(format!("the limb lost is not told as it was: {events:?}"));
+    }
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let target = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| cs.iter().find(|c| c["name"] == "Target").cloned())
+        .ok_or("the target is not listed")?;
+    let ischaemia = target.get("ischaemia");
+    let limbs = target.get("limbs");
+    if ischaemia
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 180.0, "function": 0.0, "lost": true}]))
+        || limbs
+            != Some(&json!({"arm_left": 1.0, "arm_right": 1.0, "leg_left": 1.0,
+            "leg_right": 0.0, "lost": ["leg_right"]}))
+        || target.get("tourniquets").is_some()
+    {
+        return Err(format!("the target's state is not as told: {target}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("ischaemia".to_owned(), hash_text(&target.to_string())));
+    Ok(())
+}
+
+/// Reperfusion (`docs/design/ballistics.md`, *Reperfusion*): a soldier's right thigh says
+/// its limb suffers after 60 s without blood and is lost after 180 s, and that a release
+/// costs the body nothing for 30 s, a straight line to half its health at 60 s, and no more.
+/// A medic within reach ties a tourniquet on it in no time, from the second tick. At 45 s, a
+/// quarter of the way to the worst, it comes off: a quarter of the health, 25 of 100, said
+/// in a `reperfused` event. On again at once and off after ten seconds: nothing, the load
+/// started over. On again and off after a minute and a half: half the health. The hash after
+/// each, the checkpoints every second, every event and the `sim.state` of what a release
+/// would cost: the same natively and in wasm.
+pub fn limb_reperfusion(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("limb-reperfusion", 47);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        ischaemia: Some(gamecraft_world::Ischaemia {
+            suffers_after_s: 60.0,
+            lost_after_s: 180.0,
+            reperfusion: Some(gamecraft_world::Reperfusion {
+                above_s: 30.0,
+                worst_at_s: 60.0,
+                takes: 0.5,
+            }),
+        }),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 100.0,
+                    current: 100.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    let keep = |answer: &Value, events: &mut Vec<String>| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+    };
+    // Steps with every event of it kept, the checkpoints as ever.
+    let step_kept = |play: &mut Play, ticks: u64, events: &mut Vec<String>| -> Result<(), String> {
+        play.step_with(ticks, |answer| keep(answer, events))
+    };
+    // The tourniquet of the right thigh on (or, with `remove`, off), in no time.
+    let tourniquet = |play: &mut Play, remove: bool| -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                     "kind": "tourniquet", "duration_s": 0, "remove": remove}}),
+        )
+        .map(|_| ())
+    };
+    // One tick, its events kept.
+    let one_tick = |play: &mut Play, events: &mut Vec<String>| -> Result<(), String> {
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 1, "hash": false}),
+        )?;
+        keep(&answer, events);
+        Ok(())
+    };
+    let soldier = |play: &mut Play| -> Result<Value, String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|cs| cs.iter().find(|c| c["name"] == "Target").cloned())
+            .ok_or_else(|| "the target is not listed".to_owned())
+    };
+    // One tick for the bodies to settle; the tourniquet is asked for in tick 1 and goes on
+    // in no time: on from the start of tick 2. By the end of tick t the limb was t - 1
+    // ticks without blood: 2700 at tick 2701, 3300 at 3301, 8700 at 8701.
+    one_tick(&mut play, &mut events)?;
+    tourniquet(&mut play, false)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("tourniquet on")?;
+    // Tick 2701: forty-five seconds without blood, a quarter of the way to the worst: the
+    // load is listed with what a release would take now.
+    play.step(2_699)?;
+    play.mark("forty-five seconds")?;
+    let target = soldier(&mut play)?;
+    let load = target.get("reperfusion");
+    if load
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 45.0, "damage": 25.0}]))
+        || target.get("health").and_then(|h| h.get("current")) != Some(&json!(100.0))
+    {
+        return Err(format!("the load is not listed as told: {target}"));
+    }
+    play.note("the load", &load.map_or(String::new(), Value::to_string));
+    // Off: a quarter of the health, at once.
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released")?;
+    // On again at once. Tick 3302: ten seconds; the load is ten seconds, and costs nothing.
+    tourniquet(&mut play, false)?;
+    step_kept(&mut play, 600, &mut events)?;
+    let target = soldier(&mut play)?;
+    let load = target.get("reperfusion");
+    if load
+        != Some(&json!([{"limb": "leg_right", "zone": "leg_right",
+            "without_blood_s": 10.0, "damage": 0.0}]))
+    {
+        return Err(format!("the light load is not listed as told: {target}"));
+    }
+    play.note(
+        "ten seconds on",
+        &load.map_or(String::new(), Value::to_string),
+    );
+    // Off: nothing said, nothing paid.
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released for nothing")?;
+    // On again. Tick 8703: a minute and a half, three quarters of the way: half the health.
+    tourniquet(&mut play, false)?;
+    step_kept(&mut play, 5_400, &mut events)?;
+    tourniquet(&mut play, true)?;
+    one_tick(&mut play, &mut events)?;
+    play.mark("released for half")?;
+    play.step(56)?;
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            ["treating", "treated", "reperfused"]
+                .iter()
+                .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+                .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = [
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "reperfused",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "reperfused",
+    ];
+    if story != told {
+        return Err(format!(
+            "the reperfusion did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let said: Vec<&String> = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"reperfused\""))
+        .collect();
+    let as_told = said.len() == 2
+        && said.first().is_some_and(|e| {
+            e.contains("\"tick\":2702")
+                && e.contains("\"who\":2")
+                && e.contains("\"without_blood_s\":45.0")
+                && e.contains("\"damage\":25.0")
+        })
+        && said.get(1).is_some_and(|e| {
+            e.contains("\"tick\":8704")
+                && e.contains("\"without_blood_s\":90.0")
+                && e.contains("\"damage\":50.0")
+        });
+    if !as_told {
+        return Err(format!(
+            "the releases are not told as they were: {events:?}"
+        ));
+    }
+    // 25 of 100 paid in all; the limb's own count added up over the three tourniquets (145 s)
+    // and cost it two thirds of its function on the line; no load left.
+    let target = soldier(&mut play)?;
+    let ischaemia = target.get("ischaemia").and_then(|i| i.get(0));
+    if target.get("health")
+        != Some(&json!({"max": 100.0, "current": 25.0, "armor": 0.0, "down": false}))
+        || target.get("reperfusion").is_some()
+        || target.get("tourniquets").is_some()
+        || ischaemia.and_then(|i| i.get("without_blood_s")) != Some(&json!(145.0))
+        || ischaemia.and_then(|i| i.get("lost")) != Some(&json!(false))
+    {
+        return Err(format!("the target's state is not as told: {target}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("the soldier".to_owned(), hash_text(&target.to_string())));
     Ok(())
 }
 
@@ -9012,6 +9914,9 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
         Seat {
@@ -9024,6 +9929,9 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
     ];
@@ -12121,6 +13029,9 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         },
         Seat {
@@ -12133,6 +13044,9 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
             eye: None,
             door: true,
             weapons: true,
+            posture: gamecraft_world::SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: Some(mount),
         },
     ];
@@ -12589,6 +13503,298 @@ pub fn handbrake_turn(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the surface-dries scene.
+const SURFACE_DRIES_SEED: u64 = 0x5355_5246_4449_5231;
+/// How fast the ground of the scene wets while it rains, wetness a second: soaked in five
+/// seconds, where the default takes a minute.
+const SURFACE_DRIES_WETTING_PER_S: f64 = 0.2;
+/// How fast it dries once the rain is over: dry in ten seconds, where the default takes ten
+/// minutes.
+const SURFACE_DRIES_DRYING_PER_S: f64 = 0.1;
+/// The car's speed at the start of every stop, metres per second.
+const SURFACE_DRIES_SPEED_MPS: f64 = 5.0;
+/// The car's mass, kilograms: with the speed it gives the impulse of a launch.
+const SURFACE_DRIES_MASS_KG: f64 = 1200.0;
+/// The brakes of the car, newtons: enough to lock its wheels on soaked asphalt, so that a
+/// stop is the tyres' slide alone.
+const SURFACE_DRIES_BRAKE_N: f64 = 40_000.0;
+/// The ticks the car rolls after a launch before the brakes come on: the wheels spin with it.
+const SURFACE_DRIES_ROLL_TICKS: u64 = 90;
+/// How long a car may take to stop: it takes half a second.
+const SURFACE_DRIES_STOP_TICKS: u64 = 120;
+/// How much longer, at least, the stop on soaked ground must be than the one on dry ground.
+const SURFACE_DRIES_SOAKED_LONGER: f64 = 1.3;
+
+/// The surface-dries scene (`docs/design/vehicle-dynamics.md`, *Step 2*): a car on flat
+/// asphalt under no rain, in a world whose ground wets in five seconds and dries in ten.
+/// A second in, the rain comes on: a second later the ground is a fifth wet, and the car,
+/// launched at
+/// 5 m/s, is stopped by locked brakes while the ground wets under it (half wet when they
+/// come on). Five seconds after the rain came on the ground is soaked, and the car stops
+/// again: the furthest of the four. The rain stops; five seconds later the ground is half
+/// dry, and the car, launched then, stops again, between the other two; five seconds later
+/// it is dry, and the car stops the shortest. The state hash at tick 0, after each command
+/// and every second; the readings, with the problems.
+///
+/// This is the oracle that the ground's wetting and drying give the same bits on every
+/// target, and that a tyre's grip reads the wetness and not the rain: the step is a
+/// sum per tick, and the slide of a locked contact the oracle of the tyre scenes.
+/// `cargo xtask wasm-hash` and CI compare these hashes natively and in wasm; the native
+/// ones are pinned by the test of this crate.
+pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("surface-dries", SURFACE_DRIES_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some("asphalt".to_owned());
+    }
+    world.materials.insert(
+        "asphalt".to_owned(),
+        gamecraft_world::Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            spall: None,
+            wear: None,
+            effect: None,
+        },
+    );
+    world.environment.rain = 0.0;
+    world.environment.wetting_rate_per_s = Some(SURFACE_DRIES_WETTING_PER_S);
+    world.environment.drying_rate_per_s = Some(SURFACE_DRIES_DRYING_PER_S);
+    // The car starts with its wheels just touching the ground, as the cars of the
+    // handbrake-turn scene do: nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let vehicle = Vehicle {
+        brake_force_n: SURFACE_DRIES_BRAKE_N,
+        ..Vehicle::on(vec![
+            wheel(-0.8, -1.3),
+            wheel(0.8, -1.3),
+            wheel(-0.8, 1.3),
+            wheel(0.8, 1.3),
+        ])
+    };
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".to_owned(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(SURFACE_DRIES_MASS_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the surface-dries scene is not a valid world: {e}"))?;
+    // Everything the scene reads, before its hashes are written: the run owns the hashes
+    // while it plays.
+    struct Readings {
+        wetness_after_a_second: Option<f64>,
+        listed: Vec<String>,
+        stops: [(f64, f64, String); 4],
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(world, hashes)?;
+        let wetness = |play: &mut Play<'_>| -> Result<Option<f64>, String> {
+            let state = run(play.session_mut(), "sim.state", &json!({"hash": false}))?;
+            Ok(state.get("wetness").and_then(Value::as_f64))
+        };
+        let shown = |wetness: Option<f64>| match wetness {
+            Some(w) => thousandths(w),
+            None => "absent".to_owned(),
+        };
+        let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            number(&answer, "speed_mps")
+        };
+        // One stop: the car launched at the scene's speed and its wheels rolling, then the
+        // brakes. Says how far it slid, metres, the grip of its front-left tyre when they
+        // came on, and how `sim.state` listed the ground's wetness then.
+        let stop = |play: &mut Play<'_>, label: &str| -> Result<(f64, f64, String), String> {
+            run(
+                play.session_mut(),
+                "body.impulse",
+                &json!({"entity": car, "impulse_ns": [0.0, 0.0, -SURFACE_DRIES_MASS_KG * SURFACE_DRIES_SPEED_MPS]}),
+            )?;
+            play.step(SURFACE_DRIES_ROLL_TICKS)?;
+            let listed = shown(wetness(play)?);
+            let before = car_position(play, car)?;
+            let answer = run(
+                play.session_mut(),
+                "vehicle.inspect",
+                &json!({"entity": car}),
+            )?;
+            let grip = answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .and_then(|wheels| wheels.first())
+                .and_then(|wheel| wheel.get("grip"))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    "vehicle.inspect does not say the grip of the first wheel".to_owned()
+                })?;
+            run(
+                play.session_mut(),
+                "sim.input",
+                &json!({"entity": car, "brake": 1.0}),
+            )?;
+            play.mark(label)?;
+            let mut ticks = 0u64;
+            while speed(play)? > 0.3 && ticks < SURFACE_DRIES_STOP_TICKS {
+                play.step(1)?;
+                ticks += 1;
+            }
+            if ticks == SURFACE_DRIES_STOP_TICKS {
+                return Err(format!("the car did not stop: {label}"));
+            }
+            run(
+                play.session_mut(),
+                "sim.input",
+                &json!({"entity": car, "brake": 0.0}),
+            )?;
+            let after = car_position(play, car)?;
+            Ok((before[2] - after[2], grip, listed))
+        };
+        let mut listed = Vec::new();
+        // A second of the world before the rain comes on: a rain set before the first tick
+        // would be the weather the world starts in, the ground soaked at once.
+        play.step(60)?;
+        run(play.session_mut(), "environment.set", &json!({"rain": 1.0}))?;
+        play.mark("rain on")?;
+        play.step(60)?;
+        let wetness_after_a_second = wetness(&mut play)?;
+        listed.push(shown(wetness_after_a_second));
+        let wetting = stop(&mut play, "braking while it wets")?;
+        play.play_to(360)?;
+        let soaked = stop(&mut play, "braking soaked")?;
+        listed.push(soaked.2.clone());
+        play.play_to(660)?;
+        run(play.session_mut(), "environment.set", &json!({"rain": 0.0}))?;
+        play.mark("rain off")?;
+        play.play_to(960)?;
+        listed.push(shown(wetness(&mut play)?));
+        let half_dry = stop(&mut play, "braking half dry")?;
+        play.play_to(1320)?;
+        listed.push(shown(wetness(&mut play)?));
+        let dry = stop(&mut play, "braking dry")?;
+        play.play_to(1500)?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            wetness_after_a_second,
+            listed,
+            stops: [wetting, soaked, half_dry, dry],
+            problems,
+        }
+    };
+    let Some(wetness_after_a_second) = readings.wetness_after_a_second else {
+        return Err(
+            "sim.state does not say the wetness a second after the rain came on".to_owned(),
+        );
+    };
+    hashes.push((
+        "wetness of the ground a second after the rain came on, thousandths".to_owned(),
+        thousandths(wetness_after_a_second),
+    ));
+    hashes.push((
+        "wetness in sim.state at tick 120, when the brakes came on soaked, and at ticks 960 \
+         and 1320, thousandths or absent"
+            .to_owned(),
+        readings.listed.join(" | "),
+    ));
+    const STOPS: [&str; 4] = ["while it wets", "soaked", "half dry", "dry"];
+    for (name, (distance_m, grip, _)) in STOPS.into_iter().zip(readings.stops.iter()) {
+        hashes.push((
+            format!(
+                "grip of the car's front-left tyre at the start of the stop {name}, thousandths"
+            ),
+            thousandths(*grip),
+        ));
+        hashes.push((
+            format!("distance of the stop {name}, thousandths of a metre"),
+            thousandths(*distance_m),
+        ));
+    }
+    hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the ground wetted by a fifth in a
+    // second, was listed only where it was not as wet as the rain, gave a dry tyre all its
+    // grip and a soaked one seven tenths, stopped the car furthest on soaked ground, least on
+    // dry ground and in between while it wets and half dry, and nothing went wrong.
+    if (wetness_after_a_second - 0.2).abs() >= 1e-9 {
+        return Err(format!(
+            "the ground is {wetness_after_a_second} wet a second after the rain came on, not 0.2"
+        ));
+    }
+    if readings.listed != ["200", "absent", "500", "absent"] {
+        return Err(format!(
+            "the wetness is listed as {:?}, not as it wets, is soaked, dries and is dry",
+            readings.listed
+        ));
+    }
+    let [wetting, soaked, half_dry, dry] = readings.stops;
+    if (dry.1 - 1.0).abs() >= 1e-9 {
+        return Err(format!("a tyre on dry ground has grip {}, not 1", dry.1));
+    }
+    if (soaked.1 - 0.7).abs() >= 1e-9 {
+        return Err(format!(
+            "a tyre on soaked ground has grip {}, not 0.7",
+            soaked.1
+        ));
+    }
+    if soaked.0 < SURFACE_DRIES_SOAKED_LONGER * dry.0 {
+        return Err(format!(
+            "the soaked stop is {} m and the dry stop {} m: not {} times further",
+            soaked.0, dry.0, SURFACE_DRIES_SOAKED_LONGER
+        ));
+    }
+    if !(dry.0 < half_dry.0 && half_dry.0 < soaked.0) {
+        return Err(format!(
+            "the stop half dry is {} m: not between the dry stop {} m and the soaked stop {} m",
+            half_dry.0, dry.0, soaked.0
+        ));
+    }
+    if !(dry.0 < wetting.0 && wetting.0 < soaked.0) {
+        return Err(format!(
+            "the stop while it wets is {} m: not between the dry stop {} m and the soaked \
+             stop {} m",
+            wetting.0, dry.0, soaked.0
+        ));
+    }
+    if !readings.problems.is_empty() {
+        return Err(format!(
+            "the surface-dries scene has problems: {:?}",
+            readings.problems
+        ));
+    }
+    Ok(())
+}
+
 /// The seed of the vehicle damage scene.
 const VEHICLE_DAMAGE_SEED: u64 = 0x5645_4844_414D_4731;
 
@@ -12676,6 +13882,9 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         eye: None,
         door: true,
         weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
         mount: None,
     }];
     let car = world
@@ -13463,5 +14672,1135 @@ pub fn ai_hedge_trunk(hashes: &mut Hashes) -> Result<(), String> {
         "blue's best knowledge of the hider".to_owned(),
         hash_text(&millis(best_known)),
     ));
+    Ok(())
+}
+
+/// A body's centre of mass moved by its component's `centre_of_mass_offset_m`
+/// (`centre-of-mass`, `docs/design/physics.md`, *The centre of mass*). Three planks 2 m long
+/// lie each with its middle on a support 0.2 m wide: one with its centre 0.05 m from its
+/// middle, over the support, which stays; one 0.3 m to the east and one 0.3 m to the west,
+/// which tip to their sides. A cube turned on all three axes falls from 2 m with its centre
+/// low in a corner. After 4 s the first plank's centre is taken beyond its support with
+/// `body.add` while the world runs, so it tips too, and the cube's offset is taken off.
+/// Hashed at tick 0 and every second for 4 s, at the change, every second for 3 s more, then
+/// the bodies as `sim.state` lists them (name, mass and centre of mass).
+///
+/// This is the oracle that the offset gives the same bits on every target: it goes through
+/// the library's mass properties, each collider's own centre turned into the collider's
+/// frame and the body's summed again.
+pub fn centre_of_mass(hashes: &mut Hashes) -> Result<(), String> {
+    const FIELD: &str = "centre_of_mass_offset_m";
+    /// Half the width of a support, metres: a plank tips once its centre is beyond it.
+    const SUPPORT_HALF_M: f64 = 0.1;
+    let mut world = World::new("centre of mass", 0xC0_0FF5E7);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let mut session = Session::new(world);
+    let planks = [
+        ("Over", -10.0, 0.05),
+        ("East", 0.0, 0.3),
+        ("West", 10.0, -0.3),
+    ];
+    for (name, x, offset) in planks {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Support {name}"), "position": [x, 0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [2.0 * SUPPORT_HALF_M, 1, 1], "solid": true}
+            ]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, 1, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [2, 0.2, 1]},
+                {"type": "body", "mass_kg": 50, FIELD: [offset, 0, 0]}
+            ]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Cube", "position": [0, 2, 10], "rotation_y_deg": 30, "pitch_deg": 20,
+                "roll_deg": 10, "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 40, FIELD: [0.3, -0.3, 0.2]}
+        ]}),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    // Where the centre of mass of a body is east-west of `x`, and how high.
+    let centre = |play: &mut Play, name: &str, x: f64| -> Result<(f64, f64), String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let centre = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|b| b.get("name").and_then(Value::as_str) == Some(name))
+            })
+            .and_then(|b| b.get("centre_of_mass"))
+            .cloned()
+            .ok_or_else(|| format!("`sim.state` lists no body {name}: {state}"))?;
+        let [east, up, _]: [f64; 3] = serde_json::from_value(centre)
+            .map_err(|_| format!("the body {name} has no centre of mass"))?;
+        Ok((east - x, up))
+    };
+    // At once: each plank's centre is where its offset puts it, 1.1 m up.
+    for (name, x, offset) in planks {
+        let (east, up) = centre(&mut play, name, x)?;
+        if (east - offset).abs() > 1e-9 || (up - 1.1).abs() > 1e-9 {
+            return Err(format!(
+                "the centre of {name} starts {east} m east of its middle and {up} m up, not \
+                 {offset} m and 1.1 m"
+            ));
+        }
+    }
+    play.step(240)?;
+    let tipped = |play: &mut Play, name: &str, x: f64, to: f64| -> Result<(), String> {
+        let (east, up) = centre(play, name, x)?;
+        if east * to <= SUPPORT_HALF_M || up >= 1.0 {
+            return Err(format!(
+                "{name} did not tip to its side: its centre is {east} m east of its support \
+                 and {up} m up"
+            ));
+        }
+        Ok(())
+    };
+    let (east, up) = centre(&mut play, "Over", -10.0)?;
+    if (east - 0.05).abs() > 0.01 || (up - 1.1).abs() > 0.01 {
+        return Err(format!(
+            "the plank over its support moved: its centre is {east} m east and {up} m up"
+        ));
+    }
+    tipped(&mut play, "East", 0.0, 1.0)?;
+    tipped(&mut play, "West", 10.0, -1.0)?;
+    // While the world runs: the first plank's centre goes beyond its support, and the cube
+    // weighs about its middle again.
+    run(
+        &mut play.session,
+        "body.add",
+        &json!({"entity": "Over", FIELD: [-0.4, 0, 0]}),
+    )?;
+    run(
+        &mut play.session,
+        "body.add",
+        &json!({"entity": "Cube", FIELD: [0, 0, 0]}),
+    )?;
+    play.mark("the offsets changed")?;
+    play.step(180)?;
+    tipped(&mut play, "Over", -10.0, -1.0)?;
+    let state = run(&mut play.session, "sim.state", &json!({}))?;
+    if state.get("problems") != Some(&json!([])) {
+        return Err(format!("the simulation has problems: {state}"));
+    }
+    let bodies: Vec<Value> = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`sim.state` lists no bodies: {state}"))?
+        .iter()
+        .map(|b| json!([b.get("name"), b.get("mass_kg"), b.get("centre_of_mass")]))
+        .collect();
+    if bodies.len() != 4 {
+        return Err(format!("the world holds {} bodies, not 4", bodies.len()));
+    }
+    play.note("the bodies", &Value::Array(bodies).to_string());
+    Ok(())
+}
+
+/// A guard behind a low wall (`docs/design/ai.md`, *A low wall*, 2026-12-11): a wall 8 m long
+/// and 1 m high 3 m north of a red guard with the AI numbers and a rifle, and a blue soldier
+/// 30 m north of the wall with a rifle and no behaviour (it fires only when told) that takes a
+/// thousand hits. On the document `query.cover` offers the place straight behind the wall for
+/// a crouched body: protected by the wall, with the peek at the place itself (it stands up
+/// there to fire), and the only cover around the wall. Then the world plays for 20 s: the
+/// hash every 30 ticks; the guard's stance and place at every checkpoint as a letter (`c`
+/// crouched at its cover, `s` standing there, `m` on its way, `-` no cover yet); how many
+/// checkpoints it was down behind the wall and out of the blue soldier's sight (the line from
+/// the blue's eyes to the guard's is blocked, by the wall), how many it stood at its peek and
+/// was seen, and how many it was on its way (counted at a checkpoint only where its cover
+/// phase is the one of the checkpoint before: a body takes half a second to rise or sink);
+/// the first checkpoint it had the wall by (it stops unless that is the first); its rounds
+/// that reached the blue soldier; and what the cover queries of the run did, as counts
+/// (AGENTS.md rule 18).
+pub fn ai_low_wall(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 1200;
+    /// It takes the wall at once: it has the wall's crouched place as its cover at the
+    /// first checkpoint, half a second in.
+    const HAS_WALL_BY_TICK: u64 = 30;
+    /// Down and hidden for four seconds at least, up at its peek for one at least, in the
+    /// 20 s: the cycle of `low_wall.rs` (two seconds and one), by half-seconds.
+    const HIDDEN_AT_LEAST: u64 = 8;
+    const EXPOSED_AT_LEAST: u64 = 2;
+    /// How far from its cover's point a character is at it (`ai::COVER_ARRIVE_M`).
+    const AT_COVER_M: f64 = gamecraft_sim::ai::COVER_ARRIVE_M;
+    let mut session = Session::new(World::new("ai-low-wall", 5));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let tough = json!({"type": "health", "max": 1000000, "current": 1000000});
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [12, 0], "components": [
+            {"type": "character"}, {"type": "health"}, rifle.clone(),
+            {"type": "behaviour", "mode": "guard", "team": "red", "view_range_m": 100,
+             "reaction_s": 0, "spot_time_s": 0.5, "cover_search_m": 12, "engage_range_m": 200,
+             "calm_s": 600},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Blue", "at": [12, -30], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, tough, rifle,
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    // A shape's position is its base: the wall stands on the ground, 1 m high.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wall", "at": [12, -3], "components": [
+            {"type": "shape", "kind": "box", "size": [8, 1, 0.5], "solid": true}]}),
+    )?;
+    let named = |name: &str| -> Result<u64, String> {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (guard, blue, wall) = (named("Guard")?, named("Blue")?, named("Wall")?);
+    // Three decimals of a number, as text.
+    let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
+    // On the document: the place straight behind the wall, for a crouched body.
+    let v = run(
+        &mut session,
+        "query.cover",
+        &json!({"position": [12, 0, 0], "threat": "Blue", "radius_m": 10}),
+    )?;
+    let candidates = v
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("query.cover lists no candidates: {v}"))?;
+    let best = candidates
+        .first()
+        .ok_or_else(|| format!("query.cover offers no place: {v}"))?;
+    let word = |key: &str| {
+        best.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the best candidate says no {key}: {best}"))
+    };
+    if (word("source")?, word("stance")?) != ("solid", "crouch")
+        || best.get("protection") != Some(&json!(1.0))
+        || best.get("protected_by") != Some(&json!(wall))
+    {
+        return Err(format!(
+            "on the document the best cover at the wall is not the crouched place behind it: \
+             {best}"
+        ));
+    }
+    let point = coordinates(best.get("point").unwrap_or(&Value::Null))
+        .ok_or_else(|| format!("the best candidate says where it lies: {best}"))?;
+    if (point[0] - 12.0).abs() > 1e-6 || (point[2] + 2.15).abs() > 1e-6 || point[1] != 0.0 {
+        return Err(format!(
+            "on the document the place behind the wall is {point:?}, not 0.6 m behind it, \
+             straight ahead"
+        ));
+    }
+    if best.get("peek") != best.get("point") {
+        return Err(format!(
+            "on the document the guard would not stand up where it hides: {best}"
+        ));
+    }
+    let crouched = candidates
+        .iter()
+        .filter(|c| c.get("stance") == Some(&json!("crouch")))
+        .count();
+    if crouched != 1 {
+        return Err(format!(
+            "on the document {crouched} places around the wall are offered crouched, not the \
+             one: {v}"
+        ));
+    }
+    if candidates.iter().any(|c| {
+        c.get("protection")
+            .and_then(Value::as_f64)
+            .is_some_and(|p| p > 0.0)
+            && c.get("stance") != Some(&json!("crouch"))
+    }) {
+        return Err(format!(
+            "on the document another place than the crouched one is cover: {v}"
+        ));
+    }
+    hashes.push((
+        "the low wall's place on the document".to_owned(),
+        hash_text(&format!(
+            "solid,crouch,{wall},{},{},{}",
+            millis(point[0]),
+            millis(point[1]),
+            millis(point[2])
+        )),
+    ));
+    hashes.push((
+        "the crouched places on the document".to_owned(),
+        hash_text(&crouched.to_string()),
+    ));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // The guard's stance and place, a letter a checkpoint.
+    let mut stances = String::new();
+    let (mut hidden, mut exposed, mut on_the_way): (u64, u64, u64) = (0, 0, 0);
+    let mut took: Option<u64> = None;
+    let mut hits = 0usize;
+    // The cover phase at the checkpoint before, and whether the guard was at its cover's
+    // point: a phase it has been in for half a second is one its body has followed.
+    let mut before: Option<(String, bool)> = None;
+    // Whether the blue soldier's eyes have a clear line to the guard's.
+    let seen = |play: &mut Session, state: &Value| -> Result<bool, String> {
+        let from = coordinates(who(state, "Blue")?.get("eye").unwrap_or(&Value::Null))
+            .ok_or("no eye for Blue")?;
+        let to = coordinates(who(state, "Guard")?.get("eye").unwrap_or(&Value::Null))
+            .ok_or("no eye for Guard")?;
+        let v = run(
+            play,
+            "query.line_of_sight",
+            &json!({"from": from, "to": to}),
+        )?;
+        v.get("clear")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("query.line_of_sight says no `clear`: {v}").to_owned())
+    };
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let hit = event.get("event").and_then(Value::as_str) == Some("hit")
+                && event.get("shooter").and_then(Value::as_u64) == Some(guard)
+                && event.get("target").and_then(Value::as_u64) == Some(blue);
+            hits += usize::from(hit);
+        }
+        checkpoint(&play, hashes)?;
+        let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+        let v = run(&mut play, "ai.inspect", &json!({"entity": "Guard"}))?;
+        let seen = seen(&mut play, &state)?;
+        let Some(cover) = v.get("cover").filter(|c| !c.is_null()) else {
+            stances.push('-');
+            before = None;
+            continue;
+        };
+        if took.is_none() && cover.get("stance") == Some(&json!("crouch")) {
+            took = Some(tick);
+        }
+        let phase = cover
+            .get("phase")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the guard's cover says no phase: {cover}"))?
+            .to_owned();
+        let at = coordinates(cover.get("point").unwrap_or(&Value::Null))
+            .ok_or_else(|| format!("the guard's cover says no point: {cover}"))?;
+        let feet = coordinates(
+            who(&state, "Guard")?
+                .get("position")
+                .unwrap_or(&Value::Null),
+        )
+        .ok_or("no position for Guard")?;
+        let there = horizontal3(feet, at) <= AT_COVER_M;
+        let stance = who(&state, "Guard")?
+            .get("stance")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        stances.push(if !there {
+            'm'
+        } else {
+            match stance {
+                "crouch" => 'c',
+                "stand" => 's',
+                _ => 'p',
+            }
+        });
+        let settled = before
+            .as_ref()
+            .is_some_and(|(p, at_before)| p == &phase && *at_before == there);
+        if settled {
+            match (phase.as_str(), there) {
+                ("hide", true) => {
+                    if stance != "crouch" {
+                        return Err(format!(
+                            "tick {tick}: hiding behind the wall the guard is {stance}"
+                        ));
+                    }
+                    if seen {
+                        return Err(format!(
+                            "tick {tick}: the blue soldier sees the guard down behind the wall"
+                        ));
+                    }
+                    hidden += 1;
+                }
+                ("peek", true) => {
+                    if stance != "stand" {
+                        return Err(format!(
+                            "tick {tick}: at its peek behind the wall the guard is {stance}"
+                        ));
+                    }
+                    if !seen {
+                        return Err(format!(
+                            "tick {tick}: standing at its peek the guard is not seen"
+                        ));
+                    }
+                    exposed += 1;
+                }
+                ("move", false) => on_the_way += 1,
+                _ => {}
+            }
+        }
+        before = Some((phase, there));
+    }
+    let took = took.ok_or_else(|| "the guard never took the wall".to_owned())?;
+    if took > HAS_WALL_BY_TICK {
+        return Err(format!("the guard took the wall only at tick {took}"));
+    }
+    if hidden < HIDDEN_AT_LEAST {
+        return Err(format!(
+            "down and hidden behind the wall for {hidden} half-seconds only, in 20 s \
+             ({stances})"
+        ));
+    }
+    if exposed < EXPOSED_AT_LEAST {
+        return Err(format!(
+            "up at its peek for {exposed} half-seconds only, in 20 s ({stances})"
+        ));
+    }
+    if hits == 0 {
+        return Err("no round of the guard reached the blue soldier in 20 s".to_owned());
+    }
+    hashes.push((
+        "the guard's stance every half second".to_owned(),
+        hash_text(&stances),
+    ));
+    hashes.push((
+        "the guard has the wall by tick".to_owned(),
+        hash_text(&took.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds down and hidden behind the wall".to_owned(),
+        hash_text(&hidden.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds up at its peek and seen".to_owned(),
+        hash_text(&exposed.to_string()),
+    ));
+    hashes.push((
+        "the half-seconds on its way".to_owned(),
+        hash_text(&on_the_way.to_string()),
+    ));
+    hashes.push((
+        "the guard's rounds that reached its blue".to_owned(),
+        hash_text(&hits.to_string()),
+    ));
+    let sim = play
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push((
+        "the cover queries' rays".to_owned(),
+        hash_text(&sim.cover_rays().to_string()),
+    ));
+    hashes.push((
+        "the places they weighed".to_owned(),
+        hash_text(&sim.cover_weighs().to_string()),
+    ));
+    Ok(())
+}
+
+/// The ground plane's distance between two points, metres.
+fn horizontal3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// The period of the rolling land of `ai-relief-bound` along `z`: a crest every so many
+/// metres, north being `-z`.
+const RELIEF_PERIOD_M: f64 = 20.0;
+/// How high a crest stands above the valleys between them, metres.
+const RELIEF_CREST_M: f64 = 6.0;
+/// Where the first crest stands (`z`): the team starts on it, in the open.
+const RELIEF_FIRST_CREST_Z: f64 = -6.0;
+/// How many crests the rolling ground counts from the first one northwards: three, so the
+/// team bounds over two valleys to the last fold below the plateau.
+const RELIEF_CRESTS: i32 = 3;
+/// The height of the plateau the enemy stands on, beyond the last crest's northern foot.
+const RELIEF_PLATEAU_M: f64 = 5.5;
+/// Where the enemy stands, `z`, on the plateau: ten metres beyond the rolling ground.
+const RELIEF_ENEMY_Z: f64 = -66.0;
+/// The terrain, a square of this many metres with cells of [`RELIEF_CELL_M`]: every break of
+/// the profile is a node, so the built field is the profile to the bit.
+const RELIEF_SIZE_M: f64 = 160.0;
+const RELIEF_CELL_M: f64 = 1.0;
+/// The search for cover of the team's soldiers, metres.
+const RELIEF_SEARCH_M: f64 = 15.0;
+/// Where the team starts: on the first crest, 4 m apart.
+const RELIEF_START_XS: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
+/// `z` of the last crest.
+const RELIEF_LAST_CREST_Z: f64 =
+    RELIEF_FIRST_CREST_Z - RELIEF_PERIOD_M * (RELIEF_CRESTS - 1) as f64;
+/// The fold north of the last crest, below the plateau's edge: where the team ends up.
+const RELIEF_LAST_FOLD: i32 = RELIEF_CRESTS - 1;
+
+/// The ground at `z` of the rolling land of `ai-relief-bound`: level 0 south of it, the plateau
+/// north of it, and in between a crest of [`RELIEF_CREST_M`] every [`RELIEF_PERIOD_M`] (a
+/// triangle wave). Level along `x`.
+fn relief_ground(z: f64) -> f64 {
+    let half = RELIEF_PERIOD_M / 2.0;
+    let south = RELIEF_FIRST_CREST_Z + half;
+    let north = RELIEF_FIRST_CREST_Z - RELIEF_PERIOD_M * (RELIEF_CRESTS - 1) as f64 - half;
+    if z > south {
+        return 0.0;
+    }
+    if z < north {
+        return RELIEF_PLATEAU_M;
+    }
+    let to_crest = ((z - RELIEF_FIRST_CREST_Z + half).rem_euclid(RELIEF_PERIOD_M) - half).abs();
+    (RELIEF_CREST_M - RELIEF_CREST_M / half * to_crest).max(0.0)
+}
+
+/// The fold a place at `z` lies in: the dead ground the enemy cannot see into, between two
+/// crests. `-1` for the level ground south of the first crest, 0 up for the valleys, and
+/// [`RELIEF_LAST_FOLD`] for the last fold, north of the last crest and below the plateau's
+/// edge.
+fn relief_fold_of(z: f64) -> i32 {
+    if z > RELIEF_FIRST_CREST_Z {
+        return -1;
+    }
+    if z < RELIEF_LAST_CREST_Z {
+        return RELIEF_LAST_FOLD;
+    }
+    ((RELIEF_FIRST_CREST_Z - z) / RELIEF_PERIOD_M).floor() as i32
+}
+
+/// A team bounds along the relief where there is no cover (`docs/design/ai.md`, *Teams*,
+/// 2026-12-11): the rolling land of `relief_bound.rs`, with three crests: a control grid
+/// whose profile is a triangle wave along `z` (a crest 6 m high every 20 m), level along `x`,
+/// and a plateau 5.5 m high beyond the last crest's northern foot. No solid anywhere. Four
+/// red soldiers with the cover numbers and rifles start on the first crest, in the open, 4 m
+/// apart, as a team; two blue characters on the plateau, ten metres beyond the rolling ground,
+/// carry nothing and take a thousand hits. Seen from the plateau, the team takes cover behind
+/// the military crest and bounds from fold to fold, one half at a time, to the last fold under
+/// the plateau's edge, and holds there: nothing lies ahead.
+/// The hash every 30 ticks for 150 s; for every soldier the folds it was down behind, in
+/// order, and the first checkpoint it was down behind the last (it stops unless that is
+/// within 120 s, unless the folds only rise, or if a soldier went down or a round of a friend
+/// hit home); how many
+/// steps of the bound passed; how many half-seconds a soldier was seen at its cover (none:
+/// the relief hides it there); and what the cover queries of the run did, as counts
+/// (AGENTS.md rule 18).
+pub fn ai_relief_bound(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 9000;
+    /// Taking cover (15 s at most), then four bounds of 20 s, a half at a time.
+    const LAST_FOLD_BY_TICK: u64 = 7200;
+    /// How far from its cover's point a character is at it: twice the arrival slack, as
+    /// `relief_bound.rs` counts it down at its cover.
+    const AT_COVER_M: f64 = 2.0 * gamecraft_sim::ai::COVER_ARRIVE_M;
+    const STEPS_AT_LEAST: u64 = 4;
+    let mut world = World::new("ai-relief-bound", 17);
+    let nodes = (RELIEF_SIZE_M / RELIEF_CELL_M) as usize + 1;
+    let half = RELIEF_SIZE_M / 2.0;
+    let mut heights = Vec::with_capacity(nodes * nodes);
+    for row in 0..nodes {
+        let h = relief_ground(-half + row as f64 * RELIEF_CELL_M);
+        for _col in 0..nodes {
+            heights.push(h);
+        }
+    }
+    world.terrain = Some(Terrain {
+        size_m: RELIEF_SIZE_M,
+        cell_m: RELIEF_CELL_M,
+        source: TerrainSource::Grid {
+            cols: nodes as u32,
+            rows: nodes as u32,
+            heights: GridHeights::from(heights),
+        },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 12.0;
+    world.environment.wind_speed_mps = 0.0;
+    let rifle = Launcher {
+        muzzle_velocity_mps: 800.0,
+        mass_kg: 0.0109,
+        ballistic_coefficient: 200.0,
+        dispersion_mrad: 0.0,
+        rate_s: 1.0,
+        magazine: 250,
+        reload_s: 2.0,
+        damage_per_joule: 0.05,
+        muzzle_height_m: 1.5,
+        max_flight_s: 60.0,
+        sound_range_m: 400.0,
+        ..Launcher::default()
+    };
+    let behaviour = gamecraft_world::Behaviour {
+        mode: gamecraft_world::BehaviourMode::Guard,
+        team: "red".into(),
+        reaction_s: 0.0,
+        spot_time_s: 0.0,
+        cover_search_m: RELIEF_SEARCH_M,
+        view_range_m: 200.0,
+        engage_range_m: 200.0,
+        calm_s: 600.0,
+        ..gamecraft_world::Behaviour::default()
+    };
+    let mut red: Vec<EntityId> = Vec::new();
+    for (i, &x) in RELIEF_START_XS.iter().enumerate() {
+        let id = world
+            .add_entity(EntityDraft {
+                name: format!("red {i}"),
+                position: [x, relief_ground(RELIEF_FIRST_CREST_Z), RELIEF_FIRST_CREST_Z],
+                rotation_y_deg: 0.0,
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Health(Health::default()),
+                    Component::Launcher(rifle.clone()),
+                    Component::Behaviour(behaviour.clone()),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("red {i} is not added: {e}"))?;
+        red.push(id);
+    }
+    let mut blue: Vec<EntityId> = Vec::new();
+    for (i, &x) in RELIEF_START_XS.iter().skip(1).take(2).enumerate() {
+        let id = world
+            .add_entity(EntityDraft {
+                name: format!("blue {i}"),
+                position: [x, relief_ground(RELIEF_ENEMY_Z), RELIEF_ENEMY_Z],
+                rotation_y_deg: 180.0,
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Tags(Tags {
+                        tags: vec!["team:blue".into()],
+                    }),
+                    Component::Health(Health {
+                        max: 1e6,
+                        current: 1e6,
+                        ..Health::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("blue {i} is not added: {e}"))?;
+        blue.push(id);
+    }
+    let team = world
+        .add_entity(EntityDraft {
+            name: "red".into(),
+            position: [0.0; 3],
+            components: vec![Component::Team(Team {
+                bound_s: gamecraft_world::limits::TEAM_BOUND_DEFAULT_S,
+                ..Team::of(red.clone())
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the team is not added: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let (mut folds, mut last_fold_at): (Vec<Vec<i32>>, Vec<Option<u64>>) =
+        (vec![Vec::new(); red.len()], vec![None; red.len()]);
+    let mut steps = 0u64;
+    let mut last_step: Option<u64> = None;
+    let mut seen_at_cover = 0u64;
+    // The cover phase at the checkpoint before, and whether the soldier was at its cover:
+    // a phase it has been in for half a second is one its body has followed.
+    let mut before: Vec<Option<(String, bool)>> = vec![None; red.len()];
+    let squad = |play: &mut Session| -> Result<Value, String> {
+        let t = run(play, "team.inspect", &json!({"team": team.0}))?;
+        t.get("teams")
+            .and_then(Value::as_array)
+            .and_then(|teams| teams.first())
+            .cloned()
+            .ok_or_else(|| format!("no team in {t}"))
+    };
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let friendly = event.get("event").and_then(Value::as_str) == Some("hit")
+                && event
+                    .get("shooter")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|s| red.iter().any(|r| r.0 == s))
+                && event
+                    .get("target")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|t| red.iter().any(|r| r.0 == t));
+            if friendly {
+                return Err(format!(
+                    "tick {tick}: a round of a friend hit home: {event}"
+                ));
+            }
+        }
+        play.checkpoint()?;
+        let squad = squad(&mut play.session)?;
+        if squad.get("overwatch").and_then(|o| o.get("phase")) == Some(&json!("bound")) {
+            let step = squad
+                .get("overwatch")
+                .and_then(|o| o.get("step"))
+                .and_then(Value::as_u64);
+            if step.is_some() && last_step != step {
+                last_step = step;
+                steps += 1;
+            }
+        }
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let mut eyes = Vec::new();
+        for i in 0..blue.len() {
+            let name = format!("blue {i}");
+            eyes.push(
+                coordinates(who(&state, &name)?.get("eye").unwrap_or(&Value::Null))
+                    .ok_or_else(|| format!("no eye for {name}"))?,
+            );
+        }
+        for (i, r) in red.iter().enumerate() {
+            let name = format!("red {i}");
+            let v = run(&mut play.session, "ai.inspect", &json!({"entity": r.0}))?;
+            let before_here = before.get_mut(i).ok_or("no soldier")?;
+            let Some(cover) = v.get("cover").filter(|c| !c.is_null()) else {
+                *before_here = None;
+                continue;
+            };
+            let at = coordinates(cover.get("point").unwrap_or(&Value::Null))
+                .ok_or_else(|| format!("{name}'s cover says no point: {cover}"))?;
+            let down = matches!(
+                cover.get("phase").and_then(Value::as_str),
+                Some("hide") | Some("peek")
+            );
+            let feet = coordinates(who(&state, &name)?.get("position").unwrap_or(&Value::Null))
+                .ok_or_else(|| format!("no position for {name}"))?;
+            let there = horizontal3(feet, at) <= AT_COVER_M;
+            if down {
+                let fold = relief_fold_of(at[2]);
+                let gone = folds.get_mut(i).ok_or("no soldier")?;
+                if gone.last() != Some(&fold) {
+                    gone.push(fold);
+                }
+                let at_tick = last_fold_at.get_mut(i).ok_or("no soldier")?;
+                if fold == RELIEF_LAST_FOLD && at_tick.is_none() {
+                    *at_tick = Some(tick);
+                }
+            }
+            let phase = cover
+                .get("phase")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if down
+                && there
+                && before_here
+                    .as_ref()
+                    .is_some_and(|(p, was_there)| p == &phase && *was_there)
+            {
+                // Down at its cover for half a second: the relief hides it from both enemies.
+                let eye = coordinates(who(&state, &name)?.get("eye").unwrap_or(&Value::Null))
+                    .ok_or_else(|| format!("no eye for {name}"))?;
+                for from in &eyes {
+                    let v = run(
+                        &mut play.session,
+                        "query.line_of_sight",
+                        &json!({"from": from, "to": eye}),
+                    )?;
+                    if v.get("clear") == Some(&json!(true)) {
+                        seen_at_cover += 1;
+                    }
+                }
+            }
+            *before_here = Some((phase, there));
+        }
+    }
+    let squad = squad(&mut play.session)?;
+    for (i, (gone, at)) in folds.iter().zip(last_fold_at.iter()).enumerate() {
+        let down = squad
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members.iter().any(|m| {
+                    m.get("id").and_then(Value::as_u64) == red.get(i).map(|r| r.0)
+                        && m.get("down").is_some_and(|d| d == &json!(true))
+                })
+            });
+        if down {
+            return Err(format!("tick {END_TICK}: red {i} went down"));
+        }
+        let gone: String = gone
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        play.note(&format!("red {i} down behind the folds"), &gone);
+        for pair in folds.get(i).ok_or("no soldier")?.windows(2) {
+            let [a, b] = pair else {
+                continue;
+            };
+            if b <= a {
+                return Err(format!("red {i} goes back from fold {a} to {b}"));
+            }
+        }
+        if folds.get(i).ok_or("no soldier")?.last() != Some(&RELIEF_LAST_FOLD) {
+            return Err(format!(
+                "tick {END_TICK}: red {i} was down behind the folds {:?}, not up to the last",
+                folds.get(i).ok_or("no soldier")?
+            ));
+        }
+        let at = at.ok_or_else(|| format!("red {i} never was behind the last fold"))?;
+        if at > LAST_FOLD_BY_TICK {
+            return Err(format!(
+                "red {i} reached the last fold at tick {at}, later than {LAST_FOLD_BY_TICK}"
+            ));
+        }
+        play.note(
+            &format!("red {i} behind the last fold by tick"),
+            &at.to_string(),
+        );
+    }
+    // The team takes cover first, south of the first crest, and bounds over both valleys.
+    if !folds
+        .iter()
+        .all(|f| f.contains(&-1) && f.contains(&0) && f.contains(&1))
+    {
+        return Err(format!(
+            "not every soldier went from fold to fold: {folds:?}"
+        ));
+    }
+    if steps < STEPS_AT_LEAST {
+        return Err(format!(
+            "the halves swapped {steps} times: the team did not bound"
+        ));
+    }
+    if seen_at_cover != 0 {
+        return Err(format!(
+            "a soldier was seen at its cover {seen_at_cover} times"
+        ));
+    }
+    if squad.get("contact") != Some(&json!(true)) {
+        return Err(format!(
+            "the fight is over at the end: they hold because nothing lies ahead, not \
+             because they forgot: {squad}"
+        ));
+    }
+    play.note("the bounds' steps", &steps.to_string());
+    play.note(
+        "the times a soldier was seen at its cover",
+        &seen_at_cover.to_string(),
+    );
+    play.note("no round of a friend hit home", "none");
+    let (rays, weighs) = play
+        .session
+        .live()
+        .map(|sim| (sim.cover_rays(), sim.cover_weighs()))
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    play.note("the cover queries' rays", &rays.to_string());
+    play.note("the places they weighed", &weighs.to_string());
+    Ok(())
+}
+
+/// A report, in words (`docs/design/ai.md`, *Telling the others*, 2026-12-11): a blue player
+/// 40 m north of a red guard in a yard it has a name for, and the guard in a team; a radio
+/// trigger (not `once`: it relays every report) shows the player what the guard reports, as a
+/// friend. Seen, the guard reports the
+/// player in its first ticks. The hash at ticks 0 to 3; the report's answer at the tick it came
+/// (what it says of the enemy, the team, the count, the direction, the place, the bearing and
+/// the distance), and its words in English. A second blue soldier walks in, 15 m from the
+/// guard, in the yard too: the report of it counts both. The hash at ticks 4 to 6; that
+/// report's answer and its words. With the language Flemish the list of `ai.reports` and the
+/// player's radio's notices say the two reports in Flemish words (the enemy counted in plural
+/// too); with English again, in English. The trigger's count. The hash at ticks 30 and 60.
+pub fn ai_report(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 60;
+    /// The guard's eye falls on the enemy in its first ticks: reaction and spot time are the
+    /// lowest, and the enemy is in the open, in its cone, within 40 m.
+    const FIRST_REPORT_BY_TICK: u64 = 3;
+    const SECOND_REPORT_BY_TICK: u64 = 6;
+    let mut session = Session::new(World::new("ai-report", 11));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Player", "at": [0, 20], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["player", "team:blue"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Yard", "at": [0, 20], "components": [
+            {"type": "zone", "shape": "circle", "radius_m": 30}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [0, -20], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5,
+             "view_range_m": 100, "spot_time_s": 0, "precision": 0.5}]}),
+    )?;
+    let squad = run(
+        &mut session,
+        "team.add",
+        &json!({"name": "Squad", "members": ["Guard"]}),
+    )?;
+    let squad = squad
+        .get("team")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("team.add says no id: {squad}"))?;
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "radio", "when": {"event": "report", "who": "Guard"}, "once": false,
+                 "do": [
+            {"command": "var.set", "params": {"name": "heard", "add": 1}},
+            {"command": "message.show", "params": {"to": "tag:player", "role": "friend",
+                                                   "text": "$report", "seconds": 8}}]}),
+    )?;
+    let named = |name: &str| -> Result<u64, String> {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (player, yard, guard) = (named("Player")?, named("Yard")?, named("Guard")?);
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    // Tick by tick to the report.
+    let mut first: Option<(u64, Value)> = None;
+    for tick in 1..=FIRST_REPORT_BY_TICK {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        play.checkpoint()?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event") == Some(&json!("report")) && first.is_none() {
+                first = Some((tick, event.clone()));
+            }
+        }
+    }
+    let (tick, r) = first.ok_or_else(|| "the guard reported nothing in three ticks".to_owned())?;
+    if r.get("entity") != Some(&json!(guard))
+        || r.get("enemy") != Some(&json!(player))
+        || r.get("team") != Some(&json!(squad))
+        || r.get("count") != Some(&json!(1))
+        || r.get("direction") != Some(&json!("south"))
+        || r.get("key") != Some(&json!("report.sighting_at.south"))
+        || r.get("args")
+            != Some(&json!({"who": "Guard", "count": 1, "distance": 40, "place": "Yard"}))
+        || r.get("text") != Some(&json!("Guard: 1 enemy at Yard, 40 m, south"))
+        || r.get("place") != Some(&json!({"entity": yard, "name": "Yard"}))
+        || r.get("bearing_deg")
+            .and_then(Value::as_f64)
+            .is_none_or(|b| (b - 180.0).abs() > 1e-9)
+        || r.get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 40.0).abs() > 1e-6)
+    {
+        return Err(format!(
+            "tick {tick}: the report is not the sighting at the yard: {r}"
+        ));
+    }
+    play.note(&format!("the report at tick {tick}"), &r.to_string());
+    play.note(
+        "the report's words in English",
+        r.get("text")
+            .and_then(Value::as_str)
+            .ok_or("the report says no text")?,
+    );
+    // A second enemy, in the yard too and nearer: one report says both.
+    run(
+        &mut play.session,
+        "entity.add",
+        &json!({"name": "Mate", "at": [0, -5], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    let mate = play
+        .session
+        .current_world()
+        .entities()
+        .find(|e| e.name == "Mate")
+        .map(|e| e.id.0)
+        .ok_or_else(|| "Mate is not added".to_owned())?;
+    let mut second: Option<(u64, Value)> = None;
+    for tick in FIRST_REPORT_BY_TICK + 1..=SECOND_REPORT_BY_TICK {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        play.checkpoint()?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event") == Some(&json!("report"))
+                && event.get("enemy") == Some(&json!(mate))
+            {
+                second = Some((tick, event.clone()));
+            }
+        }
+    }
+    let (tick, r) = second
+        .ok_or_else(|| "the guard did not report the second enemy in three ticks".to_owned())?;
+    if r.get("count") != Some(&json!(2))
+        || r.get("args").and_then(|a| a.get("distance")) != Some(&json!(20))
+        || r.get("key") != Some(&json!("report.sighting_at.south"))
+        || r.get("text") != Some(&json!("Guard: 2 enemies at Yard, 20 m, south"))
+        || r.get("place").and_then(|a| a.get("entity")) != Some(&json!(yard))
+        || r.get("distance_m")
+            .and_then(Value::as_f64)
+            .is_none_or(|d| (d - 15.0).abs() > 1e-6)
+    {
+        return Err(format!(
+            "tick {tick}: the second report does not count both: {r}"
+        ));
+    }
+    play.note(&format!("the second report at tick {tick}"), &r.to_string());
+    play.note(
+        "the second report's words in English",
+        r.get("text")
+            .and_then(Value::as_str)
+            .ok_or("the report says no text")?,
+    );
+    // The words in Flemish, then in English again.
+    let reports = |play: &mut Session| -> Result<Vec<String>, String> {
+        let v = run(play, "ai.reports", &json!({}))?;
+        v.get("reports")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("ai.reports lists no reports: {v}"))?
+            .iter()
+            .map(|r| {
+                r.get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a report says no text: {r}"))
+            })
+            .collect()
+    };
+    let notices = |play: &mut Session| -> Result<Vec<String>, String> {
+        let v = run(play, "hud.state", &json!({"for": "Player"}))?;
+        v.get("notices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("hud.state lists no notices: {v}"))?
+            .iter()
+            .map(|n| {
+                n.get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a notice says no text: {n}"))
+            })
+            .collect()
+    };
+    let said = |got: Vec<String>, want: [&str; 2], what: &str| -> Result<String, String> {
+        if got.iter().map(String::as_str).ne(want) {
+            return Err(format!("{what} say {got:?}, not {want:?}"));
+        }
+        Ok(got.join(" | "))
+    };
+    run(&mut play.session, "ui.setting", &json!({"lang": "nl-BE"}))?;
+    let flemish = said(
+        reports(&mut play.session)?,
+        [
+            "Guard: 1 vijand bij Yard, 40 m, zuid",
+            "Guard: 2 vijanden bij Yard, 20 m, zuid",
+        ],
+        "the reports in Flemish",
+    )?;
+    play.note("the reports in Flemish", &flemish);
+    let state = run(
+        &mut play.session,
+        "sim.state",
+        &json!({"hash": false, "for": "Player"}),
+    )?;
+    let messages = state
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("sim.state lists no messages: {state}"))?;
+    if messages.iter().any(|m| {
+        m.get("role") != Some(&json!("friend"))
+            || m.get("key") != Some(&json!("report.sighting_at.south"))
+    }) {
+        return Err(format!(
+            "the radio's messages are not the reports: {messages:?}"
+        ));
+    }
+    let flemish = said(
+        notices(&mut play.session)?,
+        [
+            "Guard: 1 vijand bij Yard, 40 m, zuid",
+            "Guard: 2 vijanden bij Yard, 20 m, zuid",
+        ],
+        "the radio's notices in Flemish",
+    )?;
+    play.note("the radio's notices in Flemish", &flemish);
+    run(&mut play.session, "ui.setting", &json!({"lang": "en"}))?;
+    let english = said(
+        reports(&mut play.session)?,
+        [
+            "Guard: 1 enemy at Yard, 40 m, south",
+            "Guard: 2 enemies at Yard, 20 m, south",
+        ],
+        "the reports in English",
+    )?;
+    play.note("the reports in English", &english);
+    let english = said(
+        notices(&mut play.session)?,
+        [
+            "Guard: 1 enemy at Yard, 40 m, south",
+            "Guard: 2 enemies at Yard, 20 m, south",
+        ],
+        "the radio's notices in English",
+    )?;
+    play.note("the radio's notices in English", &english);
+    let heard = match play.session.current_world().vars.get("heard") {
+        Some(VarValue::Number(n)) => *n,
+        _ => return Err("the trigger did not count the reports".to_owned()),
+    };
+    if heard != 2.0 {
+        return Err(format!("the trigger counted {heard}, not the two reports"));
+    }
+    play.note("the trigger's count", &format!("{}", heard as u64));
+    run(&mut play.session, "sim.step", &json!({"ticks": 24}))?;
+    play.checkpoint()?;
+    play.play_to(END_TICK)?;
     Ok(())
 }

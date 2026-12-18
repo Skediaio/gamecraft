@@ -14,9 +14,39 @@
 //!   what it is a difference from, and moves its baselines by the client's acknowledgements;
 //! - [`client`]: [`Client`], which holds the replicas it was sent, each with the tick it is of;
 //! - [`link`]: the [`Link`] a packet travels over, and the [`Loopback`] whose latency, jitter,
-//!   loss and duplication are data.
+//!   loss and duplication are data;
+//! - [`session`]: the session over that core (step 2): [`NetServer`] with its seats, the
+//!   handshake ([`control`]), the reliable channel ([`reliable`]) and its messages
+//!   ([`message`]: requests, replies, the edits of the document, the records of moving
+//!   entities, the notices of messages shown to the players and a seat's role), and the
+//!   inputs buffered by tick ([`input`]: the binary input record); and [`NetClient`], which
+//!   says hello, keeps its document, shows the messages the server shows and sends its
+//!   inputs with the ones not yet acknowledged;
+//! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
+//!   on its own input at once, a ring of copies, and the server's exact state compared and,
+//!   when it differs, written and stepped again from ([`Predictor`]).
+//! - [`ws`]: WebSocket framing (step 5), pure: the handshake and the frames a host's socket
+//!   carries the packets in.
+//! - [`plan`]: a seat's plan (step 10): what an agent playing over the network does, as data
+//!   (walk to, take, put down, wait until near, send a command), carried out against what its
+//!   client shows.
+//! - [`rights`]: the server's check of a seat's command against its right (step 6), and
+//!   [`knowledge`]: what a player seat holds of the entities that move, and how its readings
+//!   are refused and cut down to it, by the shape of their JSON (so a reading is filtered the
+//!   day it exists).
+//! - [`view`]: what a client shows (step 3): the [`Timeline`] of the states it received and
+//!   the others' poses at the render tick, interpolated, so that [`NetClient::shown_world`] is
+//!   a world an engine session reads (`entity.get`) and a renderer draws.
 //!
-//! There is no socket, no clock and no thread here: time is the tick a caller hands in, and a
+//! - [`identity`]: the engine's name a hello states, a world's fingerprint and a server's
+//!   address (`ws://HOST:PORT/`), read the same by the command line, the window and the page.
+//! - [`echo`]: the round trip of a link, measured with echo packets (`rtt_ms`).
+//! - [`socket`] and [`serve`] (native only): WebSocket over TCP behind the [`Link`], and a
+//!   server bound on a socket that its host pumps around each tick ([`Serving`]), which
+//!   `gamecraft-cli serve --net`, the window's `net.host` and the MCP server share. A
+//!   browser's WebSocket is the page's own, behind the same trait.
+//!
+//! There is no clock and no thread in the protocol: time is the tick a caller hands in, and a
 //! whole server with its clients is a pure function of its seeds, which is what its tests pin.
 //!
 //! **What the protocol promises.** Every packet may be lost, repeated or overtaken. A replica
@@ -28,19 +58,61 @@
 //! [`Client::receive`] return a [`NetError`] for any bytes whatever.
 
 pub mod client;
+pub mod control;
+pub mod echo;
 mod error;
+pub mod grid;
+pub mod identity;
+pub mod input;
+pub mod interest;
+pub mod knowledge;
+pub mod lagcomp;
 pub mod link;
+pub mod message;
 pub mod packet;
+pub mod plan;
+pub mod predict;
+pub mod reliable;
 pub mod replica;
+pub mod resident;
+pub mod rights;
 pub mod server;
+pub mod session;
+pub mod view;
 pub mod wire;
+pub mod ws;
+
+// Sockets and the server over them: a browser's WebSocket is the page's own (the window's
+// `?net=`), behind the same `Link`, so these two are native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod serve;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod socket;
 
 pub use client::{Client, ClientStats, Held};
+pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, Welcome};
+pub use echo::{ECHO_EVERY_TICKS, Echo};
 pub use error::NetError;
-pub use link::{Link, LinkStats, Loopback, Profile};
+pub use identity::{Address, engine, fingerprint, parse_url, target};
+pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
+pub use knowledge::{Knowledge, KnowledgeIndex};
+pub use link::{Counters, Link, LinkStats, Loopback, Profile};
+pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
+pub use plan::Plan;
+pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
-pub use server::{ClientId, Input, PeerStats, Server, ServerConfig};
+pub use resident::{Standing, check_agreement, standing_cell};
+#[cfg(not(target_arch = "wasm32"))]
+pub use serve::{EPOCH_TICKS, Epoch, Serving};
+pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};
+pub use session::{
+    AbsentRule, ClientState, Event, NetClient, NetClientStats, NetServer, SeatState, SeatStats,
+    SessionConfig, SessionStats, audible_reach_m, counted, total_journal,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use socket::{Ending, Listener, SocketLink};
+pub use view::{INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet.
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -48,8 +120,12 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// The most bytes a packet may have. A longer one is refused before it is read.
 pub const MAX_PACKET_BYTES: usize = 16 * 1024;
 
-/// The most bytes of input a client sends in one packet.
+/// The most bytes of one input record.
 pub const MAX_INPUT_BYTES: usize = 256;
+
+/// The most inputs in one input packet: the newest and the ones before it that the server has
+/// not yet acknowledged. At sixty ticks a second, a quarter of a second of loss.
+pub const MAX_INPUTS_PER_PACKET: usize = 16;
 
 /// The most records, and the most leaves, in one state packet.
 pub const MAX_RECORDS_PER_PACKET: usize = 4096;

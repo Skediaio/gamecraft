@@ -520,6 +520,59 @@ ticks (the test of `take_over` with bodies).
   (`Sim::takeover_colliders` counts it, as `Sim::takeover_reads` does the rest); with room
   the list is walked once, until the room is gone.
 
+### The centre of mass (2026-12-09)
+
+The library derives a body's centre of mass from its colliders: the middle of a homogeneous
+shape, moved by what the model's attachments weigh. A body that is not homogeneous says so
+with one field of its component, `centre_of_mass_offset_m: [x, y, z]`: metres along the body's
+own axes (x right, y up, z back, as the entity's), **added** to the centre the library
+derives. A vehicle is its body, so this is how a pack tunes a vehicle's pitch under braking
+and its roll in a bend: `[0, -0.3, 0]` lowers the centre by 0.3 m.
+
+- **An offset, not an absolute centre** (`docs/decisions.md`, 2026-12-09). The derived centre
+  moves when an attachment with a mass is put on or taken off; an offset keeps its meaning
+  then ("the engine sits low"), and `[0, 0, 0]` is the body every world had before the field
+  existed. An absolute centre would have to be given again after every change of what the
+  body carries, and would need a second word for "the derived one".
+- **Through the library's mass properties.** `Physics::shift_centre_of_mass` gives every
+  collider of the body that weighs its own mass properties again: the mass and the inertia
+  it had, its centre moved by the offset as the collider's frame sees it. The library sums
+  the colliders as it always does, so the body has the same mass, the same inertia about its
+  centre and that centre `offset` further, and it stays so whenever the library sums again.
+  Nothing of ours keeps a second centre: `sim.state`'s `centre_of_mass`, the wheel model
+  (which counts its mounts from the centre of mass) and an impulse without a point all
+  read the library's. The inertia about the centre does not change: the body
+  is the same body weighing somewhere else, as the tools of other engines have it, and a
+  pack that wants another inertia gives the body another shape or mass.
+- **Zero is no offset.** A body whose offset is `[0, 0, 0]` or left out is not touched at
+  all, so every state hash of a world without the field is what it was, and the field is
+  written to the document only when it is not zero.
+- **Limits.** Each number is finite and at most 100 m either way
+  (`BODY_CENTRE_OFFSET_MAX_M`); the document refuses anything else, naming
+  `body.centre_of_mass_offset_m[i]`. The simulation knows the colliders, so it checks what the
+  document cannot: the centre asked for may lie at most 1 m
+  (`BODY_CENTRE_BEYOND_BOUNDS_MAX_M`) outside the box around the body's colliders, along each
+  of the body's axes, which leaves room for a keel or a ballast under a floor. Beyond it the
+  body is left out, as one that could not be built, and `problems` say why once: the field,
+  the axis, where the colliders reach and the nearest offset the body can have. A centre far
+  outside what collides turns every contact into a lever.
+- **While the world runs** the field is changed with `body.add` (or `entity.set_component`),
+  as every field of the component: the take-over makes the body again with what the component
+  says now, at rest where it is, and a vehicle on it keeps how far its wheels are compressed.
+- **Oracles** (`crates/gamecraft-sim/tests/it/centre_of_mass.rs`): the body reports the centre
+  its offset asks for with the mass it had, turned with the body and added to the centre of
+  all it carries; a plank on a support 0.2 m wide stays with its centre 0.05 m from its
+  middle and tips to the side of its centre at 0.3 m; a car of 1200 kg braking with 6000 N
+  from 10 m/s dives less in proportion to how far its centre is lowered: while it still has
+  half its speed its nose is 1.19, 0.98, 0.77 and 0.49 degrees down with the centre 0.868,
+  0.718, 0.568 and 0.368 m above the ground, 0.95 to 0.97 of the `a h / (30 L^2)` radians
+  the springs give (`L` the wheelbase, 30 their stiffness per kilogram, `h` the height), the
+  springs' moment answering the tyres' at the ground to within 0.3 %, and the peak, in the
+  last ticks of the stop as the wheels near rest, 1.15 to 1.16 of it (2026-12-09, measured
+  from a level the car rolls at: `design/vehicle-dynamics.md`, *Step 1*, *As built*); two
+  runs agree on every hash. The `centre-of-mass` scenario of
+  `gamecraft-wasmcheck` plays planks and a tumbling cube natively and as wasm.
+
 ### Convex decomposition (2026-12-09)
 
 A `model` component with the `decomposed` collider is every collision mesh of its asset (read
@@ -1248,7 +1301,7 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 ### Seats (2026-12-05)
 
 A seat is data of the `vehicle` component: `seats: [{id, role, position, exit, yaw_deg?, door?,
-weapons?, eye?, camera?}]`, at most 16, in the entity's own frame (the format is
+weapons?, posture?, cushion?, feet?, eye?, camera?}]`, at most 16, in the entity's own frame (the format is
 `control-protocol.md`, `vehicle.add`). `id` names the seat (`driver`), `role` says what it is
 for (`driver`, `gunner` and `passenger` are understood, a pack may name its own; only a `driver`
 drives), `position` is where a seated character's base goes, `exit` where it gets out, `yaw_deg`
@@ -1353,9 +1406,60 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
 - **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
   its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
   the thighs in any other.
-- **Open.** A seated character still fires what it holds from where it stands in the seat when
-  its seat lets it (`weapons`): the simulation has no sitting body, only the seat's base and its
-  `eye` for a host that asks. A seat's `weapons` speaks only of the weapon the character
+- **A seat fitted to its body, and a standing occupant (2026-12-09).** A seat may say where the
+  seated body's hips rest, `cushion` (the point between the hips' joints, in the entity's own
+  frame, a hand over the cushion's top), and where its feet rest, `feet` (the point on the
+  floor between the soles; left out, the floor at `position`'s height, ahead of the hips as far
+  as the legs fold). The pose is then solved from them (`animation.md`, *Sitting*): the hips go
+  on the cushion, each leg folds with the two-bone solver to its foot, knees up on a low seat,
+  and the head ends where the cushion puts it, so a cab's roof the seat's numbers fit is over
+  it. The cushion stands over the floor by more than 0 and at most `SEAT_CUSHION_MAX_M` (1.5 m)
+  and at most `SEAT_FIT_REACH_M` (1.5 m) from `position` along the floor, the feet at most that
+  from the cushion; anything else is refused naming the field. A seat may say its occupant
+  stands, `posture: "stand"` (default `sit`; `decisions.md`, 2026-12-09): a gunner in a ring
+  is drawn standing on the floor at `position`, with no clip walking it while the vehicle
+  carries it, and has neither `cushion` nor `feet`. **What the simulation sees.** The eyes of a
+  cushioned seat's occupant stand over the cushion by `seated_eye_rise` (its `eye_height_m`
+  less `SEAT_HIPS_SHARE`, 0.52, of its `height_m`: a standing body's eyes less what its legs
+  were), turned and moved with the vehicle (`Sim::eye`, `Sim::seat_eye`; an `eye` given wins),
+  and the weapon it carries of its own fires from there (`Sim::bore`, `Sim::fitted_seat_eye`):
+  that is simulation state, and only a seat with a `cushion` has it. A standing occupant's eyes
+  are a standing body's over the seat's floor, where its own weapon already fired from. A seat
+  without the new fields is posed, seen from and fired from as before, and the fields are
+  written only when given, so no world written before them hashes otherwise. The host is told
+  how to pose a body by `Sim::seat_pose` (the seat's role, whether it stands, and the cushion
+  and feet in the occupant's own frame, `Seat::fit`). Proven by the world's tests (read with
+  defaults, written only when given, refused by name), the sim's `seat_poses` (the eye over the
+  cushion and a shot leaving from it, a standing gunner's eye at standing height over the
+  floor, a plain seat as before) and the render crate's `seated` (below).
+- **What a seated body sees, is seen from and hears from (2026-12-09).** The eyes of the one
+  in a seat are one point, `Sim::eye`: the seat's `eye`, else over its `cushion` by
+  `seated_eye_rise`, else a standing body's over the seat's base. Every reader of a
+  character's eyes in the simulation asks it. **Perception** (`perception.rs`) measures from
+  eyes to eyes and tries the lines to the other's eyes and to its chest from there; the chest
+  of a seated body is as far from its eyes as a standing one's (the torso is rigid:
+  `Sim::seated_body`), so a low seat hides its occupant behind a wall that leaves a standing
+  body over the same base in view, and it sees nothing over that wall itself, while a high
+  seat's `eye` sees over one that hides a standing body. **Cover** (`cover.rs`): `query.cover`
+  hides from a threat that is an entity where its eyes are; a behaviour adds a seated enemy's
+  rise to where it last knew it (`Sim::eye_rise`), and the candidate where a seated character
+  sits is weighed as it sits (`CoverAsk::seated`: its seated eyes and chest), every other
+  candidate as the standing body it would be there. **Sound** (`sound.rs`): a sound reaches
+  the ear of a seated character at its eyes. **A behaviour** seated in a cushioned seat aims
+  from the bore its round leaves from, as `Sim::bore` puts it. **Reported**: `entity.get`
+  (`seated.eye_m`) and `vehicle.inspect` (the `eye_m` of a seat while it is taken) say where
+  the eyes are, as `sim.state` already did of the character; `gm.sight` looks from there. A
+  seat with neither an `eye` nor a `cushion` is seen from, heard from and aimed from as it
+  always was, and nothing of it is hashed, so every world without them keeps every hash.
+  Proven by the sim's `seat_eye_readers` (each of these, each against a wall or a bore that a
+  standing body's eyes over the seat's base would get other) and the engine's `seat_eye`.
+- **Open.** A seated character in a seat without a `cushion` still fires what it holds from
+  where it stands in the seat when its seat lets it (`weapons`): the simulation has no sitting
+  body there, only the seat's base and its `eye` for a host that asks; so in a seat with an
+  `eye` and no `cushion` it sees from the seat's `eye` but its own shots still leave from a
+  standing body's eyes over the base, and a behaviour aims from there. What others aim at in
+  a seated body (its chest as an aim point), its hit volume, what it reaches with `interact`
+  and what it throws are still a standing body's over the seat's base. A seat's `weapons` speaks only of the weapon the character
   carries of its own: a treatment, a throw and the seat's mount are not its business. No
   seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).
@@ -1498,7 +1602,8 @@ character: 200 characters that each dropped one cost 3.9 ms a tick while they fa
 as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
 
 ```json
-"work": {"solid_tests": 0, "character_tests": 0,
+"work": {"solid_tests": 0, "character_tests": 0, "task_looks": 0, "cover_rays": 0,
+         "cover_weighs": 0,
          "physics": {"awake_bodies": 1000, "sleeping_bodies": 0, "contact_pairs": 1000,
                      "touching_pairs": 1000, "joints": 0, "wheel_casts": 0}}
 ```
@@ -1509,7 +1614,9 @@ as `work` (there is no `sim.stats` command: `decisions.md`, 2026-12-06):
 the other dynamic bodies (the two are every body); `contact_pairs` the pairs the narrow phase
 holds and `touching_pairs` those of them that touch; `joints` every joint, solved or not;
 `wheel_casts` the down casts of the vehicles' wheels over the tick (four for a car), counted
-where the vehicle step makes them. No order is involved, so the counts are the same on every
+where the vehicle step makes them. `task_looks` counts the tasks the workers looked at
+(`tasks.md`, *Choosing at scale*); `cover_rays` and `cover_weighs` (2026-12-11) the lines the
+cover queries of the behaviours cast and the places they weighed (`ai.md`, *The query*). No order is involved, so the counts are the same on every
 run of the same ticks, natively and in wasm, and the tests hold them to piles of a known
 shape: a lattice of 1,000 boxes is 1,000 awake and 1,000 contact pairs a tick from the moment
 it lands until it sleeps, and 1,000 asleep after; the same pile twice gives the same counts

@@ -19,7 +19,8 @@ Subcommands:
   project    Make, open, describe, export and query a project folder (packs, layers, mods)
   asset      Move a project's embedded model images into its texture store (reimport)
   model      Check one model file: what the engine will do with it (model check)
-  serve      JSON-lines server on stdin and stdout, for scripts
+  serve      JSON-lines server on stdin and stdout, for scripts; with --net, a network server
+  join       A headless network client of a server (serve --net)
   mcp        Model Context Protocol server on stdin and stdout, for agents
   help       This text; `help <subcommand>` explains one
 
@@ -137,6 +138,7 @@ missing tile.";
 
 pub const REPLAY: &str = "\
 Usage: gamecraft-cli replay JOURNAL [--from SAVE] [--to-tick N] [--check]
+       gamecraft-cli replay EPOCH0 EPOCH1 ... [--check]
 
 Runs a journal (written by `play --journal` or the command journal.save) again from the world it
 embeds: sim.start, then every recorded command at its tick, comparing the state hash after each
@@ -144,6 +146,10 @@ with the recorded one. Prints one line of JSON: {tick, hash, entries, entries_ru
 final (the journal's), matches, caveat: null | \"ticks only, no state hashes checked...\" (when
 the journal has no hash), divergence: null | {entry, tick, message}}. The first divergence names
 the tick where the hash first differs.
+
+Several journals are the epochs of one run, in order (written by journal.epoch, net.save or
+`serve --epoch-dir`): each replays from where the one before it ended, which must be the tick and
+hash it says it starts on. The line adds `epochs`.
 
 Options:
   --from SAVE   Resume from a sim.save checkpoint in the journal and check the remaining entries
@@ -198,10 +204,13 @@ Options:
 
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]
-                        [--file FILE [--pack DIR]]
+                        [--file FILE [--pack DIR]] [--net ADDR [--ticks N] [--epoch-dir DIR]]
 
 The JSON-lines protocol on stdin and stdout: one request per line, one reply per line
-({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Nothing listens on a network port.
+({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Without --net nothing listens on a
+network port. With --net the world plays, sixty ticks a second, and is served to the clients
+that join it over WebSocket (gamecraft-cli join, the window, a page with ?net=); stdin still
+takes the protocol between two ticks, so a game master steers the world being played.
 Files are touched only inside the roots given: file.open reads inside --automation-read-root,
 file.save and view.render with a path write inside --automation-write-root. Without them there
 is no file access.
@@ -214,12 +223,49 @@ Options:
                                pack.json above it, or from --pack DIR
   --pack DIR                   With --file: the pack whose assets/ holds the world's models (a
                                folder with a pack.json), for the start and for every world file
-                               opened later without `pack`";
+                               opened later without `pack`
+  --net ADDR                   Serve the world to network clients on ADDR (HOST:PORT, or a PORT
+                               alone for 127.0.0.1; port 0 picks one). The address is printed on
+                               stderr as ws://HOST:PORT/. Plain ws:// only: end TLS in a proxy
+  --ticks N                    With --net: stop after N ticks (else it serves until killed)
+  --epoch-dir DIR              With --net: write the server's journal epochs (net.save) into DIR
+                               inside the write root, every ten minutes and before the journal
+                               is full; `gamecraft-cli replay` runs them again in order. Without
+                               it a journal that fills is cut into a new epoch and the old one
+                               dropped, so the run never stops recording";
+
+pub const JOIN: &str = "\
+Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
+                       [--role player|spectator|game_master] [--ticks N]
+                       [--walk YAW | --plan FILE]
+
+A headless client of a server started with `serve --net`: it opens the same world file (the
+server refuses another world or another engine build, saying so), takes a seat, plays for
+--ticks ticks at sixty a second and prints what it knows as one JSON object: the client's
+net.state, the plan's state, the scenario's vars and objectives as the server sent them, and
+every entity of the world it shows, the others where it shows them.
+
+Options:
+  --file FILE      The world the server plays (both open it)
+  --pack DIR       Where its models come from, as for serve
+  --name NAME      The name of the seat (default player)
+  --role ROLE      player (default), spectator or game_master
+  --ticks N        How long to play (default 600: ten seconds)
+  --walk YAW       Walk forward, facing YAW degrees (0 faces north, -Z), the whole time
+  --plan FILE      Follow a seat's plan, a JSON list of steps carried out against what this
+                   client shows: {\"walk_to\": [x, z] | NAME, \"within_m\", \"run\"},
+                   {\"take\": NAME} (body.pick_up), {\"put_down\": NAME}, {\"wait\": TICKS},
+                   {\"wait_near\": NAME, \"to\": [x, z] | NAME, \"within_m\"},
+                   {\"request\": COMMAND, \"params\": {...}}; each may give \"max_ticks\".
+                   It stops when the plan is done; a failed plan is exit code 1
+                   (examples/hearthward/plans)";
 
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
                       [--file FILE [--pack DIR]]
        gamecraft-cli mcp --bridge PATH
+       gamecraft-cli mcp --net ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
+                      [--role player|spectator|game_master] [--ticks N]
 
 The Model Context Protocol server (JSON-RPC 2.0, one message per line) on stdin and stdout, over
 the same commands as serve. The flags are those of serve.
@@ -230,8 +276,25 @@ so the model changes the world a person is walking in, and doc_render_preview is
 own frame (view.screenshot). Nothing else is given with --bridge: the window brings its world
 and writes nothing. A window that is missing or closes is said in the tool call that needed it.
 
+With --net URL this server is a seat of the session a server serves (`serve --net ADDR`, or a
+window's net.host): it opens the same world file, joins as a client, and every tool call that
+is a world's command goes to the server over its socket, the answer being the server's own,
+even its refusals. engine.commands, net.state, net.profile and net.leave run here. What the
+seat may ask for follows its role: a player's own commands (sim.input, body.pick_up, ...),
+everything once the host makes it a game master (net.role); a game master is seated at the
+door only when the server's configuration opens it, else it is refused with a sentence. Until
+the server gives the seat, a world's command says to try again in a moment. Standard input
+ending leaves the session; a server that refuses the seat or disappears ends this process with
+exit code 1.
+
 Options:
   --bridge PATH                The window's control socket (an absolute path is safest)
+  --net URL                    The server to join (ws://HOST:PORT/); with an address (HOST:PORT
+                               or a port) it is serve that runs a server
+  --name NAME                  With --net URL: the name of the seat (default agent)
+  --role ROLE                  With --net URL: player (default), spectator or game_master
+  --ticks N                    With --net URL: how long to stay a seat, in ticks of a sixtieth
+                               (default: until standard input ends)
   --automation-read-root DIR   Where file.open may read
   --automation-write-root DIR  Where file.save and pictures may write
   --file FILE                  Start with this world open. A world file's models come from the

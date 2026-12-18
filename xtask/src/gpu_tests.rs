@@ -103,6 +103,9 @@ const GPU: &[Gpu] = &[
     // plant and the mounts), 40 s on the build server's software adapter for the first three,
     // times the 1.7 of the hosted runners of 2026-12-07, and half as much again for the last two.
     gpu("gamecraft-render", "attachment_far", 105),
+    // An estimate until its first gate reports: seven stills of 960x540 (40 s each on the
+    // build server's software adapter).
+    gpu("gamecraft-render", "body_marks", 165),
     gpu("gamecraft-render", "cables", 75),
     gpu("gamecraft-render", "cameras", 55),
     gpu("gamecraft-render", "clips", 60),
@@ -125,7 +128,13 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "first_person_stills", 240),
     gpu("gamecraft-render", "first_person_view", 205),
     gpu("gamecraft-render", "fp_loose", 115),
-    gpu("gamecraft-render", "foot_ik", 90),
+    // Counted until its first gate reports: 90 for the slope and the step, and 40 more for
+    // the crouched mannequin on the slope (2026-12-17): a renderer made for stills, two
+    // syncs with the mannequin, three pictures of 1280x720, and the rest.
+    gpu("gamecraft-render", "foot_ik", 130),
+    // Counted until its first gate reports: one renderer made for stills (20 s), two syncs with
+    // two models uploaded (16 s), eight pictures of 960x540 (8 s), and 30 s for the rest.
+    gpu("gamecraft-render", "get_up", 74),
     gpu("gamecraft-render", "glow", 175),
     gpu("gamecraft-render", "gpu", 976),
     gpu("gamecraft-render", "ground_bounce", 105),
@@ -185,6 +194,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "skinned_lod", 285),
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
+    gpu("gamecraft-render", "streaming", 165),
     // Two stills of 640x360 (the pond and the same bodies without the water) and three of
     // 320x240 from the side, each after a sync of the scene: an estimate at the others'.
     gpu("gamecraft-render", "swim_pose", 180),
@@ -196,7 +206,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "top_round", 55),
     gpu("gamecraft-render", "tracers", 85),
     gpu("gamecraft-render", "vault_picture", 50),
-    gpu("gamecraft-render", "water", 95),
+    // Three more stills of 320x240 since 2026-12-10 (a river buried under a meadow, the valley
+    // its bed cut, and the deeper one): the weight counts two of them, an estimate at the
+    // others'.
+    gpu("gamecraft-render", "water", 110),
     gpu("gamecraft-render", "weapon_states", 445),
     gpu("gamecraft-render", "wheels", 115),
     // Thirteen small pictures, two of them with a 70 x 70 map: an estimate; its first gate
@@ -211,7 +224,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 53),
-    gpu("gamecraft", "offscreen", 420),
+    gpu("gamecraft", "net_pictures", 90),
+    gpu("gamecraft", "offscreen", 470),
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),
     gpu("gamecraft-cli", "debug_draw", 50),
@@ -220,6 +234,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "guide", 90),
     gpu("gamecraft-cli", "mirror_garden_pictures", 60),
     gpu("gamecraft-cli", "lamplighter_pictures", 55),
+    // One still of 960x540 of a client's world: an estimate.
+    gpu("gamecraft-cli", "net_view", 30),
     gpu("gamecraft-cli", "reimport", 55),
     // Seven stills of 1280x720, menus and a whole playthrough over `serve`: an estimate; its
     // first gate replaces it with what it reports.
@@ -305,8 +321,10 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "weapon_hold"),
     ("gamecraft", "control_socket"),
     ("gamecraft", "gm"),
+    ("gamecraft", "hearthward_pages"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
+    ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
     ("gamecraft-cli", "bake"),
     ("gamecraft-cli", "bake_terrain"),
@@ -316,9 +334,13 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "game_master"),
     ("gamecraft-cli", "geodata"),
     ("gamecraft-cli", "ground"),
+    ("gamecraft-cli", "hearthward"),
     ("gamecraft-cli", "journal"),
     ("gamecraft-cli", "m0_scenario"),
     ("gamecraft-cli", "m2_done"),
+    ("gamecraft-cli", "net_hearthward"),
+    ("gamecraft-cli", "net_mcp"),
+    ("gamecraft-cli", "net_play"),
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),

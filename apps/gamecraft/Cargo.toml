@@ -21,6 +21,10 @@ gamecraft-sim = { workspace = true }
 gamecraft-project = { workspace = true }
 gamecraft-engine = { workspace = true }
 gamecraft-automation = { workspace = true }
+# The window in a network session: `net.host`, `net.join` (a socket natively, the page's
+# WebSocket behind the same `Link`), and the prediction of the player's own character
+# (`src/game/net.rs`).
+gamecraft-net = { workspace = true }
 gamecraft-render = { workspace = true }
 # The game master's mode of the window (`crates/gamecraft-gm`), an extension a game turns on
 # with `view.game_master` (docs/architecture.md, Extensions): a cargo feature of the window,
@@ -77,6 +81,12 @@ web-sys = { workspace = true, features = [
     "Storage",
     "UrlSearchParams",
     "Window",
+    # The page's connection to a server of the network session (`WebLink`, `?net=`).
+    "BinaryType",
+    "CloseEvent",
+    "Event",
+    "MessageEvent",
+    "WebSocket",
     # The browser's Web Audio for what the listener hears (`src/audio/backend.rs`).
     "AudioContext",
     "AudioBuffer",

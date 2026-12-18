@@ -181,7 +181,7 @@ pub fn opened(
         .and_then(|h| h.get("error"))
         .and_then(Value::as_str);
     if let Some(error) = missing {
-        eprintln!("gamecraft-cli: note: `{file}` has no ground: {error}");
+        crate::say!("gamecraft-cli: note: `{file}` has no ground: {error}");
     }
     Ok(host)
 }
@@ -597,6 +597,48 @@ fn read_journal(given: &str) -> Result<Journal, CliError> {
 const TICKS_ONLY: &str = "ticks only, no state hashes checked: the journal has none to compare";
 
 /// `replay`: runs a journal again and compares its hashes.
+/// `replay EPOCH0 EPOCH1 ...`: the epochs of one run, in order (`journal.epoch`, `net.save`).
+fn replay_epochs(a: &Args) -> Res {
+    if a.value("--from")?.is_some() || a.value("--to-tick")?.is_some() {
+        return Err(CliError::Usage(
+            "the epochs of a run replay whole, from the first: leave out --from and --to-tick"
+                .into(),
+        ));
+    }
+    let epochs = a
+        .positionals
+        .iter()
+        .map(|file| read_journal(file))
+        .collect::<Result<Vec<Journal>, CliError>>()?;
+    let replay = Journal::replay_epochs(&epochs)
+        .map_err(|e| CliError::Failed(format!("the epochs cannot be replayed: {e}")))?;
+    let divergence = replay
+        .divergence
+        .as_ref()
+        .map(|d| json!({"entry": d.entry, "tick": d.tick, "message": d.message}));
+    let last = epochs.last().and_then(|j| j.end.as_ref());
+    print_json(&json!({
+        "epochs": epochs.len(),
+        "tick": replay.tick,
+        "hash": replay.hash,
+        "entries": epochs.last().map_or(0, Journal::total_entries),
+        "entries_run": replay.entries_run,
+        "hashes_checked": replay.hashes_checked,
+        "final": last.map(|e| json!({"tick": e.tick, "hash": e.hash})),
+        "matches": replay.divergence.is_none(),
+        "divergence": divergence,
+    }))?;
+    if a.has("--check")
+        && let Some(d) = &replay.divergence
+    {
+        return Err(CliError::Failed(format!(
+            "the replay of the epochs diverges: {}",
+            d.message
+        )));
+    }
+    Ok(())
+}
+
 pub fn replay(raw: &[String]) -> Res {
     let a = Args::parse(
         raw,
@@ -605,6 +647,9 @@ pub fn replay(raw: &[String]) -> Res {
     )?;
     if a.help() {
         return print(help::REPLAY);
+    }
+    if a.positionals.len() > 1 {
+        return replay_epochs(&a);
     }
     let file = a.required_file("the JOURNAL to replay")?;
     let to_tick = match a.value("--to-tick")? {
@@ -717,11 +762,75 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--file",
             "--pack",
             "--bridge",
+            "--net",
+            "--name",
+            "--role",
+            "--ticks",
+            "--epoch-dir",
         ],
         &[],
     )?;
     if a.help() {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
+    }
+    let net = a.value("--net")?;
+    // An address with a scheme is a server to join, not one to run.
+    let joins = net.is_some_and(|addr| addr.contains("://"));
+    let (name, role) = (a.value("--name")?, a.value("--role")?);
+    if !mcp_protocol && (joins || name.is_some() || role.is_some()) {
+        return Err(CliError::Usage(
+            "`--net ADDR` serves a world from serve; a server is joined from mcp: \
+             `gamecraft-cli mcp --net ws://HOST:PORT/ --file WORLD`, with --name and --role"
+                .into(),
+        ));
+    }
+    if mcp_protocol && !joins && (net.is_some() || a.value("--ticks")?.is_some()) {
+        return Err(CliError::Usage(
+            "`--net ADDR` serves a world to network clients from `serve`; from mcp, `--net \
+             ws://HOST:PORT/` joins the server at that address as a seat"
+                .into(),
+        ));
+    }
+    if mcp_protocol && !joins && (name.is_some() || role.is_some()) {
+        return Err(CliError::Usage(
+            "`--name` and `--role` go with `mcp --net ws://HOST:PORT/`: they name the seat".into(),
+        ));
+    }
+    let ticks =
+        match a.value("--ticks")? {
+            None => None,
+            Some(text) => Some(text.parse::<u64>().map_err(|_| {
+                CliError::Usage(format!("`--ticks {text}`: a whole number of ticks"))
+            })?),
+        };
+    let epoch_dir = a.value("--epoch-dir")?.map(str::to_string);
+    if epoch_dir.is_some() && (joins || a.value("--automation-write-root")?.is_none()) {
+        return Err(CliError::Usage(
+            "`--epoch-dir` is where the server of `serve --net ADDR` writes its epochs, inside \
+             the write root; give --net ADDR (an address, not a server to join) and \
+             --automation-write-root DIR"
+                .into(),
+        ));
+    }
+    if ticks.is_some() && net.is_none() {
+        return Err(CliError::Usage(
+            "`--ticks` says how long `--net` serves (serve) or stays a seat (mcp); give --net"
+                .into(),
+        ));
+    }
+    if joins {
+        if a.value("--file")?.is_none() {
+            return Err(CliError::Usage(
+                "give the world the server plays with --file WORLD: both open it".into(),
+            ));
+        }
+        if let Some(role) = role
+            && !matches!(role, "player" | "spectator" | "game_master")
+        {
+            return Err(CliError::Usage(format!(
+                "`--role {role}`: player, spectator or game_master"
+            )));
+        }
     }
     a.positional(0)?;
     let bridge = a.value("--bridge")?;
@@ -761,6 +870,28 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         None => Host::new(World::new("Untitled", 0), access)
             .with_pictures(Box::new(GpuPictures::default())),
     };
+    if let Some(url) = net.filter(|_| joins) {
+        return crate::net::seated(
+            host,
+            url,
+            name.unwrap_or("agent"),
+            match role {
+                Some("spectator") => gamecraft_net::Role::Spectator,
+                Some("game_master") => gamecraft_net::Role::GameMaster,
+                _ => gamecraft_net::Role::Player,
+            },
+            ticks,
+        );
+    }
+    if let Some(addr) = net {
+        // A port alone listens on this machine only: a network is opened on purpose.
+        let addr = if addr.contains(':') {
+            addr.to_string()
+        } else {
+            format!("127.0.0.1:{addr}")
+        };
+        return crate::net::serve(host, &addr, ticks, epoch_dir.as_deref());
+    }
     let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
     let served = if mcp_protocol {
         mcp::serve(&mut host, stdin, stdout)
@@ -785,6 +916,11 @@ fn serve_bridge(mcp_protocol: bool, a: &Args, path: &str) -> Res {
         "--pack",
         "--automation-read-root",
         "--automation-write-root",
+        "--net",
+        "--name",
+        "--role",
+        "--ticks",
+        "--epoch-dir",
     ] {
         if a.has(flag) {
             return Err(CliError::Usage(format!(

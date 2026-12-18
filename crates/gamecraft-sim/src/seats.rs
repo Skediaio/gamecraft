@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::{DQuat, DVec3, StateHasher, wrap_deg, yaw_forward};
-use gamecraft_world::{Character, Entity, EntityId, Seat, World};
+use gamecraft_world::{Character, Entity, EntityId, Seat, SeatFit, World};
 
 use crate::events::EventKind;
 use crate::motion::Surroundings;
@@ -195,6 +195,121 @@ fn on_foot(
     Ok(())
 }
 
+/// How a character is posed in its seat, as a host draws it ([`Sim::seat_pose`];
+/// `docs/design/animation.md`, *Sitting*): plain data of the seat, nothing of it hashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatPose {
+    /// The seat is a driver's: its hands go to the wheel.
+    pub driver: bool,
+    /// Its occupant stands ([`Seat::posture`]): drawn standing on the seat's floor.
+    pub stands: bool,
+    /// The seat's cushion and feet in the occupant's own frame ([`Seat::fit`]); `None`: the
+    /// seated pose of a seat without them.
+    pub fit: Option<SeatFit>,
+}
+
+/// The body of a character where it sits, as the simulation takes it when its seat says where
+/// its eyes are ([`Sim::seated_body`]): its eyes and its chest, world metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatedBody {
+    /// Its eyes: where [`Sim::eye`] puts them.
+    pub eye: [f64; 3],
+    /// Its chest: as far from its eyes as a standing body's chest is from its eyes (the torso
+    /// is rigid), so it goes where the eyes go.
+    pub chest: [f64; 3],
+}
+
+/// The posture of the character `id` in a running world held as the `bodies` of its
+/// characters: its body's, the default without one.
+fn posture_of(bodies: &BTreeMap<EntityId, Body>, id: EntityId) -> Posture {
+    bodies
+        .get(&id)
+        .map_or_else(Posture::default, |body| body.posture)
+}
+
+/// The seat the character `id` sits in, as a running world held as its `world` and the
+/// `bodies` of its characters has it: its vehicle and the seat itself ([`Sim::seat_of`]).
+fn seat_in<'a>(
+    world: &'a World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> Option<(&'a Entity, &'a Seat)> {
+    let seated = bodies.get(&id)?.seated?;
+    let vehicle = world.entity(seated.vehicle)?;
+    let seat = vehicle.vehicle()?.seats.get(seated.index)?;
+    Some((vehicle, seat))
+}
+
+/// Where the eyes of the character `id` seated in a seat with an `eye` or a `cushion` are
+/// ([`Sim::seat_eye`]), in a running world held as its `world` and the `bodies` of its
+/// characters.
+pub(crate) fn seat_eye_of(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> Option<[f64; 3]> {
+    let (vehicle, seat) = seat_in(world, bodies, id)?;
+    let character = world.entity(id)?.character()?;
+    let eye = seat.seated_eye(character.height_m, character.eye_height_m)?;
+    let turn: DQuat = vehicle.orientation().quaternion();
+    Some((DVec3::from_array(vehicle.position) + turn * DVec3::from_array(eye)).to_array())
+}
+
+/// Where the eyes of the character `id` are while it sits in a seat with a `cushion`
+/// ([`Sim::fitted_seat_eye`]), in a running world held as its `world` and the `bodies` of
+/// its characters.
+pub(crate) fn fitted_seat_eye_of(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> Option<[f64; 3]> {
+    let (_, seat) = seat_in(world, bodies, id)?;
+    if seat.cushion.is_none() || seat.stands() {
+        return None;
+    }
+    seat_eye_of(world, bodies, id)
+}
+
+/// Where the eyes of the character `id` are ([`Sim::eye`]), in a running world held as its
+/// `world` and the `bodies` of its characters: the one place every reader of a character's
+/// eyes asks, in the simulation and in what a behaviour decides.
+pub(crate) fn eye_of(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> Option<[f64; 3]> {
+    let entity = world.entity(id)?;
+    let character = entity.character()?;
+    if let Some(at) = seat_eye_of(world, bodies, id) {
+        return Some(at);
+    }
+    Some(posture_of(bodies, id).eye(entity.position, entity.rotation_y_deg, character))
+}
+
+/// The body of the character `id` where it sits ([`Sim::seated_body`]), in a running world
+/// held as its `world` and the `bodies` of its characters.
+pub(crate) fn seated_body_of(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> Option<SeatedBody> {
+    let entity = world.entity(id)?;
+    let character = entity.character()?;
+    let posture = posture_of(bodies, id);
+    let over_base = posture.eye(entity.position, entity.rotation_y_deg, character);
+    let eye = seat_eye_of(world, bodies, id)?;
+    let chest = posture.chest(entity.position, entity.rotation_y_deg, character);
+    // The torso is rigid: the chest goes where the eyes go.
+    Some(SeatedBody {
+        eye,
+        chest: [
+            chest[0] + eye[0] - over_base[0],
+            chest[1] + eye[1] - over_base[1],
+            chest[2] + eye[2] - over_base[2],
+        ],
+    })
+}
+
 impl Sim {
     /// The seat the character `id` sits in, `None` on foot.
     pub fn seated(&self, id: EntityId) -> Option<Seated> {
@@ -209,19 +324,53 @@ impl Sim {
         Some((entity, seat))
     }
 
-    /// Where the eyes of the player seated in a seat with an `eye` are, world metres: the
-    /// seat's eye in the vehicle's own frame, turned and moved as the running world has the
-    /// vehicle ([`Sim::eye`]). `None` on foot and in a seat without one, whose player's eyes
-    /// are a standing body's over the seat's base. Asking leaves the state hash as it was.
+    /// Where the eyes of the player seated in a seat with an `eye` or a `cushion` are, world
+    /// metres: the seat's eye, else over its cushion by the rise of a sitting body's eyes
+    /// ([`Seat::seated_eye`], since 2026-12-09), in the vehicle's own frame, turned and moved
+    /// as the running world has the vehicle ([`Sim::eye`]). `None` on foot and in a seat with
+    /// neither, or one whose occupant stands, whose player's eyes are a standing body's over
+    /// the seat's base. Asking leaves the state hash as it was.
     pub fn seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
-        let (vehicle, seat) = self.seat_of(self.seated(id)?)?;
-        let eye = seat.eye?;
-        let turn: gamecraft_math::DQuat = vehicle.orientation().quaternion();
-        Some(
-            (gamecraft_math::DVec3::from_array(vehicle.position)
-                + turn * gamecraft_math::DVec3::from_array(eye))
-            .to_array(),
-        )
+        seat_eye_of(&self.world, &self.bodies, id)
+    }
+
+    /// The body of the character `id` where it sits, while it sits in a seat that says where
+    /// its eyes are (its `eye`, or its `cushion`: [`Sim::seat_eye`], since 2026-12-09): its
+    /// eyes, where [`Sim::eye`] puts them, and its chest, as far from them as a standing
+    /// body's chest is from its eyes. Perception ([`crate::perception`]) sees it by them and
+    /// a cover query ([`crate::cover`]) weighs the place it sits by them. `None` on foot and
+    /// in any other seat, whose body is a standing one's over the seat's base, as it always
+    /// was. Asking leaves the state hash as it was.
+    pub fn seated_body(&self, id: EntityId) -> Option<SeatedBody> {
+        seated_body_of(&self.world, &self.bodies, id)
+    }
+
+    /// How far above where a behaviour last knew the character `id` (its chest) its eyes are,
+    /// for a cover judged from where it sees ([`ai::Ai::threats`], [`ai::eye_rise`]): of one
+    /// seated in a seat that says where its eyes are, its seated eyes' height over its seat's
+    /// base less that standing chest (since 2026-12-09); of everybody else a standing
+    /// character's, as ever. 0 for anything that is not a character.
+    pub fn eye_rise(&self, id: EntityId) -> f64 {
+        crate::ai::eye_rise_in(&self.world, &self.bodies, id)
+    }
+
+    /// Where the eyes of the character `id` are while it sits in a seat with a `cushion`
+    /// ([`Sim::seat_eye`]): the eyes its own weapon aims from ([`Sim::bore`]). `None` on foot
+    /// and in any other seat, whose shots leave from a standing body's eyes over the seat's
+    /// base, as they always did, so every world written before the field is shot as it was.
+    pub fn fitted_seat_eye(&self, id: EntityId) -> Option<[f64; 3]> {
+        fitted_seat_eye_of(&self.world, &self.bodies, id)
+    }
+
+    /// How the character `id` is posed in its seat, for a host that draws it
+    /// (`docs/design/animation.md`, *Sitting*): `None` on foot. Asking changes nothing.
+    pub fn seat_pose(&self, id: EntityId) -> Option<SeatPose> {
+        let (_, seat) = self.seat_of(self.seated(id)?)?;
+        Some(SeatPose {
+            driver: seat.is_driver(),
+            stands: seat.stands(),
+            fit: seat.fit(),
+        })
     }
 
     /// Where the character `id` sits, for a host that poses it

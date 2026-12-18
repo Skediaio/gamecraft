@@ -36,6 +36,38 @@ A later pack replaces a profile of the same id. A pack without profiles gets `bu
 `hud.set` refuses another one and names the allowed ones. The profile in use is the choice if
 allowed, else the default if allowed, else the first allowed, else `builtin`.
 
+## A bundle
+
+An exported game carries its interface, its HUD profiles and its menus (`design/ui.md`), as it
+carries its languages (`design/locale.md`, *A bundle*; 2026-12-16):
+
+- **Linux and Windows** mirror the project's packs, each with the profile files its manifest
+  names and its `menus/` folder, and the window opens the project.
+- **The Web** is one world file. `project.export {with_assets: true}` writes the project's
+  interface beside it: each profile as `hud/<id>.json` and each menu as `menus/<id>.json`,
+  layered by id (a later pack's profile or menu is the one written), with the text the file has
+  in its pack; the engine's own menus and the built-in profile are left out because every host
+  has them. The manifest beside the file (`pack.json`, the pack `export`, which also names the
+  sounds) lists the profiles and the one a window starts with as its `hud`; the images a
+  profile names are copied into `assets/` with their records. The answer's `interface` is
+  `{manifest, profiles, default, menus, written}`. The bundle's marker names them for the page
+  (`hud`, as a `pack.json` writes it, and `menus`, the ids): the page fetches each file beside
+  the world file and hands the session one catalog of profiles and one of menus, the pack's
+  over the engine's own, before its first frame; a start menu that is open is opened again, so
+  the game's own `start` is the one shown. When a file cannot be fetched or read, that is told
+  on the console and the page keeps the engine's HUD and menus whole.
+- **A world file finds its interface through its pack** (`file.open`: the window, `run`,
+  `render`, `play`): the pack given, the host's own or the one above the file gives its
+  profiles and its menus as a project's packs do, and so does the manifest an export wrote
+  beside the file (a folder with menus and no manifest, found `beside`, gives its menus).
+  `file.open`'s `pack.hud` and `pack.menus` name them; `hud.list` and `menu.list` of an
+  exported world file list what the project's do, under the pack `export`. A profile or a menu
+  that cannot be read is an error naming the file, as it is for a project; `pack: null` and a
+  new world have the engine's own.
+
+The export is checked: the menus and the profiles the exported world file lists are compared
+with the project's by id, as its languages are.
+
 ## A profile file
 
 ```json
@@ -98,7 +130,7 @@ of text.
 | `hit.marker_s` | seconds since a shot of this character hit something |
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
-| `breath.share`, `breath.left_s`, `breath.under`, `breath.eye_depth_m` | (since 2026-12-08) the breath of a diver (`design/water.md`, *Diving and breath*): the share of its breath it has left (0 to 1) and how many seconds, whether its eye is under the surface and how deep it is in metres; `null` while the character keeps no breath (out of the water and whole), and then a widget bound to one is not drawn |
+| `breath.share`, `breath.left_s`, `breath.under`, `breath.eye_depth_m` | (since 2026-12-08; any character's whose head is under water since 2026-12-09, a wader's as a diver's) the breath of a character under water (`design/water.md`, *Diving and breath*): the share of its breath it has left (0 to 1) and how many seconds, whether its eye is under the surface and how deep it is in metres; `null` while the character keeps no breath (out of the water and whole), and then a widget bound to one is not drawn |
 | `held.body`, `throw.charge`, `throw.arc` | (since 2026-12-05) the rigid body in the character's hands (`design/physics.md`, *Pick up and throw*): its name (or `entity <id>`), how far a throw is charged (0 to 1), and the arc the body would fly as a list of points `[[x, y, z], ...]` in metres (the first where it is held, the last where it lands: the same maths as the simulation's step, so a `view.render` shows the body land where the dots end). All three read `null` with empty hands, so their widgets are not drawn |
 | `record.<name>` | (since 2026-12-07) the record `name` of the player's runs beside the world (`record.set`, `design/records.md`): a number; `null` until it is set and after `record.remove`, and then a widget bound to it is not drawn |
 | `vehicle.speed_mps`, `vehicle.speed_kmh`, `vehicle.gear`, `vehicle.engine_rpm` | (since 2026-12-07) the vehicle the character is seated in (`vehicle.enter`, `design/vehicle-dynamics.md`): how fast it moves in m/s and in km/h, the gear in use (a negative one is reverse) and the engine's turns per minute; `null` on foot, and the last two for a vehicle without a drivetrain. The built-in profile

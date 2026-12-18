@@ -330,8 +330,8 @@ impl Surface {
 
     /// The engine's numbers for a surface every world has, by the name of its material
     /// (`vehicle-dynamics-research.md`, *2.7*, after Gillespie 1992, chapter 4, and Wong 2008,
-    /// chapter 3): `None` for any other name. Wet asphalt is dry asphalt under rain, which the
-    /// simulation reads from the environment ([`crate::environment::Environment::rain`]).
+    /// chapter 3): `None` for any other name. Wet asphalt is dry asphalt on soaked ground, which
+    /// the simulation reads from the environment ([`crate::Environment::ground_wetness`]).
     ///
     /// Mud, deep mud, sand, a ploughed field and snow are soft ([`Surface::soft`]): a wheel
     /// sinks into them and leaves a rut, and their rolling resistance is what a wheel in a
@@ -371,16 +371,18 @@ impl Surface {
         Some(surface)
     }
 
-    /// The same surface under rain: its friction times `1 - rain * [`RAIN_GRIP_LOSS`]`, its
-    /// rolling resistance as it was. `rain` is the environment's, 0 to 1.
-    pub fn wet(self, rain: f64) -> Surface {
-        let rain = if rain.is_finite() {
-            rain.clamp(0.0, 1.0)
+    /// The same surface on ground of wetness `wetness`: its friction times
+    /// `1 - wetness * [`RAIN_GRIP_LOSS`]`, its rolling resistance as it was. `wetness` is how
+    /// wet the ground is, 0 to 1 ([`crate::Environment::ground_wetness`]): the environment's
+    /// rain in a world of steady rain, less while a shower wets it, more while it dries.
+    pub fn wet(self, wetness: f64) -> Surface {
+        let wetness = if wetness.is_finite() {
+            wetness.clamp(0.0, 1.0)
         } else {
             0.0
         };
         Surface {
-            friction: self.friction * (1.0 - RAIN_GRIP_LOSS * rain),
+            friction: self.friction * (1.0 - RAIN_GRIP_LOSS * wetness),
             rolling_resistance: self.rolling_resistance,
             soft: self.soft,
         }
@@ -415,7 +417,7 @@ impl Surface {
     }
 }
 
-/// How much of a surface's grip rain takes at its fullest: wet asphalt keeps 0.7 of dry
+/// How much of a surface's grip a soaked ground takes: wet asphalt keeps 0.7 of dry
 /// (0.6 to 0.8 in the research's table).
 pub const RAIN_GRIP_LOSS: f64 = 0.3;
 

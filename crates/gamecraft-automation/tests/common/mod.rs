@@ -18,6 +18,7 @@ pub mod vehicle_hud;
 use gamecraft_automation::{
     Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
 };
+use gamecraft_project::streaming::{StreamCost, Streamer, StreamingReport, StreamingSettings};
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -154,9 +155,42 @@ pub struct Seen {
 /// for is left out, so the host answers with the document's frames.
 pub struct FakePictures {
     pub seen: Rc<RefCell<Vec<Seen>>>,
+    /// The streamer `view.streaming` set, by the real rule: this fake draws nothing, so it
+    /// keeps no entity and no chunk, and leaves none out.
+    pub streamer: Option<Streamer>,
+    /// What `view.streaming` says of the last change's cost, as a renderer that keeps a scene
+    /// would count it: a test's to set.
+    pub last_cost: Rc<RefCell<Option<StreamCost>>>,
 }
 
 impl Pictures for FakePictures {
+    fn set_streaming(&mut self, settings: Option<StreamingSettings>) -> Result<(), String> {
+        // As the renderer does: the new rule starts where the one before stood.
+        let point = self.streamer.as_ref().and_then(Streamer::point);
+        let mut streamer = settings
+            .map(Streamer::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let (Some(streamer), Some(point)) = (streamer.as_mut(), point) {
+            streamer.update(point, None);
+        }
+        self.streamer = streamer;
+        Ok(())
+    }
+
+    fn set_view_point(&mut self, eye: [f64; 3]) {
+        if let Some(streamer) = self.streamer.as_mut() {
+            streamer.update(eye, None);
+        }
+    }
+
+    fn streaming(&mut self) -> Option<StreamingReport> {
+        let streamer = self.streamer.as_ref()?;
+        let mut report = streamer.report();
+        report.last_change = *self.last_cost.borrow();
+        Some(report)
+    }
+
     fn render(
         &mut self,
         world: &World,
@@ -222,9 +256,27 @@ impl Pictures for FakePictures {
 
 /// A host with the fake renderer, and what it is handed.
 pub fn host_with_pictures(host: Host) -> (Host, Rc<RefCell<Vec<Seen>>>) {
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let host = host.with_pictures(Box::new(FakePictures { seen: seen.clone() }));
+    let (host, seen, _) = host_with_pictures_cost(host);
     (host, seen)
+}
+
+pub type PicturesWithCost = (
+    Host,
+    Rc<RefCell<Vec<Seen>>>,
+    Rc<RefCell<Option<StreamCost>>>,
+);
+
+/// [`host_with_pictures`], and what the fake pictures will say of the last change's cost
+/// ([`FakePictures::last_cost`]).
+pub fn host_with_pictures_cost(host: Host) -> PicturesWithCost {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let last_cost = Rc::new(RefCell::new(None));
+    let host = host.with_pictures(Box::new(FakePictures {
+        seen: seen.clone(),
+        streamer: None,
+        last_cost: last_cost.clone(),
+    }));
+    (host, seen, last_cost)
 }
 
 /// A window's frame for `view.screenshot` in tests: [`PNG_1X1`] and what the fake window says

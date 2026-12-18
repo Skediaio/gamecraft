@@ -1,0 +1,624 @@
+{
+  "gamecraft": 1,
+  "name": "Hearthward",
+  "seed": 11,
+  "terrain": {
+    "size_m": 64.0,
+    "cell_m": 1.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    },
+    "layers": [
+      {
+        "name": "heath",
+        "color": [
+          0.3,
+          0.33,
+          0.16
+        ],
+        "roughness": 0.95
+      }
+    ]
+  },
+  "environment": {
+    "time_of_day_h": 19.4,
+    "day_of_year": 290,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 230.0,
+    "wind_speed_mps": 2.0,
+    "cloud_cover": 0.35,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "view": {
+    "camera": {
+      "fov_deg": 70.0
+    }
+  },
+  "next_entity_id": 8,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Warden's Stone",
+      "position": [
+        -14.0,
+        0.0,
+        -2.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            1.6,
+            0.6
+          ],
+          "color": [
+            0.42,
+            0.41,
+            0.38
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Handing Stone",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.8,
+            0.05,
+            1.8
+          ],
+          "color": [
+            0.62,
+            0.56,
+            0.44
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Hearth",
+      "position": [
+        16.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            2.6,
+            0.4,
+            2.6
+          ],
+          "color": [
+            0.26,
+            0.24,
+            0.23
+          ],
+          "solid": false
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 2.0,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "light",
+          "color": [
+            1.0,
+            0.55,
+            0.2
+          ],
+          "intensity_cd": 900.0,
+          "range_m": 18.0,
+          "on": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Cairn North",
+      "position": [
+        8.0,
+        0.0,
+        -9.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.0,
+            1.2,
+            1.0
+          ],
+          "color": [
+            0.38,
+            0.37,
+            0.35
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Cairn South",
+      "position": [
+        -6.0,
+        0.0,
+        9.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "color": [
+            0.38,
+            0.37,
+            0.35
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Ana",
+      "position": [
+        -10.0,
+        0.0,
+        3.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0,
+          "throw": {}
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Bo",
+      "position": [
+        5.0,
+        0.0,
+        3.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0,
+          "throw": {}
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player"
+          ]
+        }
+      ]
+    }
+  ],
+  "vars": {
+    "carrier": "none",
+    "last_carrier": "none",
+    "passes": 0.0,
+    "phase": 0.0,
+    "placed": 0.0
+  },
+  "objectives": [
+    {
+      "id": "hearth",
+      "title": "Carry the ember to the hearth, handing it on at least once",
+      "status": "open",
+      "hidden": false
+    }
+  ],
+  "triggers": [
+    {
+      "id": "welcome",
+      "when": {
+        "event": "start"
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": {
+              "key": "hearthward.msg_welcome"
+            }
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "played",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      },
+      "if": {
+        "var": "phase",
+        "op": "==",
+        "value": 1.0
+      },
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "warden"
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "warden",
+      "when": {
+        "event": "timer",
+        "timer": "warden"
+      },
+      "if": {
+        "var": "placed",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "entity.add",
+          "params": {
+            "components": [
+              {
+                "color": [
+                  0.95,
+                  0.42,
+                  0.12
+                ],
+                "kind": "box",
+                "size": [
+                  0.3,
+                  0.3,
+                  0.3
+                ],
+                "type": "shape"
+              },
+              {
+                "friction": 0.8,
+                "mass_kg": 2.0,
+                "restitution": 0.05,
+                "type": "body"
+              },
+              {
+                "color": [
+                  1.0,
+                  0.5,
+                  0.18
+                ],
+                "intensity_cd": 120,
+                "on": true,
+                "range_m": 8,
+                "type": "light"
+              },
+              {
+                "tags": [
+                  "ember"
+                ],
+                "type": "tags"
+              }
+            ],
+            "name": "Ember",
+            "position": [
+              -12.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "placed",
+            "value": 1
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "placed",
+      "when": {
+        "event": "var",
+        "name": "placed"
+      },
+      "if": {
+        "var": "placed",
+        "op": "==",
+        "value": 1.0
+      },
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "round"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 6,
+            "text": {
+              "key": "hearthward.msg_placed"
+            }
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "put-down",
+      "when": {
+        "event": "put_down",
+        "target": "tag:ember"
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "carrier",
+            "value": "none"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "thrown",
+      "when": {
+        "event": "thrown",
+        "target": "tag:ember"
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "carrier",
+            "value": "none"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "won",
+      "when": {
+        "event": "enter",
+        "zone": "Hearth",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "objective": "hearth",
+            "status": "open"
+          },
+          {
+            "expr": "variable(\"carrier\") == text(id($who)) && variable(\"passes\") >= 1.0"
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "hearth",
+            "status": "done"
+          }
+        },
+        {
+          "command": "timer.stop",
+          "params": {
+            "id": "round"
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 900,
+              "on": true,
+              "range_m": 18,
+              "type": "light"
+            },
+            "id": "Hearth"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 12,
+            "text": {
+              "key": "hearthward.msg_won"
+            }
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "hand-it-on",
+      "when": {
+        "event": "enter",
+        "zone": "Hearth",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "objective": "hearth",
+            "status": "open"
+          },
+          {
+            "expr": "variable(\"carrier\") == text(id($who)) && variable(\"passes\") < 1.0"
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "role": "warning",
+            "seconds": 5,
+            "text": {
+              "key": "hearthward.msg_hand_on"
+            }
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "lost",
+      "when": {
+        "event": "timer",
+        "timer": "round"
+      },
+      "if": {
+        "objective": "hearth",
+        "status": "open"
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "hearth",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "warning",
+            "seconds": 12,
+            "text": {
+              "key": "hearthward.msg_lost"
+            }
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 2
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    }
+  ],
+  "scripts": [
+    {
+      "id": "picked",
+      "when": {
+        "event": "picked_up",
+        "target": "tag:ember"
+      },
+      "source": "// Hearthward's hand-off rule: the ember was taken. A keeper who is not the one who\n// held it last has had it handed on, and the hearth will take it from them.\nlet who = text(event.who);\nlet last = variable(\"last_carrier\");\nif last != \"none\" && last != who {\n  emit(\"var.set\", #{name: \"passes\", add: 1});\n  emit(\"message.show\", #{text: #{key: \"hearthward.msg_passed\"}, seconds: 4, role: \"objective\"});\n}\nemit(\"var.set\", #{name: \"last_carrier\", value: who});\nemit(\"var.set\", #{name: \"carrier\", value: who});"
+    }
+  ],
+  "timers": [
+    {
+      "id": "warden",
+      "duration_s": 15.0
+    },
+    {
+      "id": "round",
+      "duration_s": 120.0
+    }
+  ]
+}

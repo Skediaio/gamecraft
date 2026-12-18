@@ -761,3 +761,51 @@ fn models_that_share_an_image_use_one_gpu_texture_and_draw_as_before() {
     );
     assert_eq!(two, one + three, "the old image's texture was freed");
 }
+
+/// Reading off the frame (`docs/design/streaming.md`): a model read ahead of the build is
+/// drawn as the model the build reads itself, pixel for pixel, and the build then reads
+/// nothing; a read made from other bytes than the renderer holds, or before the file was
+/// there, is not used.
+#[test]
+fn a_model_read_ahead_draws_as_one_the_build_reads_and_a_stale_read_is_not_used() {
+    use gamecraft_render::read_model_ahead;
+    use std::collections::BTreeMap;
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let files = |path: &str, bytes: &[u8]| -> BTreeMap<String, Vec<u8>> {
+        [(path.to_string(), bytes.to_vec())].into_iter().collect()
+    };
+    // Read by the build: once for the room it takes, once for its upload.
+    r.provide_asset("models/plain.glb", CRATE.to_vec());
+    let plain = crate_shot(&mut r, "models/plain.glb");
+    assert_eq!(r.model_reads(), (0, 2));
+    // Read ahead, from the bytes the renderer holds: the build reads nothing.
+    r.provide_model_ahead(read_model_ahead(
+        "models/ahead.glb",
+        &files("models/ahead.glb", CRATE),
+    ));
+    r.provide_asset("models/ahead.glb", CRATE.to_vec());
+    let ahead = crate_shot(&mut r, "models/ahead.glb");
+    assert_eq!(
+        r.model_reads(),
+        (2, 2),
+        "both reads taken from the read ahead"
+    );
+    same_picture("read ahead and read by the build", &plain, &ahead);
+    // Read ahead from other bytes (an older version of the file): not used.
+    r.provide_asset("models/stale.glb", CRATE.to_vec());
+    r.provide_model_ahead(read_model_ahead(
+        "models/stale.glb",
+        &files("models/stale.glb", FENCE),
+    ));
+    let stale = crate_shot(&mut r, "models/stale.glb");
+    assert_eq!(r.model_reads(), (2, 4), "the build read it itself");
+    same_picture("a stale read ahead", &plain, &stale);
+    // Read ahead before its file was there (the read failed): not used once the file is.
+    r.provide_model_ahead(read_model_ahead("models/late.glb", &BTreeMap::new()));
+    r.provide_asset("models/late.glb", CRATE.to_vec());
+    let late = crate_shot(&mut r, "models/late.glb");
+    assert_eq!(r.model_reads(), (2, 6));
+    same_picture("a read ahead of a file that came later", &plain, &late);
+}

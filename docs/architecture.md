@@ -56,7 +56,10 @@ is read first, an older document is brought up and a newer one refused: `design/
   `date` (and `longitude_deg`, `utc_offset_h`, `time_scale`) has a clock that runs while it
   plays: the simulation writes the time into the running world's environment every tick, and
   `gamecraft-world`'s `sky` gives the sun, the moon and the sidereal time of that moment
-  (`design/clock.md`); a world without one is as it was. `dark_night` (absent: on where the
+  (`design/clock.md`); a world without one is as it was. `wetness` (absent: as wet as it
+  rains) is how wet the ground is, which the simulation moves towards the rain every tick
+  while the world plays, at `wetting_rate_per_s` and `drying_rate_per_s`, and every tyre
+  reads (`design/vehicle-dynamics.md`, *Step 2*). `dark_night` (absent: on where the
   clock runs) says whether the night is dark, which the renderer draws (`design/clock.md`,
   *The night*). `ground_albedo` (absent: the renderer's own choice) is the colour of the ground's
   light bounce into the shade (`design/clock.md`, *The bounce*).
@@ -142,7 +145,11 @@ removal, a wrong line) is read again as JSON values, so every refusal keeps its 
 packs are layered by id into slots (string id, pack, layer, file), and the world is assembled
 typed, as a `gamecraft_world::Document`: the small JSON of the merged `world.json` fields is read
 once and the entities are moved in; `World::from_document` places, checks and validates them as
-`from_json` does, putting each entity straight into the world's map of entities. The layering
+`from_json` does, putting each entity straight into the world's map of entities. With `near`
+the open is in two steps (`design/streaming.md`, *Opening from the cells' files*): the cell
+files within the radius are read first, nearest first, and loaded with `Project::load_cells`, a
+picture is drawn from that part, and before any other command the rest is read, each file
+checked as it is read, and the whole is loaded with `Project::load`. The layering
 keeps one index of string ids for all that follows (the parents, the root pack's files), and a
 layer split into cells is read through its cells, never copied into one list. The root pack's
 files stay as they are: a line is made anew from the world only where the world says more than
@@ -280,7 +287,9 @@ engine's `plants` module, so a VisionCraft API change touches one adapter.
 
 What GameCraft needs and VisionCraft's renderer does not have is built in VisionCraft. Known
 gaps today: skeletal animation, camera-relative rendering for very large worlds, streaming of
-terrain chunks by distance, and statistics per level of detail (the renderer counts a frame's
+terrain chunks by distance (GameCraft's adapter keeps only the chunks of the cells round the
+viewer since 2026-12-10, `design/streaming.md`, by whole builds; the renderer loads none by
+itself), and statistics per level of detail (the renderer counts a frame's
 instances and triangles only; the adapter counts what each model drew per level again by the
 renderer's rule, `gamecraft-render/src/culling.rs`), and a depth bias per material (the
 reversed-Z depth buffer came with VisionCraft v0.2.4, 2026-12-01; the adapter chooses each

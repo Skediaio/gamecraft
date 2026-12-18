@@ -636,6 +636,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: None,
         unit_m: Some(0.01),
         fps: None,
+        get_up: crate::skin::Moments::default(),
         options: Options::default(),
     };
     let gltf_recipe = Recipe {
@@ -645,6 +646,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: Some("walk".to_string()),
         unit_m: None,
         fps: Some(30.0),
+        get_up: crate::skin::Moments::default(),
         options: Options {
             speed_mps: Some(1.2),
             ..Options::default()
@@ -690,6 +692,7 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
         animation: None,
         unit_m: None,
         fps: None,
+        get_up: crate::skin::Moments::default(),
         options: Options::default(),
     };
     let mut read_file = |path: &str| {
@@ -699,9 +702,13 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
             .ok_or_else(|| format!("{path}: no such file beside the model"))
     };
     let (again, report) = build(&as_clip, &target, &mut read_file).expect("the clip file builds");
-    assert_eq!(again.name, "captured");
+    // The recipe's `name` is the name the clip plays under, as it is for a motion file: the
+    // file's own clip is `captured`, and the list plays it as `again`.
+    assert_eq!(again.name, "again");
+    assert_eq!(report.name, "again");
     assert_eq!(report.scheme, "clip file");
-    assert!(report.notes[0].contains("as it is"));
+    assert!(report.notes[0].contains("as it is"), "{report:?}");
+    assert!(report.notes[0].contains("`captured`"), "{report:?}");
     // Missing files and broken lists are errors in words.
     let err = build(&recipe, &target, &mut |_| {
         Err("walk.bvh: it is not in the pack".to_string())
@@ -727,6 +734,50 @@ fn the_clip_list_round_trips_and_builds_through_the_host() {
             .unwrap_err()
             .contains("`clip` is not a key")
     );
+}
+
+#[test]
+fn a_recipe_declares_the_moments_of_a_get_up_clip() {
+    use serde_json::json;
+    let list = br#"{"gamecraft_clips": 1, "clips": [
+        {"name": "get_up", "clip": "get-up.clip.json", "interruptible_s": 0.9, "weight_bearing_s": 1.4},
+        {"name": "again", "clip": "get-up.clip.json", "interruptible_s": 0},
+        {"name": "plain", "clip": "get-up.clip.json"}]}"#;
+    let read = read_list(list).expect("the list reads");
+    assert_eq!(
+        read[0].get_up,
+        crate::skin::Moments {
+            interruptible_s: Some(0.9),
+            weight_bearing_s: Some(1.4),
+        }
+    );
+    assert_eq!(
+        read[1].get_up,
+        crate::skin::Moments {
+            interruptible_s: Some(0.0),
+            weight_bearing_s: None,
+        }
+    );
+    assert_eq!(read[2].get_up, crate::skin::Moments::default());
+    // The list round-trips them, and only them.
+    let written = serde_json::to_value(write_list(&read)).unwrap();
+    assert_eq!(written["clips"][0]["interruptible_s"], json!(0.9));
+    assert_eq!(written["clips"][0]["weight_bearing_s"], json!(1.4));
+    assert_eq!(written["clips"][1]["interruptible_s"], json!(0.0));
+    assert!(written["clips"][1].get("weight_bearing_s").is_none());
+    assert!(written["clips"][2].get("interruptible_s").is_none());
+    assert!(written["clips"][2].get("weight_bearing_s").is_none());
+    // A number out of range is refused by name.
+    for (field, value) in [("interruptible_s", "-1"), ("weight_bearing_s", "5000")] {
+        let bad = format!(
+            "{{\"gamecraft_clips\": 1, \"clips\": [{{\"name\": \"get_up\", \"clip\": \"c.json\", \"{field}\": {value}}}]}}"
+        );
+        let err = read_list(bad.as_bytes()).unwrap_err();
+        assert!(
+            err.contains(&format!("`{field}` is not a number between 0 and 3600")),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -872,5 +923,67 @@ fn a_model_drawn_at_a_scale_takes_the_clip_in_its_own_units() {
         verdict.lowest_foot_m.abs() < 0.01,
         "{}",
         verdict.lowest_foot_m
+    );
+}
+
+/// A recipe of a clip file renames the clip it takes: the recipe's `name` is the name the clip
+/// plays under, as it is for a motion file (engines' import settings do the same;
+/// `decisions.md`, 2026-12-11). One clip file gives two clips under two names, a recipe that
+/// gives the name the file has changes nothing, and the report says the name the file has.
+#[test]
+fn a_recipe_of_a_clip_file_renames_its_clip() {
+    let target = Target::canonical();
+    let (walk, _) =
+        retarget(&bvh_source(), &target, "walk", &Options::default()).expect("it retargets");
+    let mut nod = walk;
+    nod.name = "nod".to_string();
+    nod.speed_mps = 0.0;
+    let files: BTreeMap<String, Vec<u8>> = [(
+        "clips/nod.clip.json".to_string(),
+        serde_json::to_vec(&nod.to_json()).expect("the clip file is written"),
+    )]
+    .into_iter()
+    .collect();
+    let list = br#"{"gamecraft_clips": 1, "clips": [
+        {"name": "bow", "clip": "clips/nod.clip.json"},
+        {"name": "nod", "clip": "clips/nod.clip.json"}
+    ]}"#;
+    let built = build_all(list, &target, &mut |path| {
+        files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("{path}: no such file beside the model"))
+    })
+    .expect("the list reads");
+    assert_eq!(built.len(), 2, "{built:?}");
+    let made: Vec<(Clip, Report)> = built
+        .iter()
+        .map(|(_, made)| made.as_ref().expect("it builds").clone())
+        .collect();
+    // The first plays as `bow`, the name of its recipe and not the one its file has.
+    assert_eq!(made[0].0.name, "bow");
+    assert_eq!(made[0].1.name, "bow");
+    assert_eq!(made[1].0.name, "nod");
+    // Both are the file's clip, keys and all.
+    for (clip, report) in &made {
+        assert_eq!(clip.times, nod.times);
+        assert_eq!(clip.tracks, nod.tracks);
+        assert_eq!(clip.speed_mps, 0.0);
+        assert_eq!(report.scheme, "clip file");
+        assert_eq!(report.mapped.len(), nod.tracks.len());
+    }
+    // The report says the name it plays under and the one its file has; a recipe that gives
+    // the file's own name has nothing to say of it.
+    let notes: Vec<&str> = made[0].1.notes.iter().map(String::as_str).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("clips/nod.clip.json")
+            && notes[0].contains("`bow`")
+            && notes[0].contains("`nod`"),
+        "{notes:?}"
+    );
+    assert_eq!(
+        made[1].1.notes,
+        vec!["clips/nod.clip.json is a clip file: it is played as it is".to_string()]
     );
 }

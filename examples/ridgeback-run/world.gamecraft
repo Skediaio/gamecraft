@@ -30673,7 +30673,7 @@
               "travel_m": 0.34,
               "bump_stop_m": 0.1,
               "wheel_mass_kg": 38.0,
-              "tyre_pressure_kpa": 190.0,
+              "tyre_pressure_kpa": 150.0,
               "tyre_width_m": 0.26,
               "tyre_sidewall_m": 0.17
             },
@@ -30693,7 +30693,7 @@
               "travel_m": 0.34,
               "bump_stop_m": 0.1,
               "wheel_mass_kg": 38.0,
-              "tyre_pressure_kpa": 190.0,
+              "tyre_pressure_kpa": 150.0,
               "tyre_width_m": 0.26,
               "tyre_sidewall_m": 0.17
             },
@@ -30712,7 +30712,7 @@
               "travel_m": 0.34,
               "bump_stop_m": 0.1,
               "wheel_mass_kg": 38.0,
-              "tyre_pressure_kpa": 190.0,
+              "tyre_pressure_kpa": 150.0,
               "tyre_width_m": 0.26,
               "tyre_sidewall_m": 0.17
             },
@@ -30731,7 +30731,7 @@
               "travel_m": 0.34,
               "bump_stop_m": 0.1,
               "wheel_mass_kg": 38.0,
-              "tyre_pressure_kpa": 190.0,
+              "tyre_pressure_kpa": 150.0,
               "tyre_width_m": 0.26,
               "tyre_sidewall_m": 0.17
             }
@@ -30834,7 +30834,7 @@
           },
           "brakes": {
             "torque_nm": 2400.0,
-            "bias": 0.6,
+            "bias": 0.86,
             "handbrake_wheels": [
               2,
               3

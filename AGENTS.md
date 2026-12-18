@@ -242,20 +242,23 @@ Run `cargo test -p gamecraft-engine --test it panic_hunt` if you added or change
 of a merge straight to main. A theme that takes several branches (the vehicle sprint, an AI
 step) is an *epic*: a branch `epic/<name>` cut from main with one draft pull request into main
 whose description is the epic's checklist. Task branches are cut from the epic branch and merged
-into it. A single fix is a small pull request of its own. While a pull request is a draft, CI
-runs only the `quick` job (formatting, clippy over the workspace and the window with its sound,
-layers, wasm and the tests of xtask, about a quarter of an hour); marked ready (`gh pr ready`),
-the full gate runs. Main is moved to the pull request's head by a fast-forward once the full
-gate is green, and GitHub marks the pull request merged; main is merged into an open epic every
-day, and an epic lives a few days at most (`docs/releasing.md`, *Pull requests*).
-CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in
-`cargo xtask gpu-tests --shard N/M` jobs (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`, twelve now;
-a test keeps the matrix of `ci.yml` equal to it), two picture tests at a time, on a branch and again
-on a tagged commit (`docs/releasing.md`). List every new integration test of the affected packages in
+into it. A single fix is a small pull request of its own. GitHub runs as little as possible
+(owner, 2026-12-16): nothing on a push, and on a pull request, draft or ready, only the light
+jobs `quick` and `quick-tests` (formatting, clippy over the workspace and the window with its
+sound, layers, wasm, the tests of xtask and of the crates the pull request changes; about a
+quarter of an hour). The full gate is `cargo xtask ci` on the build server, run before a merge;
+on GitHub it runs only in the release workflow (`docs/releasing.md`). Main is moved to the pull
+request's head by a fast-forward once that gate is green, and GitHub marks the pull request
+merged; main is merged into an open epic every day, and an epic lives a few days at most
+(`docs/releasing.md`, *Pull requests*).
+The release gate (`ci.yml`) runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the
+pictures in `cargo xtask gpu-tests --shard N/M` jobs (sixteen shards, `SHARD_COUNT` of
+`xtask/src/gpu_tests.rs`; a test keeps the matrix of `ci.yml` equal to it), two picture tests at
+a time. List every new integration test of the affected packages in
 `xtask/src/gpu_tests.rs`; a unit test checks the lists. Tests that need a GPU skip when no
-adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure. A
-`check-windows` job runs `cargo check` of the programs for `x86_64-pc-windows-msvc` on every
-run, since a release also builds them on a Windows runner (`docs/releasing.md`).
+adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure. The release gate
+also has `check-windows`, a `cargo check` of the programs for `x86_64-pc-windows-msvc`, since a
+release builds them on a Windows runner (`docs/releasing.md`).
 
 A new command comes with: its spec with a runnable example, a test of what it does, a test that
 bad parameters give an error that names the parameter, and a line in `docs/control-protocol.md`.

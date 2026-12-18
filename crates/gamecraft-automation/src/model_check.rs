@@ -41,8 +41,9 @@ const VEHICLE_FIELDS: [&str; 17] = [
     "zones",
     "sound",
 ];
-const SEAT_FIELDS: [&str; 10] = [
-    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "mount",
+const SEAT_FIELDS: [&str; 13] = [
+    "id", "role", "position", "exit", "yaw_deg", "camera", "eye", "door", "weapons", "posture",
+    "cushion", "feet", "mount",
 ];
 
 /// The command's id.
@@ -708,13 +709,22 @@ mod tests {
             "yaw_deg": 180.0,
             "camera": {"mode": "fixed", "position": [0.0, 2.0, 3.0], "look_at": [0.0, 0.5, -8.0]},
             "eye": [0.0, 1.2, 0.0], "door": false, "weapons": false,
+            "cushion": [0.4, 0.5, 0.2], "feet": [0.4, 0.1, -0.3],
             "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 1.1, 0.2],
                       "muzzle": [0.0, 1.2, -0.8], "launcher": {}}
         });
-        let read = serde_json::from_value::<gamecraft_world::Seat>(seat.clone()).unwrap();
-        let Value::Object(written) = serde_json::to_value(&read).unwrap() else {
-            panic!("a seat is written as an object")
-        };
+        // A seat whose occupant stands has no cushion: its `posture` is written by a second.
+        let standing = json!({
+            "id": "ring", "position": [0.4, 0.1, 0.8], "exit": [1.6, 0.0, 0.8], "posture": "stand"
+        });
+        let mut written = serde_json::Map::new();
+        for one in [&seat, &standing] {
+            let read = serde_json::from_value::<gamecraft_world::Seat>(one.clone()).unwrap();
+            let Value::Object(fields) = serde_json::to_value(&read).unwrap() else {
+                panic!("a seat is written as an object")
+            };
+            written.extend(fields);
+        }
         let unknown: Vec<&str> = SEAT_FIELDS
             .iter()
             .copied()
@@ -734,11 +744,11 @@ mod tests {
             "a seat has {unchecked:?}, and `model.check`'s and `asset.import`'s `vehicle` \
              would refuse them as unknown: add them to `SEAT_FIELDS`"
         );
-        // The seat, with everything, goes through the check.
-        let params =
-            json!({"vehicle": {"wheels": [{"position": [0.8, 0, -1.3]}], "seats": [seat]}});
+        // The seats, with everything, go through the check.
+        let params = json!({"vehicle": {"wheels": [{"position": [0.8, 0, -1.3]}],
+                                        "seats": [seat, standing]}});
         let p = Fields::new("model.check", "parameter", Some(&params), &["vehicle"]).unwrap();
         let shape = vehicle_shape("model.check", &p).unwrap().unwrap();
-        assert_eq!(shape.seats, vec!["gunner".to_string()]);
+        assert_eq!(shape.seats, vec!["gunner".to_string(), "ring".to_string()]);
     }
 }

@@ -320,10 +320,56 @@ struct Started {
     /// Why the world has no ground, when its heightmap's tiles could not be loaded: the page
     /// says it ([`crate::web::ground_missing`]).
     ground: Option<String>,
+    /// The session the page names with `?net=`, which it joins once its frames run steady
+    /// ([`LateJoin`]). Read once, here: the address is not asked of the page's URL again
+    /// after the join, or a page would join again each frame.
+    net: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
 type Pending = std::rc::Rc<std::cell::RefCell<Option<Result<Started, String>>>>;
+
+/// A frame this short, three in a row, says a page's frames run steady.
+const STEADY_FRAME_S: f64 = 0.5;
+const STEADY_FRAMES: u32 = 3;
+/// The frame by which a page joins its session, however slow its frames are.
+const LATEST_JOIN_FRAME: u32 = 12;
+
+/// A session a page names with `?net=` and joins once its frames run steady
+/// ([`App::frame`]). The first frames of a page compile the pipelines it draws with, in one
+/// frame of 55 to 150 seconds on a software adapter, and a seat that sends nothing for
+/// `timeout_ticks` (ten seconds) is let go: a page that joins at once is out of the round
+/// before it drew one. Three frames in a row under half a second, or the twelfth frame: a
+/// slow machine joins too, and returns to its seat when the server lets it go
+/// ([`Game::join_returning`]).
+#[derive(Default)]
+struct LateJoin {
+    /// The session's address, until the page joined it.
+    url: Option<String>,
+    frames: u32,
+    fast: u32,
+}
+
+impl LateJoin {
+    /// Counts a frame that took `frame_s` seconds: the address to join, once the frames run
+    /// steady; `None` while they do not, and once joined.
+    fn wants(&mut self, frame_s: f64) -> Option<&str> {
+        self.url.as_deref().filter(|_| {
+            self.frames = self.frames.saturating_add(1);
+            self.fast = if frame_s.is_finite() && frame_s <= STEADY_FRAME_S {
+                self.fast.saturating_add(1)
+            } else {
+                0
+            };
+            self.fast >= STEADY_FRAMES || self.frames >= LATEST_JOIN_FRAME
+        })
+    }
+
+    /// The page joined: nothing is asked again.
+    fn joined(&mut self) {
+        self.url = None;
+    }
+}
 
 /// Keeps the cursor of `window` inside it, visible and free to move, while `on` (the game
 /// master's camera looks with a drag of the right button, so a long drag must not leave the
@@ -383,6 +429,8 @@ struct App {
     control: Option<Control>,
     #[cfg(target_arch = "wasm32")]
     pending: Pending,
+    /// The session the page joins once its frames run steady (`?net=`).
+    late_join: LateJoin,
 }
 
 impl App {
@@ -415,6 +463,7 @@ impl App {
             control: None,
             #[cfg(target_arch = "wasm32")]
             pending: Pending::default(),
+            late_join: LateJoin::default(),
         }
     }
 
@@ -455,6 +504,17 @@ impl App {
             .map_or(0.0, |t| now.duration_since(t).as_secs_f64());
         self.last_frame = Some(now);
         let Some(game) = &mut self.game else { return };
+        // `?net=`: the page joins once its frames run steady ([`LateJoin`]), and returns to
+        // its seat when the server lets it go.
+        if let Some(url) = self.late_join.wants(frame_s).map(str::to_string) {
+            self.late_join.joined();
+            tell(&format!(
+                "The page's frames run steady; it joins the session at {url}"
+            ));
+            if let Err(e) = game.join_returning(&url) {
+                tell(&format!("?net={e}"));
+            }
+        }
         // Opened on the first frame: the browser reports pads only once the page is running.
         let pads = self.pads.get_or_insert_with(Pads::new);
         game.set_pad_config(self.pad_config);
@@ -468,6 +528,9 @@ impl App {
         for line in game.take_notices() {
             tell(&line);
         }
+        // The page's network session, for a test or a tool that reads the page.
+        #[cfg(target_arch = "wasm32")]
+        crate::web::net_state(&game.net_brief().to_string());
         // Quit on the pause menu: the window closes as when its own close button is used.
         if game.take_quit() {
             self.closing = true;
@@ -514,7 +577,14 @@ impl App {
         // The first frame is the dearest (the model files read, the scene built and
         // uploaded): how long it took is said once, in its parts.
         let clock = Instant::now();
-        let files = game.take_assets();
+        // A live frame takes the files that are in and never reads one: the reader's threads
+        // do (`asset_reader`). The first frame alone waits for them, so that a window opens
+        // on the whole picture (its `model files` time below is that wait).
+        let files = if self.first_frame_told {
+            game.poll_assets()
+        } else {
+            game.take_assets()
+        };
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
         // The surface draws at the window's size before the frame, also when the resize came
         // before the GPU existed, or when no event told it (`Screen`).
@@ -524,6 +594,7 @@ impl App {
         }
         if let Some(gpu) = self.screen.gpu() {
             gpu.view.provide_assets(files);
+            gpu.view.provide_models_ahead(game.take_models_ahead());
             let drew = gpu.draw(game);
             if drew && !self.first_frame_told {
                 self.first_frame_told = true;
@@ -554,7 +625,8 @@ impl App {
             // The model files that arrived go to the view first, so a frame taken now shows
             // what the next frame shows.
             Some(gpu) => {
-                gpu.view.provide_assets(game.take_assets());
+                gpu.view.provide_assets(game.poll_assets());
+                gpu.view.provide_models_ahead(game.take_models_ahead());
                 control.serve(game, &mut Frames { gpu }, &mut out);
             }
             None => {
@@ -570,7 +642,13 @@ impl App {
             return;
         };
         match result {
-            Ok(Started { game, gpu, ground }) => {
+            Ok(Started {
+                game,
+                gpu,
+                ground,
+                net,
+            }) => {
+                self.late_join.url = net;
                 self.game = Some(game);
                 self.screen.set(gpu);
                 crate::web::ready();
@@ -659,12 +737,30 @@ impl ApplicationHandler for App {
                     let sounds = crate::web::load_sounds().await;
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
-                    let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
+                    let mut gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
+                    // The page streams its cells within a memory budget: a page has far less
+                    // memory than a native host (`docs/design/streaming.md`, *The browser*).
+                    // An eighth of what the browser says the device has, `?memory=<MiB>` over
+                    // it and `?memory=0` for none; what was decided is told on the console.
+                    let (budget, decided) = crate::stream_budget::page_budget(
+                        crate::web::query("memory").as_deref(),
+                        crate::web::device_memory_gib(),
+                    );
+                    for line in &decided {
+                        tell(line);
+                    }
+                    if let Some(bytes) = budget.bytes
+                        && let Err(e) = gpu.view.stream_within_memory(bytes)
+                    {
+                        tell(&e);
+                    }
                     // The start menu first, the simulation waiting for Play; `?play=` starts
                     // at once. A bundled game (`web::bundled_world`): the page is titled with
                     // its name.
+                    // `?net=` joins a session, which plays at once too.
                     let start = crate::game::Start {
-                        menu: crate::web::query("play").is_none(),
+                        menu: crate::web::query("play").is_none()
+                            && crate::web::query("net").is_none(),
                         ..crate::game::Start::default()
                     };
                     let mut game = match game_name {
@@ -672,6 +768,18 @@ impl ApplicationHandler for App {
                         None => Game::open(world, &start)?,
                     };
                     game.set_bundle_fonts(crate::web::bundle_fonts());
+                    // The bundled game's languages, beside its world file (`design/locale.md`,
+                    // *A bundle*): one layer over the engine's own, before the first frame, so
+                    // the HUD and the messages by key speak them.
+                    if let Some(tables) = crate::web::load_bundle_languages().await {
+                        game.session_mut().set_locale_tables(&[tables]);
+                    }
+                    // Its HUD profiles and its menus, beside its world file too
+                    // (`design/hud.md`, *A bundle*): the page draws the game's own interface,
+                    // as a native window of the bundle does through `file.open`.
+                    if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
+                        game.set_bundle_interface(hud, menus);
+                    }
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.
@@ -685,6 +793,32 @@ impl ApplicationHandler for App {
                     // The user's own controls, volumes and settings the page kept, the
                     // browser's language, and `?lang=`, `?ui_scale=`, `?palette=`,
                     // `?reduce_motion=` over them for this page (`docs/design/locale.md`).
+                    // `?net=ws://host:port/`: the page joins the session a server serves there
+                    // (`gamecraft-cli serve --net`, a native window's `net.host`) and plays
+                    // the character the server gives its seat: once its frames run steady
+                    // (`App::frame`, [`LateJoin`]). A server that refuses is told on the
+                    // console, and the page plays its own world.
+                    let net = crate::web::query("net");
+                    if let Some(url) = &net {
+                        tell(&format!(
+                            "The page joins the session at {url} once its frames run steady"
+                        ));
+                    }
+                    // `?plan=<url>`: with `?net=`, the seat's plan the page follows once it is
+                    // seated (`Game::follow_plan`, as `--plan` natively).
+                    if let Some(url) = crate::web::query("plan") {
+                        match crate::web::fetch_text(&url).await {
+                            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                                Ok(plan) => {
+                                    if let Err(e) = game.follow_plan(&plan) {
+                                        tell(&format!("?plan={e}"));
+                                    }
+                                }
+                                Err(e) => tell(&format!("?plan={url}: it is not JSON: {e}")),
+                            },
+                            Err(e) => tell(&format!("?plan={e}")),
+                        }
+                    }
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
                     ));
@@ -732,7 +866,12 @@ impl ApplicationHandler for App {
                             .ok_or_else(|| format!("{path} was not fetched"))
                     }));
                     game.set_audio(audio);
-                    Ok(Started { game, gpu, ground })
+                    Ok(Started {
+                        game,
+                        gpu,
+                        ground,
+                        net,
+                    })
                 }
                 .await;
                 *pending.borrow_mut() = Some(started);
@@ -903,6 +1042,37 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
         Ok(settings) => game.session_mut().set_settings(settings),
         Err(e) => tell(&e),
     }
+    // `--net URL`: the window joins the session a server serves there, as a client, and
+    // plays the character the server gives its seat; it returns to the seat when the server
+    // lets it go.
+    if let Some(url) = &args.net
+        && let Err(e) = game.join_returning(url)
+    {
+        tell(&format!("--net {e}"));
+    }
+    // `--plan FILE`: with `--net`, the seat's plan the window follows once it is seated.
+    if let Some(path) = &args.plan {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(plan) => {
+                    if let Err(e) = game.follow_plan(&plan) {
+                        tell(&format!("--plan {}: {e}", path.display()));
+                    } else {
+                        tell(&format!(
+                            "GameCraft: following the plan {} once the server gives this \
+                             window a seat",
+                            path.display()
+                        ));
+                    }
+                }
+                Err(e) => tell(&format!("--plan {}: it is not JSON: {e}", path.display())),
+            },
+            Err(e) => tell(&format!(
+                "--plan {}: it cannot be read: {e}",
+                path.display()
+            )),
+        }
+    }
     let mut app = App::new(
         args.quality,
         args.shadow_filter,
@@ -959,11 +1129,23 @@ struct Frames<'a> {
 #[cfg(not(target_arch = "wasm32"))]
 impl crate::control::Window for Frames<'_> {
     fn picture(&mut self, game: &mut Game) -> Result<Rendered, String> {
+        // A picture on demand shows the world with every file in: it waits for the reader,
+        // so what it shows never depends on how far the reading was.
+        self.gpu.view.provide_assets(game.take_assets());
+        self.gpu.view.provide_models_ahead(game.take_models_ahead());
         take_picture(game, self.gpu)
     }
 
     fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
         self.gpu.view.played()
+    }
+
+    fn streaming(
+        &mut self,
+        game: &mut Game,
+        ask: gamecraft_automation::StreamingAsk,
+    ) -> Result<Option<gamecraft_render::StreamingReport>, String> {
+        self.gpu.view.streaming(game, ask)
     }
 }
 
@@ -1172,5 +1354,47 @@ pub fn run_web() {
             },
         )),
         Err(e) => crate::web::fail("GameCraft could not start", &e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod late_join_tests {
+    use super::*;
+
+    /// The first frame of `frames` at which a page with a session to join joins it.
+    fn joins_at(frames: &[f64]) -> Option<usize> {
+        let mut late = LateJoin {
+            url: Some("ws://127.0.0.1:1/".to_string()),
+            ..LateJoin::default()
+        };
+        frames
+            .iter()
+            .position(|frame_s| late.wants(*frame_s).is_some())
+    }
+
+    #[test]
+    fn a_page_joins_once_its_frames_run_steady_and_by_the_twelfth_frame_at_the_latest() {
+        // A machine with a GPU: the third quick frame.
+        assert_eq!(joins_at(&[0.0; 20]), Some(2));
+        // A software adapter, a second a frame: the twelfth frame, never one sooner.
+        assert_eq!(joins_at(&[1.2; 20]), Some(11));
+        // One long frame (a pipeline compiled) starts the count again; the frames before
+        // it promised nothing.
+        assert_eq!(joins_at(&[0.1, 0.1, 2.0, 0.1, 0.1, 0.1, 0.1]), Some(5));
+        assert_eq!(joins_at(&[0.1, 0.1, 0.49]), Some(2));
+        assert_eq!(joins_at(&[0.1, 0.1, 0.51, 0.1, 0.1, 0.1]), Some(5));
+        // A frame without a number is not a quick one.
+        assert_eq!(joins_at(&[f64::NAN, 0.1, 0.1, 0.1]), Some(3));
+        // Without a session to join nothing is asked, nor after the join.
+        let mut none = LateJoin::default();
+        assert!(none.wants(0.1).is_none());
+        let mut late = LateJoin {
+            url: Some("ws://127.0.0.1:1/".to_string()),
+            ..LateJoin::default()
+        };
+        assert!(late.wants(0.1).is_none() && late.wants(0.1).is_none());
+        assert_eq!(late.wants(0.1), Some("ws://127.0.0.1:1/"));
+        late.joined();
+        assert!(late.wants(0.1).is_none() && late.url.is_none());
     }
 }

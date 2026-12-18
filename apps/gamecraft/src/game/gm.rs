@@ -50,6 +50,13 @@ impl Mode {
 }
 
 impl Game {
+    /// Whether the window joined a server: the mode acts on the window's own session, which
+    /// is then the server's world shown, so it stays off while the window is joined (the
+    /// commands of a game master go to the server over the control channel instead).
+    fn gm_joined(&self) -> bool {
+        self.own.is_some()
+    }
+
     /// Binds the mode's keys as the world's rule stands (the layer of the mode in the host's
     /// action map, under the packs' and the user's): a world without the game master binds
     /// nothing of its keys. The game calls it at each start; a rule that changes afterwards
@@ -74,7 +81,7 @@ impl Game {
     /// the keys are held and stays over the ground, the panel is read now and then).
     pub(super) fn gm_begin(&mut self, frame_s: f64) {
         self.gm_sync_rule();
-        if !self.gm.gm.state().is_on() {
+        if self.gm_joined() || !self.gm.gm.state().is_on() {
             return;
         }
         let flight = Flight {
@@ -103,7 +110,7 @@ impl Game {
     /// after every input.
     pub(super) fn gm_fired(&mut self) {
         let fired = self.controls.take_mode_fired();
-        if fired.is_empty() {
+        if self.gm_joined() || fired.is_empty() {
             return;
         }
         for id in fired {
@@ -128,7 +135,7 @@ impl Game {
     /// A mouse button or a Shift key went down or up: the mode keeps track of its own mouse (a
     /// click selects, the right button looks and orders) and of Shift.
     pub(super) fn gm_input(&mut self, input: Input, pressed: bool) {
-        if !self.gm.gm.state().is_on() {
+        if self.gm_joined() || !self.gm.gm.state().is_on() {
             return;
         }
         let effects = {
@@ -145,7 +152,7 @@ impl Game {
 
     /// One notch of the wheel: the camera's speed, or the choice in the list of prefabs.
     pub(super) fn gm_wheel(&mut self, up: bool) {
-        if !self.gm.gm.state().is_camera() {
+        if self.gm_joined() || !self.gm.gm.state().is_camera() {
             return;
         }
         let effects = {
@@ -163,7 +170,7 @@ impl Game {
     /// The mouse moved while the pointer is locked, by `dx`, `dy` pixels. Whether the mode's
     /// camera took it (the right button is held in it): the player's view then does not turn.
     pub(super) fn gm_look(&mut self, dx: f64, dy: f64) -> bool {
-        if !self.gm.gm.is_looking() {
+        if self.gm_joined() || !self.gm.gm.is_looking() {
             return false;
         }
         let effects = {

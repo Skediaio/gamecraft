@@ -2,9 +2,13 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
+use gamecraft_automation::StreamingAsk;
+#[cfg(target_arch = "wasm32")]
+use gamecraft_project::streaming::StreamCost;
+use gamecraft_project::streaming::StreamingSettings;
 use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{
-    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer,
+    CameraView, FarLevelFiles, Quality, RenderError, ShadowFilter, StreamingReport, WorldRenderer,
 };
 use gamecraft_world::EntityId;
 use std::collections::BTreeMap;
@@ -64,6 +68,12 @@ fn far_level_cache(_game: &Game) -> Option<(PathBuf, bool)> {
     None
 }
 
+/// What of the streamer's report the page is told for, when it changes: where the streamer
+/// stands, the radius in force, how many cells are resident and what they hold, and the last
+/// change.
+#[cfg(target_arch = "wasm32")]
+type StreamKey = (Option<[f64; 3]>, f64, usize, u64, Option<StreamCost>);
+
 /// The renderer of a game's frames on one device.
 pub struct GameView {
     renderer: WorldRenderer,
@@ -81,6 +91,12 @@ pub struct GameView {
     font_told: std::collections::BTreeSet<String>,
     /// What the renderer could not draw of the map screen at the last frame, told once.
     map_told: Option<String>,
+    /// Where the camera of the last frame stood, world metres: `view.streaming` starts the
+    /// cells round it when the command gives no place of its own.
+    eye: Option<[f64; 3]>,
+    /// What the page was last told of the streamer (`window.__gcStream`).
+    #[cfg(target_arch = "wasm32")]
+    stream_told: Option<StreamKey>,
 }
 
 impl GameView {
@@ -106,7 +122,84 @@ impl GameView {
             held_view_told: None,
             font_told: std::collections::BTreeSet::new(),
             map_told: None,
+            eye: None,
+            #[cfg(target_arch = "wasm32")]
+            stream_told: None,
         }
+    }
+
+    /// Streams the cells of the world within a memory budget of `memory_bytes`
+    /// (`docs/design/streaming.md`, *The browser*): the streamer's other settings are their
+    /// defaults, `radius_m` is the cap, and the radius in force is chosen at every view from
+    /// what the cells are taken to hold. The page starts with this where the native window
+    /// streams only when `view.streaming` asks for it: a page has far less memory than a
+    /// native host. The streamer stands nowhere yet: the first frame's camera places it,
+    /// before the scene is built ([`Self::prepare`]), so the whole world is never built in
+    /// parts.
+    pub fn stream_within_memory(&mut self, memory_bytes: u64) -> Result<(), String> {
+        self.renderer.set_streaming(StreamingSettings {
+            memory_bytes: Some(memory_bytes),
+            ..StreamingSettings::default()
+        })
+    }
+
+    /// How the window streams now ([`gamecraft_render::WorldRenderer::streaming`]): `None`
+    /// while it does not.
+    pub fn streaming_report(&self) -> Option<StreamingReport> {
+        self.renderer.streaming()
+    }
+
+    /// Tells the page how the window streams its cells: `window.__gcStream` holds what
+    /// `view.streaming` answers, as JSON text, for a test or a tool that reads the page. The
+    /// page is told again only when that changed.
+    #[cfg(target_arch = "wasm32")]
+    fn tell_stream(&mut self) {
+        let Some(report) = self.renderer.streaming() else {
+            return;
+        };
+        let key: StreamKey = (
+            report.point,
+            report.radius_m,
+            report.resident.len(),
+            report.resident_bytes,
+            report.last_change,
+        );
+        if self.stream_told != Some(key) {
+            self.stream_told = Some(key);
+            crate::web::stream_state(&gamecraft_automation::streaming_json(&report).to_string());
+        }
+    }
+
+    /// Applies what `view.streaming` asks to the renderer and says how the window streams
+    /// now: what the control hands the host for the command (`crate::control`). The settings
+    /// not given stay as they were; with `eye` left out the cells are those round the camera
+    /// of the last frame. The scene is built for the cells there are now, as the next frame's
+    /// sync would build it, so what the answer counts is what the window draws.
+    pub fn streaming(
+        &mut self,
+        game: &Game,
+        ask: StreamingAsk,
+    ) -> Result<Option<StreamingReport>, String> {
+        let current = self.renderer.streaming().map(|report| report.settings);
+        let settings = ask.resolve(current)?;
+        // A rule that stands as it was does not build the scene again.
+        if settings != current {
+            match settings {
+                Some(settings) => self.renderer.set_streaming(settings)?,
+                None => self.renderer.stop_streaming(),
+            }
+        }
+        if let Some(eye) = ask.eye.or(self.eye) {
+            self.renderer.set_view_point(eye);
+        }
+        let world = game.display_world();
+        let problems = self.renderer.sync(&world, game.heights());
+        for problem in problems.iter().filter(|p| !self.problems.contains(p)) {
+            crate::app::tell(problem);
+        }
+        self.problems = problems;
+        // `None`: streaming was stopped, and the whole world is resident again.
+        Ok(self.renderer.streaming())
     }
 
     /// What became of the cooked far levels of the project since the view was given their
@@ -129,6 +222,20 @@ impl GameView {
         }
     }
 
+    /// Hands the models a reader read ahead of the frames to the renderer
+    /// ([`Game::take_models_ahead`]), after their files.
+    pub fn provide_models_ahead(&mut self, models: Vec<gamecraft_render::ModelAhead>) {
+        for model in models {
+            self.renderer.provide_model_ahead(model);
+        }
+    }
+
+    /// How the renderer came by the models it built: (reads taken from a read made ahead,
+    /// reads a frame made itself) (`gamecraft_render::WorldRenderer::model_reads`).
+    pub fn model_reads(&self) -> (u64, u64) {
+        self.renderer.model_reads()
+    }
+
     /// The frames' size changed (the window was resized).
     pub fn resize(&mut self, width: u32, height: u32) {
         self.renderer.resize(width, height);
@@ -144,6 +251,7 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.eye = Some(camera.camera.position);
         self.renderer
             .draw_view(&camera, game.time_s(), target, encoder)?;
         Ok(self.told(fresh, scene_ms, clock))
@@ -158,6 +266,7 @@ impl GameView {
     /// a frame costs seconds on a software adapter, this costs the scene's work.
     pub fn advance(&mut self, game: &mut Game) -> Result<Vec<String>, RenderError> {
         let (camera, fresh, scene_ms, clock) = self.prepare(game)?;
+        self.eye = Some(camera.camera.position);
         self.renderer.advance_view(&camera, game.time_s())?;
         Ok(self.told(fresh, scene_ms, clock))
     }
@@ -262,7 +371,23 @@ impl GameView {
                 .and_then(|g| g.natural)
                 .as_ref(),
         );
+        // A streamer that stands nowhere yet (the page's, or one `view.streaming` started
+        // before the first frame) stands where the frame's camera does, so the first sync
+        // builds the cells round it and not the whole world. A shot's kick turns the view and
+        // moves the camera by less than a cell; the frame itself places the streamer exactly.
+        if self
+            .renderer
+            .streaming()
+            .is_some_and(|report| report.point.is_none())
+        {
+            let (width, height) = self.renderer.size();
+            let eye = game.camera(f64::from(width) / f64::from(height)).position;
+            self.renderer.set_view_point(eye);
+        }
         let problems = self.renderer.sync(&world, game.heights());
+        // The page is told how the window streams, when that changed.
+        #[cfg(target_arch = "wasm32")]
+        self.tell_stream();
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
         let fresh: Vec<String> = problems
@@ -427,6 +552,12 @@ impl GameView {
     /// How many times the scene was built: a walk moves characters without a rebuild.
     pub fn rebuild_count(&self) -> u64 {
         self.renderer.rebuild_count()
+    }
+
+    /// How many terrain chunks were uploaded since the view was made: a count for tests of
+    /// what a build kept for the streamer's sake.
+    pub fn terrain_chunk_uploads(&self) -> u64 {
+        self.renderer.terrain_chunk_uploads()
     }
 
     /// What the latest frame played for the locomotion of every character it posed by a graph

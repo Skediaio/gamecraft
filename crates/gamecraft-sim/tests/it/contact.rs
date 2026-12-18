@@ -767,3 +767,169 @@ fn a_patrol_with_crouch_when_wary_crouches_while_it_is_wary_or_alert() {
         assert_eq!(asks(&sim, patrol), asks(&again, patrol));
     }
 }
+
+/// The first tick at which `f` holds, stepping up to `until`; `None` when it never does.
+fn first_tick(sim: &mut Sim, until: u64, mut f: impl FnMut(&Sim) -> bool) -> Option<u64> {
+    while sim.tick() < until {
+        if f(sim) {
+            return Some(sim.tick());
+        }
+        sim.step(1);
+    }
+    f(sim).then_some(sim.tick())
+}
+
+/// A red guard on its post at the origin facing north, with `flag` and `ordered` as
+/// `gm.order` leaves a stance (`stance:<name>`), with a rifle when `rifle`. It reacts at once
+/// and knows an enemy at first sight. A gun 60 m east, nobody's, whose shot it hears.
+fn guarding(flag: bool, ordered: Option<Stance>, rifle: bool) -> (World, EntityId) {
+    let mut w = range();
+    let mut components = vec![Component::Behaviour(Behaviour {
+        mode: BehaviourMode::Guard,
+        team: "red".into(),
+        crouch_when_wary: flag,
+        reaction_s: 0.0,
+        spot_time_s: 0.0,
+        ..Behaviour::default()
+    })];
+    if rifle {
+        components.push(Component::Launcher(loud_rifle()));
+    }
+    if let Some(stance) = ordered {
+        components.push(Component::Tags(Tags {
+            tags: vec![format!("stance:{}", stance.name())],
+        }));
+    }
+    let guard = soldier(&mut w, "guard", [0.0, 0.0, 0.0], 0.0, components);
+    w.add_entity(EntityDraft {
+        name: "gun".into(),
+        position: [60.0, 0.0, 10.0],
+        rotation_y_deg: 0.0,
+        components: vec![Component::Launcher(loud_rifle())],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    (w, guard)
+}
+
+/// A red guard ([`guarding`]) on its post with a rifle, and a blue character 40 m north that
+/// carries nothing and takes a thousand hits: it sees the enemy from the first tick.
+fn firefight(flag: bool, ordered: Option<Stance>) -> (World, EntityId, EntityId) {
+    let (mut w, guard) = guarding(flag, ordered, true);
+    let blue = soldier(
+        &mut w,
+        "blue",
+        [0.0, 0.0, -40.0],
+        180.0,
+        vec![
+            side("blue"),
+            Component::Health(Health {
+                max: 1e6,
+                current: 1e6,
+                ..Health::default()
+            }),
+        ],
+    );
+    (w, guard, blue)
+}
+
+/// The tick the guard `guard` first engages `blue` in `sim`, within `until` ticks.
+fn engages(sim: &mut Sim, guard: EntityId, blue: EntityId, until: u64) -> u64 {
+    first_tick(sim, until, |s| {
+        matches!(
+            s.brain(guard).unwrap().state,
+            BrainState::Engage { target } if target == blue
+        )
+    })
+    .expect("it engages at once: no reaction time, no spot time")
+}
+
+/// Steps `sim` on to `to`, the guard asking for `stance` on every tick.
+fn asks_all_the_way(sim: &mut Sim, guard: EntityId, to: u64, stance: Stance) {
+    while sim.tick() < to {
+        sim.step(1);
+        assert_eq!(asks(sim, guard), stance, "tick {}", sim.tick());
+    }
+}
+
+#[test]
+fn a_guard_with_crouch_when_wary_crouches_while_it_is_wary_or_alert() {
+    // A guard with the flag that heard the gun at tick 10, and is wary at tick 12.
+    fn wary() -> (Sim, EntityId) {
+        let (w, guard) = guarding(true, None, false);
+        let mut sim = Sim::new(w).unwrap();
+        let gun = sim.world().entities().find(|e| e.name == "gun").unwrap().id;
+        step_to(&mut sim, 10);
+        assert_eq!(
+            asks(&sim, guard),
+            Stance::Stand,
+            "calm at its post: it stands"
+        );
+        sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+        step_to(&mut sim, 12);
+        (sim, guard)
+    }
+    // Wary: it hears a shot and searches towards it, as a guard always did, and crouches
+    // from the shot until the search is over: standing on its way back and at its post. The
+    // same run gives the same hash.
+    let (mut sim, guard) = wary();
+    assert_eq!(
+        sim.ai(guard).unwrap().alertness.name(),
+        "aware",
+        "wary from the shot"
+    );
+    assert_eq!(asks(&sim, guard), Stance::Crouch, "wary: it crouches");
+    assert!(
+        matches!(sim.brain(guard).unwrap().state, BrainState::Search { .. }),
+        "it searches towards the shot, as a guard always did"
+    );
+    let (mut again, _) = wary();
+    for (to, stance) in [
+        (600_u64, Stance::Crouch),
+        (1000, Stance::Stand),
+        (4000, Stance::Stand),
+    ] {
+        step_to(&mut sim, to);
+        step_to(&mut again, to);
+        assert_eq!(sim.state_hash(), again.state_hash(), "tick {to}");
+        assert_eq!(asks(&sim, guard), stance, "tick {to}");
+    }
+    assert_eq!(
+        sim.brain(guard).unwrap().state,
+        BrainState::Guard,
+        "back on its post"
+    );
+    assert_eq!(
+        sim.posture(guard).unwrap().stance(),
+        Stance::Stand,
+        "standing tall at its post"
+    );
+    // Alert: an enemy in view that it engages: crouched from the tick it engages on, for as
+    // long as it fights.
+    let (w, guard, blue) = firefight(true, None);
+    let mut sim = Sim::new(w).unwrap();
+    let engaged = engages(&mut sim, guard, blue, 30);
+    assert!(engaged <= 5, "at once: tick {engaged}");
+    assert_eq!(sim.ai(guard).unwrap().alertness.name(), "combat");
+    assert_eq!(asks(&sim, guard), Stance::Crouch, "alert: it crouches");
+    asks_all_the_way(&mut sim, guard, engaged + 180, Stance::Crouch);
+    assert!(
+        matches!(
+            sim.brain(guard).unwrap().state,
+            BrainState::Engage { target } if target == blue
+        ),
+        "still in the fight"
+    );
+    // Without the flag the same guard stands and fights as it always did; an order to stand
+    // wins over the flag.
+    let (w, guard, blue) = firefight(false, None);
+    let mut plain = Sim::new(w).unwrap();
+    let engaged = engages(&mut plain, guard, blue, 30);
+    assert_eq!(asks(&plain, guard), Stance::Stand, "no flag: no crouch");
+    asks_all_the_way(&mut plain, guard, engaged + 180, Stance::Stand);
+    let (w, guard, blue) = firefight(true, Some(Stance::Stand));
+    let mut ordered = Sim::new(w).unwrap();
+    let engaged = engages(&mut ordered, guard, blue, 30);
+    assert_eq!(asks(&ordered, guard), Stance::Stand, "ordered to stand");
+    asks_all_the_way(&mut ordered, guard, engaged + 180, Stance::Stand);
+}

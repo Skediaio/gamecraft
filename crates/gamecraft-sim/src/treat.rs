@@ -954,13 +954,42 @@ impl Sim {
                         "`treat.zone` is {name:?}: the {name} has no `limb` to splint"
                     )));
                 };
-                let now = self.limbs_of(target).of(limb);
+                let limbs = self.limbs_of(target);
+                // A limb lost to ischaemia is gone for good: nothing splints it.
+                if limbs.is_lost(limb) {
+                    let lost_after_s = self
+                        .world
+                        .entity(target)
+                        .and_then(Entity::hit_zones)
+                        .and_then(|h| h.zones.iter().find(|z| z.name == name))
+                        .and_then(|z| z.ischaemia.as_ref())
+                        .map_or(0.0, |block| block.lost_after_s);
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: the {} of entity {target} is lost: it was \
+                         without blood under a tourniquet for as long as hit zone {name} says a \
+                         limb may be ({lost_after_s} s), and nothing splints it any more",
+                        limb.name()
+                    )));
+                }
+                // What its wounds leave it, before what a tourniquet on it takes: a splint
+                // mends none of that.
+                let now = limbs.wound_function(limb);
                 let share = data.function_share.unwrap_or(0.0);
                 if now >= share {
+                    let taken = limbs.ischaemia_share(limb);
+                    let note = if taken < 1.0 {
+                        format!(
+                            " (it works at {} with the tourniquet on it: take that off \
+                             first)",
+                            taken * now
+                        )
+                    } else {
+                        String::new()
+                    };
                     return Err(bad(format!(
-                        "`treat.zone` is {name:?}: the {} of entity {target} works at {now:.2}, \
-                         at or above the {share:.2} this splint raises it to; there is nothing \
-                         to splint",
+                        "`treat.zone` is {name:?}: the {} of entity {target} works at {now:.2} \
+                         by its wounds{note}, at or above the {share:.2} this splint raises it \
+                         to; there is nothing to splint",
                         limb.name()
                     )));
                 }
@@ -1176,16 +1205,47 @@ impl Sim {
             })
             .map(|(treater, _)| *treater)
             .collect();
+        // The characters a release of a limb brought down, or finished, in this tick's
+        // applications: what was still being applied to them is dropped below.
+        let mut felled: Vec<EntityId> = Vec::new();
         for treater in due {
             let Some(treatment) = self.treatments.remove(&treater) else {
                 continue;
             };
             let target = treatment.target;
+            // One the release of a limb brought down earlier in this tick is treated no
+            // further, as one that went down between two ticks is not
+            // ([`Sim::drop_broken_treatments`]); one down and alive keeps what is applied to it.
+            if felled.contains(&target)
+                && let Some(reason) = self.ended(&target, true)
+            {
+                self.end_heal(&treatment, tick);
+                events.push(EventKind::TreatmentDropped {
+                    who: treater,
+                    target,
+                    zone: treatment.zone,
+                    kind: treatment.data.kind,
+                    remove: treatment.remove,
+                    reason,
+                });
+                continue;
+            }
             let kind = treatment.data.kind;
             let mut revived: Option<EventKind> = None;
+            let mut reperfusion: Vec<EventKind> = Vec::new();
             let down_at_tick = match kind {
                 TreatKind::Tourniquet if treatment.remove => {
-                    self.untourniquet(target, &treatment.zone, tick)
+                    let down_at_tick = self.untourniquet(target, &treatment.zone, tick);
+                    // The blood is back: what that costs the body is taken in this tick
+                    // ([`crate::ischaemia`], *Reperfusion*), after the `treated` is said.
+                    reperfusion = self.reperfuse(treater, target, &treatment.zone, tick);
+                    if reperfusion
+                        .iter()
+                        .any(|e| matches!(e, EventKind::Down { .. } | EventKind::Died { .. }))
+                    {
+                        felled.push(target);
+                    }
+                    down_at_tick
                 }
                 TreatKind::Tourniquet => self.tourniquet(target, &treatment.zone, tick),
                 TreatKind::Dressing => {
@@ -1218,6 +1278,7 @@ impl Sim {
                 down_at_tick,
                 remove: treatment.remove,
             });
+            events.extend(reperfusion);
             events.extend(revived);
         }
         events

@@ -2236,6 +2236,64 @@ fn the_view_toggles() {
 
 // ---- notices ----
 
+/// A joined window shows a message the server sent by key in its own language: the server's
+/// words are in the server's, and a server opened without the game's pack (the example's
+/// `serve --file world.gamecraft`) shows the key itself where the page of its bundle has the
+/// sentence beside its world file.
+#[test]
+fn a_joined_window_shows_a_message_by_key_in_its_own_language() {
+    use gamecraft_project::locale::{Catalog, Table};
+    let pack = std::collections::BTreeMap::from([(
+        "en".to_string(),
+        Table::from([
+            (
+                "hearthward.msg_placed".to_string(),
+                "The ember is down. Take it, and hand it on.".to_string(),
+            ),
+            (
+                "hearthward.hud_passes".to_string(),
+                "Hand-offs: {value}".to_string(),
+            ),
+        ]),
+    )]);
+    let catalog = Catalog::of_packs(&[pack]);
+    let mut messages = json!([
+        {"text": "hearthward.msg_placed", "key": "hearthward.msg_placed", "args": {}, "role": "objective"},
+        {"text": "hearthward.msg_won", "key": "hearthward.msg_won"},
+        {"text": "De kooltje ligt er.", "key": "hearthward.msg_placed"},
+        {"text": "hearthward.hud_passes", "key": "hearthward.hud_passes", "args": {"value": 3}},
+        {"text": "The warden set the ember down by the cairns.", "to": null},
+        {"text": "hud.dead", "key": "hud.dead"},
+    ]);
+    crate::notices::in_own_language(&mut messages, &catalog, "en");
+    assert_eq!(
+        messages[0]["text"], "The ember is down. Take it, and hand it on.",
+        "the server showed the key"
+    );
+    assert_eq!(messages[0]["role"], "objective", "the rest stays");
+    assert_eq!(messages[0]["key"], "hearthward.msg_placed");
+    assert_eq!(
+        messages[1]["text"], "hearthward.msg_won",
+        "a key no language has: the server's words stay"
+    );
+    assert_eq!(
+        messages[2]["text"], "The ember is down. Take it, and hand it on.",
+        "not in the server's language: in this window's"
+    );
+    assert_eq!(messages[3]["text"], "Hand-offs: 3", "with its arguments");
+    assert_eq!(
+        messages[4]["text"], "The warden set the ember down by the cairns.",
+        "a literal is the server's"
+    );
+    let dead = messages[5]["text"].as_str().unwrap();
+    assert_ne!(dead, "hud.dead", "an engine key is translated too");
+    assert!(!dead.is_empty());
+    // Nothing to change: not a list.
+    let mut other = json!({"text": "hearthward.msg_placed", "key": "hearthward.msg_placed"});
+    crate::notices::in_own_language(&mut other, &catalog, "en");
+    assert_eq!(other["text"], "hearthward.msg_placed");
+}
+
 #[test]
 fn new_messages_and_objective_changes_are_told_once() {
     let mut n = Notices::default();
@@ -3098,6 +3156,51 @@ fn pack_with_a_world_file(tag: &str) -> std::path::PathBuf {
     tmp
 }
 
+/// Reading off the frame (`docs/design/streaming.md`): in a walk no frame reads a file of the
+/// project, also when a model the world did not show comes in on the way, and what the view
+/// was given once everything arrived is what a hand-over that reads on the spot gives, file
+/// for file and in its order.
+#[test]
+fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does() {
+    let tmp = pack_with_a_world_file("read-off-frame");
+    let file = tmp.join("demo/loose.gamecraft");
+    let fence = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.add",
+        "params": {"name": "Fence", "position": [4, 0, 0],
+                   "components": [{"type": "model", "asset": "models/fence.glb"}]}}})
+    .to_string();
+    let added = |game: &mut Game| {
+        let reply: Value = serde_json::from_str(&game.control(&fence).unwrap()).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+    };
+    // The oracle: every file read on the spot, as a picture's hand-over does.
+    let mut whole = Game::from_world_file(&file, None, &play()).unwrap();
+    let mut expected = whole.take_assets();
+    added(&mut whole);
+    expected.extend(whole.take_assets());
+    let paths: Vec<&str> = expected.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["models/crate.glb", "models/fence.glb"]);
+    // The walk: sixty frames, the fence added at the thirtieth.
+    let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+    let mut given = Vec::new();
+    for frame in 0..60 {
+        if frame == 30 {
+            added(&mut game);
+        }
+        game.frame(1.0 / 60.0);
+        given.extend(game.poll_assets());
+    }
+    // What had not arrived yet is waited for, as a picture waits.
+    given.extend(game.take_assets());
+    assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    assert!(given == expected, "the same files, bytes and order");
+    // And the models were read ahead of the frames, with their files.
+    let ahead = game.take_models_ahead();
+    let read: Vec<&str> = ahead.iter().map(|m| m.path()).collect();
+    assert_eq!(read, ["models/crate.glb", "models/fence.glb"]);
+    assert!(game.take_assets().is_empty(), "handed over once");
+}
+
 #[test]
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");
@@ -3146,6 +3249,79 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     .unwrap();
     assert!(e.contains("nowhere"), "{e}");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_world_file_speaks_the_languages_of_the_pack_it_finds() {
+    let tmp = pack_with_a_world_file("world-file-lang");
+    std::fs::create_dir_all(tmp.join("demo/lang")).unwrap();
+    std::fs::write(
+        tmp.join("demo/lang/nl-BE.json"),
+        r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"demo.word": "Woord uit het pak"}}"#,
+    )
+    .unwrap();
+    // Inside the pack: the pack's words are the session's, over the engine's own.
+    let mut game = Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(got["text"], "Woord uit het pak", "{got}");
+    // Outside every pack, without --pack: the engine's own only; the key stands for itself.
+    let mut game = Game::from_world_file(&tmp.join("loose.gamecraft"), None, &play()).unwrap();
+    let got = game
+        .host_mut()
+        .execute("locale.get", &json!({"key": "demo.word", "lang": "nl-BE"}))
+        .unwrap();
+    assert_eq!(
+        (got["text"].as_str(), got["found"].as_str()),
+        (Some("demo.word"), Some("key")),
+        "{got}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_bundle_s_page_draws_the_game_s_own_hud_and_opens_on_its_own_start_menu() {
+    // What the page does (`app.rs`): the world file opened, then the interface an export
+    // wrote beside it handed to the session.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hearthward");
+    let read = |path: &str| std::fs::read_to_string(dir.join("project").join(path)).unwrap();
+    let text = std::fs::read_to_string(dir.join("world.gamecraft")).unwrap();
+    let world = gamecraft_world::World::from_json(&text).unwrap();
+    let mut game = Game::open(world, &Start::default()).unwrap();
+    assert!(game.at_start_menu(), "the engine's start menu first");
+    let before = game.host_mut().execute("hud.list", &json!({})).unwrap();
+    assert_eq!(before["current"], "builtin", "{before}");
+    let (hud, menus) = crate::bundled::interface(
+        &[(
+            "hud/hearthward.json".to_string(),
+            read("hud/hearthward.json"),
+        )],
+        Some("hearthward"),
+        &["lost", "start", "won"].map(|id| (id.to_string(), read(&format!("menus/{id}.json")))),
+    )
+    .unwrap();
+    game.set_bundle_interface(hud, menus);
+    let listed = game.host_mut().execute("hud.list", &json!({})).unwrap();
+    assert_eq!(listed["current"], "hearthward", "{listed}");
+    assert_eq!(listed["profiles"][0]["id"], "hearthward", "{listed}");
+    // The start menu that is open is the game's own now: its rules are among its items.
+    assert!(game.at_start_menu());
+    let state = game.host_mut().execute("ui.state", &json!({})).unwrap();
+    let shown = state.to_string();
+    assert!(shown.contains("rules1"), "{shown}");
+    assert_eq!(state["menu"], "start", "{shown}");
+    // Its end menus are the session's, for the conditions that open them (the start menu
+    // stays open while its own condition holds, as in a window of the project).
+    for id in ["won", "lost"] {
+        let entry = game.session().menus().get(id).unwrap();
+        assert_eq!(entry.pack.as_deref(), Some(crate::bundled::BUNDLE_PACK));
+        assert!(
+            entry.menu.opens.is_some(),
+            "{id} opens by the round's phase"
+        );
+    }
 }
 
 #[test]
@@ -3224,6 +3400,66 @@ fn eyes(entity: &gamecraft_world::Entity) -> DVec3 {
 
 fn distance(a: [f64; 3], b: DVec3) -> f64 {
     (DVec3::from_array(a) - b).length()
+}
+
+/// A window opens a project in cells from the cells round its world's start view: the files
+/// round the start are read first, the far one after, and the game that starts is whole.
+#[test]
+fn a_project_in_cells_opens_from_the_cells_round_its_start() {
+    let dir = cell_project("opens-at-start", true);
+    // No start recorded (the files were written by hand): the open is whole, and says nothing.
+    let game = Game::from_project(&dir, &play()).unwrap();
+    assert_eq!(game.start_timings().near, None);
+    // The start a save records, and a cell far beyond the radius a window reads first.
+    let world_json = dir.join("worlds/main/world.json");
+    let text = std::fs::read_to_string(&world_json).unwrap();
+    std::fs::write(
+        &world_json,
+        text.replace(
+            r#""cell_size_m": 256.0,"#,
+            r#""cell_size_m": 256.0, "start": [10.0, 20.0],"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("worlds/main/layers/main/10_0.json"),
+        "{\"gamecraft_layer\": 1, \"entities\": [\n    {\"id\":\"far\",\"name\":\"Far\",\"position\":[2600.0,0.0,10.0],\"scale\":1.0,\"components\":[{\"type\":\"shape\",\"kind\":\"box\",\"size\":[1.0,1.0,1.0],\"color\":[0.1,0.1,0.1]}]}\n]}\n",
+    )
+    .unwrap();
+    let game = Game::from_project(&dir, &play()).unwrap();
+    let near = game
+        .start_timings()
+        .near
+        .clone()
+        .expect("opened at its start");
+    assert_eq!(near["at"], json!([10.0, 20.0]));
+    assert_eq!(near["from"], "start");
+    assert_eq!(near["read_first"], json!([[0, 0], [1, 0]]), "{near}");
+    assert_eq!(near["unread"], 1, "the far cell was read after them");
+    // The game is whole: the far entity is there, and the player is the resident.
+    let world = game.session().current_world();
+    assert!(world.entities().any(|e| e.name == "Far"));
+    assert_eq!(world.entity_count(), 43);
+    let player = game.player().expect("the character is the player");
+    assert_eq!(world.entity(player).unwrap().name, "Resident");
+    assert!(game.session().is_playing());
+    let line = game.open_line();
+    assert!(
+        line.contains("the 2 cell files round its start [10.0,20.0] read first and 1 after them"),
+        "{line}"
+    );
+    // Told to follow a character by name, the window opens whole.
+    let follow = Start {
+        follow: Some("Resident".into()),
+        ..play()
+    };
+    assert_eq!(
+        Game::from_project(&dir, &follow)
+            .unwrap()
+            .start_timings()
+            .near,
+        None
+    );
 }
 
 #[test]
@@ -3333,9 +3569,25 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
     assert!(added["id"].is_u64(), "{added}");
     let saved = host.execute("project.save", &json!({})).unwrap();
     let written = saved["written"].as_array().unwrap().clone();
-    assert_eq!(written.len(), 1, "{saved}");
+    // The character's cell file, and since 2026-12-16 the world.json: the world has a
+    // player now, so the save records where its start view stands.
+    assert_eq!(
+        written,
+        [
+            json!("worlds/main/layers/main/0_0.json"),
+            json!("worlds/main/world.json")
+        ],
+        "{saved}"
+    );
     drop(host);
     let mut game = Game::from_project(&dir, &play()).unwrap();
+    // The window opened from the cells round that start.
+    let near = game
+        .start_timings()
+        .near
+        .clone()
+        .expect("opened at its start");
+    assert_eq!(near["at"], json!([10.0, 20.0]));
     let player = game
         .player()
         .expect("the saved character is the player at the next open");
@@ -4207,9 +4459,44 @@ struct StandIn {
     frames: Cell<usize>,
     plays: Cell<usize>,
     scout: EntityId,
+    /// How many times a line asked for the window's streamer, and the streamer it keeps by the
+    /// real rule (the stand-in draws nothing: it keeps no entity and no chunk).
+    asks: Cell<usize>,
+    streamer: std::cell::RefCell<Option<gamecraft_project::Streamer>>,
 }
 
 impl crate::control::Window for StandIn {
+    fn streaming(
+        &mut self,
+        _game: &mut Game,
+        ask: gamecraft_automation::StreamingAsk,
+    ) -> Result<Option<gamecraft_render::StreamingReport>, String> {
+        self.asks.set(self.asks.get() + 1);
+        let current = self.streamer.borrow().as_ref().map(|s| *s.settings());
+        // As the renderer does: a new rule starts where the one before stood.
+        let point = self.streamer.borrow().as_ref().and_then(|s| s.point());
+        *self.streamer.borrow_mut() = match ask.resolve(current)? {
+            Some(settings) => {
+                let mut streamer = gamecraft_project::Streamer::new(settings).unwrap();
+                if let Some(point) = point {
+                    streamer.update(point, None);
+                }
+                Some(streamer)
+            }
+            None => None,
+        };
+        if let Some(eye) = ask.eye
+            && let Some(streamer) = self.streamer.borrow_mut().as_mut()
+        {
+            streamer.update(eye, None);
+        }
+        let borrow = self.streamer.borrow();
+        let Some(streamer) = borrow.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(streamer.report()))
+    }
+
     fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
         self.frames.set(self.frames.get() + 1);
         Ok(gamecraft_automation::Rendered {
@@ -4287,6 +4574,8 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
         frames: Cell::new(0),
         plays: Cell::new(0),
         scout,
+        asks: Cell::new(0),
+        streamer: std::cell::RefCell::new(None),
     };
     let mut sink = Vec::new();
     let answered = control.serve(&mut game, &mut window, &mut sink);
@@ -4345,6 +4634,96 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     // Nothing left to answer.
     assert_eq!(control.serve(&mut game, &mut window, &mut Vec::new()), 0);
     assert_eq!(window.plays.get(), 2, "no line, nothing asked");
+}
+
+/// A line that runs `view.streaming` asks the window for its streamer right before, as one
+/// that runs `view.screenshot` asks for its frame, and the command answers what the window
+/// said. A line is asked once: the steps of a batch all get its first `view.streaming`'s
+/// answer. A parameter that is wrong is the command's error, and the window is not asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_line_that_streams_asks_the_window_first_and_the_command_answers_it() {
+    use crate::control::{Control, LatestFrame};
+    use std::sync::mpsc::channel;
+    let mut game = Game::new(example_world());
+    let frame = LatestFrame::new();
+    game.set_frame(Box::new(frame.clone()));
+    let (send, lines) = channel();
+    let mut control = Control::new(frame).with_stdin(lines);
+    for line in [
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"on": true, "radius_m": 1500}}}"#,
+        r#"{"id": 2, "method": "batch", "params": {"steps": [{"command": "view.streaming", "params": {"eye": [820, 2, -410]}}, {"command": "view.streaming", "params": {}}]}}"#,
+        r#"{"id": 3, "method": "engine.execute", "params": {"command": "view.streaming", "params": {}}}"#,
+        r#"{"id": 4, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"radius_m": 5}}}"#,
+        r#"{"id": 5, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"bogus": 1}}}"#,
+        r#"{"id": 6, "method": "engine.execute", "params": {"command": "view.streaming", "params": {"on": false}}}"#,
+    ] {
+        send.send(Ok(line.to_string())).unwrap();
+    }
+    drop(send);
+    let mut window = StandIn {
+        frames: Cell::new(0),
+        plays: Cell::new(0),
+        scout: EntityId(1),
+        asks: Cell::new(0),
+        streamer: std::cell::RefCell::new(None),
+    };
+    let mut sink = Vec::new();
+    assert_eq!(control.serve(&mut game, &mut window, &mut sink), 6);
+    assert_eq!(
+        window.asks.get(),
+        5,
+        "asked for every line whose parameters are well-formed (the one with a value out of \
+         range included: the window refuses it), never for the one with an unknown key"
+    );
+    assert_eq!(window.frames.get(), 0, "no line takes a frame");
+    let replies: Vec<Value> = String::from_utf8(sink)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 6);
+    let first = &replies[0];
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["result"]["on"], true);
+    assert_eq!(first["result"]["radius_m"].as_f64(), Some(1500.0));
+    assert_eq!(first["result"]["eye"], Value::Null);
+    assert!(first["result"]["resident"].as_array().unwrap().is_empty());
+    // The batch: its first step's eye places the streamer; both steps answer the same.
+    let steps = &replies[1]["result"]["results"];
+    assert_eq!(steps.as_array().unwrap().len(), 2, "{steps}");
+    for step in steps.as_array().unwrap() {
+        assert_eq!(step["ok"], true, "{step}");
+        assert_eq!(step["result"]["on"], true, "{step}");
+        assert_eq!(step["result"]["radius_m"].as_f64(), Some(1500.0));
+        assert_eq!(step["result"]["eye"], json!([820.0, 2.0, -410.0]), "{step}");
+        // Cells of 512 m within 1500 m of the eye: more than a score, and none waiting.
+        assert!(
+            step["result"]["resident"].as_array().unwrap().len() > 20,
+            "{step}"
+        );
+        assert_eq!(step["result"]["pending"], json!([]), "{step}");
+    }
+    let third = &replies[2];
+    assert_eq!(
+        third["result"]["eye"],
+        json!([820.0, 2.0, -410.0]),
+        "the streamer kept its place"
+    );
+    for (reply, field) in [(&replies[3], "`radius_m`"), (&replies[4], "`bogus`")] {
+        assert_eq!(reply["ok"], false, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.starts_with("view.streaming:"), "{error}");
+        assert!(error.contains(field), "{error}");
+        assert!(
+            !error.starts_with("view.streaming: view.streaming:"),
+            "the command's name is said once: {error}"
+        );
+    }
+    let sixth = &replies[5];
+    assert_eq!(sixth["ok"], true, "{sixth}");
+    assert_eq!(sixth["result"]["on"], false, "stopped");
+    assert_eq!(sixth["result"]["resident"], json!([]));
 }
 
 // ---- the size of the window's surface (app.rs) ----

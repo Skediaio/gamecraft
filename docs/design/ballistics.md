@@ -7,7 +7,7 @@ vegetation, the range a moving target is seen at and the flash of a shot were ad
 hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
 breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and can fail built
 2026-12-03 (*Plates wear*); the spall of a plate and a trigger on `plate_failed` built
-2026-12-09 (*Spall*); treatment as data (dressings, splints, heals, a tourniquet taken
+2026-12-09 (*Spall*); a plate's width and a band per side built 2026-12-09 (*Bodies*); treatment as data (dressings, splints, heals, a tourniquet taken
 off, applications that take time and are interrupted) built 2026-12-05 (*Treatment and
 healing*); what a character down and alive looks like, and getting up after a revive, built
 2026-12-09 (`animation.md`, *Down and alive, and getting up*). The rifle, its cartridge and the enemies are
@@ -537,13 +537,17 @@ down and alive on a clock, to be revived, instead of dead at once (*Down, revive
 Enough for enemies that patrol and react; navigation proper is M7.
 
 - **Seeing**: a character sees another when it is within its range, within its field of view,
-  and `query.line_of_sight` from eye to eye (or to the chest) is clear. The range shrinks with
+  and `query.line_of_sight` from eye to eye (or to the chest) is clear. The eyes are the
+  simulation's one point for them ([`physics.md`](physics.md), *Seats*, since 2026-12-09): of
+  a character in a seat that says where they are, where the seat puts them, and its chest as
+  far from them as a standing body's. The range shrinks with
   the light (night, sun elevation), with mist and rain (the same extinction the renderer uses
   for its fog, so what a player cannot see in the picture an enemy cannot see either) and with
   the leaves along the line; a moving target is seen farther, and for a while after its shot a
   shooter is seen whatever the leaves (*Cover in vegetation*, below).
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
-  with distance. In a world with `sound` settings the range is not a number but follows from
+  with distance, measured to its ear: where its posture puts its eye, and the eyes themselves
+  of a character in a seat that says where they are (`physics.md`, *Seats*, since 2026-12-09). In a world with `sound` settings the range is not a number but follows from
   the shot's level, the distance, the air and the solids between (`sound.md`).
 - **Behaviour** component: `behaviour {mode: "idle" | "patrol" | "guard", route: [[x, z], ...], team, engage_range_m, aim_error_mrad, reaction_s}`.
   A small state machine run by the simulation: patrol walks the route; on seeing a character
@@ -887,7 +891,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   share of it it loses before it goes down. Both are written only when set, and only mean
   something on a character with hit zones: a hit volume takes damage, it does not bleed.
 - **`plates`** component, on a character: `{"type": "plates", "plates": [{zone, facing?, material,
-  thickness_m, from?, to?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
+  thickness_m, from?, to?, width_m?, bands?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
   character's zones: the defaults, or what its `hit_zones` says; a name the body does not have is
   an error that lists them), on the sides `facing` says: `front` (the way the character faces),
   `back`, `left`, `right` or `all` (a helmet), or a list of them (`["left", "right"]`: side
@@ -896,6 +900,20 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   and is `thickness_m` thick (above 0 and at most 0.2). It covers a band of the zone, `from` and
   `to`: shares of the zone's own band, from its lower end (0) to its upper end (1), `to` above
   `from`; left out, the whole zone, and `from` 0 and `to` 1 are not written (since 2026-12-01).
+  **`width_m`** (since 2026-12-09, above 0 and at most 2 metres) is how wide the plate is across
+  the zone's axis, centred on each side it lies on: a point of the zone's surface is under it
+  when it lies on that side's half of the zone and no further than half the width from the
+  plane through the zone's axis and that side's axis (a front or back plate's width is
+  measured along the body's right, a side plate's along its front). So a SAPI 24 cm wide
+  (`0.24`) on the 38 cm chest covers 12 cm either side of the axis and leaves the flanks
+  open, and a plate wider than its quadrant wraps round into the flank. Left out, each side
+  is its quadrant, as before; refused with `all`, which has no side to be centred on.
+  **`bands`** (since 2026-12-09) is a band per side: `{"left": {"from": 0.8}, "right":
+  {"from": 0.8}}`, keyed by the sides the plate lies on (with `all`, any of `front`, `back`,
+  `left`, `right`), each `from` or `to` left out being the plate's own. On a side it names
+  the plate covers that band instead of its own: one helmet, cut high over the ears. Both
+  are written only when given; a bad value names its field
+  (`components.plates[0].width_m`, `components.plates[0].bands.left.from`).
   A character with plates has hit zones. **A plate takes its thickness off the zone it covers**
   (at most half the zone's radius): the zone is its capsule shrunk by the thickest plate over it,
   whichever band that plate covers, and each plate is a shell from its own inner surface up to
@@ -935,8 +953,12 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    axis as a share of the zone's own band (a point beyond the band's ends is at that end), from
    the plate's `from` up to its `to`. A side is read from the surface's outward way at that
    point: the point is on the side its way points to most, within 45 degrees of that side's
-   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks
-   (a SAPI's width), and side plates the flanks and the temples, not the face. A way within
+   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks,
+   and side plates the flanks and the temples, not the face. A plate with a `width_m` reads
+   each of its sides as that side's half of the zone within the width instead of its
+   quadrant, and a plate with `bands` reads the band of the side the point is on (of the
+   sides it is on, the first whose band holds it; a plate `all` around reads the four
+   quadrants, and the crown and the sole, on no side, by its own band). A way within
    `PLATE_SIDE_EPSILON` (a billionth) of the plane between two sides is on both, and one that
    points straight up or down on none but `all`: a round from straight behind meets the back,
    never also a side by rounding.
@@ -1268,7 +1290,9 @@ pack's, and applying any of them takes time during which the treater is busy.
 4. **A splint** raises the limb's function to its share; a limb that works at the share already
    keeps what it has (nothing to splint). The bone is not mended: `broken` still names it. But
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
-   unsplinted broken leg keeps it prone (*A broken bone*).
+   unsplinted broken leg keeps it prone (*A broken bone*). Since 2026-12-11 the share is judged
+   on what the limb's wounds leave it: a tourniquet on the limb goes on taking its share of
+   that (*Ischaemia*), and a limb lost to one is refused, naming it.
 5. **A heal** needs no zone. From the tick after it is asked for (after the item is out of its
    slot, for an item in a slot that has an `access_s`) to its last it restores a
    tick's worth at a time: health by a closed form from where the heal started (so the cap is
@@ -1328,6 +1352,145 @@ pack's, and applying any of them takes time during which the treater is busy.
    nothing new and hashes as it did (*Determinism, hash and cost*), and so does a world where
    no slot says `access_s`: the tick the item is out is written only where there is one to get
    out.
+
+### Ischaemia
+
+Built 2026-12-11 (roadmap M5; in *Open* until then as "a limb under a tourniquet does not
+suffer (about two hours, then the limb is lost)"). A tourniquet stops the bleeding of a limb
+and stops its blood with it. The engine has the rule and a pack has the numbers: how long a
+limb bears that is **data of the limb's zone**, as what treating with an item does is data of
+the item (AGENTS.md rule 16).
+
+1. **The data.** An optional `ischaemia` block on a hit zone that has a `limb`:
+   `{suffers_after_s, lost_after_s}`, seconds above 0 and at most a day (whole ticks, rounded
+   up), the second at least the first. Written only when given, so no world's text moves.
+   Refused, naming the field: a number that is not finite, not above 0 or over a day; a
+   `lost_after_s` under `suffers_after_s`; and the block on a zone without a `limb` (a junction,
+   the trunk: a tourniquet there is on no limb to starve). `component.list` documents it. Left
+   out, as in every world before it, a limb under a tourniquet loses nothing.
+2. **The count.** While a tourniquet is on a zone of the limb and that zone has the block, the
+   simulation counts the limb's whole ticks without blood, in whole numbers: the tick the
+   tourniquet goes on in counts as a whole one. The count of a limb is added up over the
+   tourniquets on it and kept when one comes off, so one on the same limb again goes on where
+   it was: off and on again does not give the limb its time back. Two zones of one limb tied,
+   each with a block: the block of the first tied counts.
+3. **The line.** The limb keeps a share of what its wounds leave it: 1 until the count reaches
+   `suffers_after_s`, then a straight line down to 0 at `lost_after_s`. What a round cost it
+   and what a splint gives it are **kept apart** from that share: the function the simulation
+   uses (walking, aiming, standing) is the one times the other. So a splint on a starved limb
+   raises what the wounds left and no more, a tourniquet taken off gives the limb all of what
+   its wounds leave it back at once, and a round into a starved limb costs it its share of
+   what was left.
+4. **Lost for good.** At `lost_after_s` the limb is lost: it works at 0 from then on, whatever
+   comes off or goes on, and a lost leg carries no weight: from that tick the body is on the
+   ground, as a broken leg puts it, and asked to stand it stays there. Nothing splints a lost
+   limb: refused, naming the zone, the limb and the time it was without blood. Said once, with
+   `limb_lost`.
+5. **The state.** `sim.state` lists, per character, `ischaemia:
+   [{limb, zone, without_blood_s, function, lost}]`, one per limb that was ever without blood
+   under a tourniquet, in `arm_left, arm_right, leg_left, leg_right` order: the limb; the
+   first zone of it with a block; how long it has been, to the end of the last tick; the share
+   of its function the ischaemia leaves it (0 once it is lost); and whether it is lost. Under
+   `limbs`, `lost` names the limbs lost (while any); the four functions there are what the
+   simulation uses, wounds and ischaemia together. Both only while there is any, so every
+   other report reads as it did. A character down and alive goes on starving while it lies
+   there.
+6. **The event.** `limb_lost`: `{tick, event: "limb_lost", target, limb, zone,
+   without_blood_s}` when a limb is lost: `target` the character (`$target`), `limb` as its
+   zone names it (`leg_right`), `zone` the zone the tourniquet that starved it is on,
+   `without_blood_s` how long it had been. It has no `who`. A trigger waits for it with
+   `{"event": "limb_lost", "target"?}`.
+7. **The arithmetic** of the tests (`gamecraft-sim/tests/it/ischaemia.rs`). A block of 60 s and
+   180 s (3600 and 10800 ticks), a tourniquet that takes no time, on from the start of tick 1:
+   by the end of tick t the limb was t ticks without blood. 1.0 at 3600, `1 - 1/7200` at 3601,
+   0.5 at 7200, 0.25 at 9000, `1/7200` at 10799, lost at 10800. Taken off at 7200: the whole
+   of what its wounds leave it in 7201, the count kept at 7200; on again at 9001:
+   `1 - 3601/7200`, 0.25 at 10800, lost at 12600, not at 19800. With a femur broken in tick 11
+   (the leg at 0) and a splint of the whole done at the start of 7211: 0 at 7210 (nothing of
+   nothing), 0.5 at 7211 (the splint's 1 times the line's 0.5), 1.0 once the tourniquet is
+   off, the bone still broken. A block of 2 s and 6 s: lost at 360, the body on the ground
+   from that tick, the splint refused. Without a block, 21000 ticks under a tourniquet cost
+   the leg nothing.
+8. **The same inputs give the same events and hashes**; a world where no limb ever starves
+   writes nothing new and hashes as it did (*Determinism, hash and cost*).
+
+### Reperfusion
+
+Built 2026-12-11 (roadmap M5; in *Open* until then as "taking a tourniquet off after hours
+can kill by reperfusion (hyperkalaemia, acute kidney injury; the same review), which costs
+nothing here"). Blood that comes back to a limb that was
+long without it washes out what the limb built up without oxygen (potassium, acid,
+myoglobin), and a casualty can drop or die at the moment a tourniquet comes off. The engine
+has the rule and a pack has the numbers, as for the ischaemia itself; **the literature gives
+no dose**: no measured function of a casualty's health against the time its limb was without
+blood (*As built: reperfusion*, the sources), only bands of time and the outcomes of
+casualties who were treated. So the block is a shape with a pack's numbers, not a fit.
+
+1. **The data.** An optional `reperfusion` block inside the `ischaemia` block of a limb's
+   zone: `{above_s, worst_at_s, takes}`. `above_s`: how long the limb is without blood before
+   a release costs the body anything. `worst_at_s`: from when it costs all it can, at least
+   `above_s`. Both seconds above 0 and at most a day, whole ticks, rounded up. `takes`: the
+   share of the body's `max` health a release takes from `worst_at_s` on, above 0 and at most
+   1. Written only when given. Refused, naming the field
+   (`zones[i].ischaemia.reperfusion.<field>`): a number that is not finite or out of its
+   range, a `worst_at_s` under `above_s`, a field the block does not have. `component.list`
+   documents it. Left out, as in every world before it, a release costs nothing.
+2. **The load.** Per limb the simulation counts the whole ticks it has been without blood
+   **since the blood last came back to it**, while the block that starves the limb (the one
+   of the first tied zone, *Ischaemia* 2) has a `reperfusion`: the limb's *load*. It is apart
+   from the limb's own count, which adds up over the tourniquets and is kept (*Ischaemia* 2):
+   the load starts over at every release, so a tourniquet put back for a moment and taken off
+   again costs nothing more. The load of a lost limb goes on growing: the body pays for a
+   limb that is lost already. A limb the blood comes back to in any other way (its zone's
+   block leaves the running world while it is tied) is unloaded.
+3. **The release.** When a tourniquet comes off (`remove: true`, the application done) and
+   **no other** tourniquet on a zone of the same limb with an `ischaemia` block is left, the
+   blood is back and the body loses at once what the zone's block makes of the load:
+   **nothing up to `above_s`, a straight line up to `takes` of the `max` health at
+   `worst_at_s`, and no more after** (`gamecraft_sim::release_damage`). Health points off
+   `health.current`, never below 0. A tourniquet off while another still starves the limb is
+   no release: nothing is paid and the load stays. The price is that of the zone whose
+   tourniquet came off last.
+4. **Down and die.** A character up that loses its last health to a release goes down as one
+   that bled out does: a `down` event with `delayed: true` and `cause: "reperfusion"`, `who`
+   the character itself, `zone` the zone of the tourniquet; down and alive where its `health`
+   has the `incapacitation` block on, dead at once without it. A character down and alive is
+   judged as a hit on it is: a release above its `die_above_damage` finishes it (`died`, `who`
+   itself, `cause: "reperfusion"`, `zone` the tourniquet's), a lighter one loses it nothing
+   more (its health is 0 and stays 0). What was still being applied to a character the
+   release brought down is dropped in that tick (`treatment_dropped`), as after any down.
+5. **The state.** `sim.state` lists, per character, `reperfusion: [{limb, zone,
+   without_blood_s, damage}]`, one per limb that carries a load, in `arm_left, arm_right,
+   leg_left, leg_right` order: the limb; the first zone of it with a `reperfusion` block; the
+   load, to the end of the last tick; and what a release now would take off the health (0
+   until the load passes `above_s`), so an agent can decide whether to take it off. Only
+   while any limb carries a load. What a release took is in `health.current` after it.
+6. **The event.** `reperfused`: `{tick, event: "reperfused", who, target, limb, zone,
+   without_blood_s, damage}`, in the tick the tourniquet came off in, after its `treated`:
+   `who` the character that took it off (`$who`; itself for self-aid), `target` the character
+   (`$target`), `limb` as its zone names it, `zone` the zone the tourniquet was on,
+   `without_blood_s` the load, `damage` what the block made of it, whatever health there was.
+   Said only when it took something. A trigger waits for it with `{"event": "reperfused",
+   "who"?, "target"?}`.
+7. **The arithmetic** of the tests (`gamecraft-sim/tests/it/reperfusion.rs`). A block of
+   `above_s` 60 s, `worst_at_s` 120 s and `takes` 0.5, a body of 100, a tourniquet that takes
+   no time, on from the start of tick 1 and off after `t` ticks (done at the start of tick
+   t + 1): the load is t, and the cost is `0.5 * 100 * min(t - 3600, 3600) / 3600` once t is
+   above 3600: 0 at 3600, `1/72` at 3601, 12.5 at 4500, 50 at 7200 and at 10800. On again
+   for 600 ticks: the load 600 and nothing to pay, the limb's own count 7800. Two zones of
+   one leg tied, the thigh's block first: the thigh's tourniquet off leaves the limb starved
+   (nothing paid, the load kept); the shin's off a tick later is the release, by the shin's
+   block. With 30 of 100 left and a cost of 50: down in the tick of the release; with the
+   `incapacitation` block on: down and alive, finished by a release above `die_above_damage`
+   (`1/72` with it left out, not with it at 10, where 50 does). Without the block, 7200 ticks
+   tied and the tourniquet off cost the body nothing, and no load is counted.
+8. **Left to a pack**: every number; and what the engine does not model at all: kidney
+   failure over days, a compartment syndrome, the slow recovery of a limb, a staged release
+   (the minute or two a conversion takes) and treating the reperfusion itself. A pack plays a
+   conversion as the sequence of commands the engine has (*Treatment and healing*), and buys
+   the time back with the `above_s` it trusts.
+9. **The same inputs give the same events and hashes**; a world where no limb carries a load
+   writes nothing new and hashes as it did (*Determinism, hash and cost*).
 
 ### Down, revive and die
 
@@ -1580,7 +1743,10 @@ fortieth of what a stopped rifle round leaves in a body):
 - `down` gains `zone`: the zone of the hit that downed the character; and `delayed: true`
   when a clock ran out (left out for every other down); and `cause: "bleed"` when the
   character bled out (left out for every other down, so their JSON is as it was), its `zone`
-  then the zone that bled most and `who` the shooter of that zone's first wound.
+  then the zone that bled most and `who` the shooter of that zone's first wound; and (since
+  2026-12-11) `cause: "reperfusion"` when the blood coming back to a limb used up its health
+  (*Reperfusion*), `delayed: true`, `who` the character itself and `zone` the zone of the
+  tourniquet that came off.
 - `wounded`: `{tick, event: "wounded", who (the shooter), target, zone, down_at_tick}` when a
   hit starts a clock: `zone` is the zone of this hit, `down_at_tick` the tick the character
   will go down in, the earliest of its clocks. One per hit that starts one, also when an earlier
@@ -1614,8 +1780,10 @@ fortieth of what a stopped rifle round leaves in a body):
   that was down and alive died (*Down, revive and die*): `who` the character that downed it
   (the shooter of the round, or itself for a fall, a clock of its own or a command), or the
   shooter of the round that finished it; `zone` the zone its `down` named, or the one the
-  finishing round was in; `cause` `clock` (its `bleed_out_s` ran out) or `damage` (a hit
-  above its `die_above_damage`). A character that died at once has no `died`: its `down` is
+  finishing round was in; `cause` `clock` (its `bleed_out_s` ran out), `damage` (a hit above
+  its `die_above_damage`) or (since 2026-12-11) `reperfusion` (a release of a limb above its
+  `die_above_damage`: `who` is the character itself and `zone` the tourniquet's;
+  *Reperfusion*). A character that died at once has no `died`: its `down` is
   its death, as ever. `revived`: `{tick, event: "revived", who (the treater), target, health}`
   when a revive stands one up, `health` what it came back with. A trigger waits for either
   with `{"event": "died", "who"?, "target"?}` or `{"event": "revived", "who"?, "target"?}`.
@@ -1623,6 +1791,17 @@ fortieth of what a stopped rifle round leaves in a body):
   in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
   before the round's final `hit`, with the other events of the body, and before the
   `penetrate` of the zone it left. It has no `who`: the shooter is the `hit`'s.
+- `limb_lost` (2026-12-11): `{tick, event: "limb_lost", target, limb, zone,
+  without_blood_s}` when a limb of `target` is lost for good, having been that long without
+  blood under a tourniquet on `zone` (*Ischaemia*). It has no `who`. Said once a limb. A
+  trigger waits for it with `{"event": "limb_lost", "target"?}`.
+- `reperfused` (2026-12-11): `{tick, event: "reperfused", who, target, limb, zone,
+  without_blood_s, damage}` when a tourniquet `who` took off the `zone` of `target` let the
+  blood back into its `limb`, which had been `without_blood_s` without blood since the blood
+  last came back to it, and that took `damage` of its health at once (*Reperfusion*). Said
+  only when it took something: where that used up the health a `down` follows in the same
+  tick, or a `died` where it finished a character down and alive. A trigger waits for it with
+  `{"event": "reperfused", "who"?, "target"?}`.
 - `ricochet` off a plate has the character as `target` and the plate's `material`.
 - `fragment` (2026-12-01): a round broke up in a body. `projectile`, `shooter` (`$who`),
   `target` (the character, `$target`), `point` (where it broke), `zone` (the zone it broke
@@ -1684,10 +1863,16 @@ their health and limbs before the final `hit` is listed; their `down` events com
   where there is any, and (2026-12-03)
   the wear of every plate whose material declares it (per plate: the share set everywhere, the
   hits, the energy, whether it failed, and per spot where it landed and what it took off
-  there). The
-  zone, plate, fragmentation and bone data is document data (in the text of the world). So
+  there), and (2026-12-11) the whole ticks each limb was without blood under a tourniquet and
+  the limbs lost to that (per character: four counts, four flags), under a mark written only
+  where any limb remembers: a count that cost nothing yet is state all the same, and what it
+  cost is in the limbs' function; and (2026-12-11) the load of every limb that carries one
+  (per character: four counts), under a mark written only while any does: what a release
+  cost is in the health, which the hash writes as ever. The
+  zone, plate, fragmentation, bone and ischaemia data is document data (in the text of the
+  world). So
   every world that sets no clock, declares no bone, sets no rate, fires no round that breaks
-  up and ties no tourniquet hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
+  up, ties no tourniquet and starves no limb hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
   every tick then, as positions do.
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
@@ -1710,6 +1895,26 @@ their health and limbs before the final `hit` is listed; their `down` events com
   haemostatic kind nearer 1), a splint (`function_share` 0.5), a medkit (`health_per_s`,
   `blood_ml_per_s`, `up_to`); and `junctional: true` on the zones that are a junction (the
   defaults' `pelvis` stands in for the groin until a pack splits it).
+- `ischaemia` on the zones of the limbs (*Ischaemia*): `suffers_after_s` 3600 to 7200 and
+  `lost_after_s` 10800 to 21600 (one to two hours before the limb loses function, three to
+  six before it is lost); `{"suffers_after_s": 7200, "lost_after_s": 10800}` is the
+  "about two hours, then the limb is lost" of the old open item. Why these bands: under 2 h
+  of warm ischaemia is low risk, 2 to 6 h intermediate and over 6 h a high risk of a limb
+  that will not survive and of systemic complications, with muscle necrosis described from
+  the third hour (Lammers et al., *Prolonged tourniquet use in extremity trauma: what you
+  need to know*, J Trauma Acute Care Surg 2026;101(5):711–722, doi:10.1097/TA.0000000000005108),
+  and nerve palsy is the most prevalent complication of prolonged use (Xacur-Trabulce et
+  al., *Tourniquet-related complications in extremity injuries: a scoping review of the
+  literature*, World J Emerg Surg 2025, doi:10.1186/s13017-025-00625-3). The defaults declare
+  none: a world that does not ask for it plays as it did. No example pack sets it yet.
+- `reperfusion` inside those `ischaemia` blocks (*Reperfusion*) where a pack wants a release
+  after hours to cost the body. A shape to choose, since no measured dose exists. What the
+  sources fix: nothing under two hours (so `above_s` 7200 or thereabouts, the floor of a
+  field manual's bands), the worst from six hours on; and of 74 casualties tied four hours or
+  more 6.7 % died of it and 70.8 % needed dialysis (Lukiianchuk et al., *As built:
+  reperfusion*), so `takes` is a share well under 1, of a body's health, not a certainty.
+  Between those every number is a pack's guess, to be played with. The defaults declare
+  none: a release costs nothing, as in every world before it.
 - `spall` on the materials of the plates that throw fragments off their back (a steel plate
   without a catching backing), and on no other (*Spall*): `ceramic_plate` and `sheet_steel`
   of the starting table declare none.
@@ -1764,7 +1969,10 @@ is the source of what a helmet and a plate cover.
   silhouette; on this zone a rim at the brow leaves the upper 10 cm of a 25 cm head, 37 %,
   and the temples 6 more. **A high-cut helmet for headsets** (FAST, IHPS): the same front
   plate, the sides from 0.55 (their rim at 1.687 m, over the openings of the ears), the back
-  from 0.45: 39 % from the front, 45 % from a side.
+  from 0.45: 39 % from the front, 45 % from a side. Since 2026-12-09 a helmet is one plate
+  with a band per side: `head`, `facing: "all"`, `from` 0.6, `bands: {"left": {"from":
+  0.55}, "right": {"from": 0.55}, "back": {"from": 0.45}}`, which covers what the two or
+  three plates covered and keeps one record of wear.
 - **A visor under the helmet's rim: `head`, `facing: "front"`, `from` 0.2, `to` 0.6**: 1.598
   to 1.699 m, the eyes and the nose, with the mouth and the chin still open; with the helmet
   above it that is three plates over one zone, and the zone shrinks by the thickest.
@@ -1782,8 +1990,10 @@ is the source of what a helmet and a plate cover.
 - **Side plates: `thorax`, `facing: ["left", "right"]`**, 15 by 20 cm (ESBI), over the whole
   band: left out. A side is the quadrant of the zone's surface that faces it (45 degrees
   either way from its axis), so on the 38 cm sphere a side plate covers the middle 27 cm of
-  the flank's depth and a front plate the middle 27 cm of the chest's width, a SAPI's; the
-  width of a plate is its zone's (*Open*).
+  the flank's depth and a front plate the middle 27 cm of the chest's width. Since
+  2026-12-09 a plate says its own: `width_m` 0.241 on the front and back plates (a medium
+  SAPI; S 0.222, L 0.260) and 0.15 on the side plates (an ESBI) leave the flanks and the
+  axillae open, as they are in reality.
 - **Bones**, for a realistic pack: `bone_radius` 0.25 and `fracture_above_j` 50 on the thigh
   (`leg_left`, `leg_right`) and the upper-arm (`arm_left`, `arm_right`) zones, each row
   repeating its default. The share is anatomy (a femur 2.5 to 3 cm across in a thigh of about
@@ -1877,20 +2087,36 @@ is the source of what a helmet and a plate cover.
   material's own `spall` block, walked by the fragment mechanism from the plate's back, and
   `{"event": "plate_failed"}` as a trigger; *Spall*, *As built: spall, and a trigger on
   `plate_failed`*).
-- A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
-  in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
-  than in front): both need a plate to be more than a band of its zone.
-- Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another topic; a
-  mark on a body that moves would stay behind in the air). That holds for the scuff of a
-  ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
-  wears, none off a rigid body.
+- ~~A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are
+  open in reality, covered here) and a band per side (a high-cut helmet covers less at the
+  sides than in front)~~ (done 2026-12-09: a plate's `width_m` and `bands`, *Bodies*; *As
+  built: a plate's width and a band per side*).
+- ~~Marks on characters and rigid bodies: left out of *Impact marks* (a wound is another
+  topic; a mark on a body that moves would stay behind in the air). That holds for the scuff of
+  a ricochet too (*As built: a scuff where a round glanced off*): none off a plate a character
+  wears, none off a rigid body.~~ (done 2026-12-11: a mark is kept in the frame of what it hit,
+  a body's or an entity's, and placed where that is now; *As built: marks on characters and
+  rigid bodies*. Still open: a projected decal onto a skinned mesh, a VisionCraft feature).
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
-- A bone is not mended over time, and a limb under a tourniquet does not suffer (about two
-  hours, then the limb is lost): a splint raises a broken limb and a tourniquet comes off
-  (*Treatment and healing*, 2026-12-05), nothing more. The window has no key for a treatment:
-  it is a command only.
+- A bone is not mended over time: a splint raises a broken limb (*Treatment and healing*,
+  2026-12-05), nothing more. The window has no key for a treatment: it is a command only.
+- ~~A limb under a tourniquet does not suffer (about two hours, then the limb is lost)~~
+  (done 2026-12-11: the `ischaemia` block of a limb's zone, the count, the line and the limb
+  lost for good, *Ischaemia*; *As built: ischaemia*). What it leaves open: the straight line
+  between `suffers_after_s` and `lost_after_s` is an **estimate**, for the literature gives
+  bands (under 2 h, 2 to 6 h, over 6 h) and no measured function against time; a lost limb
+  is lost with certainty where a limb after hours is sometimes saved; and ~~the limb pays
+  only, not the body: taking a tourniquet off after hours can kill by reperfusion
+  (hyperkalaemia, acute kidney injury; the same review), which costs nothing here~~ (done
+  2026-12-11: the `reperfusion` block of the `ischaemia`, the load of a limb and the price
+  of a release at once, *Reperfusion*; *As built: reperfusion*). What that leaves open: **no
+  measured dose exists**, so the shape of the block is the engine's choice and every number
+  a pack's guess; kidney failure over days, a compartment syndrome and the slow recovery of
+  a limb are not modelled. A
+  tourniquet conversion is a sequence of commands the engine has: dress under the tourniquet,
+  then take it off.
 - ~~What a character down and alive looks like (it lies as one that fell; nothing shows that
   it breathes, and getting up after a revive is a change of stance from one tick to the
   next): animation, M6.~~ (done 2026-12-09: `animation.md`, *Down and alive, and getting
@@ -2209,8 +2435,10 @@ hash did not change.
   is out), else after it (one that flew on); a round that hits in the tick it was fired, or a
   launcher that names none, takes `DEFAULT_CALIBRE_MM` = 7.62. Held within 1 to 120 mm.
 - **Skipped.** Characters (a `hit` with a `zone`, a `penetrate` with a `zone`, a target that is
-  a character) and rigid bodies (they move): a wound is another topic, and a mark on a moving
-  thing would stay behind in the air. A point that is not finite, a normal with no length, and
+  a character) and rigid bodies (they move) were left out until 2026-12-11: a wound is another
+  topic, and a mark on a moving thing would stay behind in the air. Since then both are marked,
+  in the frame of what was hit (*As built: marks on characters and rigid bodies*); what stays
+  skipped is dust on a character. A point that is not finite, a normal with no length, and
   a calibre that is not a number draw nothing (`push` drops the first two; the third is the
   default). A ricochet leaves a scuff since 2026-12-09 (*As built: a scuff where a round
   glanced off*).
@@ -2277,9 +2505,10 @@ same order, the same renderer path. The simulation and the state hash did not ch
   kept in the order of the events, is dropped oldest first with the holes, is forgotten by
   `sim.start`, `sim.stop` and a new document, is never in the world document and never hashed.
 - **Skipped.** A skip off water (a `ricochet` that names no material: its surface keeps no
-  mark, the `splash` beside it is what shows), a bounce off a plate a character wears and off a
-  rigid body (as the holes: *Open*), and a way that is not finite or has no direction in the
-  surface (straight along the normal: `push` drops it, as it drops a normal with no length).
+  mark, the `splash` beside it is what shows), and a way that is not finite or has no direction
+  in the surface (straight along the normal: `push` drops it, as it drops a normal with no
+  length). A bounce off a plate a character wears and off a rigid body was skipped until
+  2026-12-11 and leaves its scuff since (*As built: marks on characters and rigid bodies*).
 - **Drawn** (`gamecraft-render/src/marks.rs`, `scuff_matrix`; `renderer.rs`, `place_holes`):
   the same `unit_cylinder` as a hole's disc, stretched to an ellipse whose middle is the
   glancing point: `SCUFF_LENGTH_PER_CALIBRE` = 4 times the round's diameter along the way and
@@ -2309,6 +2538,80 @@ same order, the same renderer path. The simulation and the state hash did not ch
   along y for a way up the wall, fewer than a hole's, darker than the wall and lighter than a
   hole at its middle, the same fresh and old (no dust), and a way with no direction in the
   wall draws nothing.
+
+## As built: marks on characters and rigid bodies (2026-12-11)
+
+A mark stays on what it hit. The ground keeps its marks as points of the world, as before;
+anything else can move or turn while the world plays, so a hole in a character's chest rides
+the body through a move, a turn, a crouch and lying down, and a hole in a crate rides the crate
+as the physics tumbles it. The simulation and the state hash did not change: the ring is a
+picture's (rule 2), and nothing of it is in the world document.
+
+- **Kept in the frame of what it hit** (`gamecraft-engine/src/marks.rs`, `Anchor`). An
+  `ImpactMark` gains `on`. The ground's is `None`: its `point` is where it is. A character's is
+  `Anchor::Body { entity, spot, along }`: a `gamecraft_sim::BodySpot` in the frame of the
+  capsule the simulation says its body is (`gamecraft-sim/src/zones.rs`, `Frame::of`, public
+  since 2026-12-11): how far between the ends of its axis the point is (a share), which way off
+  the axis and how far in radii, so that it is the same place on the body however the capsule
+  shortens, tilts or thins. Any other entity's is `Anchor::Entity { entity, point, normal,
+  along }`: the point, the normal and a scuff's way in the entity's own axes, from its base.
+- **Read at the hit** (`anchored`, which `note_marks` in `play_cmds.rs` asks of every `hit`,
+  `penetrate` and `ricochet` that names a target). A character's frame is its body as it stands
+  at the end of the tick, or as it stood before the tick when only that capsule holds the point
+  (within `FRAME_TOLERANCE_M` = 2 cm): a leg the round broke put the body on the ground after
+  the round met it. The engine lists the postures that are not standing tall before every tick
+  (`note_postures`), from the simulation's own list of bodies, so the world is not walked and
+  the tick's work oracle holds (`tick_walks`, `window_cost`). A round that met a zone under the
+  skin leaves its mark on the skin over it: the `point` of a `hit` on a `hit_zones` character is
+  where it entered the zone (13 cm inside the capsule for a level 5.7 mm round at the
+  shoulder), so the mark is brought out to one radius, the way the point lies off the axis, and
+  the way out of it is square to the body there (`Frame::place`). A round that stopped in what
+  a character wears ahead of its capsule leaves its mark there, at most `MAX_AHEAD_M` = 0.25 m
+  off the skin. A body that cannot be measured keeps the mark in the entity's frame. A target
+  that is gone, or a number that is not finite, leaves nothing, as before.
+- **Placed at every picture** (`ImpactMark::in_world`, `in_world_shown`, `picture`). A host asks
+  where each mark is now, with the entity as the world it draws has it and the body as it
+  stands; the window (`Game::effects`) asks with its poses between two ticks, so a hole rides a
+  walking soldier as smoothly as the soldier walks. `Session::placed_marks` and
+  `MarkRing::pictures` give `PlacedMark`s (where, the normal, a scuff's way, the material, the
+  calibre, the age, `on_body`, `follows`): all a picture needs and nothing of the simulation.
+  `view.render` hands them over (`RenderRequest::marks`, no longer the ring's own marks), and
+  the CLI and the window draw them through one door, `gamecraft_render::marks::Mark::placed`.
+- **No dust on a body** (`on_body`): a wound is another topic. A scuff raises none, as before;
+  a hole in a rigid body raises its dust as a wall's does.
+- **Pictures say what they drew.** `stats.marks.followed` (`WorldRenderer::followed_drawn`):
+  the marks drawn that stay on what they hit and move or turn with it. `holes`, `scuffs` and
+  `dust_puffs` count what they counted.
+- **Known limit.** The capsule is what the mark lies on. VisionCraft's renderer (fe256f7) has
+  no projected decal onto a skinned mesh, so on a character with a model the hole lies on the
+  capsule's surface, a few centimetres ahead of a narrower mesh (a chest, a limb); on the
+  mannequin's capsule it is exact. A projected decal is a VisionCraft feature, not an engine's.
+- **Tests**, red before green (the red is the run with the ring still skipping characters and
+  bodies: `a character is marked: []`, `one hole in the crate: []`, `one scuff: []`, three of
+  six of engine `impact_marks`). Sim `zones::tests::a_spot_of_the_body_is_the_same_point_again_whatever_the_posture`
+  (a chest, a side and a crown spot are the same points again at every upright share down to
+  prone, their ways out from the axis; an inside spot placed as it is and brought to the skin; a
+  spot beyond the body held at its edge; hostile numbers). Engine `marks::tests` (the ring:
+  a character and a rigid body leave marks that stay on them, a hit and a penetration on a
+  character an entry and an exit, the anchor read at the hit, the pre-tick posture, the way out
+  to the skin, `MAX_AHEAD_M`, a mark on a body following posture and facing, one in an
+  entity's frame following turn and move); `tests/it/impact_marks.rs` through the commands:
+  `a_shot_at_a_character_leaves_a_mark_on_its_body_that_follows_it_and_the_hash_is_the_same`
+  (a `hit` in a zone: one mark on the body, on the skin over where the round entered, the same
+  place on the body after `entity.set` moved it 5 m and turned it a half turn, and the hash the
+  same whether anybody reads the marks),
+  `a_shot_at_a_crate_that_is_a_rigid_body_leaves_a_mark_that_follows_a_teleport`
+  (`body.teleport` 5 m on and a quarter turn: the hole's offset turned with the crate, its face
+  looking east), `a_round_that_glances_off_a_steel_plate_leaves_a_scuff_that_stays_on_the_plate`
+  (a rigid steel plate: one scuff with its way, turned with the plate). Automation
+  `render::a_picture_is_handed_the_marks_on_a_body_where_the_body_is_now` (`view.render`'s
+  request). GPU `gamecraft-render/tests/body_marks.rs`, counted: a hole in a soldier's chest
+  from 1.2 m is 60 dark pixels at its own pixel and no puff (`marks_drawn` is `(1, 0)`,
+  `followed_drawn` 1), the same picture an hour later; the soldier moved 4 m and turned, the
+  same mark is 60 pixels again seen from its new front, and nothing is left where it stood; a
+  hole in a crate is 91 pixels with its dust (2484 more at a faint threshold), 60 without it,
+  and 60 on the face after the crate moved and turned. The stills are `out/body-marks.png`,
+  `out/body-marks-moved.png` and `out/body-marks-crate.png`.
 
 ## As built: treatment as data, and an application that takes time (2026-12-05)
 
@@ -2689,3 +2992,164 @@ The open item closed: `animation.md`, *Down and alive, and getting up*, has the 
   the full gate says so, natively and in wasm. One pin of a state's text did, on purpose:
   `revive-downed`'s "the revived and the dead" is the `sim.state` of the two, which lists
   `up_since_tick` (re-pinned 2026-12-09).
+
+## As built: a plate's width and a band per side (2026-12-09)
+
+- `gamecraft-world/src/body.rs`: `Plate.width_m` (`Option<f64>`) and `Plate.bands`
+  (`BTreeMap<PlateFacing, PlateBand>`, `PlateBand {from?, to?}`), both written only when
+  given; `Plate::band(side)` gives the band of a side, each value a band leaves out the
+  plate's own. `Plates::validate` refuses a width that is not finite, not above 0 or above
+  `PLATE_WIDTH_MAX_M` (2), a width on a plate `all` around, a band keyed `all` or by a side the
+  plate does not lie on, and a band out of 0 to 1 or whose `to` is not above its `from`, each
+  naming the field. `PlateFacing` is ordered (front, back, left, right, all), the order a
+  plate's `bands` are written in.
+- `gamecraft-sim/src/zones.rs`: `PlateShape::covers` takes the path it always took, by the
+  same arithmetic, for a plate without `width_m` and without `bands`; otherwise it walks the
+  plate's sides (the four quadrants for `all`): with a width a point is on a side when its
+  surface's way points to that side (`faces`) and it lies within half the width of the
+  side's axis plane (`across`), without one when it is in the side's quadrant as before; it
+  is covered when it is on a side whose band holds it (`banded`, now of a band given). A
+  plate `all` around covers the crown and the sole, on no side, by its own band.
+- No hash moved: a plate without the fields walks the code it walked; the wasmcheck
+  scenarios pinned with plates (`hit-zones`, `plate-worn`, `material-live`) are the oracle.
+- Tests, red before green (the red is the run 48338511561 of the pull request, on its first
+  commit, whose walk did
+  not read the fields): `crates/gamecraft-sim/tests/it/hit_zones.rs`
+  `a_plate_24_cm_wide_covers_10_cm_beside_the_axis_and_leaves_the_flank_open` (at the
+  thorax's centre, 1.404 m, where its sphere is 18.9 cm across and the front's quadrant ends
+  at 13.4 cm: 10 cm meets the plate, 12.5 cm meets it without a width and the zone with 24 cm,
+  15 cm is the flank; 36 cm wraps round to it), `side_plates_with_a_width_cover_the_middle_of_the_flank`
+  (15 cm side plates at 1.50 m: 5 cm before the axis the plate, 10 cm the zone, which the
+  quadrant covers), `a_high_cut_helmet_stops_a_round_at_the_brow_and_lets_one_to_the_temple_through`
+  (`all` from 0.6, the sides from 0.8: the brow at 1.72 m is 0.68 of the head's band; the
+  temple from the side at that height goes through to the head and downs; the back keeps
+  0.6), `the_same_shots_at_a_plate_with_a_width_and_a_band_per_side_give_the_same_hash`;
+  `crates/gamecraft-world/src/tests/hit_zones.rs`
+  `a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back` and
+  `a_bad_width_or_band_per_side_names_the_field`; the wasmcheck scenario `plate-width` (four
+  shots at 10 m: on the plate, beside it, on the helmet, under it).
+- Read outside the round's way (2026-12-09, later that day): a reader of a plate's `from` and
+  `to` outside this path takes the band of the side it concerns through the same
+  `Plate::band`. Validation aside there is one: the fall's boot test (`falls.rs`, `falls.md`,
+  *Hit zones*), which read `from` alone. A landing is taken all round the lower end of the
+  zone, so `Plate::worn_from_the_lower_end` asks it of every side the plate lies on, and of
+  the sole of one `all` around, by the plate's own band there. No hash moved: a plate without
+  `bands` is judged as it was, and no example or scenario wears one with.
+
+## As built: ischaemia (2026-12-11)
+
+The open item closed: *Ischaemia* above has the design. The rule is the engine's; the numbers
+are a pack's (AGENTS.md rule 16): the engine has no table of how long a limb bears a
+tourniquet, only the `ischaemia` block of a zone.
+
+- `gamecraft-world/src/body.rs`: `HitZone.ischaemia` (`Option<Ischaemia>`, written only when
+  given), `Ischaemia {suffers_after_s, lost_after_s}` validated field by field against
+  `ZONE_ISCHAEMIA_MAX_S` (a day: `limits.rs`), `lost_after_s` at least `suffers_after_s`, and
+  the block only on a zone with a `limb`. `When::LimbLost` (`scenario.rs`), the one event
+  about a character with no `$who`.
+- `gamecraft-sim/src/ischaemia.rs`: `Sim::starve_limbs`, once a tick after the applications
+  of the tick are applied: per character with a tourniquet on or a limb starved short of
+  lost, the block that starves each limb and one tick of its count; `share_of`, the line in
+  whole ticks. `zones.rs`: `Limbs` keeps what the wounds leave a limb (`wound`), the ticks
+  without blood, the share and the lost flags apart from the four functions it always had,
+  which stay what the simulation uses; `starve` and `feed` write them; `rise_ceiling` counts
+  a lost leg. `treat.rs`: a splint is judged on what the wounds leave the limb, and refused
+  on a lost one. `EventKind::LimbLost`; `HASH_MARK_ISCHAEMIA` in `Sim::hash_ischaemia`.
+- The engine: `ischaemia` and `limbs.lost` in `sim.state` (`play_cmds.rs`), `limb_lost` in
+  the triggers, the block in `component.list`.
+- Tests, red before green: `crates/gamecraft-world/src/tests/hit_zones.rs` (the round trip,
+  a world without the block writing what it did, every refusal naming the field),
+  `crates/gamecraft-sim/tests/it/ischaemia.rs` (the arithmetic of 7 above, the wound's
+  function kept apart from the ischaemia's, lost for good and a lost leg carrying no weight,
+  a junction starving no limb, a character down and alive starving on, the same inputs giving
+  the same events and hashes), `crates/gamecraft-engine/tests/it/ischaemia.rs` (the block
+  through `entity.add` and `entity.set_component`, `sim.state`, a trigger on `limb_lost`, a
+  journal replay to the same hash, every refusal naming the field) and the wasmcheck
+  scenario `limb-ischaemia`. No pinned hash of any other scenario moved: the native report
+  of the base and of this change are the same scenario for scenario (`treatment-report.md`,
+  in the handover briefs).
+- **The sources of the numbers, and what is missing.** A tourniquet in time is worth it:
+  applied before shock 90 % survived, after it 18 % (Kragh, *Recommended bands*), and the
+  Israeli Defence Forces' four years of them went on within 15 minutes in 88 % of 91 cases
+  with almost no complications (Lakstein et al., *Tourniquets for hemorrhage control on the
+  battlefield: a 4-year accumulated experience*, J Trauma 2003;54(5 Suppl):S221–S225). The
+  cost is paid by the one left on: of prehospital tourniquets 10 % to 75.4 % were
+  unnecessary, in one setting with long evacuations 75.4 %; under 2 h is low risk, 2 to 6 h
+  intermediate, over 6 h a high risk of nonviability, with muscle necrosis from the third
+  hour; and conversion is a slow release over 1 to 2 minutes with 2 minutes of direct
+  pressure on a dressed wound (Lammers et al., J Trauma Acute Care Surg 2026). Nerve palsy
+  is the most prevalent complication (Xacur-Trabulce et al., World J Emerg Surg 2025). In
+  Ukraine, 74 casualties with a tourniquet on for 4 hours or more (mean 7.1 ± 2.9 h) all had
+  a compartment syndrome, 36.3 % needed a delayed amputation, 70.8 % dialysis and 6.7 %
+  died of reperfusion (Lukiianchuk et al., *Morbidity and mortality associated with
+  ischemia-reperfusion injury after prolonged tourniquet use*, J Trauma Acute Care Surg
+  2025;99(3S):S79–S85). **What the literature does not give is a curve**: no measured
+  function of a limb against the time without blood. The engine's straight line between
+  `suffers_after_s` and `lost_after_s` is an estimate between the bands; so is losing the
+  limb with certainty at `lost_after_s`, where in that Ukrainian series 36.3 % lost the limb
+  after a mean of 7 hours and the rest kept it. A pack gives the bands it trusts; the engine
+  gives the rule.
+
+## As built: reperfusion (2026-12-11)
+
+The last open item of the ischaemia closed: *Reperfusion* above has the design. The rule is
+the engine's; the shape of the block and every number are a pack's, because the literature
+gives none.
+
+- `gamecraft-world/src/body.rs`: `Ischaemia.reperfusion` (`Option<Reperfusion>`, written only
+  when given), `Reperfusion {above_s, worst_at_s, takes}` with `deny_unknown_fields`,
+  validated field by field: `above_s` and `worst_at_s` against `ZONE_ISCHAEMIA_MAX_S` (a day),
+  `worst_at_s` at least `above_s`, `takes` above 0 and at most 1. `When::Reperfused`
+  (`scenario.rs`), with a `$who` and a `$target`.
+- `gamecraft-sim/src/ischaemia.rs`: `Limbs.load` (`zones.rs`), four counts: `carry` while the
+  block that starves the limb has a `reperfusion`, `unload` at a release or when the blood is
+  back another way; `release_damage`, the closed form; `Sim::reperfuse`, called by
+  `finish_treatments` (`treat.rs`) after `untourniquet` and before the `treated` is said: the
+  health off, the `down` through `goes_down`, and a character down and alive judged by
+  `hit_downed` (`incapacity.rs`), which takes the cause since this change
+  (`DeathCause::Reperfusion`; `combat.rs` passes `Damage`). A target the release brought
+  down is treated no further in that tick (`treatment_dropped`, `down` or `dead`).
+  `EventKind::Reperfused`, `Cause::Reperfusion`; `HASH_MARK_REPERFUSION` in
+  `Sim::hash_reperfusion`, written only while any limb carries a load.
+- The engine: `reperfusion` in `sim.state` (`play_cmds.rs`), `reperfused` in the triggers,
+  the block in `component.list`.
+- Tests, red before green: `crates/gamecraft-world/src/tests/hit_zones.rs` (the round trip, a
+  block without it writing what it did, every refusal naming the field),
+  `crates/gamecraft-sim/tests/it/reperfusion.rs` (the arithmetic of 7 above, the load since
+  the blood last came back, two tourniquets on one limb, down and finished, a lost limb
+  costing too, a block without `reperfusion` costing nothing, the same inputs twice),
+  `crates/gamecraft-engine/tests/it/reperfusion.rs` (the block through `entity.add` and
+  `entity.set_component`, `sim.state`, a trigger on `reperfused` with `$who` and `$target`, a
+  journal replay to the same hash, every refusal naming the field) and the wasmcheck
+  scenario `limb-reperfusion`. No pinned hash of any other scenario moved: the native
+  wasmcheck report of this change is the base's for every other scenario.
+- **The sources, and what is missing.** Under two hours a tourniquet is safe and its removal
+  has minimal systemic metabolic consequences; two to six hours is a risk of ischaemic and
+  reperfusion complications that grows, beyond six a significant danger (Weinrauch, Higgs
+  and Holley, *Combat tourniquets and the prevention of iatrogenic limb ischaemia in modern
+  warfare*, J Mil Veterans' Health 2026, online before print, jmvh.org; Koch, Andersen,
+  Barbee et al., *Standardizing tourniquet reassessment and conversion across TCCC tiers:
+  TCCC guidelines proposed change 25-2*, J Spec Oper Med 2026;26(1)). At the release the
+  blood coming back is cold and acidaemic, with high concentrations of potassium and
+  myoglobin, and "immediate hypotension should be anticipated upon limb tourniquet
+  conversion, even in the absence of further blood loss" (Weinrauch et al.): so it happens at
+  once, and a casualty in shock is the one it fells. In Ukraine, of 74 casualties whose
+  tourniquet was on for four hours or more (mean 7.1 h) every limb had a compartment
+  syndrome, 70.8 % needed dialysis, 36.3 % a delayed amputation and 6.7 % died, and the
+  longer times meant more dialysis and more deaths (Lukiianchuk, Aarabi et al., *Morbidity
+  and mortality associated with ischemia-reperfusion injury after prolonged tourniquet use: a
+  wartime single-center treatment algorithm*, J Trauma Acute Care Surg 2025;99(3S Suppl
+  1):S79–S85, PMID 40492819). TCCC says a conversion that fails does not reset the clock: a
+  brief loosening and a re-tightening open no new window. The one dissenting measurement is
+  old and from operating theatres: in monkeys and anaesthetised patients "the acidotic
+  blood from the ischaemic limb produces little systemic effect" (Klenerman, Biswas, Hulands
+  and Rhodes, *Systemic and local effects of the application of a tourniquet*, J Bone Joint
+  Surg Br 1980;62-B(3):385–388, doi:10.1302/0301-620X.62B3.7410473): a rested, ventilated
+  patient is not a casualty who bled. **What the literature does not give is a dose**: no
+  health lost against the time without blood. The engine's shape (nothing, a straight line,
+  a ceiling) is a choice and every number is a pack's, to be played with; so is that the
+  cost is paid by the health alone and at once.
+- **What is not modelled.** Kidney failure over the days after (the dialysis of the series), a
+  compartment syndrome, the slow recovery of a limb that is not lost (it has all of what its
+  wounds leave it back at once, as before), the minute or two a conversion takes, and a
+  treatment of the reperfusion itself: a pack's trigger can give health back on `reperfused`.

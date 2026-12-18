@@ -118,10 +118,22 @@ worlds/city/
   prefab instance's children are in their instance's file. A removal marker goes where the
   removed entity stood.
 - **Loading reads every cell** and joins them in cell order (x, then z), each cell's lines in
-  their order: the authoritative simulation needs the whole world. `Project::load_cells`
-  (`project.open` with `cells`) loads only some cells of layers split into cells, for the
-  streamer to come; such a project refuses to save. `cells_in_area` (`project.cells`) lists the
+  their order: the authoritative simulation needs the whole world. A large world is opened in
+  two steps though (`project.open` with `near`, 2026-12-11; `design/streaming.md`, *Opening
+  from the cells' files*): the cells round the view are read first, nearest first, and loaded
+  with `Project::load_cells`, so that a picture is drawn without the rest; before any other
+  command the rest is read and the project is opened whole, with the same world and ids as a
+  whole open, and it saves. `Project::load_cells` with `cells` only (`project.open` with
+  `cells`) loads those cells and never the rest, for a host that looks at an area; such a
+  project refuses to save. `Project::opening` says which world opens and the side of its cells
+  from the `pack.json` and `world.json` files alone, and `cells_round` lists the cells within
+  a radius of a place in the order they are read. `cells_in_area` (`project.cells`) lists the
   cells an area touches.
+- **A world in cells records where it starts**: a save writes `start: [x, z]` in the root
+  pack's `world.json`, the place of the world's start view (the player's character, else the
+  camera the world names; `design/streaming.md`, *A window opens at the world's start*), so
+  that a host reads the cells round it first without reading a cell to find it
+  (`project.open` with `at_start`). It is a key of the project, in no document and no hash.
 - **Saving** splits each layer by cell, writes the cells whose text changed and removes the files
   of cells that became empty; `project.save {cell_size_m}` switches between one file per layer
   and cells (0 for one file), removing the files of the old layout. The same world saves to the
@@ -218,7 +230,15 @@ command names (`entity.add {layer}`), or to the world's default layer.
   exported file plays its sounds again, and the page of a web export reads its bank from
   it. The answer's `sounds` is `{manifest, files, packs}` (`manifest` the path written, null
   without the flag) or null when no pack names a sound; `assets.files` does not list the
-  manifest, which is no asset. Opened as a world file
+  manifest, which is no asset. The languages of every pack go beside the file too (2026-12-11,
+  `design/locale.md`, *A bundle*): one `lang/<tag>.json` a language with the packs' texts
+  layered, which `file.open` reads through the folder that stands for a pack, so the exported
+  file speaks them; the answer's `languages` is `{dir, files, written}` or null when the packs
+  give no language. The HUD profiles and the menus of every pack go beside the file as well
+  (2026-12-16, `design/hud.md`, *A bundle*): `hud/<id>.json` and `menus/<id>.json`, layered by
+  id, and the manifest beside the file names the profiles and the default, so it is written
+  when the packs give a profile even if they name no sound; the answer's `interface` is
+  `{manifest, profiles, default, menus, written}` or null when the packs give neither. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose

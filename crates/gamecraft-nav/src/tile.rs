@@ -128,6 +128,17 @@ impl Rect {
         let index = usize::try_from((r - self.r0) * self.width() + (c - self.c0)).ok()?;
         self.heights.get(index).copied()
     }
+
+    /// Whether the column `c`, the row `r` of the tile (counted from its west and its north
+    /// edge) is one of the rectangle's columns. A rectangle stands for all of its columns: a
+    /// point anywhere in one of them is on the rectangle, though its bounds end half a voxel
+    /// inside them ([`TileMesh::rect_bounds`]).
+    pub fn holds(&self, c: i64, r: i64) -> bool {
+        i64::from(self.c0) <= c
+            && c <= i64::from(self.c1)
+            && i64::from(self.r0) <= r
+            && r <= i64::from(self.r1)
+    }
 }
 
 /// A portal between two polygons: the part from `lo` to `hi` (in voxels of the world) along
@@ -688,6 +699,18 @@ impl TileMesh {
     pub fn contains(&self, rect: &Rect, x: i64, z: i64) -> bool {
         let [x0, z0, x1, z1] = self.rect_bounds(rect);
         x >= x0 && x <= x1 && z >= z0 && z <= z1
+    }
+
+    /// The column of the tile a point of the ground plane (fixed voxels) lies in: its column
+    /// counted from the tile's west edge and its row from the north edge; `None` outside the
+    /// tile. A point on the line between two columns lies in the eastern (the southern) one.
+    pub fn column_of(&self, x: i64, z: i64) -> Option<(i64, i64)> {
+        let at = |v: i64, origin: i64| -> Option<i64> {
+            let voxel = i64::try_from((v as i128).div_euclid(i128::from(FIXED))).ok()?;
+            let index = voxel.saturating_sub(origin);
+            (0..i64::from(self.n)).contains(&index).then_some(index)
+        };
+        Some((at(x, self.voxel_x(0))?, at(z, self.voxel_z(0))?))
     }
 
     /// The height of the surface at (`x`, `z`) in fixed voxels inside or on the edge of

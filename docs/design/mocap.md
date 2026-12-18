@@ -97,22 +97,25 @@ its joint map from `<model>.joints.json`:
     {"name": "walk", "source": "motions/walk.bvh", "scheme": "cmu"},
     {"name": "idle", "source": "motions/idle.glb", "animation": "idle", "speed_mps": 0,
      "loop": true},
-    {"name": "nod", "clip": "clips/nod.clip.json"}
+    {"name": "nod", "clip": "clips/nod.clip.json"},
+    {"name": "get_up", "clip": "clips/get-up.clip.json", "interruptible_s": 0.9,
+     "weight_bearing_s": 1.4}
   ]
 }
 ```
 
 | Key | Meaning |
 |---|---|
-| `name` | the clip's name, as the locomotion graph and a host name it |
+| `name` | the clip's name, as the locomotion graph and a host name it; for a clip file too, so a recipe renames the clip its file holds (the name the file has is said in the report's `notes`) |
 | `source` | a motion file to retarget: BVH, GLB, or `.gltf` with embedded buffers |
-| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), what `anim.get` gives as `file` under `full: true`, edited or not, saved as `.clip.json` |
+| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), what `anim.get` gives as `file` under `full: true`, edited or not, saved as `.clip.json`; it plays under the recipe's `name`, whatever name its own clip has |
 | `animation` | which animation of a glTF `source`: its name, or its number from 0 (the first when left out) |
 | `unit_m` | the length of a BVH file's unit in metres (0.01) |
 | `fps` | the frame rate a glTF animation is sampled at, 1 to 240 (30) |
 | `scheme`, `map` | the bone map, as above; `anim.import` writes the scheme it read with |
 | `facing_deg`, `scale`, `speed_mps`, `loop` | the numbers of step 3, when they are given and not found |
 | `contact_speed_mps`, `contact_height_m` | what a contact is, written only when not the default |
+| `interruptible_s`, `weight_bearing_s` | the moments of a get-up clip, seconds from its start, 0 to 3600 (`animation.md`, *Getting up from a clip*): from when what the character does may cut it short, and from when the body bears its weight again. For a clip the recipe names `get_up` or `get_up_supine`; written only when given. A moment the list does not give is the clip's length, one beyond it is its length too |
 
 - A path is relative to the model's folder, with `..` where the file lies in a folder beside
   the model's, as a stored `.gltf` refers to `../textures/`: in a pack the models lie in
@@ -125,7 +128,10 @@ its joint map from `<model>.joints.json`:
   recipe of the list onto the model's own skeleton (`Target::of_gltf` with the names the rig
   was read by, so a joint map beside the model counts), and the clips come before the file's
   own, for the rig and for a play by name (the first of a name wins): a clip named like one
-  of them is played in its place, another supplements them. A recipe that does not build is a
+  of them is played in its place, another supplements them. The name is the recipe's, for a
+  clip file as for a motion file (2026-12-11): the clip a file holds plays under the name its
+  recipe gives, as an engine's import settings name a clip, so one clip file listed twice
+  gives two clips under two names. A recipe that does not build is a
   sentence when the model is loaded and the file's own clip of that name plays; the model is
   never refused for its list. A list beside a model without an animation of its own is not
   applied and says so.
@@ -149,7 +155,7 @@ native only, over the read root:
 |---|---|
 | `anim.import` | reads a motion file onto the canonical skeleton, or onto the skeleton of `model`, and answers the report, the clip and its check; with `to: true` writes the recipe into the clip list beside `model` (a new list, or the one there with a clip of the same name replaced) |
 | `anim.list` | says what a file holds: a BVH file, a glTF file (its animations and the list beside it), a clip list or a clip file |
-| `anim.get` | gives one clip: a motion file read as `anim.import` reads it, a clip of a list (`name` picks it; its numbers come from the list), or a clip file; each track summarised, or every key, the `times` and the clip as a file under `full: true` |
+| `anim.get` | gives one clip: a motion file read as `anim.import` reads it, a clip of a list (`name` picks it; its numbers and its name come from the list), or a clip file; each track summarised, or every key, the `times` and the clip as a file under `full: true` |
 | `anim.check` | checks one clip against a skeleton, as `anim.get` reads it, and answers the verdict |
 
 Every error names the command's parameter and the nearest valid value: `scheme` `unreal` is
@@ -193,6 +199,13 @@ commands never panic on a parameter or a file (`anim_commands_take_hostile_param
   (`tests/skinned_parse.rs`): declared at 1.2 m/s where its own says 1.6, its pose another
   than the file's at the same moment, a cycle of 1 s that closes. A recipe that does not build
   is a sentence and the file's own clip plays.
+- A recipe of a clip file renames its clip (2026-12-11): one clip file listed under `bow`
+  and under the name its file has gives `bow` and that clip, keys and all, and the report
+  says both names (`a_recipe_of_a_clip_file_renames_its_clip`, `gamecraft-project`);
+  `anim.get`, `anim.check` and `model.check` say the recipe's name, the clip as a file carries
+  it, and the file read by itself keeps its own (`tests/it/anim.rs`); the mannequin plays the
+  file's clip in place of its own `walk` when the recipe is named `walk`, and the name the file
+  has is no clip of the model (`tests/skinned_parse.rs`).
 - Drawn (`tests/mocap.rs`, a GPU test): the body swings between the quarters of the cycle, is
   back a cycle later, its lowest vertex never goes under the ground and its feet part in a
   stride. The stills `mocap-walk-0.png` to `mocap-walk-3.png` under `out/mocap-evidence/`

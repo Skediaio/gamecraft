@@ -71,6 +71,8 @@ mod inventory;
 mod map;
 // A menu over the window (Escape opens the pause menu): the window's state and hooks.
 mod menu;
+// The window in a network session: `net.host`, `net.join`, and what a joined window shows.
+mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
 
@@ -95,6 +97,11 @@ pub struct StartTimings {
     /// terrain, document, index, total}`, a phase the project does not have being null;
     /// `None` for a world that was not opened from a project.
     pub project: Option<Value>,
+    /// `project.open`'s `near` when the project was opened from the cells round its world's
+    /// start view (`at_start`): `{at, from, radius_m, read_first: [[cx, cz]], unread}`, the
+    /// cell files read first and how many were read after them. `None` for a world that is
+    /// not saved in cells or records no start, and for anything but a project.
+    pub near: Option<Value>,
     /// The whole of `project.open` or `file.open`: 0 for a world given as it is.
     pub open_ms: f64,
     /// `sim.start` at the game's start (0 until it ran).
@@ -129,6 +136,20 @@ impl StartTimings {
                 ));
             }
             _ => line.push_str(&format!(" in {:.0} ms", self.open_ms)),
+        }
+        if let Some(near) = &self.near {
+            let count = |key: &str| {
+                near.get(key).map_or(0, |v| {
+                    v.as_array()
+                        .map_or_else(|| v.as_u64().unwrap_or(0), |list| list.len() as u64)
+                })
+            };
+            line.push_str(&format!(
+                ", the {} cell files round its start {} read first and {} after them",
+                count("read_first"),
+                near.get("at").unwrap_or(&Value::Null),
+                count("unread"),
+            ));
         }
         line.push_str(&format!(
             " and started its simulation in {:.0} ms (the document validated and hashed, the \
@@ -566,10 +587,35 @@ pub struct Game {
     shots: Vec<WeaponShot>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
+    /// How many frames read a file of the project themselves ([`Game::poll_assets`]): a count
+    /// of work, zero while the reader's threads do the reading.
+    frames_reading: u64,
+    /// The threads that read the project's files for the view, joined when the game ends.
+    #[cfg(not(target_arch = "wasm32"))]
+    reader: crate::asset_reader::AssetReader<
+        crate::asset_reader::AssetJob,
+        crate::asset_reader::ReadAsset,
+    >,
+    /// The state machine graphs the host handed over so far, for the models the reader reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    graphs: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
+    /// The models the reader read ahead, waiting for the view ([`Game::take_models_ahead`]).
+    models_ahead: Vec<gamecraft_render::ModelAhead>,
     /// The player as the last search found it (`seek_player`): the first character in id order
     /// of the world shown. Kept, so that a frame does not walk every entity of a large world
     /// to find it again; [`Game::player`] only checks that it is still a character.
     player: Option<EntityId>,
+    /// The window's network session (`game/net.rs`): none, a server it hosts, or a server it
+    /// joined.
+    net: net::Net,
+    /// The character the seat plays once the window joined a server: the window's player
+    /// meanwhile ([`Game::player`]), shown as the server's.
+    own: Option<EntityId>,
+    /// The window's own tick while it is joined: one a step, from where it joined.
+    joined_at: u64,
+    /// The server's answers to the requests the window sent, for the control channel
+    /// ([`Game::take_net_lines`]).
+    net_lines: Vec<String>,
     /// Whether a command ran since the last search that may have made another entity the
     /// player (a component set on an entity of a lower id, a prefab changed).
     player_stale: bool,
@@ -732,7 +778,17 @@ impl Game {
         if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
             map.insert("world".into(), json!(world));
         }
+        // The cells round the world's start view are read first (`project.open` with
+        // `at_start`; `docs/design/streaming.md`, *A window opens at the world's start*): the
+        // start is the player's character, the first in id order, so a window told to follow
+        // another character opens whole.
+        if let (None, Some(map)) = (&start.follow, params.as_object_mut()) {
+            map.insert("at_start".into(), json!(true));
+        }
         let opened = host.execute("project.open", &params)?;
+        // A game plays the whole document: the rest of the cells is read before it starts.
+        host.read_the_rest()?;
+        let near = opened.get("near").filter(|near| !near.is_null()).cloned();
         let (follow, asked) = resolve(start, host.session().current_world())?;
         let mut game = Game::with_host(
             host,
@@ -742,6 +798,7 @@ impl Game {
             asked,
             start,
         );
+        game.start.near = near;
         game.sound_from_host();
         Ok(game)
     }
@@ -949,6 +1006,11 @@ impl Game {
         let owns_project = project.is_some();
         // The game master's mode as the world's rule leaves it.
         let gm = gm::Mode::new(&host);
+        let mut host = host;
+        // The window's network session is the host's: its commands and the server it asks.
+        let net = net::Net::new();
+        host.set_net(Some(Box::new(net.clone())));
+        host.set_remote(Some(Box::new(net.clone())));
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -1000,12 +1062,26 @@ impl Game {
                 Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
             ),
             assets: Vec::new(),
+            frames_reading: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            reader: crate::asset_reader::AssetReader::new(
+                crate::asset_reader::READER_THREADS,
+                std::sync::Arc::new(crate::asset_reader::read_asset),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            graphs: std::sync::Arc::new(BTreeMap::new()),
+            models_ahead: Vec::new(),
             player: None,
+            net,
+            own: None,
+            joined_at: 0,
+            net_lines: Vec::new(),
             player_stale: true,
             player_stamp: (EntityId(0), 0),
             searches: 0,
             start: StartTimings {
                 project,
+                near: None,
                 open_ms,
                 sim_start_ms: 0.0,
             },
@@ -1137,18 +1213,109 @@ impl Game {
         self.bundle_fonts = fonts;
     }
 
-    /// The asset files the view has not been given yet: those handed over, and (natively) the
-    /// files of the models the world shows from the open project. Call it before every frame.
+    /// The asset files the view has not been given yet, every one of them: those handed over,
+    /// and (natively) the files the world shows from the open project, waited for until the
+    /// reader's threads have read them all ([`crate::asset_reader::AssetReader::wait`]). What
+    /// a picture on demand calls (`view.screenshot`), so that it never depends on how far the
+    /// reading is; a live frame calls [`Game::poll_assets`].
     pub fn take_assets(&mut self) -> Vec<(String, Vec<u8>)> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut files = std::mem::take(&mut self.assets);
-            self.host
-                .hand_over_assets(&mut |path, bytes| files.push((path.to_string(), bytes)));
+            self.ask_reader();
+            let read = self.reader.wait();
+            self.keep_read(read, &mut files);
             files
         }
         #[cfg(target_arch = "wasm32")]
         std::mem::take(&mut self.assets)
+    }
+
+    /// The asset files that are ready for the view at a live frame: those handed over, and
+    /// (natively) what the reader's threads have read of the files the world shows, in the
+    /// order a hand-over that reads on the spot gives them
+    /// (`docs/design/streaming.md`, *Reading off the frame*). The frame lists what is new,
+    /// asks the reader for it, and neither reads nor waits: a model whose file is not in yet
+    /// is not drawn yet, and is at a later frame. Call it before every frame.
+    pub fn poll_assets(&mut self) -> Vec<(String, Vec<u8>)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut files = std::mem::take(&mut self.assets);
+            let before = self.reader.done_here();
+            self.ask_reader();
+            let read = self.reader.poll();
+            self.keep_read(read, &mut files);
+            if self.reader.done_here() > before {
+                self.frames_reading = self.frames_reading.saturating_add(1);
+            }
+            files
+        }
+        #[cfg(target_arch = "wasm32")]
+        std::mem::take(&mut self.assets)
+    }
+
+    /// Asks the reader for what the host wants handed over now, one batch of a job per asset.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_reader(&mut self) {
+        let wants = self.host.wanted_assets();
+        if wants.is_empty() {
+            return;
+        }
+        // The graphs come as bytes the host holds: every model read from now on may name one.
+        let new: Vec<(String, Vec<u8>)> = wants
+            .iter()
+            .filter_map(|want| match &want.source {
+                gamecraft_automation::AssetSource::Bytes(bytes) => {
+                    Some((want.path.clone(), bytes.clone()))
+                }
+                gamecraft_automation::AssetSource::File { .. } => None,
+            })
+            .collect();
+        if !new.is_empty() {
+            let mut graphs = self.graphs.as_ref().clone();
+            graphs.extend(new);
+            self.graphs = std::sync::Arc::new(graphs);
+        }
+        self.reader
+            .ask(crate::asset_reader::jobs_of(wants, &self.graphs));
+    }
+
+    /// Takes what the reader read: the files into `files`, the models read ahead aside for
+    /// [`Game::take_models_ahead`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_read(
+        &mut self,
+        read: Vec<crate::asset_reader::ReadAsset>,
+        files: &mut Vec<(String, Vec<u8>)>,
+    ) {
+        for asset in read {
+            files.extend(asset.files);
+            self.models_ahead.extend(asset.model);
+        }
+    }
+
+    /// The models the reader's threads read ahead of the frames, with the files that
+    /// [`Game::poll_assets`] and [`Game::take_assets`] gave out so far: for the view, after
+    /// their files (`gamecraft_render::WorldRenderer::provide_model_ahead`). None in the
+    /// browser.
+    pub fn take_models_ahead(&mut self) -> Vec<gamecraft_render::ModelAhead> {
+        std::mem::take(&mut self.models_ahead)
+    }
+
+    /// How many live frames read a file of the project themselves ([`Game::poll_assets`]): a
+    /// count of work, zero while the reader's threads do the reading (in the browser the
+    /// files are fetched, never read by a frame).
+    pub fn frames_that_read_files(&self) -> u64 {
+        self.frames_reading
+    }
+
+    /// How many files the reader was asked for and the view has not been given yet: the
+    /// models still on their way (always zero in the browser).
+    pub fn assets_on_their_way(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.reader.outstanding();
+        #[cfg(target_arch = "wasm32")]
+        0
     }
 
     /// The host the window drives: its session, its controls and its files.
@@ -1182,6 +1349,10 @@ impl Game {
     /// (`refresh_player`); `None` when that entity is gone or is no longer a character, or the
     /// world has none. One lookup: it never walks the world.
     pub fn player(&self) -> Option<EntityId> {
+        // A window that joined a server plays the character its seat was given.
+        if let Some(own) = self.own {
+            return Self::is_character(self.session().current_world(), own).then_some(own);
+        }
         // A character the game master took over is driven as the window's own meanwhile.
         let id = self.gm_driven().or(self.player)?;
         Self::is_character(self.session().current_world(), id).then_some(id)
@@ -1880,6 +2051,21 @@ impl Game {
 
     /// Does what a window action asks of the game itself.
     fn act(&mut self, action: Option<Action>) {
+        // The simulation of a window in a network session is not its own to start, stop,
+        // save or load: the server's is the one every seat shares, and a client shows the
+        // server's. `net.leave` gives the window its own again.
+        if self.net.busy()
+            && matches!(
+                action,
+                Some(Action::Restart | Action::QuickSave | Action::QuickLoad | Action::Pause)
+            )
+        {
+            self.told.push(
+                "The simulation is the network session's while the window hosts or joined                  one: it neither restarts, pauses, saves nor loads here (net.leave first)"
+                    .to_string(),
+            );
+            return;
+        }
         match action {
             Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::Restart) => self.restart(),
@@ -2266,15 +2452,9 @@ impl Game {
                 });
                 // Where it sits: a seated body is posed sitting
                 // (`gamecraft_render::seated`).
-                let seat = live.and_then(|sim| sim.seated_as_driver(id)).map_or(
-                    gamecraft_render::seated::Seat::None,
-                    |driver| {
-                        if driver {
-                            gamecraft_render::seated::Seat::Wheel
-                        } else {
-                            gamecraft_render::seated::Seat::Lap
-                        }
-                    },
+                let seat = gamecraft_render::seated::Seat::of(
+                    live.and_then(|sim| sim.seat_pose(id))
+                        .map(|pose| (pose.driver, pose.stands, pose.fit)),
                 );
                 let still = ([0.0; 3], true, false, false);
                 let (velocity, grounded, run, aiming) = live
@@ -2628,7 +2808,14 @@ impl Game {
         self.keep_controls();
         self.keep_settings();
         self.keep_records();
-        if !self.session().is_playing() || self.paused || self.menu_waits() {
+        // The tick the session stands on, for what the network session does between frames.
+        self.net
+            .at(self.session().live().map_or(0, |sim| sim.tick()));
+        if self.net.joined() {
+            return self.frame_joined(frame_s);
+        }
+        // A server keeps stepping for its seats, whatever menu is open over it.
+        if !self.session().is_playing() || self.paused || (self.menu_waits() && !self.serving()) {
             // A step another host ran meanwhile (the control socket's) is told here too.
             self.note_shots();
             self.step.reset();
@@ -2639,7 +2826,11 @@ impl Game {
             self.poses.observe(world, ids, &postures);
             return 0;
         }
-        self.send_input();
+        // A window that only serves and watches (`net.host {play: false}`) sends no input:
+        // every character is a seat's.
+        if self.net_plays() {
+            self.send_input();
+        }
         self.place_ear();
         // A world that steps on its input does not step by the clock (`docs/design/turns.md`):
         // the session gives a tick when a move is pending (the player's input record changed
@@ -2657,6 +2848,11 @@ impl Game {
         // count is of ticks, not of steps).
         let mut at = self.session().live().map_or(0, |sim| sim.tick());
         for _ in 0..ticks {
+            // A server the window hosts takes its seats' input before the step, and sends
+            // what the step moved after it (`game/net.rs`).
+            if self.serving() {
+                self.serve_before_tick(at.saturating_add(1));
+            }
             // `hash: false`: the answer's hash would walk every entity that has health, and
             // the window never reads it.
             match self
@@ -2669,6 +2865,9 @@ impl Game {
                     if now > at {
                         ran = ran.saturating_add(u32::try_from(now - at).unwrap_or(u32::MAX));
                         at = now;
+                        if self.serving() {
+                            self.serve_after_tick(now);
+                        }
                         self.ticked();
                     }
                 }
@@ -2677,7 +2876,12 @@ impl Game {
                     break;
                 }
             }
-            self.send_input();
+            if self.net_plays() {
+                self.send_input();
+            }
+        }
+        if self.serving() {
+            self.serve_epoch(at);
         }
         self.note_shots();
         if ran == 0 {
@@ -2998,19 +3202,38 @@ impl Game {
         // no query: so only a line that changed something searches for the player again.
         let before = self.session().view_revision();
         let resume = self.session().resume_revision();
+        let was_serving = self.serving();
+        let was_joined = self.net.joined();
         let reply = rpc::handle_line(&mut self.host, line);
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
         } else if self.session().view_revision() != before {
             self.player_stale = true;
             self.refresh_player();
+            // A server's seats follow what the host changed in the document.
+            if self.serving() {
+                self.serve_host_command();
+            }
         }
+        // What the four network commands did to the window itself (`game/net.rs`).
+        self.net_command_ran(was_serving, was_joined);
         reply
     }
 
     /// Stops the simulation if it runs and starts it again from the document (F6). A menu
     /// that is open closes first: the start menu too, so F6 plays.
     pub fn restart(&mut self) {
+        // The simulation of a window in a network session is not its own to start again
+        // (`net.leave` gives it back): a server's is every seat's, a client's shows the
+        // server's.
+        if self.net.busy() {
+            self.told.push(
+                "The simulation is the network session's while the window hosts or joined \
+                 one: it does not start again here (net.leave first)"
+                    .to_string(),
+            );
+            return;
+        }
         if self.menu_open() {
             self.session_mut().ui_close();
         }
@@ -3446,19 +3669,39 @@ impl Game {
                 age_s: (now - at).max(0.0),
             })
             .collect();
+        // The marks where what they stay on is shown, between the two ticks as the bodies
+        // are (`crate::pose::Poses`), so a hole rides a walking soldier as smoothly as the
+        // soldier walks; a body no pose covers yet is where the world has it, as the
+        // simulation says it stands; an entity that is no character (a crate) is where the
+        // world has it.
         let tick = sim.tick();
+        let alpha = self.step.alpha();
+        let world = self.session().current_world();
+        let shown = |id: EntityId| {
+            if let Some(pose) = self.poses.at(id, alpha) {
+                return Some(gamecraft_engine::Shown {
+                    position: pose.position,
+                    yaw_deg: pose.yaw_deg,
+                    posture: Some(pose.posture),
+                });
+            }
+            let posture = sim.posture(id).copied()?;
+            let e = world.entity(id)?;
+            Some(gamecraft_engine::Shown {
+                position: e.position,
+                yaw_deg: e.rotation_y_deg,
+                posture: Some(posture),
+            })
+        };
         let marks = self
             .session()
             .impact_marks()
             .marks()
-            .map(|m| gamecraft_render::marks::Mark {
-                point: m.point,
-                normal: m.normal,
-                material: m.material.clone(),
-                calibre_mm: m.calibre_mm,
-                exit: m.exit,
-                along: m.along,
-                age_s: m.age_s(tick),
+            .filter_map(|m| {
+                let placed = m.in_world_shown(|id| world.entity(id), shown)?;
+                Some(gamecraft_render::marks::Mark::placed(
+                    m.picture(placed, tick),
+                ))
             })
             .collect();
         Effects {
@@ -3560,6 +3803,107 @@ impl Game {
             title.push_str(message);
         }
         title
+    }
+
+    /// Serves this window's world to clients that join it (`net.host`), on `port` (0: any
+    /// free port). The answer is `ws://HOST:PORT/`, the address they join at. The world plays
+    /// for the seats from now on, whatever menu is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn serve(&mut self, port: u16) -> Result<String, String> {
+        let answer = self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.host", "params": {"port": port}}
+        }))?;
+        answer
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "net.host did not say where the world is served".to_string())
+    }
+
+    /// Joins, as a client, the server at `url` (`ws://HOST:PORT/`) that serves this world
+    /// (`net.join`): the page's `?net=`, the native `--net`. Once the server gives the window
+    /// a seat it plays that seat's character, in the server's world.
+    pub fn join(&mut self, url: &str) -> Result<(), String> {
+        self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.join", "params": {"url": url}}
+        }))
+        .map(|_| ())
+    }
+
+    /// Joins as [`Game::join`] does, and names the session as the one to return to when the
+    /// server lets this window's seat go (`?net=`): it comes back with its token, at most
+    /// `MAX_RETURNS` times in a row.
+    pub fn join_returning(&mut self, url: &str) -> Result<(), String> {
+        // The document `net.join` promises the fingerprint of, and starts from: the one being
+        // edited, not the world the simulation shows.
+        *self.net.returning.borrow_mut() = Some(crate::game::net::ReturnTo::new(
+            url,
+            self.session().document(),
+        ));
+        self.join(url)
+    }
+
+    /// Leaves the network session (`net.leave`): a server stops serving, a client closes its
+    /// connection, and the window's own world plays here again.
+    pub fn leave(&mut self) -> Result<(), String> {
+        self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.leave", "params": {}}
+        }))
+        .map(|_| ())
+    }
+
+    /// One command of the control protocol on the session, as a line of stdin or of the
+    /// control socket runs it: the answer's `result`, or its `error`.
+    fn run_line(&mut self, line: &Value) -> Result<Value, String> {
+        let reply = self
+            .control(&line.to_string())
+            .unwrap_or_else(|| Value::Null.to_string());
+        let reply: Value = serde_json::from_str(&reply)
+            .map_err(|e| format!("the reply to {} is not JSON: {e}", line["method"]))?;
+        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the command did not run")
+                .to_string())
+        }
+    }
+
+    /// What the page shows of the network session (`window.__gcNet`, for a test or a tool
+    /// that reads the page): the window's role, the character it plays and where, and the
+    /// tick. `Null` in no session.
+    pub fn net_brief(&self) -> Value {
+        let Some(role) = self.net_role() else {
+            return Value::Null;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let url = self.served_url();
+        #[cfg(target_arch = "wasm32")]
+        let url: Option<String> = None;
+        json!({
+            "role": role,
+            "url": url,
+            "joined": self.own.is_some(),
+            "character": self.player().map(|id| id.0),
+            "position": self
+                .player()
+                .and_then(|id| self.session().current_world().entity(id))
+                .map(|entity| entity.position),
+            // In a session the prediction's tick, in the server's tick numbers.
+            "tick": self.net.predicted_tick_or(self.session()),
+            // The plan the window follows, when it follows one (`?plan=`, `--plan`).
+            "plan": self.plan_state(),
+            // What the link and the prediction counted (`Game::link_brief`).
+            "link": self.link_brief(),
+        })
     }
 
     /// The lines to print since the last call: the messages of its player, objective changes,
@@ -3764,6 +4108,32 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        let Some((record, raise)) = self.player_input(player) else {
+            return;
+        };
+        self.store_input(player, record, raise);
+    }
+
+    /// Stores the player's record in the simulation, and forgets the press of `raise_held`
+    /// it took. A window that joined a server sends the same record to the server instead
+    /// (`game/net.rs`).
+    fn store_input(&mut self, player: EntityId, record: InputRecord, raise: bool) {
+        match record.send(self.host.session_mut(), player) {
+            Ok(_) => {
+                self.sent = Some((player, record));
+                if raise {
+                    self.raise_asked = None;
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// The input record for `player` this frame, from the controls, as the window would
+    /// store it in the simulation: `None` when it is the one sent before (a press the
+    /// simulation spends on its tick is sent again). With it, whether it takes the press of
+    /// `raise_held`.
+    fn player_input(&mut self, player: EntityId) -> Option<(InputRecord, bool)> {
         // A camera that takes no look: the window does not own the facing, for it cannot turn
         // it. Its record carries the facing the simulation keeps the character at, so nothing
         // it sends turns the character back (`docs/design/camera.md`, *Look*); the record
@@ -3842,17 +4212,9 @@ impl Game {
                 .as_ref()
                 .is_some_and(|(id, sent)| *id == player && *sent == record)
         {
-            return;
+            return None;
         }
-        match record.send(self.host.session_mut(), player) {
-            Ok(_) => {
-                self.sent = Some((player, record));
-                if raise {
-                    self.raise_asked = None;
-                }
-            }
-            Err(e) => self.error(e),
-        }
+        Some((record, raise))
     }
 
     /// Whether the player sits in a driver's seat, and keeping the controls and the host's map
@@ -3936,6 +4298,11 @@ impl Game {
     /// to the player ([`crate::notices::shown_to`]) are told, the others stay in the journal and
     /// in `gm.overview`.
     fn read_notices(&mut self) {
+        // A joined window is told what the server sent its seat (`game/net.rs`).
+        if self.net.joined() {
+            self.read_net_notices();
+            return;
+        }
         let state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
             Ok(state) => state,
             Err(e) => {

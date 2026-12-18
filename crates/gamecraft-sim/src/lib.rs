@@ -284,6 +284,7 @@ pub mod held_back;
 mod hierarchy;
 mod incapacity;
 pub mod index;
+mod ischaemia;
 mod kit;
 pub mod loose;
 mod lower;
@@ -297,6 +298,7 @@ pub mod perception;
 pub mod physics;
 mod queries;
 pub mod ray;
+pub mod reports;
 mod ruts;
 mod seats;
 mod solid;
@@ -319,6 +321,7 @@ pub mod water;
 pub mod weapon;
 pub mod weapons;
 pub mod wear;
+mod wetness;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
@@ -346,7 +349,7 @@ pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
-pub use events::{Cause, Event, EventKind, ItemPlace, VehicleOutcome};
+pub use events::{Again, Cause, Event, EventKind, ItemPlace, VehicleOutcome};
 pub use falls::{
     FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS, WATER_FATAL_ENTRY_MPS,
     WATER_SAFE_ENTRY_MPS,
@@ -356,6 +359,10 @@ pub use held_back::{
     MAX_CHAIN_BLOCKERS, SIDESTEP_M, Stall, after_ticks,
 };
 pub use incapacity::{DeathCause, Downed};
+/// What it costs the body, in health points, when the blood comes back to a limb that was
+/// `without_blood` whole ticks without it ([`ischaemia`] docs, *Reperfusion*): the closed form
+/// of the zone's `reperfusion` block, for a picture, a check or a pack's own rule.
+pub use ischaemia::release_damage;
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use loose::{
     HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
@@ -372,7 +379,7 @@ pub use physics::{
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
-pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
+pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -403,7 +410,7 @@ pub use water::{
 pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
-pub use zones::Spot;
+pub use zones::{BodySpot, Spot};
 
 use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
@@ -564,6 +571,10 @@ const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
 /// Marks the dressings on wounds and the splints on limbs in the state hash (only while any
 /// is, so every world without them hashes as it did).
 const HASH_MARK_DRESSED: u64 = 0xD8E5_5ED0_5B17_5B17;
+/// The mark of the ticks limbs were without blood under a tourniquet, and of the limbs lost
+/// to that ([`Sim::hash_ischaemia`]), written only while any limb remembers: ischaemia,
+/// `15CA`.
+const HASH_MARK_ISCHAEMIA: u64 = 0x15CA_E51A_15CA_E51A;
 /// Marks the actions a pack declares that are on for a character in the state hash (only
 /// while any is, so every world without them hashes as it did).
 const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
@@ -637,6 +648,9 @@ const HASH_MARK_VEHICLE_PEDALS: u64 = 0xFE11_1C1E_0000_0003;
 const HASH_MARK_VEHICLE_DAMAGE: u64 = 0xFE11_1C1E_0DA4_A6E0;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
+/// Marks the wetness of the ground in the state hash, written only while it differs from the
+/// rain.
+const HASH_MARK_WETNESS: u64 = 0x8EE7_8EE7_01D5_01D5;
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -1023,6 +1037,20 @@ impl Default for Input {
     }
 }
 
+/// What a tick of a character's movement reads and writes: the position and the yaw of its
+/// entity and its [`Body`]. A client that predicts its own character compares the server's
+/// with its own and writes the server's into a copy of its simulation
+/// (`docs/design/networking.md`, *Prediction and reconciliation*).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CharacterState {
+    /// Where its base is, metres.
+    pub position: [f64; 3],
+    /// Its yaw, degrees.
+    pub rotation_y_deg: f64,
+    /// Its body.
+    pub body: Body,
+}
+
 /// The moving state of one character that is not in the document. A new body is at rest and
 /// not yet grounded: it settles on the ground in its first tick, with sound limbs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1295,6 +1323,13 @@ pub struct TickWork {
     /// How many tasks the workers looked at to find work in the tick ([`tasks`]): the work
     /// of choosing. Nothing in a world without a worker looking.
     pub task_looks: u64,
+    /// The lines the cover queries of the behaviours cast in the tick
+    /// ([`cover::CoverWork::rays`]): of sight, of the way and of a peek. Nothing in a tick
+    /// nobody looked for cover in (2026-12-11).
+    pub cover_rays: u64,
+    /// The places those queries weighed in the tick ([`cover::CoverWork::weighs`]): a
+    /// candidate each, and more for a low wall's or a trunk's places.
+    pub cover_weighs: u64,
 }
 
 impl TickWork {
@@ -1304,6 +1339,8 @@ impl TickWork {
         character_tests: 0,
         physics: physics::Work::ZERO,
         task_looks: 0,
+        cover_rays: 0,
+        cover_weighs: 0,
     };
 }
 
@@ -1376,6 +1413,11 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// The lines the cover queries of the behaviours have cast in the ticks so far: the work
+    /// ([`Sim::cover_rays`]). A query of a caller's is a read and is not counted.
+    cover_rays: u64,
+    /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
+    cover_weighs: u64,
     /// The work of the last tick stepped ([`Sim::tick_work`]).
     tick_work: TickWork,
     /// The work of the physics of every tick since the start, summed tick by tick
@@ -1406,9 +1448,9 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
-    /// The breath of a diver, from the tick its eye went under water until it is whole again
-    /// ([`dive`]): only the characters with any, so every world where nobody goes under
-    /// hashes as it did.
+    /// The breath of a character under water, a diver's or a wader's, from the tick its head
+    /// went under water until it is whole again ([`dive`]): only the characters with any, so
+    /// every world where no head goes under hashes as it did.
     divers: BTreeMap<EntityId, dive::Diver>,
     /// The speed a character that is falling under the surface of deep water entered it
     /// with, metres per second, by character ([`falls`]): from the tick its feet crossed the
@@ -1517,8 +1559,9 @@ pub struct Sim {
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
-    /// What is kept to say `contact` and `contact_lost` once each, for every team and every
-    /// behaviour on its own ([`teams`]): a report of the state, in no hash.
+    /// What is kept to say `contact` and `contact_lost` once each, and which enemies of a
+    /// contact were reported, for every team and every behaviour on its own ([`teams`],
+    /// [`reports`]): a report of the state, in no hash.
     contacts: teams::Contacts,
     /// What each worker does with the task it holds ([`tasks`]): the entity carrying it, the
     /// task as it was taken and its stand point.
@@ -1887,6 +1930,8 @@ impl Sim {
             team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
+            cover_rays: 0,
+            cover_weighs: 0,
             tick_work: TickWork::ZERO,
             physics_work: physics::Work::ZERO,
             layers_crossed: 0,
@@ -2510,6 +2555,21 @@ impl Sim {
         self.tick as f64 * DT
     }
 
+    /// How wet the ground is, 0 (dry) to 1 (soaked): what a tyre's grip reads in place of the
+    /// rain ([`gamecraft_world::Environment::ground_wetness`] of the running world). A world
+    /// loads as wet as it rains, and every tick moves it towards the rain at the world's
+    /// rates (`design/vehicle-dynamics.md`, *Step 2*).
+    pub fn wetness(&self) -> f64 {
+        self.world.environment.ground_wetness()
+    }
+
+    /// The wetness of the ground while it differs from the rain: what the state hash writes
+    /// and `sim.state` lists. `None` where the ground is as wet as it rains, as in every world
+    /// of steady rain, whose hash is the one it always had.
+    pub fn wetness_apart_from_rain(&self) -> Option<f64> {
+        wetness::apart_from_rain(&self.world.environment)
+    }
+
     /// Stores the input of a character; it holds until replaced. `forward` and `right` are
     /// clamped to the unit disc, `yaw_deg` is wrapped and `pitch_deg` clamped to
     /// [`MAX_PITCH_DEG`]; a non-finite field (or `face` point) or a `face` entity that does not
@@ -2726,7 +2786,7 @@ impl Sim {
             turned.yaw_deg = yaw;
         }
         if pitch && let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) {
-            let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
+            let from = self.bore(me, launcher, &self.posture_or_default(id));
             // The allowance is the bore's; a zero already raises the bore over the look.
             let elevation = self.zero_elevation_deg(id, launcher);
             turned.pitch_deg =
@@ -3307,7 +3367,7 @@ impl Sim {
             if magazine.left == 0 && !magazine.reloading {
                 magazine.reloading = true;
                 magazine.ready_in_s = launcher.reload_s.max(launcher.rate_s);
-                let point = combat::muzzle(entity, launcher, &self.posture_or_default(id));
+                let point = self.bore(entity, launcher, &self.posture_or_default(id));
                 self.slot_magazines.insert(key, magazine);
                 self.record(
                     id,
@@ -3334,6 +3394,39 @@ impl Sim {
         &self.projectiles
     }
 
+    /// Puts the projectile `id` in flight at `position` with `velocity`: from the next step it
+    /// flies from there, its age, card and shooter unchanged (a network server's lag
+    /// compensation, `projectile.place`). A position or velocity that is not finite is
+    /// refused, and so is a projectile that is not in flight.
+    pub fn place_projectile(
+        &mut self,
+        id: u64,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), SimError> {
+        if !position
+            .iter()
+            .chain(velocity.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err(SimError::BadInput(
+                "a round is placed at a finite position with a finite velocity".into(),
+            ));
+        }
+        let round = self
+            .projectiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "no round {id} is in flight; sim.state lists the projectiles"
+                ))
+            })?;
+        round.position = position;
+        round.velocity = velocity;
+        Ok(())
+    }
+
     /// The running world as its sight tests take it ([`perception::Sight`]).
     fn sight(&self) -> perception::Sight<'_> {
         perception::Sight {
@@ -3352,14 +3445,28 @@ impl Sim {
     /// standing at `ask.feet`) can take cover from `ask.threats`, best first. A read: nothing
     /// changes, the hash included.
     pub fn cover(&self, ask: &cover::CoverAsk<'_>) -> Vec<cover::CoverPoint> {
-        cover::evaluate(
+        self.cover_counted(ask).0
+    }
+
+    /// [`Sim::cover`], and what the query did ([`cover::CoverWork`]): how many places it
+    /// weighed and how many rays it cast. A query of a caller's is a read: its work is not
+    /// added to the run's ([`Sim::cover_rays`], [`Sim::cover_weighs`]), which count what the
+    /// behaviours' queries did in the ticks.
+    pub fn cover_counted(
+        &self,
+        ask: &cover::CoverAsk<'_>,
+    ) -> (Vec<cover::CoverPoint>, cover::CoverWork) {
+        let mut work = cover::CoverWork::ZERO;
+        let found = cover::evaluate(
             &self.world,
             self.heights.as_deref(),
             Some(&self.index),
             &self.solids,
             &self.plants,
             ask,
-        )
+            &mut work,
+        );
+        (found, work)
     }
 
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
@@ -3453,22 +3560,27 @@ impl Sim {
         aim::aim_point_at(entity, &self.posture_or_default(entity.id))
     }
 
+    /// Where the launcher of `entity` fires from, its bore ([`combat::muzzle`]): a character
+    /// seated in a seat with a `cushion` aims from its seated eyes ([`Sim::fitted_seat_eye`],
+    /// since 2026-12-09), `sight_height_m` lower with a sight; anybody else as ever.
+    pub(crate) fn bore(&self, entity: &Entity, launcher: &Launcher, posture: &Posture) -> [f64; 3] {
+        match self.fitted_seat_eye(entity.id) {
+            Some(eye) if entity.character().is_some() => combat::lower_to_bore(eye, launcher),
+            _ => combat::muzzle(entity, launcher, posture),
+        }
+    }
+
     /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
     /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). Its
     /// launcher's sight line passes through them; its bore is the same point, `sight_height_m`
     /// lower with a sight. `None` when it is not a character. In a seat with an `eye`
-    /// ([`Seat::eye`], since 2026-12-08) the eyes are there, where the vehicle stands and as
-    /// it is turned ([`Sim::seat_eye`]).
+    /// ([`Seat::eye`], since 2026-12-08), or over the `cushion` of one that has it (since
+    /// 2026-12-09), the eyes are there, where the vehicle stands and as it is turned
+    /// ([`Sim::seat_eye`]). The one place every reader of a character's eyes asks: the
+    /// first-person camera, the sight, perception ([`perception`]), a cover query
+    /// ([`cover`]) and what hears ([`sound`]).
     pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
-        let entity = self.world.entity(id)?;
-        let character = entity.character()?;
-        if let Some(at) = self.seat_eye(id) {
-            return Some(at);
-        }
-        Some(
-            self.posture_or_default(id)
-                .eye(entity.position, entity.rotation_y_deg, character),
-        )
+        seats::eye_of(&self.world, &self.bodies, id)
     }
 
     /// Where the character `id` looks: its facing turned by its head (free look), degrees.
@@ -3686,11 +3798,27 @@ impl Sim {
     }
 
     /// The work of the last tick stepped ([`TickWork`]): the solids the characters' steps
-    /// tested and the characters the projectiles' substeps tested in that tick, and what the
-    /// physics' step of it did. All zero before the first tick. The same for two runs that
-    /// agree, as the hash is (AGENTS.md rule 18).
+    /// tested, the characters the projectiles' substeps tested, the tasks the workers looked
+    /// at, the rays the cover queries cast and the places they weighed in that tick, and what
+    /// the physics' step of it did. All zero before the first tick. The same for two runs
+    /// that agree, as the hash is (AGENTS.md rule 18).
     pub fn tick_work(&self) -> TickWork {
         self.tick_work
+    }
+
+    /// The lines the cover queries of the behaviours have cast in the ticks since the start
+    /// ([`cover::CoverWork::rays`]): the work of a run, for a test that divides by its
+    /// ticks, as [`Sim::solid_tests`] is read. The ticks' [`TickWork::cover_rays`] added up;
+    /// a query of a caller's ([`Sim::cover`], `query.cover`) is a read and counts nowhere.
+    pub fn cover_rays(&self) -> u64 {
+        self.cover_rays
+    }
+
+    /// The places the cover queries of the behaviours have weighed in the ticks since the
+    /// start ([`cover::CoverWork::weighs`]): the work of a run. The ticks'
+    /// [`TickWork::cover_weighs`] added up.
+    pub fn cover_weighs(&self) -> u64 {
+        self.cover_weighs
     }
 
     /// The physics' work of every tick since the start, summed tick by tick
@@ -4000,7 +4128,7 @@ impl Sim {
         }
         let projectile_id = self.next_projectile;
         let posture = self.posture_or_default(id);
-        let point = combat::muzzle(entity, launcher, &posture);
+        let point = self.bore(entity, launcher, &posture);
         let shot = match combat::try_fire(
             &self.field(),
             entity,
@@ -4423,7 +4551,7 @@ impl Sim {
 
     /// The behaviours decide: each writes its character's input, and so does each worker
     /// ([`tasks`]): the task it goes to or works on. What the teams and the workers raised
-    /// comes back: `contact`, `contact_lost`, `task_started`, `task_done`.
+    /// comes back: `contact`, `contact_lost`, `report`, `task_started`, `task_done`.
     fn think(&mut self) -> Vec<EventKind> {
         let mut raised = Vec::new();
         let sounds = std::mem::take(&mut self.sounds);
@@ -4482,6 +4610,9 @@ impl Sim {
             *claims.entry(held.target).or_default() += 1;
         }
         let default_behaviour = gamecraft_world::Behaviour::default();
+        // What the decisions' cover queries do ([`cover::CoverWork`]): read after the loop,
+        // while no decision borrows the world any more.
+        let mut cover_work = cover::CoverWork::ZERO;
         let mut ids: Vec<EntityId> = self
             .brains
             .keys()
@@ -4555,6 +4686,7 @@ impl Sim {
                 tick: self.tick,
                 teams: &teams,
                 minds: &self.teams,
+                work: core::cell::Cell::new(cover::CoverWork::ZERO),
             };
             let mut next = brain.cloned();
             let walk = self.walks.get_mut(&id);
@@ -4577,8 +4709,12 @@ impl Sim {
             } else {
                 continue;
             };
+            cover_work = cover_work.plus(mind.work.get());
             decided.push((id, next, decision, steer));
         }
+        // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
+        self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
+        self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);
         // Asked for, giving way and climbing again from this tick on: what the last tick
         // asked is gone.
         self.wanted.clear();
@@ -4795,7 +4931,7 @@ impl Sim {
                     &mut magazine,
                     combat::Shot {
                         shooter: id,
-                        from: combat::muzzle(entity, launcher, &posture),
+                        from: self.bore(entity, launcher, &posture),
                         yaw_deg: i.yaw_deg,
                         pitch_deg: i.pitch_deg,
                         number: 0,
@@ -4846,7 +4982,7 @@ impl Sim {
                 case,
             }) = pulled
             {
-                let point = combat::muzzle(entity, launcher, &posture);
+                let point = self.bore(entity, launcher, &posture);
                 let source = self.shot_source(entity, launcher, point, round.as_deref());
                 if let combat::Pulled::Projectile(projectile) = what {
                     self.next_projectile = self.next_projectile.saturating_add(1);
@@ -4903,7 +5039,7 @@ impl Sim {
                 }
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
-                    let point = combat::muzzle(entity, launcher, &posture);
+                    let point = self.bore(entity, launcher, &posture);
                     self.record(
                         id,
                         self.tick.saturating_add(1),
@@ -5074,6 +5210,54 @@ impl Sim {
     /// The body of a character, `None` when the entity is not one.
     pub fn body(&self, id: EntityId) -> Option<&Body> {
         self.bodies.get(&id)
+    }
+
+    /// The state a tick of the character `id`'s movement reads and writes; `None` when the
+    /// entity is not a character of the running world.
+    pub fn character_state(&self, id: EntityId) -> Option<CharacterState> {
+        let body = *self.bodies.get(&id)?;
+        let entity = self.world.entity(id)?;
+        Some(CharacterState {
+            position: entity.position,
+            rotation_y_deg: entity.rotation_y_deg,
+            body,
+        })
+    }
+
+    /// Puts the character `id` in `state`, as a tick would leave it: its entity's position and
+    /// yaw, and its body. A character is looked up everywhere it may be (the spatial index
+    /// tests it always), so nothing else needs to follow. Refused, with nothing changed, for
+    /// an entity that is not a character of the running world and for a position, a yaw or a
+    /// velocity that is not finite.
+    pub fn set_character_state(
+        &mut self,
+        id: EntityId,
+        state: &CharacterState,
+    ) -> Result<(), SimError> {
+        if self.world.entity(id).is_none() {
+            return Err(SimError::NoEntity(id));
+        }
+        if !self.bodies.contains_key(&id) {
+            return Err(SimError::NotACharacter(id));
+        }
+        let numbers = state
+            .position
+            .iter()
+            .chain(state.body.velocity.iter())
+            .chain(std::iter::once(&state.rotation_y_deg));
+        if numbers.into_iter().any(|n| !n.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the state of character {id} has a position, yaw or velocity that is not a \
+                 finite number: {:?}, {}, {:?}",
+                state.position, state.rotation_y_deg, state.body.velocity
+            )));
+        }
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = state.position;
+            entity.rotation_y_deg = state.rotation_y_deg;
+        }
+        self.bodies.insert(id, state.body);
+        Ok(())
     }
 
     /// The actions a pack declares that are on for the character `id`, by name with their
@@ -5310,6 +5494,7 @@ impl Sim {
             // stood at when it began.
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
             let looks_before = self.task_looks;
+            let (rays_before, weighs_before) = (self.cover_rays, self.cover_weighs);
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -5329,6 +5514,9 @@ impl Sim {
             // is not treated; then what is done at the start of this tick is applied.
             let mut treatments = self.drop_broken_treatments(stepping);
             treatments.extend(self.finish_treatments(stepping));
+            // What a tourniquet left on costs the limb it is on, counted from the tick it
+            // went on ([`ischaemia`]), after the applications of this tick.
+            treatments.extend(self.starve_limbs());
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
             // The switches under way count down: the one that ends in this tick puts its slot
@@ -5496,7 +5684,7 @@ impl Sim {
                         // it, and the picture is told, to play the lever's clip.
                         if parts::follow_selector(&mut self.part_states, id, launcher, mode) {
                             let posture = self.posture_or_default(id);
-                            let point = combat::muzzle(entity, launcher, &posture);
+                            let point = self.bore(entity, launcher, &posture);
                             let tick = self.tick.saturating_add(1);
                             self.fired
                                 .entry(id)
@@ -5763,7 +5951,7 @@ impl Sim {
                 let moved = parts::follow_selector(&mut self.part_states, id, launcher, mode);
                 if moved && let Some(entity) = self.world.entity(id) {
                     let posture = self.posture_or_default(id);
-                    let point = combat::muzzle(entity, launcher, &posture);
+                    let point = self.bore(entity, launcher, &posture);
                     let tick = self.tick.saturating_add(1);
                     self.fired
                         .entry(id)
@@ -5830,10 +6018,12 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             self.sync_wear();
-            // The clock stands at its end (a world without one keeps its time).
+            // The clock stands at its end (a world without one keeps its time), and the
+            // ground has wet or dried by this tick's rain, for the next tick's wheels.
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
             }
+            wetness::step(&mut self.world.environment);
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -5909,6 +6099,8 @@ impl Sim {
                 character_tests: self.character_tests.saturating_sub(characters_before),
                 physics: self.physics.last_work(),
                 task_looks: self.task_looks.saturating_sub(looks_before),
+                cover_rays: self.cover_rays.saturating_sub(rays_before),
+                cover_weighs: self.cover_weighs.saturating_sub(weighs_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
@@ -6220,15 +6412,13 @@ impl Sim {
             let Some(e) = self.world.entity(id) else {
                 continue;
             };
-            let Some(c) = e.character() else {
-                continue;
-            };
             if e.is_down() {
                 continue;
             }
-            let [x, _, z] = e.position;
-            let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-            ears.push((Some(id), [x, eye_y, z]));
+            let Some(at) = field.ear(e) else {
+                continue;
+            };
+            ears.push((Some(id), at));
         }
         if let Some(at) = ear {
             ears.push((None, at));
@@ -6895,6 +7085,16 @@ impl Sim {
         keep_ground: bool,
     ) -> Result<(), SimError> {
         let mut world = world;
+        // A rain that moved takes the ground's wetness from where it stood, where the change
+        // says nothing of it, but not before the first tick: a rain set while the world has
+        // not stepped yet is the weather it starts in, and the ground is as wet as it rains,
+        // at once. And a wetness the change says that is the rain's own means nothing, as in
+        // a document: both said before anything is derived from the world (the text of the
+        // static hash).
+        if self.tick > 0 {
+            wetness::carry_over(&self.world.environment, &mut world.environment);
+        }
+        wetness::settle(&mut world.environment);
         let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
         let checked = match &changes {
             // The running world is valid, so what it validated before needs no look again.
@@ -7266,10 +7466,9 @@ impl Sim {
             .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
         self.breaths
             .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
-        // The breath of a diver belongs to a character that still has its `swim` block
-        // ([`dive`]).
-        self.divers
-            .retain(|id, _| self.bodies.contains_key(id) && self.swimmers.contains(id));
+        // The breath of a character under water belongs to a character that is still there,
+        // with the `swim` block or without ([`dive`]).
+        self.divers.retain(|id, _| self.bodies.contains_key(id));
         // The speed of an entry into deep water belongs to the fall a body is in: a character
         // the change wrote on its own starts another ([`falls`]).
         let written = changes.as_ref().map(|c| c.changed.clone());
@@ -8221,6 +8420,15 @@ impl Sim {
                         spec.material,
                         &spec.mounted,
                     )
+                    // Its centre of mass where the component puts it; a body whose centre
+                    // cannot be there is left out, as one that could not be built.
+                    .and_then(|()| {
+                        self.physics
+                            .shift_centre_of_mass(id, spec.centre_of_mass_offset_m)
+                            .inspect_err(|_| {
+                                self.physics.remove(id);
+                            })
+                    })
                     .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
             });
@@ -8804,6 +9012,12 @@ impl Sim {
             hasher.write_u64(HASH_MARK_CLOCK);
             hasher.write_i64(clock.now(self.tick));
         }
+        // The wetness of the ground, written only while it differs from the rain, so a world
+        // of steady rain (as every world was before the ground could dry) hashes as it did.
+        if let Some(wetness) = wetness::apart_from_rain(&self.world.environment) {
+            hasher.write_u64(HASH_MARK_WETNESS);
+            hasher.write_f64(wetness);
+        }
         for (id, body) in &self.bodies {
             hasher.write_u64(id.0);
             if let Some(entity) = self.world.entity(*id) {
@@ -8963,6 +9177,8 @@ impl Sim {
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
         self.hash_splints(&mut hasher);
+        self.hash_ischaemia(&mut hasher);
+        self.hash_reperfusion(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
@@ -9044,6 +9260,38 @@ impl Sim {
             hasher.write_u64(id.0);
             for v in limbs {
                 hasher.write_f64(v);
+            }
+        }
+    }
+
+    /// The whole ticks each limb was without blood under a tourniquet, and which limbs are
+    /// lost to that, of every character that remembers any, in id order, written only while
+    /// any does, so every world where no limb ever starves hashes as it did: what a limb works
+    /// at is written by `hash_limbs`, but a count that cost nothing yet is state all the same.
+    fn hash_ischaemia(&self, hasher: &mut StateHasher) {
+        let starved: Vec<(EntityId, [u64; 4], [bool; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                body.limbs.remembers_starvation().then_some((
+                    *id,
+                    body.limbs.without_blood_counts(),
+                    body.limbs.lost_flags(),
+                ))
+            })
+            .collect();
+        if starved.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_ISCHAEMIA);
+        hasher.write_u64(starved.len() as u64);
+        for (id, ticks, lost) in starved {
+            hasher.write_u64(id.0);
+            for t in ticks {
+                hasher.write_u64(t);
+            }
+            for l in lost {
+                hasher.write_bool(l);
             }
         }
     }

@@ -159,6 +159,32 @@ our own measurements, never from another engine's code, files or numbers.
   tyres at 220 kPa and 16.7 at 440; the physics' state of a settled car bit-identical 600 ticks
   on; a bar softens one wheel's step and hardens the other's; the hashes of 45 scenarios equal
   natively and in wasm.
+- **The pitch under braking, as measured (2026-12-09).** The springs' closed form is
+  `F h / (k L^2)`: the tyres' force acts at the ground, `h` the centre of mass above it, `L`
+  the wheelbase, `k` a spring, which with the stiffness per kilogram is `a h / (30 L^2)`.
+  The test car of `gamecraft-sim`'s `centre_of_mass` tests (1200 kg on tyre-less wheels
+  2.6 m apart, braking with 6000 N from 10 m/s) is read while it still has half its speed,
+  where the stop is at its steady state: its nose is 1.19, 0.98, 0.77 and 0.49 degrees down
+  with its centre 0.868, 0.718, 0.568 and 0.368 m up, 0.95 to 0.97 of the closed form, and
+  the springs' moment about the centre of mass answers the tyres' to within 0.3 %. The stops
+  give nothing there (the front spring is 0.11 m into the 0.25 m before its stop) and the
+  dampers 0.2 %. Two things take 5 % off the closed form, and nearly cancel: the brake's
+  torque slows each wheel's own spin as well as the car's, so the ground gets
+  `F m / (m + sum I_w / r_w^2)`, 0.93 of the brake's force measured (112 kg of wheels' spin
+  on 1200, the mass the drivetrain's step counts for a launch); and a strut's ray, cast
+  along the pitched body's axis, meets the ground `h_m tan(theta)` behind its mount (`h_m`
+  the mount's height), so the front springs work on a shorter arm and the rear ones on a
+  longer one: the pitch stiffness is `k L^2 - h_m m g`, 3 % less. **The peak of the dive is
+  in the last fifth of a second**, as the car nears rest: the slip a braked wheel keeps is
+  measured against a metre a second at least (`SLIP_SPEED_MIN_MPS`), so the same lag of its
+  rim is the more slip the slower the car, the tyres give up to 1.45 of what the brake
+  asked, and the nose ends 19 to 21 % further down than while the car rolled: 1.42, 1.18,
+  0.93 and 0.60 degrees, 1.15 to 1.16 of the closed form (1.25 with a brake of 3000 N: the
+  end is the tyre's doing and hardly the brake's). So a test that measures the dive lets the
+  car roll level first: a body given speed by an impulse, without its wheels' spin, is
+  braked by its sliding tyres for a sixth of a second and is still 0.77 degrees into that
+  dive ten ticks on (the 0.64 of the closed form that `design/physics.md` first reported
+  was that level, not the model).
 - **Known, for step 2** (until it came, 2026-12-04). Step 1's side forces were sized at the
   contact point and applied 90 % towards the centre of mass with a roll influence of 0.1, as
   the library did. That fed the body's roll: a vehicle without damping rolled up (1.6 to 20
@@ -220,7 +246,10 @@ our own measurements, never from another engine's code, files or numbers.
     terrain names `ice` slides without an entry; an entry of the world's replaces the engine's. A wheel reads the material of the entity it stands on, else
     the ground's; a material of neither keeps the whole of its grip. On a surface of the share
     `s` the tyre's whole curve is `s` times itself, so it slides at the same slip and gives
-    `s` of everything. Rain wets every surface at once: the share times `1 - 0.3 rain`. The
+    `s` of everything. How wet the ground is wets every surface: the share times
+    `1 - 0.3 wetness`, the same 0.7 at 1 (until 2026-12-09 the rain itself wetted it at once;
+    since then the ground's wetness follows the rain while the world plays: below, *As built*
+    of that date). The
     rolling resistance is the mean, over the wheels on the ground, of what their surfaces
     name, the vehicle's own for a wheel whose surface names none. As with `materials`, a
     pack's `world.json` is where the table is edited; no command edits it.
@@ -235,13 +264,112 @@ our own measurements, never from another engine's code, files or numbers.
     slip ratio; two runs equal; on ice the same locked stop 8.5 times longer (11.8 m against
     1.4 m at 5 m/s) with every wheel reading the ice and a tenth of its grip, a wheel spun
     on ice at a slip ratio over 0.9 and the car at 0.19 m/s after a second, asphalt under
-    full rain stopping 1.39 times longer at 0.7 of its grip. Open: the limit circle, and a
-    wet surface that dries. Closed since: the handbrake turn as an oracle (the handbrake came
-    with step 3, the swing of the tail with step 8, 2026-12-09) and the self-aligning moment
-    for a steering that is itself a state (step 8).
+    full rain stopping 1.39 times longer at 0.7 of its grip (a world of steady rain, whose
+    ground loads soaked). Closed since: the limit circle (an oracle since 2026-12-09, the next
+    bullet), the handbrake turn as an oracle (the handbrake came with step 3, the swing of the
+    tail with step 8, 2026-12-09), the self-aligning moment for a steering that is itself a
+    state (step 8), and a wet surface that dries (2026-12-09, below).
+  - **The limit circle, as an oracle** (`gamecraft-sim`: `tests/it/limit_circle.rs`,
+    2026-12-09). The default car is towed along the way it goes, as a cable would, so that
+    no tyre force is spent on gaining speed: its steering held at 5 degrees on a flat pad,
+    its speed raised by 2 per cent of its circle a second until it no longer holds the
+    radius. The closed form of the limit is in the test: the load a steady turn at `a` moves
+    to the outer wheels, `c a`, and the four tyres' peaks under it, which give
+    `A a^2 + m a - 4 p(F0) = 0` with `A = 4 mu k c^2 / F_ref`; the car holds the turn only
+    while its inside wheels carry something, so the lesser of that root and the lift `F0 / c`.
+    A tick under a metre a second is not counted: a tyre reads its slip at no less
+    (`SLIP_SPEED_MIN_MPS`).
+    - **On ice the car reaches it.** The highest steady lateral acceleration is 1.12 m/s^2
+      (0.11 g) with the default wheels and 1.03 m/s^2 with wheels of 8 kg, where the closed
+      form gives 1.11 and 1.03; the radius held is 29.9 m where the steering gives 29.7 m; no
+      tick at speed asks more than 1.7 per cent over the circle; the limit is the surface's
+      share (0.1) of the same wheels' circle on asphalt within 1 per cent.
+    - **On asphalt it lifts its inside wheels where the closed form says** (since 2026-12-10;
+      before, the next bullet). The load moved is `c a` with
+      `c a = m (a + g sin(roll)) h / (2 t)`: the body leans over its tyres' contacts, where its
+      grip enters it. It rolls 0.0146 radians per m/s^2 (0.84 degrees per tenth of a g), so `c`
+    is 366 N per m/s^2 and an inside wheel is empty at 8.97 m/s^2 with the default wheels and
+    8.23 m/s^2 with 8 kg ones, both under the tyres' root (10.0 and 9.3 m/s^2). The car runs
+    wide at 8.64 m/s^2 (0.88 g, 16.4 m/s on 31.0 m) and at 8.03 m/s^2 (0.82 g): 0.96 and 0.98
+    of the closed form, its inside wheels carrying nothing when it does. No tick at speed asks
+    more than 0.87 and 0.86 of the circle.
+    - **The load a steady turn moves is the closed form's** (`2026-12-10`). From 0.3 to 7.1
+    m/s^2 on asphalt and from 0.3 to 0.7 on ice, a reading a second: within 1 per cent of
+    `m (a + g sin(roll)) h / (2 t)` above 1 m/s^2, and within 2 per cent at 0.3. The roll
+    gradient is read in the pad, not derived: it is the springs and the tyres in series (the
+      springs' 36 kN/m, about 32 kN/m for the two together by that gradient, over a track of
+      1.6 m) with the body's weight leaning. In a steady stop the front wheels gain `m a h / (2 L)` within 1 per cent (556 N against 558 at
+    2.8 m/s^2, measured once): in pitch the lean adds nothing measurable, in roll it is a
+    seventh of the whole at 0.7 g.
+    - **What was wrong until 2026-12-10: 1.42 times the load moved, and the car wide at
+    0.74 g.** In the step as first built the body's acceleration and its angular acceleration,
+    which every strut's equation takes for the wheel's mount, were summed from the forces and
+    the torques gathered before the tyres' grip was added. In a turn or a stop the grip is
+    most of what the body feels sideways and lengthways, so each mount seemed to accelerate in
+    a roll or a pitch that was not there, and its wheel took that for a force along its strut:
+    `m_w (m_b h / I) (t / 2) a`, 80 N per m/s^2 on each of the default car's wheels. The car
+    ran wide at 7.26 m/s^2 (0.74 g), 0.71 of the closed form, the light wheels (less of the
+    false force) at 0.81. The struts are stepped after the grip now; the test was red at 1.19
+    to 1.21 times the closed form and is green. A stop dove under a quarter too little for
+    the same reason.
+    - **Braking in a turn stays inside it.** From 0.7 of the pad's limit, braked at full pedal
+      with a third of the circle's force, with the default brakes (10 kN) and with four times
+      those, the steering kept, on asphalt and on ice: no tick at speed asks more than 3 per
+      cent over the circle, and the lateral part drops as the braking rises. The share of the
+      turn kept, from 0.2 to 0.6 s after the brake: on asphalt 1.02, 0.83 and 0.65; on ice
+      0.95, then 0.91 for both, which lock the wheels.
   - **The hashes.** Four scenes with a car moved and were re-pinned natively and in wasm
     with the reason: `vehicles-straight-turn-stop`, `vehicle-seats` (a checkpoint later),
-    `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed.
+    `vehicle-suspension-drop` and `vehicle-slope`. Every other hash stayed. Re-pinned natively
+    on 2026-12-10, with the struts stepped after the grip: `vehicle-suspension-drop`,
+    `vehicle-soft-ground` (a millimetre more of rut under its fourth wheel where it stopped),
+    `vehicle-drivetrain` and `handbrake-turn`; the four above kept theirs. The two plays of
+    Ridgeback Run moved too: its car was retuned (brake bias 0.6 to 0.86, tyres 190 to
+    150 kPa) and the laps recorded again with the same driver, 94.0 s dry and 116.6 s in
+    the rain for 95.0 and 115.5 (`decisions.md` of that date).
+  - **As built (2026-12-09): a wet surface that dries.** One number for the whole world, the
+    `wetness` of the ground in `environment` (0 dry, 1 soaked), which every wheel's share of
+    its grip reads in place of the rain: the share times `1 - 0.3 wetness`, the same 0.7 at
+    1. On the fixed tick it moves in a straight line towards the rain: up by
+    `wetting_rate_per_s` while the rain is heavier than the ground is wet, down by
+    `drying_rate_per_s` once it is lighter, and it stops exactly at the rain. The rates are
+    the world's data (above 0 and at most 1 a second; the defaults 1/60 and 1/600: a minute
+    from dry to soaked, ten minutes from soaked to dry), written only when set and refused
+    out of range naming the field.
+    - **A world loads as wet as it rains.** A document that says nothing (`wetness` null) is
+      as wet as its rain from the first tick, so every world of steady rain drives as it did,
+      to the bit. A document may say otherwise (a road still dry under a shower that has just
+      begun: `"wetness": 0.0`), and a run a session keeps writes the wetness only while the
+      ground is not as wet as it rains.
+    - **The rain is followed, not copied.** While the world plays, a change of `rain`
+      (`environment.set`, a script, a game master) leaves the ground where it stood, and it
+      wets or dries towards the new rain over the minutes the rates say: a shower that stops
+      leaves a road slippery for a while. The rain a world is given before its first tick is
+      the weather it starts in: the ground is as wet as that rain, at once. `wetness` given
+      soaks or dries the ground at once,
+      and `wetness` null together with a new rain is that rain's value at once. A document
+      that is not played keeps only what it says.
+    - **In the hash only where it differs.** The tick writes `wetness` into the running
+      world only while the ground is not as wet as it rains; the state hash writes it then
+      and only then, and the text the static hash is taken of leaves it out altogether, so a
+      world of steady rain hashes as before, and two runs whose grounds start differently
+      hash alike once both are as wet as the rain. `sim.state` lists `wetness` on the same
+      condition; `world.inspect`, `environment.set` and `gm.overview` always say how wet
+      the ground is, with the rates in force.
+    - **Oracles, as tests** (`gamecraft-sim`: `tests/it/wetness.rs` and the module
+      `wetness`'s; `gamecraft-engine`: `tests/it/wetness.rs`; `gamecraft-world`: the
+      validation's): the rise and the fall in closed form, by the engine's rates and by a
+      world's own; the car of `tyre_grip.rs` launched at 5 m/s and stopped on locked brakes
+      right after the rain stops (the soaked stop, 0.7 of the grip) and ten minutes later
+      (the dry one: the soaked stop 1.3 to 1.6 times further), half dry in between; every
+      run twice, to the bit; a world that says nothing and one that says the rain's value
+      equal; the hash apart only while the wetness is; the refusals naming the field; a
+      rain turned on over a dry world read `0.0` the same tick and a sixth of the way in ten
+      seconds. The scene `surface-dries` of `gamecraft-wasmcheck` (a car stopped four times:
+      while the ground wets, soaked, half dry and dry) pins the bits natively and in wasm.
+    - **Not yet:** the picture, which draws the rain's own wet look and no puddles that
+      follow the wetness; and the wetness is one number for the world, not per surface or
+      per place (a road under trees is as wet as the open field).
 
 ## Step 3: the drivetrain
 
@@ -520,8 +648,10 @@ roof for ten seconds has lost. Dry and in the rain, with a best time per weather
   in the loop (pure pursuit on a bicycle model, a corner speed from the curvature of the road
   ahead, the throttle held back while a wheel slips) and writes what it sent; `play` replays
   it to one state hash, natively and as wasm (`gamecraft-wasmcheck`:
-  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 95.0 s
-  dry and 115.5 s in the rain.
+  `ridgeback-run-playthrough`, `ridgeback-run-roofed`). The same driver does the lap in 94.0 s
+  dry and 116.6 s in the rain, on the car retuned on 2026-12-10 (brake bias 0.86, tyres at
+  150 kPa: 95.0 and 115.5 on bias 0.6 and 190 kPa until then, and with a stop that dives as
+  it should that car spun in the braking turn into the hollow).
 - **What the game asked of the engine**, built with it: the material and surface commands and
   a layer's `made_of`; a vehicle held at rest noticing ground that turns soft under it;
   `body.teleport {still: true}`, which a rule may run (the reset key, `decisions.md`); the
@@ -572,9 +702,11 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
     steering let go of does not move at all, in angle or in rate. The moment grows with the
     lateral force, and that with the square of the speed, so it is little at a crawl, where a
     driver turns the wheel by hand. And a tyre that has settled keeps the sideways wind-up of
-    its body's bounce (200 to 400 N on each front tyre of the 4x4 at rest) until it has rolled a
-    relaxation length or two: no moment to steer by. Without the bound that wind-up kept the
-    4x4's released steering at 3.8° after it had settled, and the car crept and veered.
+    its body's bounce (200 to 400 N on each front tyre of the 4x4 at rest after it was dropped
+    from 0.82 m; set down on its wheels it settles with 25 micronewtons, 2026-12-10) until it
+    has rolled a relaxation length or two: no moment to steer by. Without the bound that
+    wind-up kept the 4x4's released steering at 3.8° after it had settled, and the car crept
+    and veered.
 - **What it does.** A steering let go of in a turn comes back towards straight as the vehicle
   rolls, at about the moment over the damping (0.4 rad/s for 80 N·m with the default damping).
   Let go at 10 m/s from 20°, the default car's is home, within two degrees, in six seconds (its
@@ -604,7 +736,8 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   the last bit every tick, and the car drifted).
 - **Only a wheel the handbrake holds.** A wheel the service brakes lock is step 2's tyre to
   the bit. A general rule for locked wheels moved the pinned scenes of Ridgeback Run, whose
-  driver brakes in corners (41 of its 933 input records steer by more than 0.03 while braking);
+  driver brakes in corners (50 of its 923 input records steer by more than 0.03 while braking;
+  41 of 933 until the car was retuned on 2026-12-10);
   this one moves none, since no pinned play uses the handbrake and no pinned car has a
   `steering` block.
 - **The fence.** A steering too light for its tyres at its `wheel_substeps` is refused, as a
@@ -624,10 +757,17 @@ and the handbrake turn as an oracle. Built 2026-12-09 (`gamecraft-world`: the `s
   starts back at once, is home within two degrees in a second and a half and never more than
   half a degree past the centre, and with a damping of 1000 N·m·s turns back at the tyres'
   moment over the damping, tick by tick; at a standstill, and from rest, it stays where it
-  is. A parked car holds on its handbrake to the bit on the flat, with the `brakes`
-  block and by force, and two runs end on the same hash on a hill of ten percent. In
-  `gamecraft-engine`: the block and the trail through the commands, refused by name, and a
-  steering let go read back by `vehicle.inspect`. The scene `handbrake-turn` of
+  is. (From rest takes a car that is straight: since 2026-12-10 the 4x4 of those tests is set
+  down on its wheels. Dropped from 0.82 m until then, it bottomed out and its chassis struck
+  the ground, which the library does not answer alike on both sides: three seconds on it
+  still rolled, its front tyres held -65 N and +317 N of sideways wind-up, and from walking
+  pace its released steering turned 0.2 degrees and ended 0.006 or 0.018 degrees off, by the
+  order of the step's loops.
+  `a_4x4_settled_on_its_wheels_is_straight_and_its_steering_let_go_of_stays_so` holds it: 0.0
+  degrees of steering to 20 m/s.) A parked car holds on its handbrake to the bit on the flat,
+  with the `brakes` block and by force, and two runs end on the same hash on a hill of ten
+  percent. In `gamecraft-engine`: the block and the trail through the commands, refused by
+  name, and a steering let go read back by `vehicle.inspect`. The scene `handbrake-turn` of
   `gamecraft-wasmcheck` pins it natively and in wasm: two default cars with a `steering` block
   reach 11.1 m/s in four and a half seconds at full throttle and turn at a fifth of the lock
   for a second and a half, one of them with its handbrake; it has then turned 95.5° and the

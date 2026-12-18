@@ -8,7 +8,6 @@ use crate::{CliError, Res, help};
 use gamecraft_project::{BakeRecord, DEFAULT_CELL_SIZE_M};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -597,10 +596,8 @@ fn bake(raw: &[String]) -> Res {
             CliError::Failed(format!("{script}:{line}: step {index} `{}`: {e}", step.id))
         })?;
         steps += 1;
-        if steps.is_multiple_of(PROGRESS_EVERY)
-            && let Err(e) = writeln!(std::io::stderr(), "gamecraft-cli: bake: {steps} steps")
-        {
-            return Err(CliError::Failed(format!("cannot write the progress: {e}")));
+        if steps.is_multiple_of(PROGRESS_EVERY) {
+            crate::say!("gamecraft-cli: bake: {steps} steps");
         }
     }
     drop(reader);

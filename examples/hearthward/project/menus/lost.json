@@ -1,0 +1,51 @@
+{
+  "gamecraft_menu": 1,
+  "id": "lost",
+  "pause": true,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 2
+  },
+  "screens": [
+    {
+      "id": "lost",
+      "title": {
+        "key": "hearthward.lost"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "score",
+              "text": {
+                "key": "hearthward.lost_line"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "again",
+              "text": {
+                "key": "hearthward.again"
+              },
+              "act": {
+                "op": "restart"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit",
+              "text": {
+                "key": "menu.quit"
+              },
+              "act": {
+                "op": "quit"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

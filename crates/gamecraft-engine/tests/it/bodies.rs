@@ -82,7 +82,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         .unwrap();
     assert_eq!(
         answer,
-        json!({"entity": 1, "body": {"mass_kg": 20.0, "friction": 0.6, "restitution": 0.1, "events": false, "events_above_impulse_ns": null}})
+        json!({"entity": 1, "body": {"mass_kg": 20.0, "friction": 0.6, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]}})
     );
     let e = s.document().entity(EntityId(1)).unwrap();
     assert_eq!(
@@ -90,6 +90,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         Some(&Body {
             events: false,
             events_above_impulse_ns: None,
+            centre_of_mass_offset_m: [0.0; 3],
             mass_kg: Some(20.0),
             friction: Some(0.6),
             restitution: Some(0.1),
@@ -108,7 +109,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         .unwrap();
     assert_eq!(
         answer["body"],
-        json!({"mass_kg": 20.0, "friction": 0.9, "restitution": 0.1, "events": false, "events_above_impulse_ns": null})
+        json!({"mass_kg": 20.0, "friction": 0.9, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]})
     );
     s.undo().unwrap();
     assert_eq!(
@@ -373,7 +374,7 @@ fn a_body_added_or_removed_while_playing_moves_from_the_next_tick_or_stops() {
     let answer = s.run("body.add", &json!({"entity": CRATE})).unwrap();
     assert_eq!(
         answer["body"],
-        json!({"mass_kg": null, "friction": null, "restitution": null, "events": false, "events_above_impulse_ns": null})
+        json!({"mass_kg": null, "friction": null, "restitution": null, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]})
     );
     // The document is untouched; the running world has the component.
     assert!(s.document().entity(EntityId(1)).unwrap().body().is_none());
@@ -870,6 +871,8 @@ fn sim_state_lists_the_work_of_the_last_tick() {
         "solid_tests": 0,
         "character_tests": 0,
         "task_looks": 0,
+        "cover_rays": 0,
+        "cover_weighs": 0,
         "physics": {
             "awake_bodies": 0,
             "sleeping_bodies": 0,
@@ -1012,4 +1015,113 @@ fn a_body_beyond_the_cap_of_bodies_is_refused_naming_the_entity_and_the_limit() 
     let specs = s.specs();
     let spec = specs.iter().find(|s| s.name == "body.add").unwrap();
     assert!(spec.summary.contains(&limit), "{}", spec.summary);
+}
+
+#[test]
+fn body_add_moves_the_centre_of_mass_in_the_document_and_in_a_running_world() {
+    const FIELD: &str = "centre_of_mass_offset_m";
+    // In the document: written only when it moves something, kept when left out, taken off
+    // with zeros.
+    let mut s = example();
+    let answer = s
+        .run(
+            "body.add",
+            &json!({"entity": CRATE, "mass_kg": 20, FIELD: [0, -0.2, 0.1]}),
+        )
+        .unwrap();
+    assert_eq!(answer["body"][FIELD], json!([0.0, -0.2, 0.1]));
+    let components = crate_components(&mut s, 1);
+    assert_eq!(
+        components.as_array().unwrap().last(),
+        Some(&json!({"type": "body", "mass_kg": 20.0, FIELD: [0.0, -0.2, 0.1]})),
+        "{components}"
+    );
+    let answer = s
+        .run("body.add", &json!({"entity": CRATE, "friction": 0.9}))
+        .unwrap();
+    assert_eq!(answer["body"][FIELD], json!([0.0, -0.2, 0.1]));
+    let answer = s
+        .run("body.add", &json!({"entity": CRATE, FIELD: [0, 0, 0]}))
+        .unwrap();
+    assert_eq!(answer["body"][FIELD], json!([0.0, 0.0, 0.0]));
+    let components = crate_components(&mut s, 1);
+    assert_eq!(
+        components.as_array().unwrap().last(),
+        Some(&json!({"type": "body", "mass_kg": 20.0, "friction": 0.9})),
+        "{components}"
+    );
+    // Refused, naming the field: beyond the most an offset is, and what is no `[x, y, z]`.
+    refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": CRATE, FIELD: [0, 100.5, 0]}),
+        &["body.centre_of_mass_offset_m[1]", "-100 to 100"],
+    );
+    refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": CRATE, FIELD: [0, 1]}),
+        &["`centre_of_mass_offset_m`", "[x, y, z]"],
+    );
+    refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": CRATE, FIELD: "low"}),
+        &["`centre_of_mass_offset_m`", "[x, y, z]"],
+    );
+    // While the world plays: the crate at rest reports its centre 0.2 m from where it was,
+    // with the mass it had, and the document is untouched.
+    let mut s = playing_with_body();
+    s.run("sim.step", &json!({"seconds": 10})).unwrap();
+    let centre = |answer: &Value| -> [f64; 3] {
+        serde_json::from_value(body(answer)["centre_of_mass"].clone()).unwrap()
+    };
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let (before, mass) = (centre(&state), body(&state)["mass_kg"].as_f64().unwrap());
+    s.run("body.add", &json!({"entity": CRATE, FIELD: [0, -0.2, 0]}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["problems"], json!([]));
+    let after = centre(&state);
+    let moved = (0..3)
+        .map(|i| (after[i] - before[i]) * (after[i] - before[i]))
+        .sum::<f64>()
+        .sqrt();
+    assert!((moved - 0.2).abs() < 1e-6, "{before:?} to {after:?}");
+    assert!((body(&state)["mass_kg"].as_f64().unwrap() - mass).abs() < 1e-9);
+    assert_eq!(
+        s.document()
+            .entity(EntityId(1))
+            .unwrap()
+            .body()
+            .unwrap()
+            .centre_of_mass_offset_m,
+        [0.0; 3]
+    );
+    assert_eq!(
+        s.current_world()
+            .entity(EntityId(1))
+            .unwrap()
+            .body()
+            .unwrap()
+            .centre_of_mass_offset_m,
+        [0.0, -0.2, 0.0]
+    );
+    // A centre far outside the crate: the simulation leaves the body out and says why,
+    // naming the field; the nearest offset brings it back.
+    s.run("body.add", &json!({"entity": CRATE, FIELD: [0, 5, 0]}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["bodies"], json!([]), "{state}");
+    let problems = state["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let said = problems[0].as_str().unwrap();
+    assert!(
+        said.contains("body.centre_of_mass_offset_m") && said.contains("y is 5 m"),
+        "{said}"
+    );
+    s.run("body.add", &json!({"entity": CRATE, FIELD: [0, 1.4, 0]}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["bodies"].as_array().unwrap().len(), 1, "{state}");
 }

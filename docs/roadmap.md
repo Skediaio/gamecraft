@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-06. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-11. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -29,8 +29,8 @@ milestone below has a *Done when*. The order:
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
-3. **M9, many players**: the model is decided and its first step built (2026-12-09); then
-   the nine other steps of `design/networking.md`, proven by the networked example.
+3. **M9, many players**: the model is decided and its first four steps built (2026-12-09);
+   then the six other steps of `design/networking.md`, proven by the networked example.
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -45,14 +45,14 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); vehicle dynamics step 8, a steering that is a state the tyres' self-aligning moment moves when the driver lets go, and a handbrake turn (2026-12-09); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08); a seat's `weapons` says whether the one in it may use the weapon it carries of its own (2026-12-09) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
-| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05; the time to get an item out of its slot before it is used, 2026-12-09) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08); what a character down and alive looks like, a breath and now and then a small movement made from the skeleton with a dead body lying still, and getting up over 1.5 s after a revive from the tick the simulation keeps out of every hash (2026-12-09, `design/animation.md`, *Down and alive, and getting up*) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`); getting up as it really goes, from a pack's clip |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08) built | |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); vehicle dynamics step 8, a steering that is a state the tyres' self-aligning moment moves when the driver lets go, and a handbrake turn (2026-12-09); a wet surface that dries: the ground's `wetness` follows the rain at the world's rates while it plays, and every tyre reads it (2026-12-09); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08); a seat's `weapons` says whether the one in it may use the weapon it carries of its own (2026-12-09); a body's `centre_of_mass_offset_m` moves its centre of mass, and so a vehicle's, to tune its pitch under braking, its dive measured against the springs' closed form while the car rolls (2026-12-09) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
+| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05; the time to get an item out of its slot before it is used, 2026-12-09; ischaemia, the cost of a tourniquet left on, and reperfusion, the cost of taking it off after hours, 2026-12-11) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) and a planted foot pinned by the leg on a capture of other proportions (`anim.import`, 2026-12-07), and the `name` of a recipe renaming the clip of a clip file (2026-12-11) built; the commands that play a clip by name, `anim.play`, `anim.stop` and `anim.playing`, a layer over the locomotion on the simulation's clock (2026-12-07), and the carried weapon's frame following the stance (2026-12-08); what a character down and alive looks like, a breath and now and then a small movement made from the skeleton with a dead body lying still, and getting up over 1.5 s after a revive from the tick the simulation keeps out of every hash (2026-12-09, `design/animation.md`, *Down and alive, and getting up*); getting up from a pack's clip named `get_up` or `get_up_supine`, with its moments `interruptible_s` and `weight_bearing_s` read from the file or its recipe, played on the picture's clock from the tick it came up and cut by what the character does, the engine's own 1.5 s swing as the fallback to the bit (2026-12-11, *Getting up from a clip*) | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`), a get-up clip among them |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06), a team bounding through cover in depth, a holder finishing its bound, nobody firing over a crossing comrade and a candidate of `query.cover` that says which shape protects (2026-12-07), a character held back by what the mesh does not know says so and gets round it (2026-12-06), contact as an event, a leader that waits, a stance from alertness and formations (2026-12-08), a hedge as a wall and a fallen trunk as cover (2026-12-08), crouching behind a low wall and a stance from alertness for a guard (2026-12-11), a bound along the relief where there is no cover (2026-12-11), reporting what was seen in words (2026-12-11) and a contact reported again when it changed (2026-12-11) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06), and the engines and tyres of vehicles by rpm, load, ground and speed (2026-12-08, `design/sound.md`, *Engines*) done | |
-| M9 Many players | the model decided and step 1 of ten, the replication core without a socket, built (2026-12-09, `design/networking.md`) | steps 2 to 10 of the design: the session, a client's world, prediction, sockets, rights, late join, events and lag compensation, scale, the networked example |
+| M9 Many players | the model decided; steps 1 to 4 and 6 to 10 of ten built and the native half of step 5: the replication core, the session over it, a client's world, prediction, a headless server and client over WebSocket, rights and game masters, late join, return, epochs and the interest hash, events and lag compensation, the spatial grid, the networked example Hearthward played to its end headless, in one process and over sockets (2026-12-09, `design/networking.md`), and messages and a seat's role reaching the clients (2026-12-10), a player's readings answering only of what its client holds (2026-12-10), and step 5's rest: the window's `net.host`/`net.join`/`net.leave`/`net.profile`, the page's `?net=` over a WebSocket and `mcp --net` as a seat (2026-12-10), and Hearthward's round played by two joined windows and one that serves and watches, through the window's own code, with a window following a plan (`?plan=`, `--plan`) and the oracles counted at sixty frames a second and at one a second (2026-12-11), and `serve` keeping serving when its standard error is a pipe nobody reads, what it prints there being diagnostics (2026-12-18) | Hearthward's stills in a person's browser |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done; a pane's scroll on the inventory screen kept to its own list and the rows the pane shows, one rule for `ui.act`, the wheel and the picture (2026-12-08) done; a slot the layout draws in a box scrolls its own list, with signs of what it leaves out, and a stack splits on the screen through a count entry into `inventory.move {who, item, count}` without `to` (2026-12-08) done |
-| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
+| M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it); a bundle carries the game's languages (2026-12-11: beside the world file for the Web, named in the marker, and a world file speaks those of the pack it finds) and its HUD profiles and menus (2026-12-16: `hud/<id>.json` and `menus/<id>.json` beside the world file, the profiles and the default in the manifest there, both named in the marker; the page and a window of the file draw the game's own interface) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -147,8 +147,14 @@ found these gaps, now part of the milestones named:
   and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
   built*), the four scenes with a car re-pinned natively and in wasm; **grip per surface**
   (2026-12-04): the world's `surfaces` table by the name of a material, the engine's for
-  asphalt to ice, wet under rain, read by every wheel. Open of it: the limit circle, and a
-  wet surface that dries. Steps 3 and 4 are done (2026-12-06: the M4 row above).
+  asphalt to ice, wet under rain, read by every wheel. Open of it: none: ~~the limit circle~~ (an
+  oracle since 2026-12-09: on ice the car ends at its tyres' circle within 1 per cent and a
+  stop in a turn stays inside it; on asphalt it lifts its inside wheels at 0.88 g, where the
+  closed form puts the lift, within 4 per cent. The oracle found the step moving 1.42 times
+  the load a turn moves, and what caused it (the struts were stepped before the tyres' grip
+  was known; fixed 2026-12-10); `design/vehicle-dynamics.md`, *Step 2*, *As built*); a
+  wet surface that dries is done (2026-12-09, below). Steps 3 and 4 are done (2026-12-06:
+  the M4 row above).
   **Vehicle dynamics step 8, the steering's own state and the handbrake turn, is done
   (2026-12-09)**: the two items step 2 left open. With a `steering` block, `steer` 0 lets the
   steering go and the self-aligning moment of its tyres (`pneumatic_trail_m`, a wheel's field)
@@ -156,6 +162,15 @@ found these gaps, now part of the milestones named:
   and `damping_nm_s`; a wheel the handbrake holds slides as a whole, so a car at speed swings
   its tail; no pinned hash moves; the scene `handbrake-turn` pins it natively and in wasm
   (`design/vehicle-dynamics.md`, *Step 8*).
+  **A wet surface that dries is done (2026-12-09)**: the `wetness` of the ground, one number
+  of the world's environment that every wheel's grip reads in place of the rain, stepped on
+  the fixed tick towards the rain at a wetting and a drying rate (the world's data; a minute
+  to soak, ten minutes to dry); a world loads as wet as it rains, a change of rain while it
+  plays is followed over time, and the wetness is in the state hash only while the ground is
+  not as wet as the rain; `environment.set` takes the wetness and the rates, `sim.state`,
+  `world.inspect` and `gm.overview` say it; the oracles in tests and the scene
+  `surface-dries` natively and in wasm (`design/vehicle-dynamics.md`, *Step 2*, *As built*
+  of that date; `decisions.md`).
   **Step 5, a game that shows it, is done (2026-12-08)**: Ridgeback Run
   (`examples/ridgeback-run`, example 4), a time trial whose car is these four steps as they
   are, on three of the engine's surfaces, dry and in the rain; what it asked of the engine is
@@ -333,8 +348,8 @@ terrain chunk, hit by rays, lines of sight and projectiles with the road's id (`
 pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` levels the ground
 across its width and blends back over a shoulder, a layer derived over the terrain's own field
 and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
-`decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects. After the
+`decisions.md`, *A road can level the ground under it*). Open: streaming cells near the viewer
+(step 2, below), derived children in layer files, cooking projects. After the
 flattening (2026-12-07), done: junction patches where three or more roads meet, cut and fill
 balanced along a road, a retaining wall at a deep cut, and the shoulder painted as dirt by the
 flattening itself. Where three or more flattening roads meet the ground is one level patch,
@@ -344,6 +359,55 @@ gives a road the window mean of the ground under `max_grade`, as much cut as fil
 simulation; `flatten.shoulder_layer` paints the shoulder (`query.road_junctions`,
 `query.road_walls`, `query.road_profile`; done 2026-12-07, the wall set back from the road's
 edge 2026-12-08; `design/roads.md`; `decisions.md`, 2026-12-07).
+Streaming cells near the viewer, step 1 (2026-12-10): the simulation stays authoritative over
+the whole document (a state hash never depends on where a viewer stands), and streaming decides
+what a host keeps drawn and resident. The rule is `gamecraft-project`'s, beside the cells it
+names: a cell enters within a radius of the view and leaves only beyond a band past it, nearest
+first (ties by x, then z), a live frame bringing in a budget of cells and a picture every one
+within the radius. The renderer draws a view of the world holding only the entities (plants
+are entities) of the resident cells and only the terrain chunks they touch, from the command
+line's pictures and the window; the followed character, the environment, the lights, the sea
+and the endless ground stay whole; `view.streaming` sets and reports it, and a small project's
+picture is the same streamed and not. Since 2026-12-11 the scene is built in parts: a cell that
+enters adds its own (the items of the entities that stand in it and the terrain chunks it
+touches), a cell that leaves drops it, what moves or is whole over the view is built again at
+each change, and a live frame's budget is in bytes (`budget_bytes`), counted before anything is
+uploaded; the report says what the last change cost. Also 2026-12-11, step 2: a project split
+in cells opens from the cells round a view (`project.open` with `near`): their files are read
+first, nearest first, and loaded, so that a picture is drawn without reading the rest of the
+world; before any other command the rest is read and the project is whole, with the world a
+whole open gives, and it saves (a save round trip is byte-identical to a whole open, and the
+pinned state hash of the opened town holds); nothing but a picture runs on the part, and a
+picture names no entity by id until the rest is read. Also 2026-12-11, a network client's
+resident set: a client's document is a view of the cells round its view points, by the
+streamer's rule, over what the server sends (the records of a cell come with the cell and go
+with it, an edit is cut to the cells, and a seat that looked at nothing holds everything until
+its first view); relevancy and residency are checked to agree, so a mover a seat is shown
+stands on ground it holds; and a client's streamed picture is a whole build of its document,
+bit for bit. Also 2026-12-11, the browser: the page streams within a memory budget, an eighth
+of what the browser says the device has (256 MiB by default, `?memory=<MiB>` over it), and
+the radius in force is chosen at every view as the largest whose round of cells fits it, by
+what the host was told each cell holds, counted and never timed; the view's own cell alone
+comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
+the choice. Also 2026-12-16, the window: a world saved in cells records where its start view
+stands (`start` in `world.json`, written by `project.save`: the player's character, else the
+camera the world names), `project.open {at_start}` reads the cells round it first, and the
+window opens a project that way and says how many cell files it read first
+(`decisions.md`, *A world in cells records where it starts*). Reading off the frame
+(2026-12-16): the native window reads the files of the models a world shows on threads of its
+own and reads the models there too, a live frame takes what is in and neither reads nor
+waits, a hand-over arrives whole and in the order asked whichever read finished first, and a
+model read ahead is used only when the renderer holds the very files it saw, so the picture
+is the one a window that reads on its frames draws, byte for byte; a picture on demand and a
+window's first frame wait for the reader. Open: a frame of the window drawn from the part
+while the rest is read on a thread (its first frame still waits for the whole), the cells'
+own files and a model's images read off the frame, a page that fetches a project's cells,
+and the browser fetching while frames are drawn, a budget for the records of the cells that
+come in and what a player may read under residency, and the cells a camera's frustum meets
+(`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+simulation*, *A client keeps the records of its resident cells*, *A page chooses its
+streaming radius from a memory budget*, *A world in cells records where it starts*, *A
+window reads its models' files on threads of its own*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
@@ -386,18 +450,22 @@ Worlds of real size, made of reusable parts, by anyone.
   (`examples/stackfall`).
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
-a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
+a road levels the ground under it with `flatten`: done 2026-11-28; a river cuts its bed into
+the ground with `river.bed`: done 2026-12-10).
 - Terrain: sculpting as edits over the source, painted material layers, tiles streamed and
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`
   entities since 2026-11-26, a `flow` that carries swimmers, waders and loose bodies along since
   2026-12-08 (`design/water.md`); a character swims since 2026-12-05 and dives, holds its breath
-  and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*); a river along
-  a line since 2026-12-08 (`design/water.md`, *Rivers*); a line of sight shortened by its metres
-  under the surface, by a clear-water distance on the water, since 2026-12-09 (`design/water.md`,
-  *Sight under water*); the pose in the water (a swimmer, a diver) and a drowned body at the
-  surface since 2026-12-09 (`design/water.md`, *The pose in the water*); several surfaces in one
-  picture are open.
+  and drowns since 2026-12-08 (`design/water.md`, *Swimming*, *Diving and breath*), and since
+  2026-12-09 so does a character that wades with its head under water, with the `swim` block or
+  without; a river along a line since 2026-12-08 (`design/water.md`, *Rivers*), which widens and
+  narrows by a width per point since 2026-12-09 (*A river that widens and narrows*) and cuts its
+  bed into the ground, `river.bed`, since 2026-12-10 (*A river cuts its bed*); a line of
+  sight shortened by its metres under the surface, by a clear-water distance on the water, since
+  2026-12-09 (`design/water.md`, *Sight under water*); the pose in the water (a swimmer, a diver)
+  and a drowned body at the surface since 2026-12-09 (`design/water.md`, *The pose in the water*);
+  several surfaces in one picture are open.
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
@@ -647,10 +715,21 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     off). A `flow` on the water that carries what is in it along, a swimmer at the whole flow, a
     wader by a share of it, a loose body by drag, with `water_flow_mps` in the ground queries and
     `sim.state`: done 2026-12-08. Swimming 2026-12-05 and diving, breath under water and drowning
-    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). A river along a line, a
+    2026-12-08 (`design/water.md`, *Swimming* and *Diving and breath*). The breath of a character
+    that wades with its head under water, the block on, off or none, and the same death by
+    drowning: done 2026-12-09 (`design/water.md`, *Diving and breath*). A river along a line, a
     `river` on the `water` component: a strip along a course with a level per point and a current
     that runs along it, read by every rule that reads an area, drawn as a sloped strip: done
-    2026-12-08 (`design/water.md`, *Rivers*). Sight under water: `visibility_m` on the water (10 m
+    2026-12-08 (`design/water.md`, *Rivers*). A river that widens and narrows, `river.widths_m`
+    with a width per point: who is in it and its strip follow the width, and it keeps its
+    discharge (half as wide, twice as fast): done 2026-12-09 (`design/water.md`, *A river that
+    widens and narrows*). A river that cuts its bed into the ground, `river.bed`: the ground
+    under the water is lowered to a profile across the river's width (a flat floor, a bank up
+    to the water's edge, a blend beyond), with the width at each point, derived as a road's
+    levelling is (never stored, cut after the roads, the same bits natively and as wasm) and
+    read by every reader of the ground, the ground queries, a wading or swimming character, a
+    vehicle's wheels, the navigation mesh and the picture: done 2026-12-10 (`design/water.md`,
+    *A river cuts its bed*). Sight under water: `visibility_m` on the water (10 m
     by default), each metre of a line of sight under its surface takes `1 / visibility_m` of the
     range from the line, from either side of the surface, for what a character sees, what a
     behaviour knows and `query.line_of_sight`: done 2026-12-09 (`design/water.md`, *Sight under
@@ -1107,7 +1186,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
 
 - the `vehicle` component: wheels with radius, suspension, drive and steering, a mass and a
   centre of mass, and a top speed (**done 2026-12-05**, the mass and the centre of mass being
-  the body's and the top speed what the forces give);
+  the body's and the top speed what the forces give; since 2026-12-09 the body's
+  `centre_of_mass_offset_m` moves that centre from where its colliders put it, with the same
+  mass and inertia, so a pack lowers a vehicle's centre to make it dive less under braking:
+  `design/physics.md`, *The centre of mass*; and since the same day the braking oracle measures
+  the dive while the car rolls, 0.95 to 0.97 of the springs' closed form, and at the peak of
+  the stop, 1.16 of it: `design/vehicle-dynamics.md`, *Step 1*, *As built*);
 - seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
   character carried with the vehicle and hit inside it (**done 2026-12-08**: by `interact`,
   into the nearest free seat with a door, out by the seat's door, and `seat_next`/`seat_previous`
@@ -1116,7 +1200,13 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   and the seat's eye is where the simulation has the player's eyes; since 2026-12-09 a seat's
   `weapons` (true) says whether the one in it may use the weapon it carries of its own: false
   keeps it quiet while the character sits there and the picture draws it lowered, a seat's
-  mount is served as ever, and no hash changes; `design/physics.md`, *Seats*);
+  mount is served as ever, and no hash changes; `design/physics.md`, *Seats*; and since
+  2026-12-09 a seat's `cushion` and `feet` fit the seated pose to the seat, the hips on the
+  cushion and the legs folded to the floor, knees up on a low seat and the head under the
+  roof, with the occupant's eyes and its own shots over the cushion, and `posture: "stand"`
+  puts a gunner standing in its ring; since a follow-up of the same day perception, cover and
+  sound take those eyes from where the seat puts them, through `Sim::eye`, and `entity.get`
+  and `vehicle.inspect` report them as `eye_m`; seats without them are as before, no hash moved);
 - hit zones with armour from data (**done 2026-12-08**): each wheel, the engine, the fuel tank
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
@@ -1229,7 +1319,11 @@ day):
   dust where a round hit or went through*); ~~a scuff where a round glanced off~~ (done
   2026-12-09: a ricochet off a surface that stays leaves a scuff, long along the round's way,
   in the same ring of marks and drawn by the same path; `design/ballistics.md`, *As built: a
-  scuff where a round glanced off*; marks on characters and rigid bodies stay open).
+  scuff where a round glanced off*); ~~marks on characters and rigid bodies~~ (done 2026-12-11:
+  a mark is kept in the frame of what it hit, a body's or an entity's, and placed where that is
+  now in the window and in `view.render`; no dust on a character; `design/ballistics.md`, *As
+  built: marks on characters and rigid bodies*. Open in VisionCraft: a projected decal onto a
+  skinned mesh).
 - ~~**Step 3, bodies**~~: done 2026-11-29 (`design/ballistics.md`, *Bodies*). A `hit_zones`
   component (eight default zones as capsules in the body's frame, where the posture puts them; a
   pack replaces by name or adds), a `plates` component (a material of the table with a thickness
@@ -1268,16 +1362,40 @@ downs the character is computed where the rate changes and goes through the same
   face into the zone behind it when a round stops in it or goes through it, by the fragment
   path and never with more energy in all than the round left in the plate; a `spall` event
   and trigger, a trigger on `plate_failed`, `material.set` sets it while playing, nothing kept
-  and no pinned hash moved (*Spall*). **Open:** a way to heal, taking a tourniquet off, a dressing for
-  junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
-  visible pose of a wound (M6). Closed since, 2026-12-05: *Treatment and healing*.
+  and no pinned hash moved (*Spall*). 2026-12-09: a plate's `width_m` (how wide it is across
+  its zone's axis, centred on each of its sides: a SAPI 24 cm wide leaves the flanks open) and
+  `bands` (a band per side: a high-cut helmet is one plate), a wasmcheck scenario
+  (`plate-width`), no pinned hash moved (*Bodies*); the fall's boot test reads a band per side
+  the same day, on every side the plate lies on (`design/falls.md`, *Hit zones*). ~~**Open:** a
+  way to heal, taking a tourniquet off, a dressing for
+  junctional and truncal wounds~~ (closed 2026-12-05: *Treatment and healing*). **Open:**
+  nothing mends a bone; the visible pose of a wound (M6).
 - **Treatment and healing**, done 2026-12-05 (`design/ballistics.md`, *Treatment and
   healing*): what treating with an item does is the item's data, and applying it takes time
   during which the treater stands still. 2026-12-09: a treatment with an item takes the
   `access_s` of the slot the item is in first (the time to get it out of a pouch or a pack),
   then the item's own time; ended before the item is out, it uses nothing and leaves the wound;
   `sim.state` and `entity.get` show the phase (`access`, then `application`) and the time left;
-  a slot without `access_s` keeps the time and the hashes it had.
+  a slot without `access_s` keeps the time and the hashes it had. 2026-12-11: **ischaemia**,
+  the cost of a tourniquet left on (`design/ballistics.md`, *Ischaemia*): the `ischaemia`
+  block of a limb's zone, a pack's numbers, says how long the limb is without blood before it
+  loses function (a straight line) and before it is lost for good; the ticks are counted in
+  whole numbers and add up over the tourniquets on a limb; what the wounds leave the limb is
+  kept apart from what the ischaemia takes; a lost leg carries no weight and nothing splints a
+  lost limb; a `limb_lost` event and trigger, `ischaemia` and `limbs.lost` in `sim.state`,
+  hashed only while a limb remembers, so no pinned hash moved; a wasmcheck scenario
+  (`limb-ischaemia`). The line between the literature's bands is an estimate: that is what
+  stays open there. **Reperfusion**, the cost of taking the tourniquet off after hours
+  (`design/ballistics.md`, *Reperfusion*): the `reperfusion` block of the `ischaemia`, a
+  pack's numbers (`above_s`, `worst_at_s`, `takes`), says what the blood coming back costs
+  the body; per limb the ticks since the blood last came back are the load, apart from the
+  limb's own count; the last tourniquet off makes the body pay at once (nothing, a straight
+  line, a ceiling); a character that loses its last health to it goes down with `cause:
+  "reperfusion"` and one down and alive is finished by it as by a hit; `reperfusion` in
+  `sim.state` (what a release would cost now), a `reperfused` event and trigger, hashed only
+  while a limb carries a load, so no pinned hash moved; a wasmcheck scenario
+  (`limb-reperfusion`). The literature gives no dose: the shape is the engine's and every
+  number a pack's, which stays open there.
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
   keeps the walk over every character as the reference the battle oracles compare against), and
@@ -1354,6 +1472,18 @@ leg solved by two bones and never stretched; the correction fades out for a foot
 in the air and prone, and is nothing on level ground, to the bit. The stills of the mannequin
 on a slope and on a step, before and after, are the evidence.
 
+**Fixed 2026-12-17: a bent knee keeps its own rotation through the two-bone solve** (a report
+of the sandbox game: in `crouch_idle`, a knee bent 127 degrees, both shins lay about 9 degrees
+off the thighs once the feet were put on ground, their ends 0.47 m forward and 0.55 m up from
+the ankles, and the boots stretched from the ground to the knees, for every character).
+`pose::two_bone` gave the lower joint the upper's rotation, which is right only for a leg that
+is straight in its pose; it now takes the knee's current rotation and keeps its turn, and every
+solve hands it over: the stance's planted legs, the feet on uneven ground, a seat's legs and
+arms, and the arms of the weapon pose. A unit test bends a chain 120 degrees under a turned
+hip; `tests/foot_ik.rs` checks that the shin, drawn from the knee by the knee joint's rotation,
+ends on the ankle for the box mannequin and for the mannequin crouched on the slope (the stills
+`out/foot-ik-evidence/crouch-slope-*.png`).
+
 **Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
 53; `design/held-weapon.md`, *The body in the first person*): the character the view looks
 through draws its own body without its head and neck, back faces culled, posed by the weapon
@@ -1391,7 +1521,13 @@ at five places, standing, walking and turned.
 *The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
 the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
-on the mannequin for three stocks; crouched and prone are stated looser.
+on the mannequin for three stocks; crouched and prone are stated looser. Since 2026-12-09
+the relief goes as far as a long stock needs (up to 0.35 m, or the weapon's own eye relief),
+not 0.18 m: a sight 0.30 m and more ahead of the butt keeps the butt in the pocket.
+**Done 2026-12-09:** in the third person the right shoulder no longer shrugs (it read as a
+shoulder hunched to the ear): it stays down behind a stock set high in the pocket, and the
+trigger elbow hangs 45 degrees below the shoulder's horizontal (`AIM_ELBOW_BELOW_DEG`) on
+any rig; the first person is unchanged.
 
 **Done 2026-12-06: retargeted mocap and `anim.import`, `anim.list`, `anim.get`,
 `anim.check`** (`design/mocap.md`; `decisions.md` of that date; `feat/mocap-retarget`): a BVH
@@ -1401,7 +1537,9 @@ the legs, the root's travel as the clip's speed, the facing found from the trave
 format, the lowest foot on the ground and the feet low and still as the contacts. Nothing is
 baked: a recipe in `<model>.clips.json` beside a model rebuilds the clip wherever the model is
 read, in front of the file's own clips (a clip of their name in their place), and `model.check`
-reports the list. The four host commands import, list, get and check, over the read root;
+reports the list. Since 2026-12-11 the recipe's `name` is the clip's name for a clip file too:
+one clip file listed twice gives two clips (`decisions.md` of that date). The four host commands
+import, list, get and check, over the read root;
 `asset.import` takes a `.bvh` or a `.clip.json` under a licence record. Proved on a synthetic
 walk of known numbers (31 frames, 1.2 m/s, a planted foot still to a micrometre) as a BVH file
 and as the same walk in a GLB on another rig, and drawn: the stills `mocap-walk-*.png` under
@@ -1672,8 +1810,8 @@ raise, beside the team mate it was holding its fire for); `query.cover` says
 which solid protects a candidate (`protected_by`). Oracles: `gamecraft-sim/tests/it/teams.rs` (three rows
 of walls, every soldier down behind a cover of each band in turn, all behind the last row
 within 50 s, no friendly hit, the same hash for the same run; a friend crossing the line) and
-the `ai-bound-depth` scenario, natively and in wasm. Open: a bound along the relief where
-there is no cover, crouching behind a low wall.
+the `ai-bound-depth` scenario, natively and in wasm. Open after it: a bound along the
+relief where there is no cover (built 2026-12-11, below; crouching behind a low wall too).
 
 **Teams report contact, wait for stragglers and crouch when wary, in a formation** (2026-12-08,
 `design/ai.md`, *Teams* and *A patrol and its alertness*; `decisions.md` of that date): a team,
@@ -1689,8 +1827,116 @@ its place until it is within 5 m, for at most 30 s, then goes on and waits for i
 its mode is wary or alert. Nothing of it is in a hash where nobody sets the flag and no leader
 ever waits; what a leader waits for is hashed only while it does. Oracles:
 `gamecraft-sim/tests/it/contact.rs`, `gamecraft-engine/tests/it/teams.rs` and `ai_cmds.rs`.
-Open: a bound along the relief where there is no cover, crouching behind a low wall, a stance
-from alertness for a guard, and reporting what was seen in words.
+Open: a bound along the relief where there is no cover, and reporting what was seen in words
+(both done 2026-12-11, below).
+
+**Crouching behind a low wall, and a stance from alertness for a guard** is done (2026-12-11,
+`design/ai.md`, *A low wall* and *A stance from alertness*; `decisions.md` of that date): the
+cover query weighs the places around a solid again for the character's own crouched body
+wherever a threat sees it standing, and a place where that body is hidden is offered with
+`stance: "crouch"`: its own eyes and chest against the top of the solid, no height of a wall
+assumed, so a wall taller than its standing eyes stays cover standing, one it sees over even
+crouched is no cover, and one lower than a crouched body hides nobody. A behaviour that takes
+the place goes down into the crouch to hide, out of the threat's sight, and stands up at the
+place itself to fire; asked with its body already down (an order, or on its way into a
+stance), a character gets the same answer, so one on its way down behind its wall is not led
+off it. A guard takes `crouch_when_wary` as a patrol does: its mode is its alertness, so it
+crouches from a shot it hears until it is calm again, and from the tick it engages on for as
+long as it fights; default off. Every hash of before is kept (`cargo xtask wasm-hash`: the
+scenarios and the examples set no wall of that height where a behaviour with the cover
+numbers looks). Oracles: `gamecraft-sim/tests/it/low_wall.rs` (the query on the document and
+in the running world, by the character's own heights; a guard behind a wall of 1 m down and
+hidden, up to fire, hitting, the same fight the same hash; behind a wall of 2.2 m hiding
+standing), `gamecraft-sim/tests/it/contact.rs` (a guard with the flag crouches from the shot
+it hears and in its fight; without the flag, or ordered to stand, it does not) and
+`gamecraft-engine/tests/it/ai_cmds.rs` (`ai.set` takes the flag for a guard, on the document
+and while playing, and refuses a value that is not a boolean by name); and the wasmcheck
+scenario `ai-low-wall` pins the wall of 1 m natively and in wasm (the place on the document,
+20 s of the cycle hashed every half second with the guard's stance at each, down and out of
+sight fifteen half-seconds, up at its peek and seen fifteen).
+
+**A bound along the relief where there is no cover** is done (2026-12-11, `design/ai.md`,
+*The query* and *Teams*; `decisions.md` of that date): a place the relief of the terrain
+hides, dead ground behind a rise as the threat sees it (`query.cover`: `protection` above 0
+and `protected_by` null), is a cover to bound to as a place behind a solid is. Before, only
+a solid's places had their way looked for when a team's bound asked the query, and with more than eight candidates hidden the dead ground ahead was never among the eight best by score
+(the nearest ones), so a member without a solid ahead held behind the cover it had for the
+rest of the fight. Now the query looks for the way to the covers to bound to that gain the
+most ground towards the threat, hidden by the relief included, and a member ranks them by
+what bounding needs (protection, progress in steps, the shorter way); a place the relief
+hides must close on the threat by at least half the length of its way, since dead ground
+runs along a fold and by progress alone the team shuttled along the last fold. Where the
+relief hides a place, the query asks it of the highest ground within 0.35 m too
+(`ARRIVAL_SLACK_M`): the soldier stops that far short of the place, and on a slope a place
+hidden by a hand's breadth showed it (found by the test: a holder 0.3 m from its point was
+seen). Taking cover behind a solid is as it was. No hash moved: no scenario and no example
+has a behaviour with the cover numbers on broken ground without solids (`cargo xtask
+wasm-hash`, and the native wasmcheck report byte-identical to the base). Oracles:
+`gamecraft-sim/tests/it/relief_bound.rs`: ground whose profile is a triangle wave with the
+sight over it in closed form, a team of four on the first crest and the enemy on a plateau
+beyond; the query's candidates agree with the closed form, the dead ground 15 m ahead has its
+way looked for when asked for a bound, and the team bounds from valley to valley, every
+cover dead ground, hidden at each of them every tick, all behind the last fold within 180 s,
+no round of a friend hitting home, then nobody leaves the last fold and in the last five
+seconds nobody moves a metre; the same run the same hash; and the wasmcheck scenario
+`ai-relief-bound` pins a bound over three crests natively and in wasm (every soldier down
+behind both valleys and behind the last fold within 120 s, nobody seen at its cover). Not
+here: a look over a crest (`design/ai.md`, *What is not here yet*).
+
+**Reporting what was seen, in words** is done (2026-12-11, `design/ai.md`, *Teams*,
+*Reporting what was seen*; `decisions.md` of that date): the tick a member of a team, or a
+behaviour on its own, with the AI numbers first sees, by its own eyes, an enemy it has noticed
+(knowledge 0.25) that nobody of its team reported in that contact, it says once what it sees
+as `{tick, event: "report", team, entity, enemy, position, count, bearing_deg, distance_m,
+place}`: who (`entity`, `$who`), which enemy (`enemy`, `$target`: the nearest it sees that
+nobody reported) and how many it sees, where (the enemy's chest, a compass bearing clockwise
+from north and the distance from the reporter, and the smallest named `zone` the enemy stands
+in), and when. Each enemy is reported once a contact, a lost contact arms the reports again,
+a member that is only told never reports, and nothing of it is in a hash. The engine holds no
+English: the event carries its words by key (`key` `report.sighting.<direction>` or
+`report.sighting_at.<direction>`, `args` `{who, count, distance (rounded to 10 m), place?}`,
+`text` in the language in use; the engine's `en` and `nl-BE` files hold them and a pack's
+files override them). A trigger waits for `{"event": "report", "who"?, "target"?}` and
+relays it with a `message.show` whose `text` is `$report` (refused by `trigger.add` anywhere
+else), a script reads `event.key` and `event.args`, and `ai.reports {entity?}` lists the
+reports of the run, by character or by team. Oracles: `gamecraft-sim/tests/it/reports.rs`
+and `gamecraft-engine/tests/it/reports.rs`; the wasmcheck scenario `ai-report` pins a report
+of one enemy and the one that counts two natively and in wasm, with the words in English and
+in Flemish, a radio trigger that is not `once` relaying both, and its count. Not here: what
+the enemy is and does, and the words as sound (`design/ai.md`, *What is not here yet*).
+
+**A contact reported again when it changed** is done (2026-12-11, `design/ai.md`, *Teams*,
+*Reported again when it changed*; `decisions.md` of that date): a `report` event is said again
+when an enemy the team reported stands `report_moved_m` or farther from where it was reported
+last, when a member sees a count that differs from the one it said last, or when a reported enemy
+went down (`report_down`); `again` says which (`moved`, `count` or `down`). At most one repeat
+a `report_every_s` of the team, only what still holds then, and a new enemy never waits. The
+three numbers are data of the `team` component (written only when not the defaults: 50 m, 5 s,
+on), taken by `team.add` and `team.set`, shown by `team.inspect`; a behaviour on its own goes
+by the defaults; nothing of it is in a hash and the 18 hashes of `ai-report` are as they were.
+Oracles: `gamecraft-world/src/tests/team.rs`, `gamecraft-sim/tests/it/reports.rs` and
+`src/reports.rs`, `gamecraft-engine/tests/it/teams.rs` and `reports.rs`. Not here: what the
+enemy is and does, and the words as sound.
+
+**The work of the cover queries is counted** is done (2026-12-11, AGENTS.md rule 18;
+`design/ai.md`, *The query*): a cover query says how many places it weighed and how many rays
+it cast (`cover::CoverWork`): a weigh is a place weighed for one body, a ray a line the query
+casts through the spatial index (of sight to the eyes and the chest of a threat, from the
+highest ground within the arrival slack, through the leaves, of the way and of a peek). What
+the behaviours' queries did in a tick is the tick's work (`TickWork::cover_rays`,
+`TickWork::cover_weighs`; `sim.state`'s `work` lists both) and the sums of the run are
+`Sim::cover_rays` and `Sim::cover_weighs`; `Sim::cover_counted` gives a query's own work,
+and a caller's `query.cover` is a read that counts nowhere. Nothing of it is in a hash. One
+pinned hash moved on purpose: `held-back`'s `scout arrived` is the text of `sim.state`'s
+answer, which lists the two counts now (repinned; the state hash at every second is what it
+was). Measured on `ai-bound-depth` (four guards bounding through three rows of walls, 50 s):
+before the low wall and the relief bound (`local/batch4`, the counters ported) 30 657 rays
+and 3 253 weighs, after 43 137 and 4 835 (14.4 rays and 1.6 weighs a tick), for five per
+cent more wall time; the counting itself costs nothing measurable (the same scenario with and
+without the counters, interleaved: medians 0.76 s and 0.78 s). Oracles:
+`gamecraft-sim/tests/it/cover_work.rs` (one query's counts by a closed form on a bare field;
+a tick's work and the sums of the run) and `gamecraft-engine/tests/it/play_cmds.rs`
+(`sim.state` lists both counts, 0 before the first tick).
 
 **Held back by what the mesh does not know** is done (2026-12-06,
 `design/navigation.md`, *Held back by what the mesh does not know*; `decisions.md` of that
@@ -1791,11 +2037,104 @@ Ten steps:
   A server and two clients in one process: every replica a client holds equals the server's
   of its tick, with and without loss; the bytes a tick for 128 players are pinned
   (`design/networking.md`, *As built*).
-- **Steps 2 to 10**: the session (seats, the handshake, the reliable channel, the document
-  stream, inputs by tick, `net.state`); a client's world with interpolated proxies; prediction
-  and reconciliation; sockets (`gamecraft-cli serve --net`, the page's `?net=`); rights and
-  game masters; late join, return and the long run; events and lag compensation; scale (128
-  clients, 5000 entities, the grid, WebTransport); the networked example.
+- ~~**Step 2, the session over the core**~~: built 2026-12-09 (`gamecraft-net`'s `NetServer`
+  and `NetClient`, `net.state`). Seats and the handshake with the engine version and the
+  project's fingerprint; a reliable channel over the same datagrams; the document stream as
+  the records each journaled command changed, in journal order, and the records of moving
+  entities with their replicas; the binary input record repeated until acknowledged and
+  buffered by tick; a silent seat goes absent. Over lossy links a game master's commands reach
+  both players in journal order, their documents equal the server's for what they hold, and
+  every input acts in its tick (`design/networking.md`, *As built: step 2*).
+- ~~**Step 3, a client's world**~~: built 2026-12-09 (`gamecraft-net`'s `view`). The states a
+  client received kept by tick; the others shown `interp_ticks` (6) behind the newest,
+  interpolated and never extrapolated; `NetClient::shown_world` is a `World` an engine session
+  answers `entity.get` over and a renderer draws. Over lossy links the shown pose is the
+  server's of the render tick, exactly where its state arrived (`design/networking.md`,
+  *As built: step 3*).
+- ~~**Step 4, prediction and reconciliation**~~: built 2026-12-09 (`gamecraft-net`'s
+  `predict`, `Sim::set_character_state`). The server sends each seat the exact state of what it
+  plays; the client steps its own character on its own input at once in a session of its own,
+  keeps a ring of copies and, when the server's state differs, writes it and steps again. At
+  100 ms each way every prediction equals the server's to the bit; a move the client cannot
+  foresee is corrected within a round trip; the sweep reports the ticks stepped again. Open:
+  the steering of the lead, the smoothing of a correction, the cost of a copy in Node
+  (`design/networking.md`, *As built: step 4*).
+- **Step 5, sockets**: the native half built 2026-12-09. WebSocket framing in
+  `gamecraft-net` (pure), `gamecraft-cli serve --net ADDR` (a world played at sixty ticks a
+  second and served, stdin still taking the protocol) and `gamecraft-cli join URL` (a headless
+  client): two clients join a served world over sockets, walk and see each other, and an agent's
+  command on the server reaches both. ~~Open: the window's `net.host`/`net.join`, the browser's
+  link and `?net=`, `mcp --net`, and the picture of a window and a page that see each other.~~
+  The rest built 2026-12-10: the four commands on a window's own session (one `Serving`, the
+  host keeping its own character from the seats), a joined window that shows the prediction
+  by lending its simulation to the predictor, the page's WebSocket behind the same `Link`
+  (`?net=`), `mcp --net URL` as a seat whose tools answer from the server, and the picture test
+  of both windows (`design/networking.md`, *As built: step 5, the rest*). The example's round
+  followed (2026-12-11): a window that serves and watches (`net.host {play: false}`), the warden
+  at its control channel, two windows that follow the keepers' plans (`Game::follow_plan`,
+  each decision a tick of the prediction), won at sixty frames a second and at one a second, and
+  two real pages in the browser smoke test (`design/networking.md`, *As built: the example in
+  two pages and a window*). Open: a record applied in place instead of a start over and `wss://`.
+  How far ahead a slow page may steer was decided 2026-12-16: the lead stays capped
+  (`decisions.md`).
+- ~~**Step 6, rights and game masters**~~: built 2026-12-09 (`gamecraft-engine`'s `rights`,
+  `gamecraft-net`'s `rights` and `NetServer::run_requests`, `net.role`, `net.kick`). Every
+  command has a right derived from its scope in one place (`anyone`, `own`, `game_master`,
+  `host`, `local`), published by `engine.commands`; the server checks each seat's command
+  against it and refuses with a sentence naming the command and the seat; the seats' commands
+  of a tick run in seat order; a game master or spectator gives view points of a free camera
+  (`net.view`); the host gives roles and sends seats away. A hello that asks to be a game master
+  is refused unless the server opens that seat. ~~Open: a player's queries are answered from
+  the whole world, not only what is relevant to it~~ (answered only of what its client holds
+  since 2026-12-10: a reading that names a moving entity outside a seat's relevancy is refused
+  with a sentence, lists are cut down to it and never say how many were left out, a ray
+  through it met nothing; `gamecraft-net`'s `knowledge`, one place deciding by the shape of
+  the JSON; `design/networking.md`, *As built: what a player may read*); ~~`mcp --net` (an
+  agent as a master over a socket) comes with the rest of step 5~~ (built 2026-12-10,
+  `design/networking.md`, *As built: step 5, the rest*).
+- ~~**Step 7, late join, return and the long run**~~: built 2026-12-09 (`gamecraft-net`'s
+  `interest` and `AbsentRule`, epochs of the engine's journal, `journal.epoch`, `net.save`,
+  `serve --epoch-dir`). A join at tick 100,000 costs the ticks and bytes of one at tick 1,000;
+  a dropped player returns by its token to its character, which the absent rule stopped; an
+  absent seat is given up after its keep; a difference put into a client's replicas is found
+  by the interest hash and repaired; a run past the journal's cap is cut into epochs that replay
+  to its hash (`design/networking.md`, *As built: step 7*).
+- ~~**Step 8, events and lag compensation**~~: built 2026-12-09 (`gamecraft-net`'s `lagcomp`,
+  `NetEvent`, `projectile.place`). Shots and sounds go once to the clients within their reach;
+  a shot aimed at what a client's screen showed is rewound to it within a cap of 400 ms and
+  hits, the same shot without the rewind misses, and one beyond the cap is not rewound
+  (`design/networking.md`, *As built: step 8*).
+- ~~**Step 9, scale**~~: built 2026-12-09 (`gamecraft-net`'s `grid`, `Server::work`). With
+  128 clients and 5000 walking entities the server tests 2.2 % of the pairs, every packet
+  stays within its 1200-byte budget, and the work of a packet tick is counted; the bytes of
+  the earlier measurement did not move. Per-entity radii, the far ring, dormancy and
+  WebTransport are left for when a game needs them.
+- **Step 10, the networked example**: built headless 2026-12-09 (`examples/hearthward`,
+  `gamecraft-net`'s `plan`, `network.set`). Hearthward (planned as Relay): a warden sets an
+  ember down, one keeper takes it with `body.pick_up` and puts it down at the handing stone,
+  the other carries it into the hearth, whose trigger ends the round; played to the end in one
+  process over lossy links and over sockets (`serve --net`, the warden on standard input, two
+  `join --plan` clients). The scenario's variables and objectives travel with the document; a
+  player's right for `body.pick_up` is checked on its `by` character and for `body.put_down`
+  and `body.throw` on the holder; the absent rule is the world's (`network.set`); a server
+  without `--epoch-dir` says it drops epochs and counts them (`design/networking.md`, *As
+  built: step 10*). Messages over the network and the telling of a role change: built
+  2026-12-10 (`Session::messages_since`, `NetServer::note_messages`, `Message::Notice` and
+  `Message::Seat` on the reliable channel; `design/networking.md`, *As built: messages and a
+  seat's role*). The same round by two windows that joined and one that serves and watches,
+  in the window's own code, with the warden at the host's control channel: built 2026-12-11
+  (`design/networking.md`, *As built: the example in two pages and a window*). A seat the server
+  lets go is told why and its socket is closed; a page joins once its frames run steady and
+  returns to its seat with its token, and its plan goes on (2026-12-11). The stills of its
+  exported bundle's own page, in two browsers on a software adapter, were looked at and
+  described, and the round plays to its end there (2026-12-11). Open: the same on a GPU. An
+  export carries the game's languages since 2026-12-11 (`design/locale.md`, *A bundle*): the
+  page of Hearthward's bundle shows the welcome text where it showed the key.
+  It carries the game's HUD profiles and menus since 2026-12-16 (`design/hud.md`, *A bundle*):
+  the page draws the pack's own HUD and opens its own menus, where it drew the engine's.
+- ~~**Step 5 (the rest)**: the window's and the page's link~~ (built 2026-12-10); WebTransport
+  *(planned, step 9's transport)*; ~~then the networked example in two pages and a window~~
+  (2026-12-11).
 
 ## M10: Interface
 
@@ -2317,10 +2656,16 @@ condition.
    a hollow, dry and in the rain; the car is the engine's vehicle dynamics as they are and
    the course is terrain built by commands; the rules are five pack scripts and a trigger (the
    reset key runs `body.teleport`), the best time of each weather a record; the laps of
-   `tools/drive.py` (95.0 s dry, 115.5 s in the rain) replay to one state hash natively and
+   `tools/drive.py` (94.0 s dry, 116.6 s in the rain) replay to one state hash natively and
    as wasm; stills of its play over the control protocol, looked at.
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
-   carrying a token between them. Tests M9.
+   carrying a token between them. Tests M9. **Built headless 2026-12-09** as **Hearthward**
+   (`examples/hearthward`): a warden sets an ember down on a heath at dusk and two keepers
+   bring it to the hearth before it goes cold, handing it on at least once; played to the end
+   by plans over lossy links and over sockets; a page joins a served world in headless Chromium
+   and walks its seat's character (2026-12-10, `browser-smoke/net-smoke.mjs`); the round by
+   two pages and a window, and the stills of its exported bundle, whose page speaks the game's
+   languages (2026-12-11).
 
 Later examples, each for what the first five do not test (the order follows the engine):
 

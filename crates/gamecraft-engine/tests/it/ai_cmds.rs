@@ -1013,3 +1013,101 @@ fn query_cover_knows_a_hedge_and_a_fallen_trunk() {
     assert!(v["cover"].get("source").is_none(), "{v}");
     assert!(v["cover"].get("stance").is_none(), "{v}");
 }
+
+/// `crouch_when_wary` on a guard (2026-12-11): `ai.set` takes it on the document and on the
+/// running world, `ai.inspect` shows it and still says a guard has no patrol mode, a value
+/// that is not a boolean is refused naming the parameter, and a guard that hears a shot
+/// crouches while it is wary, until it is calm again.
+#[test]
+fn ai_set_takes_crouch_when_wary_for_a_guard_and_a_wary_guard_crouches() {
+    let mut s = Session::new(World::new("Field", 19));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut s,
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [60, 10], "components": [{"type": "launcher", "sound_range_m": 400}]}),
+    );
+    let guard = ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Guard", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let doc = behaviour(&mut s, guard);
+    assert!(doc.get("crouch_when_wary").is_none(), "{doc}");
+    // On the document: set on its own, answered, written, and the rest of the behaviour kept.
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "crouch_when_wary": true}),
+    );
+    assert_eq!(answer["set"][0]["behaviour"]["crouch_when_wary"], true);
+    let doc = behaviour(&mut s, guard);
+    assert_eq!(doc["crouch_when_wary"], true, "{doc}");
+    assert_eq!(doc["mode"], "guard", "the rest stays: {doc}");
+    let v = ok(&mut s, "ai.inspect", json!({"entity": guard}));
+    assert_eq!(v["behaviour"]["crouch_when_wary"], true, "{v}");
+    assert!(v["patrol"].is_null(), "a guard has no patrol mode: {v}");
+    // A value that is not a boolean is refused, naming the parameter.
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "crouch_when_wary": "yes"}),
+        &["`crouch_when_wary` must be boolean"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "crouch_when_wary": 1}),
+        &["`crouch_when_wary` must be boolean"],
+    );
+    let stance = |s: &mut Session| {
+        let answer = ok(s, "sim.state", json!({}));
+        answer["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == guard)
+            .unwrap_or_else(|| panic!("{answer}"))["stance"]
+            .clone()
+    };
+    // Playing: wary from a shot, it crouches while it searches towards it. On the running
+    // world the flag is taken off again, and it stands from then on. The flag was the only
+    // one of the AI numbers this behaviour set: from then on it uses none, so the simulation
+    // keeps no alertness for it (`alertness` is null) and the search it began goes on.
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 5}));
+    assert_eq!(stance(&mut s), "stand", "calm: it stands");
+    ok(&mut s, "sim.fire", json!({"entity": "Gun", "yaw_deg": -90}));
+    ok(&mut s, "sim.step", json!({"ticks": 30}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": guard}));
+    assert_eq!(v["alertness"], "aware", "{v}");
+    assert!(v["patrol"].is_null(), "a guard has no patrol mode: {v}");
+    assert_eq!(stance(&mut s), "crouch", "wary: it crouches");
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "crouch_when_wary": false}),
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 15}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": guard}));
+    assert_eq!(v["behaviour"]["crouch_when_wary"], false, "{v}");
+    assert!(
+        v["alertness"].is_null(),
+        "no numbers left: no alertness: {v}"
+    );
+    assert_eq!(v["state"]["state"], "search", "it goes on looking: {v}");
+    assert_eq!(stance(&mut s), "stand", "no flag: no crouch");
+}

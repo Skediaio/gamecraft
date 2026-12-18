@@ -23,17 +23,19 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 22] = [
+pub(crate) const WORLD_KEYS: [&str; 24] = [
     "gamecraft_world",
     "name",
     "seed",
     "default_layer",
     "layers",
     "cell_size_m",
+    "start",
     "terrain",
     "environment",
     "view",
     "sound",
+    "network",
     "vars",
     "objectives",
     "triggers",
@@ -49,8 +51,21 @@ pub(crate) const WORLD_KEYS: [&str; 22] = [
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
-/// of the layers and the size of the cells the layers are split into (`cells.rs`).
-pub(crate) const PROJECT_KEYS: [&str; 3] = ["default_layer", "layers", "cell_size_m"];
+/// of the layers, the size of the cells the layers are split into (`cells.rs`) and the place
+/// of the world's start view, which a save of a world in cells records so that a host reads
+/// the cells round it first ([`crate::streaming::start_view`]).
+pub(crate) const PROJECT_KEYS: [&str; 4] = ["default_layer", "layers", "cell_size_m", "start"];
+
+/// The place `start` of a `world.json` names: `[x, z]`, two finite numbers.
+pub(crate) fn start_of(value: &Value) -> Option<[f64; 2]> {
+    match value.as_array().map(Vec::as_slice) {
+        Some([x, z]) => match (x.as_f64(), z.as_f64()) {
+            (Some(x), Some(z)) if x.is_finite() && z.is_finite() => Some([x, z]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Reads and checks a `world.json` (`file` names it in errors) and returns its fields without
 /// `gamecraft_world`.
@@ -88,6 +103,20 @@ pub(crate) fn parse_world(text: &str, file: &str) -> Result<Map<String, Value>, 
                 format!(
                     "`cell_size_m` {other} is not a number; it is the side of a cell in metres \
                      (512 is usual), or leave it out for one file per layer"
+                ),
+            ));
+        }
+    }
+    match map.get("start") {
+        None | Some(Value::Null) => {}
+        Some(other) if start_of(other).is_some() => {}
+        Some(other) => {
+            return Err(ProjectError::in_file(
+                file,
+                format!(
+                    "`start` {other} is not a place on the ground; it is [x, z] in metres, two \
+                     finite numbers (where the world's start view stands: project.save \
+                     writes it for a world saved in cells), or leave it out"
                 ),
             ));
         }
@@ -268,6 +297,11 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // world became a project (the Hollow Bell example's caves went silent).
     if let Some(sound) = &world.sound {
         map.insert("sound".into(), to(serde_json::to_value(sound))?);
+    }
+    // How the world is shared (`network`: the absent rule, `docs/design/networking.md`) is
+    // written only where the world says it, so a world without keeps its file.
+    if let Some(network) = &world.network {
+        map.insert("network".into(), to(serde_json::to_value(network))?);
     }
     // The ruts a kept run left in soft ground (`docs/design/vehicle-dynamics.md`, *Step 4*):
     // state of a world that becomes a project, written only where it has any, so a world

@@ -46,6 +46,17 @@
 //! see) whatever the light and the leaves, where the line of 3 is clear. What is seen is
 //! computed from the world every time ([`Sight`]): nothing of it is in the state hash.
 //!
+//! # Seated
+//!
+//! A character in a seat that says where its eyes are (a `cushion`, or an `eye`;
+//! [`gamecraft_world::Seat::seated_eye`], `docs/design/physics.md`, *Seats*) has them where
+//! the seat puts them, turned and moved with the vehicle ([`crate::Sim::eye`]; since
+//! 2026-12-09 for what it sees and what sees it), and its chest as far from them as a
+//! standing body's chest is from its eyes: both lines start and end there, and the distance
+//! is from eyes to eyes. So a low seat hides its occupant behind a wall that leaves a
+//! standing body over the seat's base in view, and a high seat's `eye` sees over one that
+//! hides it. In any other seat, and on foot, both are where its posture puts them, as ever.
+//!
 //! # Sight under water
 //!
 //! The line is shorter where it lies under the surface of a water: each metre of it under a
@@ -159,12 +170,17 @@ pub fn effective_range_m(env: &Environment, view_range_m: f64) -> f64 {
     (view_range_m * light_factor(env)).min(visibility_m(env))
 }
 
-/// A character's eyes and chest, where its posture puts them.
-fn eye_and_chest(e: &Entity, posture: &Posture) -> Option<([f64; 3], [f64; 3])> {
-    e.character()?;
+/// A character's eyes and chest, where its posture puts them; of one in a seat that says
+/// where its eyes are, where the seat puts its body ([`crate::seats::seated_body_of`]).
+fn eye_and_chest(s: &Sight, e: &Entity) -> Option<([f64; 3], [f64; 3])> {
+    let character = e.character()?;
+    if let Some(seated) = crate::seats::seated_body_of(s.world, s.bodies, e.id) {
+        return Some((seated.eye, seated.chest));
+    }
+    let posture = posture(s, e.id);
     Some((
-        posture.eye(e.position, e.rotation_y_deg, e.character()?),
-        posture.chest(e.position, e.rotation_y_deg, e.character()?),
+        posture.eye(e.position, e.rotation_y_deg, character),
+        posture.chest(e.position, e.rotation_y_deg, character),
     ))
 }
 
@@ -222,10 +238,9 @@ fn revealed(s: &Sight, b: &Entity) -> bool {
 impl Sight<'_> {
     /// The eyes of `a` and the eyes and chest of `b`; `None` when either is not a character.
     fn points(&self, a: &Entity, b: &Entity) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-        let (Some((eye, _)), Some((their_eye, chest))) = (
-            eye_and_chest(a, &posture(self, a.id)),
-            eye_and_chest(b, &posture(self, b.id)),
-        ) else {
+        let (Some((eye, _)), Some((their_eye, chest))) =
+            (eye_and_chest(self, a), eye_and_chest(self, b))
+        else {
             return None;
         };
         Some((eye, their_eye, chest))

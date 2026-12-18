@@ -5,6 +5,7 @@ mod ammo_meta;
 mod attachments;
 mod audio;
 mod bake;
+mod bed;
 mod body;
 mod cable;
 mod camera;
@@ -40,6 +41,7 @@ mod orientation;
 mod parts;
 mod prefab;
 mod prism;
+mod resident;
 mod river;
 mod road;
 mod road_junctions;
@@ -63,6 +65,7 @@ mod vehicle;
 mod vehicle_sound;
 mod view;
 mod water;
+mod wetness;
 
 use crate::{
     Character, Component, EntityDraft, Environment, Plant, Shape, ShapeKind, Terrain,

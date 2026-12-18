@@ -44,6 +44,7 @@ use crate::limits::{
 };
 use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
+use gamecraft_math::Portable;
 use serde::{Deserialize, Serialize};
 
 /// A wheel of a vehicle: where it hangs on the entity's body, and how its spring and its tyre
@@ -1127,11 +1128,83 @@ pub struct Seat {
     #[serde(default = "is_true")]
     #[serde(skip_serializing_if = "is_true")]
     pub weapons: bool,
+    /// How the one in the seat is posed (since 2026-12-09; `docs/design/physics.md`, *Seats*):
+    /// `sit` or `stand`. A standing occupant (a gunner in a ring) stands with its feet on the
+    /// floor at `position`, its eyes a standing body's over it, and the weapon it carries of
+    /// its own (where `weapons` lets it) aims from there. Left out: `sit`. Written only when
+    /// `stand`.
+    #[serde(skip_serializing_if = "SeatPosture::is_sit")]
+    pub posture: SeatPosture,
+    /// Where the seated body's hips rest, in the entity's own frame (since 2026-12-09): the
+    /// point between the joints of its hips, a hand over the cushion's top. With it the
+    /// seated pose is solved from the seat: the hips go there and the legs fold to the feet
+    /// (`feet`, else the floor at `position`'s height), knees up on a low seat; the eyes of
+    /// the one seated are over it ([`seated_eye_rise`]), for its camera and for the shots of
+    /// its own weapon. Over the floor by more than 0 and at most [`SEAT_CUSHION_MAX_M`], and
+    /// at most [`SEAT_FIT_REACH_M`] from `position` along the floor. Only a seat that sits.
+    /// Left out: today's seated pose, a fixed drop from the stance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cushion: Option<[f64; 3]>,
+    /// Where the seated body's feet rest, in the entity's own frame (since 2026-12-09): the
+    /// point on the floor between its soles, at most [`SEAT_FIT_REACH_M`] from the cushion.
+    /// Only with a `cushion`. Left out: on the floor at `position`'s height, ahead of the hips
+    /// as far as the legs fold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feet: Option<[f64; 3]>,
     /// The ring mount a gunner seated here traverses and fires (`docs/design/physics.md`,
     /// *A ring mount*): the nodes of the model that turn, the launcher, the limits and the
     /// rates. Left out: nobody seated here serves a weapon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mount: Option<crate::RingMount>,
+}
+
+/// How the one in a seat is posed ([`Seat::posture`]): sitting, unless the seat says it
+/// stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeatPosture {
+    /// It sits: its hips on the cushion, its legs folded.
+    #[default]
+    Sit,
+    /// It stands on the seat's floor: a gunner in a ring.
+    Stand,
+}
+
+impl SeatPosture {
+    /// Whether it sits: the default, which a seat does not write.
+    pub fn is_sit(&self) -> bool {
+        *self == SeatPosture::Sit
+    }
+}
+
+/// The highest a seat's `cushion` stands over its floor, metres: a bar stool's.
+pub const SEAT_CUSHION_MAX_M: f64 = 1.5;
+/// The furthest a seat's `cushion` stands from its `position` along the floor, and its
+/// `feet` from its `cushion`, metres: what a body's legs span and a little more.
+pub const SEAT_FIT_REACH_M: f64 = 1.5;
+/// Where the joints of a standing body's hips are, as a share of its height: half of it and
+/// a little more, as people measure.
+pub const SEAT_HIPS_SHARE: f64 = 0.52;
+
+/// How far the eyes of a body sitting upright are over the joints of its hips, metres, for a
+/// character `height_m` tall with its eyes `eye_height_m` over its feet: what the legs took
+/// away from a standing body's eyes, `eye_height_m` less [`SEAT_HIPS_SHARE`] of its height.
+/// 0 for measures that are not numbers or give less.
+pub fn seated_eye_rise(height_m: f64, eye_height_m: f64) -> f64 {
+    let rise = eye_height_m - SEAT_HIPS_SHARE * height_m;
+    if rise.is_finite() { rise.max(0.0) } else { 0.0 }
+}
+
+/// A seat's `cushion` and `feet` in the frame of the one seated there, for a host that poses
+/// it: metres from the seat's `position`, `x` to its right, `y` up, `-z` ahead (the model's
+/// axes), turned by the seat's `yaw_deg` ([`Seat::fit`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatFit {
+    /// Where the hips' joints rest.
+    pub hips: [f64; 3],
+    /// Where the soles rest, between them; `None`: on the floor at the seat's `position`,
+    /// ahead of the hips as far as the legs fold.
+    pub feet: Option<[f64; 3]>,
 }
 
 /// Whether a flag is on: the default of a seat's `door`.
@@ -1156,8 +1229,33 @@ struct SeatFields {
     door: bool,
     #[serde(default = "seat_weapons_default", deserialize_with = "seat_weapons")]
     weapons: bool,
+    #[serde(default, deserialize_with = "seat_posture")]
+    posture: SeatPosture,
+    cushion: Option<[f64; 3]>,
+    feet: Option<[f64; 3]>,
     #[serde(default)]
     mount: Option<crate::RingMount>,
+}
+
+/// A seat's `posture` as a file gives it: `"sit"` or `"stand"`. Anything else is refused
+/// naming the field and the values it takes.
+fn seat_posture<'de, D>(deserializer: D) -> Result<SeatPosture, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer).map_err(|why| {
+        serde::de::Error::custom(format!(
+            "`posture` of a seat must be \"sit\" or \"stand\": {why}"
+        ))
+    })?;
+    match text.as_str() {
+        "sit" => Ok(SeatPosture::Sit),
+        "stand" => Ok(SeatPosture::Stand),
+        other => Err(serde::de::Error::custom(format!(
+            "`posture` of a seat must be \"sit\" or \"stand\", not \"{}\"",
+            other.chars().take(32).collect::<String>()
+        ))),
+    }
 }
 
 /// A seat's `door` when a file leaves it out.
@@ -1200,6 +1298,9 @@ impl<'de> Deserialize<'de> for Seat {
             eye: fields.eye,
             door: fields.door,
             weapons: fields.weapons,
+            posture: fields.posture,
+            cushion: fields.cushion,
+            feet: fields.feet,
             mount: fields.mount,
         })
     }
@@ -1218,6 +1319,9 @@ impl Seat {
             eye: None,
             door: true,
             weapons: true,
+            posture: SeatPosture::Sit,
+            cushion: None,
+            feet: None,
             mount: None,
         }
     }
@@ -1233,6 +1337,63 @@ impl Seat {
     pub fn with_weapons(mut self, weapons: bool) -> Seat {
         self.weapons = weapons;
         self
+    }
+
+    /// The same seat, its occupant standing ([`Seat::posture`]).
+    pub fn standing(mut self) -> Seat {
+        self.posture = SeatPosture::Stand;
+        self
+    }
+
+    /// The same seat, fitted: the hips on `cushion` and the feet on `feet` (or the floor),
+    /// both in the entity's own frame ([`Seat::cushion`], [`Seat::feet`]).
+    pub fn with_cushion(mut self, cushion: [f64; 3], feet: Option<[f64; 3]>) -> Seat {
+        self.cushion = Some(cushion);
+        self.feet = feet;
+        self
+    }
+
+    /// Whether the one in the seat stands ([`Seat::posture`]).
+    pub fn stands(&self) -> bool {
+        self.posture == SeatPosture::Stand
+    }
+
+    /// The seat's cushion and feet in the frame of the one seated there ([`SeatFit`]): `None`
+    /// for a seat without a cushion and a seat whose occupant stands, which are posed as they
+    /// always were. Not simulation state: a host reads it to pose the body.
+    pub fn fit(&self) -> Option<SeatFit> {
+        if self.stands() {
+            return None;
+        }
+        let cushion = self.cushion?;
+        let (sin, cos) = gamecraft_math::deg_to_rad(self.yaw_deg).psin_cos();
+        let local = |p: [f64; 3]| {
+            let (dx, dy, dz) = (
+                p[0] - self.position[0],
+                p[1] - self.position[1],
+                p[2] - self.position[2],
+            );
+            [dx * cos - dz * sin, dy, dx * sin + dz * cos]
+        };
+        Some(SeatFit {
+            hips: local(cushion),
+            feet: self.feet.map(local),
+        })
+    }
+
+    /// Where the eyes of a character `height_m` tall, with its eyes `eye_height_m` over its
+    /// feet, are when it sits in this seat, in the entity's own frame: its `eye` where it
+    /// has one; else over the `cushion` by [`seated_eye_rise`] in a seat that has one; `None`
+    /// otherwise (a standing body's eyes over `position`, as ever).
+    pub fn seated_eye(&self, height_m: f64, eye_height_m: f64) -> Option<[f64; 3]> {
+        if let Some(eye) = self.eye {
+            return Some(eye);
+        }
+        if self.stands() {
+            return None;
+        }
+        let [x, y, z] = self.cushion?;
+        Some([x, y + seated_eye_rise(height_m, eye_height_m), z])
     }
 
     /// Whether the one seated here may use the weapon it carries of its own: the seat's
@@ -1298,6 +1459,7 @@ impl Seat {
             }
         }
         ctx.range(at("yaw_deg"), self.yaw_deg, -180.0, 180.0, " degrees")?;
+        self.validate_fit(ctx, &at)?;
         // Every mode of a camera block (`docs/design/camera.md`, *A camera per seat*): a
         // following or top-down block follows the entity it names, else the vehicle of the
         // seat, so its target may be left out; it is checked as one that names an entity.
@@ -1318,6 +1480,95 @@ impl Seat {
         }
         if let Some(mount) = &self.mount {
             mount.validate(ctx, index)?;
+        }
+        Ok(())
+    }
+}
+
+impl Seat {
+    /// The fields that fit the seated pose to the seat: `cushion` and `feet` within the world
+    /// and within reach of each other, the cushion over the floor, and none of them on a seat
+    /// whose occupant stands. `at` names a field of this seat.
+    fn validate_fit(&self, ctx: Ctx, at: &dyn Fn(&str) -> String) -> Result<(), WorldError> {
+        for (field, point) in [("cushion", &self.cushion), ("feet", &self.feet)] {
+            if let Some(point) = point {
+                for (axis, &v) in point.iter().enumerate() {
+                    ctx.range(
+                        || at(&format!("{field}[{axis}]")),
+                        v,
+                        -MAX_COORDINATE_M,
+                        MAX_COORDINATE_M,
+                        " metres",
+                    )?;
+                }
+            }
+        }
+        if self.stands() {
+            for (field, given) in [("cushion", self.cushion), ("feet", self.feet)] {
+                if given.is_some() {
+                    return Err(ctx.invalid(
+                        at(field),
+                        "given",
+                        format!(
+                            "a seat whose `posture` is \"stand\" has no `{field}`: its occupant \
+                             stands on the floor at `position`; leave `{field}` out, or give \
+                             `posture` \"sit\""
+                        ),
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        let Some(cushion) = self.cushion else {
+            if self.feet.is_some() {
+                return Err(ctx.invalid(
+                    at("feet"),
+                    "given without a cushion",
+                    "the feet are fitted with the hips: give `cushion` too, or leave `feet` out",
+                ));
+            }
+            return Ok(());
+        };
+        let (floor, of) = match self.feet {
+            Some(feet) => (feet[1], "`feet`"),
+            None => (self.position[1], "`position`"),
+        };
+        let over = cushion[1] - floor;
+        if !(over > 0.0 && over <= SEAT_CUSHION_MAX_M) {
+            return Err(ctx.invalid(
+                at("cushion[1]"),
+                cushion[1],
+                format!(
+                    "the cushion must stand over the floor ({of}'s height, {floor} m) by more \
+                     than 0 and at most {SEAT_CUSHION_MAX_M} m: at most {}",
+                    floor + SEAT_CUSHION_MAX_M
+                ),
+            ));
+        }
+        let along = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).phypot(a[2] - b[2]);
+        let aside = along(cushion, self.position);
+        if aside > SEAT_FIT_REACH_M {
+            return Err(ctx.invalid(
+                at("cushion"),
+                format!("{aside:.3} m from `position` along the floor"),
+                format!(
+                    "the cushion must be at most {SEAT_FIT_REACH_M} m from the seat's \
+                     `position` along the floor"
+                ),
+            ));
+        }
+        if let Some(feet) = self.feet {
+            let apart = along(feet, cushion);
+            if apart > SEAT_FIT_REACH_M {
+                return Err(ctx.invalid(
+                    at("feet"),
+                    format!("{apart:.3} m from `cushion` along the floor"),
+                    format!(
+                        "the feet must be at most {SEAT_FIT_REACH_M} m from the cushion along \
+                         the floor"
+                    ),
+                ));
+            }
         }
         Ok(())
     }

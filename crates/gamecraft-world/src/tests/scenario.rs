@@ -312,6 +312,55 @@ fn entity_references_accept_an_id_or_a_name() {
     assert!(e.contains("id or name"), "{e}");
 }
 
+/// A `report` trigger waits for a member saying what it sees (`docs/design/ai.md`, *Teams*,
+/// *Reporting what was seen*): `who` is the member, `target` the enemy.
+#[test]
+fn a_report_when_reads_the_member_and_the_enemy() {
+    let w = World::from_json(
+        r#"{"gamecraft": 1, "triggers": [
+            {"id": "radio", "when": {"event": "report", "who": "Scout", "target": "tag:enemy"}, "do": []},
+            {"id": "any", "when": {"event": "report"}, "do": []}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        w.triggers[0].when,
+        When::Report {
+            who: Some(EntityRef("Scout".into())),
+            target: Some(EntityRef("tag:enemy".into()))
+        }
+    );
+    assert_eq!(
+        w.triggers[1].when,
+        When::Report {
+            who: None,
+            target: None
+        }
+    );
+    for when in [&w.triggers[0].when, &w.triggers[1].when] {
+        assert!(when.has_who() && when.has_target());
+        assert_eq!(when.event(), "report");
+    }
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"event\": \"report\"")
+            && text.contains("\"who\": \"Scout\"")
+            && text.contains("\"target\": \"tag:enemy\""),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.to_json().unwrap(), text);
+    // A reference that is neither is refused.
+    let e = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "report", "who": [1]}, "do": []}]}"#,
+    );
+    assert!(e.contains("id or name"), "{e}");
+    let e = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "report", "why": 1}, "do": []}]}"#,
+    );
+    assert!(e.contains("why"), "{e}");
+}
+
 #[test]
 fn every_event_and_condition_form_reads_and_writes() {
     let text = r#"{"gamecraft": 1, "vars": {"n": 2, "s": "x", "b": true}, "triggers": [
@@ -1055,5 +1104,78 @@ fn an_expression_condition_is_refused_in_a_bad_shape_or_too_long() {
     for (text, needle) in cases {
         let e = err(&text);
         assert!(e.contains(needle), "{text}\n -> {e}");
+    }
+}
+
+#[test]
+fn a_reperfused_trigger_is_about_the_treater_and_the_character() {
+    // The taking off is somebody's act, so the event has a `$who` (the treater) beside its
+    // `$target` (`design/ballistics.md`, *Reperfusion*).
+    let text = r#"{"gamecraft": 1, "triggers": [{"id": "back", "when": {"event": "reperfused",
+        "who": "Medic", "target": "Target"}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    let when = w.triggers[0].when.clone();
+    assert_eq!(when.event(), "reperfused");
+    assert!(when.has_who());
+    assert!(when.has_target());
+    assert_eq!(
+        serde_json::to_value(&when).unwrap(),
+        serde_json::json!({"event": "reperfused", "who": "Medic", "target": "Target"})
+    );
+    let bare: When = serde_json::from_value(serde_json::json!({"event": "reperfused"})).unwrap();
+    assert!(matches!(
+        bare,
+        When::Reperfused {
+            who: None,
+            target: None
+        }
+    ));
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"event": "reperfused"})
+    );
+    // A reference that is empty is refused, naming the field.
+    let said = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "back", "when": {"event": "reperfused",
+            "who": ""}, "do": []}]}"#,
+    );
+    assert!(
+        said.contains("when.who") && said.contains("empty"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_limb_lost_trigger_is_about_a_character_with_nobody_acting() {
+    // The one event of a trigger about a character with no `$who`: a tourniquet and time act,
+    // and `$target` is the character whose limb was lost (`design/ballistics.md`, *Ischaemia*).
+    let text = r#"{"gamecraft": 1, "triggers": [{"id": "lost", "when": {"event": "limb_lost",
+        "target": "Target"}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    let when = w.triggers[0].when.clone();
+    assert_eq!(when.event(), "limb_lost");
+    assert!(!when.has_who(), "nobody acts in a limb lost");
+    assert!(when.has_target());
+    assert_eq!(
+        serde_json::to_value(&when).unwrap(),
+        serde_json::json!({"event": "limb_lost", "target": "Target"})
+    );
+    // Without a character: every limb lost.
+    let bare: When = serde_json::from_value(serde_json::json!({"event": "limb_lost"})).unwrap();
+    assert!(matches!(bare, When::LimbLost { target: None }));
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"event": "limb_lost"})
+    );
+    // A reference that is empty is refused, naming the field; an unknown one too.
+    for (target, needle) in [("", "empty"), ("tag:", "tag:")] {
+        let said = err(&format!(
+            r#"{{"gamecraft": 1, "triggers": [{{"id": "lost", "when": {{"event": "limb_lost",
+                "target": {target:?}}}, "do": []}}]}}"#
+        ));
+        assert!(
+            said.contains("when.target") && said.contains(needle),
+            "{said}"
+        );
     }
 }

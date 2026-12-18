@@ -1285,3 +1285,225 @@ fn graph_state_is_answered_from_the_window_s_own_frame() {
         0
     );
 }
+
+/// The page's streamer, started with a memory budget and placed nowhere, stands where the
+/// first frame's camera does before the scene is built: the first sync builds the cells round
+/// it and not the whole world, the report says where it stands and what those cells hold, and
+/// the frames after keep it where the camera goes. With a budget of one byte only the view's
+/// own cell is resident, whatever it holds (`docs/design/streaming.md`, *The browser*).
+#[test]
+fn a_streamer_nobody_placed_stands_at_the_first_frame_s_camera() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.stream_within_memory(1).unwrap();
+    let before = view.streaming_report().unwrap();
+    assert_eq!(before.point, None, "placed nowhere yet");
+    assert_eq!(
+        before.resident.len(),
+        0,
+        "before the first view nothing is placed"
+    );
+    // The example valley is one cell wide: a valley of 2 km has cells beyond the first
+    // frame's, 256 chunks of ground where the own cell touches a few.
+    let mut world = example_world();
+    world
+        .terrain
+        .as_mut()
+        .expect("the example valley has a terrain")
+        .size_m = 2_048.0;
+    let mut game = Game::new(world);
+    let eye = game.camera(f64::from(WIDTH) / f64::from(HEIGHT)).position;
+    let own = gamecraft_project::Cell::of(eye[0], eye[2], before.settings.cell_m);
+
+    let draw = |game: &mut Game, view: &mut GameView| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+    };
+    draw(&mut game, &mut view);
+    let report = view.streaming_report().unwrap();
+    assert_eq!(
+        report.point,
+        Some(eye),
+        "the first frame's camera placed it"
+    );
+    assert_eq!(
+        report.resident,
+        vec![own],
+        "the view's own cell, whatever it holds"
+    );
+    assert!(report.resident_bytes > 1, "over the budget of one byte");
+    assert_eq!(
+        report.radius_m, before.settings.cell_m,
+        "one cell is in force"
+    );
+    assert!(!report.memory.as_ref().unwrap().fits);
+    assert!(
+        report.pending.len() > 1,
+        "the cells within one cell wait: {:?}",
+        report.pending
+    );
+    assert!(
+        report.memory.as_ref().unwrap().known_cells >= 1,
+        "the cell built was told what it holds"
+    );
+    // The first sync built the own cell only: not a chunk of the ground beyond it. A 2 km
+    // field is 16 by 16 chunks of 128 m; the own cell of 512 m touches at most 5 by 5.
+    let chunks = view.terrain_chunk_uploads();
+    println!(
+        "the first frame built {} terrain chunks for the own cell, {} bytes on the GPU",
+        chunks, report.resident_bytes
+    );
+    assert!((1..=30).contains(&chunks), "{chunks} chunks");
+
+    // Frames of a walk keep the streamer where the camera goes.
+    game.key(Key::Forward, true);
+    for _ in 0..12 {
+        game.frame(DT);
+        let problems = view.advance(&mut game).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let after = view.streaming_report().unwrap();
+    assert_ne!(after.point, Some(eye), "the streamer followed the camera");
+    assert_eq!(
+        after.resident,
+        vec![gamecraft_project::Cell::of(
+            after.point.unwrap()[0],
+            after.point.unwrap()[2],
+            after.settings.cell_m
+        )]
+    );
+    assert!(
+        after.resident_bytes
+            <= 1_u64.saturating_add(after.memory.as_ref().unwrap().largest_cell_bytes)
+    );
+}
+
+/// Copies a folder, recursively.
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// Reading off the frame (`docs/design/streaming.md`): a window whose frames take the files
+/// the reader's threads read, and the models they read ahead, draws in the end what a window
+/// that waits for every file and reads every model on its frames draws, pixel for pixel;
+/// its frames read no file, and its builds read no model. A fence comes into the world on
+/// the way. Writes `out/window-read-ahead.png`.
+#[test]
+fn frames_that_take_what_the_reader_read_draw_as_frames_that_read_themselves() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("gamecraft-read-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
+    copy_dir(&demo, &tmp.join("demo"));
+    let mut world = World::new("Yard", 3);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Box".into(),
+            components: vec![Component::Model(Model::of("models/crate.glb"))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [0.0, 0.0, 6.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let file = tmp.join("demo/yard.gamecraft");
+    std::fs::write(&file, world.to_json().unwrap()).unwrap();
+    let fence = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.add",
+        "params": {"name": "Fence", "position": [3, 0, 0],
+                   "components": [{"type": "model", "asset": "models/fence.glb"}]}}})
+    .to_string();
+    const FRAMES: usize = 24;
+    // `threaded`: the frames poll and take the models read ahead; else every frame waits for
+    // the files and the builds read the models, as a window did before.
+    let play = |threaded: bool| {
+        let texture = target(&device);
+        let surface = texture.create_view(&Default::default());
+        let mut view = GameView::new(
+            device.clone(),
+            queue.clone(),
+            Quality::Medium,
+            None,
+            (WIDTH, HEIGHT),
+        );
+        let start = gamecraft::game::Start {
+            menu: false,
+            ..Default::default()
+        };
+        let mut game = Game::from_world_file(&file, None, &start).unwrap();
+        for k in 0..FRAMES {
+            if k == FRAMES / 2 {
+                let reply: Value = serde_json::from_str(&game.control(&fence).unwrap()).unwrap();
+                assert_eq!(reply["ok"], json!(true), "{reply}");
+            }
+            game.frame(DT);
+            if threaded && k + 1 < FRAMES {
+                view.provide_assets(game.poll_assets());
+                view.provide_models_ahead(game.take_models_ahead());
+            } else if threaded {
+                // The last frame is compared: it waits, as a picture on demand does.
+                view.provide_assets(game.take_assets());
+                view.provide_models_ahead(game.take_models_ahead());
+            } else {
+                view.provide_assets(game.take_assets());
+                let _ = game.take_models_ahead();
+            }
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let _ = view.draw(&mut game, &surface, &mut encoder).unwrap();
+            queue.submit([encoder.finish()]);
+        }
+        assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+        assert_eq!(game.assets_on_their_way(), 0);
+        (read_back(&device, &queue, &texture), view.model_reads())
+    };
+    let (waited, reads_waited) = play(false);
+    let (threaded, reads_threaded) = play(true);
+    save("window-read-ahead.png", &threaded);
+    assert!(waited == threaded, "the same picture, byte for byte");
+    println!(
+        "model reads (taken from a read ahead, made by a build): waiting {reads_waited:?}, \
+         threaded {reads_threaded:?}"
+    );
+    assert_eq!(reads_waited.0, 0);
+    assert!(
+        reads_waited.1 >= 4,
+        "the crate and the fence: {reads_waited:?}"
+    );
+    assert_eq!(reads_threaded.1, 0, "no build read a model");
+    assert_eq!(reads_threaded.0, reads_waited.1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

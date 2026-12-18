@@ -36,17 +36,24 @@ use crate::WorldError;
 use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
-    BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX,
-    ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
+    BODY_CENTRE_OFFSET_MAX_M, BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES,
+    MAX_ZONE_NAME_CHARS, MAX_ZONES, PLATE_THICKNESS_MAX_M, PLATE_WIDTH_MAX_M,
+    ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S,
+    ZONE_FRACTURE_MAX_J, ZONE_ISCHAEMIA_MAX_S,
 };
 use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Only an offset that moves something is written.
+fn is_no_offset(v: &[f64; 3]) -> bool {
+    *v == [0.0; 3]
 }
 
 /// Only a zone that is junctional says so.
@@ -102,6 +109,56 @@ impl Limb {
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|l| *l == self).unwrap_or(0)
     }
+}
+
+/// What a tourniquet on a limb's zone costs the limb (`docs/design/ballistics.md`, *Treatment
+/// and healing*): the `ischaemia` block of a zone with a `limb`. A tourniquet stops the blood
+/// reaching what lies below it, and a limb without blood loses its function and, after long
+/// enough, is lost. While a tourniquet is on the zone the simulation counts, in whole ticks,
+/// how long the limb has been without blood (the ticks add up over the tourniquets on it); the
+/// limb works at a share of its function that is 1 until `suffers_after_s` and falls in a
+/// straight line to 0 at `lost_after_s`, from where the limb is lost for good. Left out, as in
+/// every world before it, a limb under a tourniquet loses nothing. The engine has the rule; a
+/// pack has the numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ischaemia {
+    /// How long the limb is without blood before it begins to lose function, seconds, above 0
+    /// and at most [`lost_after_s`](Self::lost_after_s): whole ticks, rounded up.
+    pub suffers_after_s: f64,
+    /// How long the limb is without blood before it is lost for good, seconds, at least
+    /// [`suffers_after_s`](Self::suffers_after_s) and at most [`ZONE_ISCHAEMIA_MAX_S`]: whole
+    /// ticks, rounded up. A lost limb works never again, whatever is done to it.
+    pub lost_after_s: f64,
+    /// What taking the tourniquet off costs the body once the limb was long without blood
+    /// ([`Reperfusion`]). Left out: a release costs nothing, as in every world before it. Not
+    /// written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reperfusion: Option<Reperfusion>,
+}
+
+/// What it costs the body when the blood comes back to a limb that was long without it
+/// (`docs/design/ballistics.md`, *Reperfusion*): the `reperfusion` block of an `ischaemia`
+/// block. The blood that returns washes out what the limb built up without oxygen (potassium,
+/// acid, myoglobin), and a casualty can go down or die of it at the moment of the release. The
+/// simulation counts, per limb, the whole ticks it has been without blood since the blood last
+/// came back to it; when the last tourniquet that starves the limb comes off, the body loses
+/// at once a share of its `max` health that is 0 up to `above_s`, a straight line up to `takes`
+/// at `worst_at_s`, and no more after. The engine has the rule; a pack has the numbers: the
+/// literature gives bands of time and outcomes of treated casualties, no dose.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reperfusion {
+    /// How long the limb is without blood, since the blood last came back to it, before a
+    /// release costs the body anything, seconds, above 0 and at most [`ZONE_ISCHAEMIA_MAX_S`]:
+    /// whole ticks, rounded up.
+    pub above_s: f64,
+    /// From when a release costs all it can, seconds, at least [`above_s`](Self::above_s) and
+    /// at most [`ZONE_ISCHAEMIA_MAX_S`]: whole ticks, rounded up.
+    pub worst_at_s: f64,
+    /// The share of the body's `max` health a release takes from `worst_at_s` on, above 0 and
+    /// at most 1.
+    pub takes: f64,
 }
 
 /// One zone of a body: a capsule in the body's own frame.
@@ -195,6 +252,11 @@ pub struct HitZone {
     /// only when it is true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub junctional: bool,
+    /// What a tourniquet on the zone costs its limb ([`Ischaemia`]): only on a zone with a
+    /// `limb`. Left out: the limb is without blood for as long as the tourniquet is on and
+    /// loses nothing. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ischaemia: Option<Ischaemia>,
 }
 
 impl Default for HitZone {
@@ -215,6 +277,7 @@ impl Default for HitZone {
             bleed_ml_per_min: None,
             bleed_above_j: None,
             junctional: false,
+            ischaemia: None,
         }
     }
 }
@@ -438,6 +501,93 @@ impl HitZone {
                 ));
             }
         }
+        if let Some(block) = &self.ischaemia {
+            block.validate(ctx, at)?;
+            if self.limb.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia"),
+                    "given",
+                    format!(
+                        "a tourniquet starves the limb it is tied to, and the zone {} has no \
+                         `limb` (arm_left, arm_right, leg_left, leg_right); add `limb` or \
+                         leave `ischaemia` out",
+                        self.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Ischaemia {
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        for (field, seconds) in [
+            ("suffers_after_s", self.suffers_after_s),
+            ("lost_after_s", self.lost_after_s),
+        ] {
+            if !(seconds.is_finite() && seconds > 0.0 && seconds <= ZONE_ISCHAEMIA_MAX_S) {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia.{field}"),
+                    seconds,
+                    format!(
+                        "it must be a finite number above 0 and at most {ZONE_ISCHAEMIA_MAX_S} \
+                         seconds (how long the limb is without blood)"
+                    ),
+                ));
+            }
+        }
+        if self.lost_after_s < self.suffers_after_s {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.lost_after_s"),
+                self.lost_after_s,
+                format!(
+                    "a limb is lost no sooner than it begins to suffer: it must be at least \
+                     `ischaemia.suffers_after_s` {}",
+                    self.suffers_after_s
+                ),
+            ));
+        }
+        if let Some(reperfusion) = &self.reperfusion {
+            reperfusion.validate(ctx, at)?;
+        }
+        Ok(())
+    }
+}
+
+impl Reperfusion {
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        for (field, seconds) in [("above_s", self.above_s), ("worst_at_s", self.worst_at_s)] {
+            if !(seconds.is_finite() && seconds > 0.0 && seconds <= ZONE_ISCHAEMIA_MAX_S) {
+                return Err(ctx.invalid(
+                    format!("{at}.ischaemia.reperfusion.{field}"),
+                    seconds,
+                    format!(
+                        "it must be a finite number above 0 and at most {ZONE_ISCHAEMIA_MAX_S} \
+                         seconds (how long the limb is without blood)"
+                    ),
+                ));
+            }
+        }
+        if self.worst_at_s < self.above_s {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.reperfusion.worst_at_s"),
+                self.worst_at_s,
+                format!(
+                    "a release costs no less for a limb that was longer without blood: \
+                     `worst_at_s` must be at least `ischaemia.reperfusion.above_s` {}",
+                    self.above_s
+                ),
+            ));
+        }
+        if !(self.takes.is_finite() && self.takes > 0.0 && self.takes <= 1.0) {
+            return Err(ctx.invalid(
+                format!("{at}.ischaemia.reperfusion.takes"),
+                self.takes,
+                "it must be above 0 and at most 1 (the share of the body's `max` health the \
+                 release takes at the worst)",
+            ));
+        }
         Ok(())
     }
 }
@@ -467,6 +617,7 @@ fn zone(
         bleed_ml_per_min: None,
         bleed_above_j: None,
         junctional: false,
+        ischaemia: None,
     }
 }
 
@@ -521,7 +672,9 @@ impl HitZones {
 
 /// The sides of a zone a [`Plate`] covers, by the body's own frame: `front` is the way the
 /// character faces, `right` its right hand, whichever way it stands or lies.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PlateFacing {
     /// The front of the zone: the chest side.
@@ -540,6 +693,15 @@ pub enum PlateFacing {
 impl PlateFacing {
     /// The five facings, as in JSON.
     pub const NAMES: [&'static str; 5] = ["front", "back", "left", "right", "all"];
+
+    /// The four sides of a zone, in their order: what a plate `all` around it lies on, each
+    /// by its own band where [`Plate::bands`] names it.
+    pub const SIDES: [PlateFacing; 4] = [
+        PlateFacing::Front,
+        PlateFacing::Back,
+        PlateFacing::Left,
+        PlateFacing::Right,
+    ];
 
     /// The name as in JSON.
     pub fn name(self) -> &'static str {
@@ -751,6 +913,66 @@ pub struct Plate {
     /// not 1.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub to: f64,
+    /// How wide the plate is across the zone's axis, metres, centred on each side it lies on
+    /// (since 2026-12-09): a point of the zone's surface is under it when it lies on that
+    /// side's half of the zone and no further than half of it from the plane through the
+    /// zone's axis and that side's axis, measured square to both (a front plate's width is
+    /// along the body's right, a side plate's along its front). Above 0 and at most 2. Left
+    /// out, the plate covers the quadrant of each of its sides, as it always did. A medium
+    /// SAPI is 0.241 wide; a plate wider than its quadrant wraps round into the flank. Not
+    /// with `all` (it has no side to be centred on): give the sides one by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_m: Option<f64>,
+    /// A band per side (since 2026-12-09): for a side named here the plate covers from this
+    /// band's `from` to its `to` instead of the plate's own, each left out being the plate's
+    /// (a high-cut helmet: `all` from 0.6, `{"left": {"from": 0.8}, "right": {"from": 0.8}}`
+    /// over the ears). Each key is a side the plate lies on (`front`, `back`, `left` or
+    /// `right`; with `all`, any of the four). Default none: every side has the plate's band,
+    /// and nothing is written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bands: BTreeMap<PlateFacing, PlateBand>,
+}
+
+/// The band a [`Plate`] covers on one side of its zone ([`Plate::bands`]): shares of the
+/// zone's own band, as the plate's own `from` and `to`; each left out is the plate's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlateBand {
+    /// Where the plate starts on this side, 0 to 1. Left out: the plate's `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    /// Where it ends on this side, above `from` and at most 1. Left out: the plate's `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+}
+
+impl Plate {
+    /// The band the plate covers on `side`: its [`bands`](Self::bands) entry for that side,
+    /// each value it leaves out the plate's own `from` or `to`.
+    pub fn band(&self, side: PlateFacing) -> (f64, f64) {
+        match self.bands.get(&side) {
+            Some(band) => (band.from.unwrap_or(self.from), band.to.unwrap_or(self.to)),
+            None => (self.from, self.to),
+        }
+    }
+
+    /// Whether the plate is worn from the lower end of its zone up everywhere it lies, as a
+    /// boot is from the ankle: it starts there on every side it lies on, by that side's band
+    /// ([`Self::band`]: a side cut away at the bottom starts where its own band starts), and
+    /// a plate `all` around on the sole too, which faces no side and is covered by the plate's
+    /// own band, as a round from below meets it. A plate without `bands` is worn so when its
+    /// own `from` is 0, as it always did; one on no side is worn nowhere.
+    pub fn worn_from_the_lower_end(&self) -> bool {
+        let all = self.facing.sides() == [PlateFacing::All];
+        let sides: &[PlateFacing] = if all {
+            &PlateFacing::SIDES
+        } else {
+            self.facing.sides()
+        };
+        !sides.is_empty()
+            && sides.iter().all(|side| self.band(*side).0 <= 0.0)
+            && (!all || self.from <= 0.0)
+    }
 }
 
 impl Default for Plate {
@@ -764,6 +986,8 @@ impl Default for Plate {
             thickness_m: 0.0,
             from: 0.0,
             to: one(),
+            width_m: None,
+            bands: BTreeMap::new(),
         }
     }
 }
@@ -842,6 +1066,64 @@ impl Plates {
                 ));
             }
             plate.facing.validate(ctx, format!("{at}.facing"))?;
+            let all = plate.facing.sides() == [PlateFacing::All];
+            if let Some(width) = plate.width_m {
+                if !(width.is_finite() && width > 0.0) || width > PLATE_WIDTH_MAX_M {
+                    return Err(ctx.invalid(
+                        format!("{at}.width_m"),
+                        width,
+                        format!(
+                            "it must be a finite number above 0 and at most {PLATE_WIDTH_MAX_M} \
+                             metres (a medium rifle plate is 0.241 wide)"
+                        ),
+                    ));
+                }
+                if all {
+                    return Err(ctx.invalid(
+                        format!("{at}.width_m"),
+                        width,
+                        "a plate `all` around its zone has no side to be centred on: leave \
+                         `width_m` out, or name the sides one by one such as `[\"front\", \
+                         \"back\"]`",
+                    ));
+                }
+            }
+            for side in plate.bands.keys() {
+                let key = format!("{at}.bands.{}", side.name());
+                if *side == PlateFacing::All {
+                    return Err(ctx.invalid(
+                        key,
+                        "all",
+                        "a band is given per side: `front`, `back`, `left` or `right`; the \
+                         plate's own `from` and `to` are its band everywhere else",
+                    ));
+                }
+                if !all && !plate.facing.sides().contains(side) {
+                    return Err(ctx.invalid(
+                        key,
+                        side.name(),
+                        format!(
+                            "the plate does not lie on that side: its `facing` is {}; give a \
+                             band only for a side it lies on",
+                            plate.facing
+                        ),
+                    ));
+                }
+                let (from, to) = plate.band(*side);
+                ctx.range(format!("{key}.from"), from, 0.0, 1.0, "")?;
+                ctx.range(format!("{key}.to"), to, 0.0, 1.0, "")?;
+                if to <= from {
+                    return Err(ctx.invalid(
+                        format!("{key}.to"),
+                        to,
+                        format!(
+                            "it must be above this side's `from` {from} (a band of the zone, \
+                             from its lower end at 0 to its upper end at 1; a value left out \
+                             is the plate's own)"
+                        ),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -899,6 +1181,7 @@ pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
 ///
 /// The body is homogeneous: with `mass_kg` it has that mass at the one density its shape
 /// needs; without it, it has the mass of its shape's volume at [`DEFAULT_DENSITY_KG_M3`].
+/// Its centre of mass is where that puts it, moved by `centre_of_mass_offset_m` when given.
 /// What it collides with says a `collision` component ([`crate::Collision`]); with `events`
 /// its contacts raise `hit` events.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -929,6 +1212,19 @@ pub struct Body {
     /// [`DEFAULT_EVENT_IMPULSE_NS`]. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events_above_impulse_ns: Option<f64>,
+    /// How far the body's centre of mass lies from where its colliders put it, metres along
+    /// the body's own axes (x right, y up, z back, as the entity's): **an offset**, added to
+    /// the centre the physics derives from the body's shape and from what is mounted on it,
+    /// so it keeps its meaning when an attachment is added or taken off. The mass and the
+    /// inertia about the centre stay what they were: the same body, weighing somewhere else.
+    /// A vehicle's body with its centre lowered pitches less under braking and rolls less in
+    /// a bend. Each number is finite and at most [`BODY_CENTRE_OFFSET_MAX_M`] either way; the
+    /// simulation refuses a body whose centre would lie more than
+    /// [`crate::limits::BODY_CENTRE_BEYOND_BOUNDS_MAX_M`] outside the box around its
+    /// colliders. Left out (`[0, 0, 0]`): the centre the physics derives. Written only when
+    /// it is not zero.
+    #[serde(skip_serializing_if = "is_no_offset")]
+    pub centre_of_mass_offset_m: [f64; 3],
 }
 
 impl Body {
@@ -993,6 +1289,15 @@ impl Body {
                 0.0,
                 EVENT_IMPULSE_MAX_NS,
                 " newton-seconds",
+            )?;
+        }
+        for (axis, offset) in self.centre_of_mass_offset_m.into_iter().enumerate() {
+            ctx.range(
+                || format!("body.centre_of_mass_offset_m[{axis}]"),
+                offset,
+                -BODY_CENTRE_OFFSET_MAX_M,
+                BODY_CENTRE_OFFSET_MAX_M,
+                " metres",
             )?;
         }
         Ok(())

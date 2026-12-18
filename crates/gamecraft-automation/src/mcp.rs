@@ -124,6 +124,22 @@ pub fn serve_bridge(
     serve_on(bridge, input, output)
 }
 
+/// Handles one message with its tools on `runner` ([`Runner`]): a host that is not this
+/// process's own, pumped by whoever calls this between two messages.
+pub fn handle_line_on(runner: &mut impl Runner, line: &str) -> Option<String> {
+    handle_line_capped(runner, line, MAX_REPLY_BYTES)
+}
+
+/// Serves messages from `input` with its tools on `runner` until it ends, as [`serve`] does
+/// on a host of this process.
+pub fn serve_runner(
+    runner: &mut impl Runner,
+    input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    serve_on(runner, input, output)
+}
+
 fn serve_on(runner: &mut impl Runner, input: impl BufRead, output: impl Write) -> io::Result<()> {
     crate::lines::serve(input, output, |line| match line {
         Ok(line) => handle_line_capped(runner, line, MAX_REPLY_BYTES),
@@ -239,8 +255,10 @@ fn handle_line_capped(runner: &mut impl Runner, line: &str, max_reply: usize) ->
     Some(reply)
 }
 
-/// What the tools run on: the host in this process, or a window's session over the bridge.
-trait Runner {
+/// What the tools run on: the host in this process ([`serve`]), a window's session over the
+/// bridge ([`serve_bridge`]), or a seat of a network session (`gamecraft-cli mcp --net`), which
+/// a host that only asks a server is ([`crate::Remote`]).
+pub trait Runner {
     /// What `initialize` tells the model about this server.
     fn instructions(&self) -> &'static str;
     /// Whether the tools run in a window over the bridge (the preview is then the window's

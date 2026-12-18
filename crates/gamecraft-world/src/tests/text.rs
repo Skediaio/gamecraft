@@ -379,3 +379,55 @@ fn a_removal_through_the_map_names_what_is_gone() {
     // check): six pieces written.
     assert_eq!(text.written(), 6);
 }
+
+/// The text a simulation takes its static hash of leaves the wetness of the ground out, as
+/// it is made and as it is brought up to date: a world that says it and one that says
+/// nothing of it are the same text, and everything else is as the whole text writes it.
+#[test]
+fn the_text_of_the_static_hash_leaves_the_wetness_of_the_ground_out() {
+    let mut world = mixed();
+    world.environment.rain = 0.8;
+    world.environment.wetness = Some(0.3);
+    world.environment.drying_rate_per_s = Some(0.02);
+    let whole = Text::of(&world, &at_rest).unwrap();
+    assert!(whole.as_str().contains("\"wetness\": 0.3"));
+    let mut hashed = Text::of_without_wetness(&world, &at_rest).unwrap();
+    assert!(
+        !hashed.as_str().contains("\"wetness\""),
+        "{}",
+        hashed.as_str()
+    );
+    // Everything else is written: the rain, and the rate.
+    assert!(hashed.as_str().contains("\"rain\": 0.8"));
+    assert!(hashed.as_str().contains("\"drying_rate_per_s\": 0.02"));
+    // The same text as that of a world that says nothing of the wetness.
+    let mut plain = world.clone();
+    plain.environment.wetness = None;
+    assert_eq!(
+        hashed.as_str(),
+        Text::of_without_wetness(&plain, &at_rest).unwrap().as_str()
+    );
+    // Brought up to date for a world the ticks dried and a command renamed in: the piece
+    // again, and the frame again, still without the wetness.
+    let mut next = world.clone();
+    next.environment.wetness = Some(0.1);
+    next.entity_mut(EntityId(41)).unwrap().name = "renamed".into();
+    let changes = next
+        .changes_since(&world)
+        .expect("a rename and a wetness are a listed change");
+    hashed
+        .update(&world, &next, &changes, &at_rest)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        hashed.as_str(),
+        Text::of_without_wetness(&next, &at_rest).unwrap().as_str()
+    );
+    assert!(!hashed.as_str().contains("\"wetness\""));
+    assert!(hashed.as_str().contains("\"name\": \"renamed\""));
+    // The whole text of the same world says it.
+    assert!(
+        next.to_json_unchecked()
+            .unwrap()
+            .contains("\"wetness\": 0.1")
+    );
+}

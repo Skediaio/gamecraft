@@ -94,6 +94,7 @@ pub mod decals;
 pub mod downpose;
 pub mod effects;
 pub mod foot_ik;
+pub mod getup;
 pub mod glow;
 pub mod held;
 pub mod held_item;
@@ -134,6 +135,8 @@ mod shadows;
 pub mod sheets;
 pub mod skinned_lod;
 mod sprites;
+mod stream_scene;
+mod streaming_view;
 pub mod swim;
 pub mod terrain_surface;
 pub mod theme;
@@ -179,8 +182,14 @@ pub use playback::{
 };
 pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
+pub use renderer::{ModelAhead, read_model_ahead};
 /// Most sprites a picture draws; what is over it is left out and said at the sync.
 pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
+/// Streaming cells near the viewer (`docs/design/streaming.md`): the rule and its settings
+/// live beside the cells they name, in `gamecraft-project` (its constants too:
+/// `gamecraft_project::DEFAULT_RADIUS_M` is the streamer's default radius; this crate's is
+/// the sun shadows').
+pub use gamecraft_project::streaming::{Streamer, StreamingReport, StreamingSettings};
 pub use mounts::MountPose;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
@@ -337,6 +346,27 @@ pub struct PictureStats {
     pub water: Vec<WaterStats>,
     /// How many water areas the world holds, in view or not.
     pub water_areas: usize,
+    /// What the last build kept of the world for a streamer's sake and left out
+    /// ([`WorldRenderer::set_streaming`]); nothing kept back while streaming is off.
+    pub streaming: StreamingStats,
+}
+
+/// What a build kept of the world for the streamer's sake and left out
+/// (`docs/design/streaming.md`): the entities of the resident cells (plants are entities)
+/// and the terrain chunks a resident cell touches. All zero, and `on` false, while streaming
+/// is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamingStats {
+    /// Whether cells are streamed.
+    pub on: bool,
+    /// Entities the build kept: those that stand in a resident cell, drawn or not.
+    pub entities: usize,
+    /// Entities left out: their cells are not resident (a cable's, or one of its ends').
+    pub entities_left_out: usize,
+    /// Terrain chunks uploaded.
+    pub chunks: usize,
+    /// Terrain chunks left out: no resident cell touches them.
+    pub chunks_left_out: usize,
 }
 
 /// A water surface of a picture or a frame and how it was reflected.

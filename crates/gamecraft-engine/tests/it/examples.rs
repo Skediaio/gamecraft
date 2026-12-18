@@ -316,6 +316,9 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         eye: None,
         door: true,
         weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
         mount: None,
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -667,7 +670,14 @@ fn session_with_material(playing: bool) -> Session {
 
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
-    if name == "camera.clear" {
+    if name == "projectile.place" {
+        // A round in flight: the Scout's, one step after it left.
+        let mut s = playing();
+        s.run("sim.fire", &serde_json::json!({"entity": "Scout"}))
+            .unwrap();
+        s.run("sim.step", &serde_json::json!({"ticks": 1})).unwrap();
+        s
+    } else if name == "camera.clear" {
         let mut world = example().document().clone();
         world.view.camera = Some(gamecraft_world::WorldCamera::default());
         Session::new(world)

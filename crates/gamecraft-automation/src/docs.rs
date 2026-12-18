@@ -56,6 +56,9 @@ pub struct CommandDoc {
     pub undoable: bool,
     /// `world`, `query`, `play` (the engine's scopes) or `host`.
     pub scope: String,
+    /// Who may send it to a shared world (`gamecraft_engine::rights`): `anyone`, `own`,
+    /// `game_master`, `host` or `local`; the host's own commands are the host's.
+    pub right: String,
 }
 
 /// A command's spec, as documentation.
@@ -84,6 +87,7 @@ pub fn from_spec(s: &CommandSpec) -> CommandDoc {
         example: s.example.clone(),
         undoable: s.undoable,
         scope: s.scope.name().to_string(),
+        right: s.right().name().to_string(),
     }
 }
 
@@ -120,6 +124,7 @@ impl CommandDoc {
             "example": self.example,
             "undoable": self.undoable,
             "scope": self.scope,
+            "right": self.right,
             "enabled": enabled.is_ok(),
             "disabledReason": enabled.err(),
         })
@@ -189,6 +194,7 @@ mod tests {
         assert!(brief.get("parameters").is_none());
         let full = d.to_json(false, Err("no simulation is running".into()));
         assert_eq!(full["scope"], "play");
+        assert_eq!(full["right"], "host");
         assert_eq!(full["enabled"], false);
         assert_eq!(full["disabledReason"], "no simulation is running");
         assert_eq!(full["parameters"][0]["name"], "ticks");

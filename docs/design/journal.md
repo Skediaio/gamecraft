@@ -123,6 +123,28 @@ loose part starts) replays with `Journal::replay_in`, in a session the host set 
 journal's world with that data set again; `gamecraft-cli replay` reads a file and has no project,
 so it replays bare. Open: embedding those too.
 
+### Epochs
+
+A run of hours records more than one journal may hold (`MAX_JOURNAL_ENTRIES`, a million
+entries): a server of a hundred players records an input for each of them every tick, which
+filled the old cap in minutes. So a run cuts its journal into **epochs** (2026-12-09, M9 step 7):
+`Session::begin_epoch` hands back the journal so far, with its final tick and hash, and starts
+the next one empty, with `epoch: {index, first_entry, start: {tick, hash}}` saying where it
+follows on. The host writes each away (`journal.epoch {path}`, or `net.save {dir}` on a server,
+which names the files `epoch-NNNN.json`; `gamecraft-cli serve --net --epoch-dir DIR` does it
+every ten minutes and before a journal is three quarters full), so memory holds one epoch.
+`Journal::replay_epochs` (`gamecraft-cli replay EPOCH0 EPOCH1 ... --check`) runs them in order:
+the first from its world, each next one from where the one before ended, which must be the tick
+and hash it says it starts on, so a run past the old cap still replays to its hash. The epochs
+must follow each other (their numbers and entry counts), and a wrong start is a divergence that
+names the epoch.
+
+What an epoch is not: a snapshot. The simulation keeps state in the solver's own way that no
+file holds (`design/save.md`), so an epoch replays only after the ones before it, and recovery
+of a long run costs its whole length. `sim.save` is refused from the second epoch on (a save
+holds the history from tick 0); the server's save is its folder of epochs. A test shows the cap
+with a small one (`Session::set_journal_cap`).
+
 ### Where it lives
 
 The engine (L3) records and replays (`gamecraft_engine::journal`), with no files: `journal.get`

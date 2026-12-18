@@ -124,7 +124,9 @@ Every tick the behaviour's alertness is **derived**, never stored as a decision:
 
 The level maps *from* the state machine; one rule now hangs on it: a **patrol** follows its
 alertness (*A patrol and its alertness*), and a scenario reads it (`ai.inspect`) to steer a
-story. A guard that reports contact to its squad is not built yet (*What is not here yet*).
+story. A guard says what it sees to its team as a report (*Teams*, *Reporting what was
+seen*, 2026-12-11); that its alertness changes what it does beyond its stance is not built
+yet (*What is not here yet*).
 
 ## Stress and near misses
 
@@ -205,7 +207,11 @@ Where no such cover is in reach, the leaves of the plants are the next best thin
 
 `query.cover` is the same query, for a character or a point and threats of the caller's choice
 (`control-protocol.md`; an entity as a threat is judged from its eyes, where the simulation's
-sight starts, a point as given; a behaviour gives where it last knew each enemy). It is a position picker, deterministic and on a budget; the caps are
+sight starts, a point as given; a behaviour gives where it last knew each enemy, plus how far
+above that place the enemy's eyes are: a standing character's, and the seated eyes of one in a
+seat that says where they are, since 2026-12-09, `Sim::eye_rise`; [`physics.md`](physics.md),
+*Seats*). A character seated in such a seat is weighed where it sits as it sits, by its seated
+eyes and chest; every other candidate as the standing body it would be there. It is a position picker, deterministic and on a budget; the caps are
 named constants of `cover.rs`:
 
 1. **Candidates** (at most 64), in this order: where the character stands; eight points 0.3 m
@@ -241,7 +247,12 @@ named constants of `cover.rs`:
    box turned any way by its corners), so a lattice of bars is as open to the query as it is
    to a round: a line through a gap is clear for all three, a line into a bar is blocked for
    all three. A place that hides the chest only (a post, a wall to the neck, a gap at eye
-   height) is no cover: the threat sees the character there and fires (2026-12-06).
+   height) is no cover: the threat sees the character there and fires (2026-12-06). Where
+   the terrain hides the place, the lines must be blocked from the highest ground within
+   0.35 m of it as well (`ARRIVAL_SLACK_M`, the cover cycle's `COVER_ARRIVE_M`; 2026-12-11):
+   a character stops that far from the place it was bound to, on a slope that raises or
+   lowers it, and dead ground by a hand's breadth is no cover to hold. Two more rays per
+   threat, only where that ground is higher.
    **Concealment**: the mean over the threats of `1 - visibility` of the better of the
    lines from the threat's point to the point's eyes and to its chest, through the leaves as
    a character's sight counts them ([`ballistics.md`](ballistics.md), *Perception*); 0 with
@@ -253,7 +264,8 @@ named constants of `cover.rs`:
    first, and a bush only where there is none in reach.
 4. **The way there**, for the eight best, and, when a team's bound asks the query with the
    place to make progress towards (`CoverAsk::towards`, *Teams*), for as many more among the
-   covers a bound can go to (*Teams*: sheltered by the solid they ring) that gain the most
+   covers a bound can go to (*Teams*: sheltered by the solid they ring, or hidden by the
+   relief of the terrain, 2026-12-11) that gain the most
    ground towards it, in steps of `BOUND_BAND_M` (2 m), of equal step the nearer, never the
    better by score (2026-12-07: so a member's own wall, crowded in the score by the covers
    next to it, is checked too): clear at knee height
@@ -276,6 +288,27 @@ The candidates come back best first; equals keep the order they were made in. A 
 of the query is in the state hash. A character on its own takes the best reachable that
 protects (*The cycle*); a member of a team that bounds chooses by what bounding needs
 (*Teams*).
+
+**The work of the query is counted** (2026-12-11, AGENTS.md rule 18). A **weigh** is a place
+weighed for one body: a candidate each, one more for every place around a low wall that a
+standing body is seen at (crouched; and standing first where a body that is down is asked
+for), and up to three a fallen trunk's. A **ray** is one line the query casts through the
+spatial index: of sight to the eyes and to the chest of every threat a place is weighed
+against, again from the highest ground within the arrival slack where the relief hides it,
+through the leaves for concealment (two a threat, where a table of species is handed over),
+the way to a place at knee height (one when it is straight; one, four, four and up to twelve
+more round the corners of the solid in the way) and a peek (one, and up to twelve more for one
+that steps sideways). What the behaviours' queries did in the ticks is the tick's work
+(`sim.state`'s `work`: `cover_rays` and `cover_weighs`) and the sums of the run
+(`Sim::cover_rays`, `Sim::cover_weighs`); a `query.cover` of a caller's is a read and counts
+nowhere. The counts are in no hash, and the same on every machine for the same ticks. A bare
+field with one low wall and one threat, searched 10 m around, is 41 weighs: 33 candidates, and
+the wall's eight places weighed again crouched; and 82 rays of sight besides those of the ways
+and the peeks (`cover_work.rs`). Over a run: a guard behind a low wall for 20 s (`ai-low-wall`)
+5 170 rays and 989 weighs; four soldiers bounding over three crests for 150 s (`ai-relief-bound`)
+82 174 and 5 650; four guards bounding through three rows of walls for 50 s (`ai-bound-depth`)
+43 137 and 4 835, where it was 30 657 and 3 253 before the low wall and the relief bound, for
+the same run.
 
 ### A hedge is a wall
 
@@ -307,9 +340,29 @@ the place goes down into that stance when it hides there, keeps it on its way to
 and rises at the peek to fire: it rises to look before it sees, for from down behind the wood
 nothing is in view (until 2026-12-09 it rose only for an enemy it saw, and so never rose); a
 body that was ordered lower (`gm.order` with a `stance`) stays where it was ordered, at the
-peek too, and the crouch of a wary patrol (`crouch_when_wary`) does not stand up a body a
-cover asked to lie. Every other candidate says `stance: "stand"`. A low wall is still no
-cover for a standing soldier: its places are weighed standing (*What is not here yet*).
+peek too, and the crouch of a wary behaviour (`crouch_when_wary`) does not stand up a
+body a cover asked to lie. Every other candidate says `stance: "stand"` but a place behind
+a low wall, which says `crouch` (*A low wall*).
+
+### A low wall
+
+A solid lower than a character's standing eyes and higher than its crouched ones is cover for
+a crouched body (2026-12-11). The places around a solid are weighed with the body as it is;
+where a threat sees that body at one of them, the place is weighed again for the same body
+crouched, where the simulation puts its chest and its eyes (`stance.rs`), and when that body
+is the better hidden there the candidate says `stance: "crouch"`. The heights are the
+character's own, against the top of the solid: no height of a wall is assumed, so the same
+wall is no cover for a soldier that stands, cover crouched, and no cover at all for one who
+sees over it crouched; a wall lower than a crouched body hides nobody, and offers no place
+prone (a wall is no fallen trunk). A character asked with its body down (ordered into a stance, or on
+its way into one) gets the same answer: a place is cover standing where it hides the body
+standing tall, and the crouch's where only a crouched body is hidden there, so a soldier on
+its way down behind its wall is not led off it. A behaviour that takes the place goes down
+into the crouch to hide, out of the threat's sight, keeps it on its way to the peek and stands
+up at the place itself to fire: its standing eyes see the first threat over the wall, so the
+peek is the point itself and it steps nowhere. The query casts at most two more lines per
+threat for a place a standing body is seen at; a world where no behaviour with the cover
+numbers has such a wall in reach hashes as it did.
 
 ### The cycle
 
@@ -346,11 +399,12 @@ fires there for `PEEK_FIRE_S` before it ducks, whatever is left of the peek. Unt
 out took a second: with the regular's numbers (known in 2 s at half the range, reaction
 1 s) that was too little to spot and react, so a soldier in cover never fired.
 
-A place is cover only where the threats see neither its eyes nor its chest (2026-12-06): a
-soldier that stands behind a wall of 1.5 m is seen over it, so that is no cover, and a
-behaviour that finds none in reach holds and fires where it is. Crouching behind a low wall
-is not built (*What is not here yet*); behind a fallen trunk the place is weighed with the
-body that fits under it, and the behaviour takes that stance there (*A fallen trunk*).
+A place is cover only where the threats see neither its eyes nor its chest (2026-12-06), of
+the body that would stand there: a soldier that stands behind a wall of 1.5 m is seen over
+it, so that is no cover for a standing body. It is cover crouched (*A low wall*), as the
+places behind a fallen trunk are weighed with the body that fits under them (*A fallen
+trunk*), and the behaviour goes down into that stance there and rises at its peek to fire. A
+behaviour that finds no cover for any of them in reach holds and fires where it is.
 
 From a stress of 0.6 it does not peek at all: it stays down while the rounds keep coming, and
 comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
@@ -419,7 +473,17 @@ cover); once it is calm again it asks for what it asked before. A stance ordered
 numbers (the mode is derived from what the patrol knows, which needs the knowledge), so a
 behaviour that sets only it knows its enemies gradually and has a patrol's mode; a world
 where nobody sets it, or where nobody is ever wary, hashes as it did, since the stance is
-what the input asks for and nothing is kept.
+what the input asks for and nothing is kept. A cover that names a stance owns the body's (a
+fallen trunk's, a low wall's): it goes down into it to hide and up from it to fire, and the
+crouch of wariness does not stand it up over the wood or the wall.
+
+**A guard takes the same flag** (2026-12-11). It has no route to leave and keeps no shot of
+its own (one it hears it searches for, as any behaviour does), so its mode is its alertness
+alone: while that is `wary_at` or higher it asks for the crouch, and alert from `alert_at` or
+while it reacts to an enemy it does not see. A guard that hears a shot crouches from it until
+it is calm again, on its way to look and back at its post; one that fights crouches from the
+tick it engages on for as long as the fight lasts; calm at its post it stands. Without the
+flag nothing changes, and an order to stand or lie wins as it does for a patrol.
 
 ## Teams
 
@@ -531,6 +595,89 @@ nothing: it is said when one of them can. Triggers wait for both like for any ev
 and the enemy as `$who` and `$target`. What is kept to say it is a report of the state, never
 a decision: it is in no hash, and a trigger on it changes nothing until it runs.
 
+**Reporting what was seen** (2026-12-11). A team that meets the enemy says what it sees, in
+words an agent reads, as a soldier reports over the radio: who, what, how many, where and
+when. The tick a member with the AI numbers (a behaviour that sets none of them knows an
+enemy too little to report one) **first sees, by its own eyes, an enemy it has noticed**
+(knowledge `REACT_KNOWLEDGE`, 0.25) **that nobody of its team reported in this contact**, it
+says once what it sees as a `report` event of `sim.step`:
+`{tick, event: "report", team, entity, enemy, position, count, bearing_deg, distance_m,
+place, again?}`:
+
+- **Who**: `entity` (`$who`), the member that reports: of the members with something to
+  report, the lowest id. A member that is only told of an enemy never reports it: `seen` is
+  perception's own.
+- **What and how many**: `enemy` (`$target`) is the nearest enemy it sees that nobody
+  reported (the lower id of equals); `count` is how many enemies it sees now.
+- **Where**: `position` is where it sees the enemy (its chest); `bearing_deg` and
+  `distance_m` are from the reporter to the enemy, the bearing clockwise from north as the
+  map's ruler; `place` is the smallest named `zone` the enemy stands in (the porch of a
+  yard, not the yard), absent in the open.
+- **When**: the tick.
+
+Each enemy is reported once a contact; a lost contact arms the reports again; a member says
+at most one report a tick, and one report covers every enemy its reporter is the first to
+tell of. A behaviour on its own reports too, with `team` left out.
+
+**Reported again when it changed** (2026-12-11). One report per enemy a contact is too
+little for a fight that moves and too much is noise, so the contact is reported **again when
+it changed**, and never more often than the team's numbers allow. The numbers are data of
+the `team` component, written only when they differ from their defaults and refused naming
+the field:
+
+| Field | Range | Default | What it says |
+|---|---|---|---|
+| `report_moved_m` | 1 to 1000 m | 50 | How far from where it was reported last an enemy must stand to be reported again |
+| `report_every_s` | 0.1 to 3600 s | 5 | The least time between two reports of the team |
+| `report_down` | on or off | on | Whether an enemy the team reported going down is reported |
+
+A behaviour on its own goes by the defaults. The event is the same `report` event, with the
+same words by key, and says why it was said again in `again` (left out for a first sighting,
+so that the JSON of a first sighting is as it was):
+
+- **`moved`**: an enemy the team reported in this contact is seen `report_moved_m` or farther
+  from where it was reported last, by a member that sees it: the report says where it is
+  now, and the move is measured from that report the next time (a soldier working his way
+  along a wall is a report every 50 m, not every second).
+- **`count`**: a member sees a number of enemies that differs from the `count` it said last
+  (from the team's last report, for a member that said nothing yet): said about the nearest
+  enemy it sees, with how many it sees now. A count is what the reporter sees, so one that
+  changed and changed back says nothing; and it is judged per member, so two members with a
+  different view (one behind a wall) do not answer each other for ever.
+- **`down`**: an enemy the team reported in this contact went down, and `report_down` is on:
+  said by the member that saw it go down (else the first by id with the numbers), where it
+  lies, once; nothing more is said of that enemy. With `report_down` off the count, which
+  changed, is still said, but the enemy that went down is not named.
+
+What keeps it bounded, so a reader is never flooded: a repeat is said only when the team's
+last report is `report_every_s` old, at most one a tick and one a `report_every_s`, and only
+what still holds then (an enemy that moved and moved back before the clock was up says
+nothing: a report of the state, not of a history); a move is said once per place and a down
+once; at most 64 enemies of a contact are kept as reported (the lowest id is forgotten
+first). And **a new enemy is news**: it never waits for the clock, and its report starts the
+clock over. So a member says at most one report a tick, a repeat never comes in the tick of
+news, and besides its news a team says at most one repeat every `report_every_s`, however
+many members and enemies there are. A team that wants it all sets `report_every_s` to a tenth; a game master who wants
+quiet sets it to an hour and hears only the news.
+
+**The words.** The engine holds no English: the event carries its words by key and the
+language files give them ([`locale.md`](locale.md)). `direction` is the point of the compass
+the bearing lies in (eight of 45°, each centred on its own bearing); `key` is
+`report.sighting.<direction>`, or `report.sighting_at.<direction>` where the enemy stands
+in a named place; `args` are `who` (the reporter's name, its id when nameless), `count`,
+`distance` (rounded to ten metres, never less) and `place`; `text` is the key resolved in the
+language in use. The engine's own `en` and `nl-BE` files hold the words (`gamecraft-project`)
+and a pack's files override them. A trigger waits for it (`{"event": "report", "who"?,
+"target"?}`) and relays it with a `message.show` whose `text` is `$report`: the words by key,
+so that every player reads them in their own language; elsewhere `$report` is refused by
+`trigger.add`. A script reads `event.key` and `event.args`. `ai.reports` lists the reports of
+the run, oldest first, for a character, for a team or for all.
+
+Everything of it is what the simulation already knew, kept beside the contact's own report
+and in no hash (the book of what was said is a report of the state too: the same world steps
+to the same hash with the repeats said or hushed): nothing of a decision depends on whether a
+report was said.
+
 **Contact and the bounding overwatch.** A team is in contact while any member that decides
 reacts to an enemy (alert, engaging, or searching for one it lost) or knows one well enough
 to react to it (knowledge 0.25, seen or told). Then, before the behaviours decide:
@@ -557,10 +704,14 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    of `bound_s` one half moves from cover to cover towards the threat while the other half
    holds its cover and peeks from it, firing at what it sees. Then they swap.
    **The next cover of a bound** (2026-12-07) is chosen among the covers to bound to of the
-   query (sheltered by the solid they ring, as for taking cover: a point on the enemy's side
+   query: sheltered by the solid they ring, as for taking cover (a point on the enemy's side
    of a wall is protected too where the row beyond shades it, and by progress comes first,
    but a bound there is a bound past the row into the open; one beside the end of a wall is
-   sheltered by it, but is no place of the row), that the member can reach, that protect
+   sheltered by it, but is no place of the row), or **hidden by the relief of the terrain**
+   (2026-12-11: dead ground behind a rise as the threat sees it, `protected_by` null; where
+   no solid is in reach the team bounds along the relief, from fold to fold, and before this
+   a member without a solid ahead held behind the cover it had for the rest of the fight);
+   that the member can reach, that protect
    from at least half the threats it knows (`BOUND_MIN_PROTECTION`), that lie at least a
    metre on towards the first threat, and that no team mate stands on or is going to
    (`BOUND_FRIEND_M`, 2 m), nor whose peek is where a team mate stands or is going (within
@@ -571,7 +722,10 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
    nothing hides between two covers), of equal length the better score (2026-12-07: as the
    distance closed to the place the enemy was seen at, and to the decimetre, a diagonal
    bound of 15 m beat one straight ahead of 10 m, and the members closed in on that place
-   and chose walls beside each other). The query is asked with the threat as the place to make progress towards, so that
+   and chose walls beside each other). A place the relief hides must also close on the threat
+   by at least half the length of its way (2026-12-11): dead ground runs along a fold, and by
+   progress alone a member shuttled from one end of the last fold to the other for a metre
+   and a half of bearing. The query is asked with the threat as the place to make progress towards, so that
    the way to and the peek of the covers that lie towards it are looked for (*The query*).
    At each it hides 2 s, then peeks as out of a team: steps out, spots, fires, ducks, and
    goes on when the peek is over, or at once when the cover has nothing to peek from (before,
@@ -606,7 +760,9 @@ to react to it (knowledge 0.25, seen or told). Then, before the behaviours decid
 
 A cover is a place no threat sees, neither its eyes nor its chest, so nobody fires from
 behind one without stepping out: in a team too, the fire comes from the peeks (2026-12-06;
-before, a chest behind a low wall counted as cover, and the members fired over it).
+before, a chest behind a low wall counted as cover, and the members fired over it). A low
+wall is cover for a crouched body (*A low wall*, 2026-12-11): standing up over it is that
+cover's peek.
 
 Everything is in id order, `f64` and without a random number. The entities with a team are
 found when the world is taken over, so a tick never walks the world for them.
@@ -646,6 +802,9 @@ found when the world is taken over, so a tick never walks the world for them.
   role and rank; `graph` is the state machine it decides with: the one it names, the one
   it runs or would run (`refused` says why not the one it names), and while playing its state,
   what it was fed and what it found odd. A read.
+- **`ai.reports`** lists the reports of the run (*Teams*, *Reporting what was seen*), oldest
+  first: every `report` event with its words by key and `text` resolved anew in the language
+  in use; `entity` keeps those of a character or of a team. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
   given as points or entities, or left out for the ones the character's behaviour knows of;
   every candidate says `protection` and `concealment`, a plant's point has `source:
@@ -767,6 +926,35 @@ last press of `fire`. A world without rules keeps every hash.
   of 0 it does; hidden, it holds its fire beyond 20 m, answers when the enemy engages it,
   holds again, and fires within 20 m; a heard shot draws a character out of cover but not out
   of concealment, and it goes to look once what it knew faded.
+- `gamecraft-sim/tests/it/reports.rs` and `gamecraft-sim/src/reports.rs` (2026-12-11): a
+  contact is reported again when an enemy moved farther than the team's `report_moved_m`,
+  measured from the last reported place; a repeat waits for `report_every_s` and a new enemy
+  does not; a count that changed is said once the clock is up if it still holds, and two
+  members with a different view do not answer each other for ever; an enemy that went down is
+  reported once, and not named with `report_down` off; a behaviour on its own goes by the
+  defaults; and the same world steps to the same state hash with the repeats said or hushed
+  (`src`, a unit test). And a
+  member reports once what it sees, by a bearing and a distance, the tick after it first saw
+  and noticed the enemy, and not again; it waits until the enemy is noticed; the place is the
+  smallest named zone the enemy stands in; a member that is only told reports nothing and one
+  without the numbers never does; the bearing is clockwise from north, each point of the
+  compass is 45° wide, a zone holds the point in its footprint, turned and to scale, and the
+  distance of the words is rounded to ten metres.
+- `gamecraft-engine/tests/it/teams.rs` and `tests/it/reports.rs` (2026-12-11): the numbers of
+  the reports are taken by `team.add` and `team.set`, written only when they differ from the
+  defaults, refused out of range naming the field, shown by `team.inspect` and documented by
+  `component.list`; a repeat reaches `sim.step` and `ai.reports` as the same `report` event
+  with `again` and its words in English and in Flemish.
+- `gamecraft-engine/tests/it/reports.rs` (2026-12-11): the event carries `direction`, `key`,
+  `args` and `text` in the language in use, in English and in Flemish, with the plural for two
+  enemies; a named place is in the words; a trigger on `report` relays `$report` as a message
+  by key, shown to its recipients in each language; a script relays `event.key` and
+  `event.args`; `trigger.add` refuses `$report` in a trigger on another event, in another
+  parameter and nested; `ai.reports` lists by character and by team and refuses an unknown
+  entity naming the parameter. The wasmcheck scenario `ai-report` pins it natively and in
+  wasm: the report of one enemy at tick 2 and the one that counts two at tick 5, their words
+  in English and in Flemish, a radio trigger that is not `once` relaying both to the player
+  as notices, its count, and 60 ticks of the world.
 - `gamecraft-sim/tests/it/patrol.rs` and `gamecraft-sim/src/patrol.rs`: a patrol that hears
   a shot is wary (stands and looks, walks at its pace, pauses once at a corner, remembers
   the shot for `wary_s`); without the numbers it searches as before; the thresholds and the
@@ -778,6 +966,24 @@ last press of `fire`. A world without rules keeps every hash.
   before it), all four behind the last row within 50 s, nobody down, no round of a friend
   hitting home, the same run giving the same hash. The wasmcheck scenario `ai-bound-depth`
   pins it natively and in wasm.
+- `gamecraft-sim/tests/it/relief_bound.rs` (2026-12-11): rolling ground built from a
+  control grid whose profile is a triangle wave, level across the line of advance, so that a
+  line of sight over it is closed form (lowest at a node of the grid), and the enemy on a
+  plateau beyond. A crest is seen and every valley is dead ground, as the closed form says;
+  where the character stands in a valley the query answers cover by the relief, with nothing
+  to peek from, and every candidate agrees with the closed form; asked for a bound, the dead
+  ground 15 m straight ahead has its way looked for although more than eight candidates
+  score better (before 2026-12-11 it was never checked). A team of four that takes cover
+  behind the first crest bounds from valley to valley, every cover it ever has dead ground by
+  the closed form and hidden by the relief alone, down at each of them it is hidden from both
+  enemies every tick, all four behind the last fold within 180 s, nobody down, no round of a
+  friend hitting home, then nobody leaves the last fold and in the last five seconds nobody
+  moves a metre; the same run gives the same hash. Before 2026-12-11 a member without a
+  solid ahead held behind the cover it had. The wasmcheck scenario `ai-relief-bound` pins a
+  bound over three crests natively and in wasm: every soldier down behind the folds south of
+  the first crest, in both valleys and under the plateau's edge, all four behind the last
+  within 120 s, nobody seen at its cover by either enemy, the halves swapping four times at
+  least, and the cover queries' work of the 150 s.
 - `gamecraft-sim/tests/it/teams.rs::a_soldier_holds_its_fire_while_a_team_mate_crosses_its_line`
   (2026-12-07): a friend walking across the line 10 m ahead is fired over before and after,
   and not on while its chest is within the cone or the clearance; a friend beyond the target
@@ -795,7 +1001,22 @@ last press of `fire`. A world without rules keeps every hash.
   the file holds again; it waits for nobody near its place, on a post or driven, and a leader
   removed while it waits is replaced. A wedge and a line put the followers at their places. A
   patrol with `crouch_when_wary` asks for the crouch from the shot it hears until it is calm
-  again, in the state it is; without the flag, or ordered to stand, it does not.
+  again, in the state it is; without the flag, or ordered to stand, it does not; so does a
+  guard (2026-12-11), from a shot it hears until it is back at its post, and from the tick it
+  engages on for as long as it fights, the same run giving the same hash.
+- `gamecraft-sim/tests/it/low_wall.rs` (2026-12-11): on the document and in the running
+  world the place behind a wall of 1 m is offered for a crouched body, protected by the wall
+  and with the place itself as its peek, and no other place around the wall is cover; behind
+  a wall of 2.2 m the place is cover standing and nothing crouches; one who sees over the
+  wall crouched, and everybody behind a wall of 0.5 m, gets no cover; asked with its body on
+  its way down or all the way down, the place is the same (crouched behind the low wall,
+  standing behind the tall one). A guard 3 m behind a low wall takes it from the alert, is
+  out of a standing enemy's sight while it is down, stands up at the place to fire and hits,
+  the same fight the same hash; behind a taller wall it hides standing, every tick of twelve
+  seconds. The wasmcheck scenario `ai-low-wall` pins it natively and in wasm: the place on the
+  document, and 20 s of the cycle hashed every half second with the guard's stance at each,
+  fifteen half-seconds down and out of sight behind the wall and fifteen up at its peek and
+  seen, the wall taken within the first half second, and the cover queries' work of the run.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
@@ -817,7 +1038,8 @@ last press of `fire`. A world without rules keeps every hash.
   playing (2026-12-06); `formation` by name (2026-12-08), `waiting_for` through the commands,
   and `contact` and `contact_lost` running triggers with the member and the enemy as `$who`
   and `$target`. `gamecraft-engine/tests/it/ai_cmds.rs`: `crouch_when_wary` through `ai.set`
-  and `ai.inspect`, and the stance the patrol asks for. `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
+  and `ai.inspect`, and the stance the patrol asks for; the same for a guard (2026-12-11),
+  on the document and while playing, a value that is not a boolean refused by name. `gamecraft-engine/tests/it/triggers.rs`: a `once` trigger is armed
   again by a second `sim.start` and by a `sim.stop` with `keep`, and stays spent over a
   resumed save.
 - The wasmcheck scenario `ai-teams`: two teams of four on a small map with walls of 2.2 m and
@@ -831,25 +1053,31 @@ last press of `fire`. A world without rules keeps every hash.
 - **Driving on roads**: the order that drives goes straight to its point over the ground; a
   road network, a navigation mesh for vehicles, going around what stands in the way, reversing
   out of a corner, and a convoy are not here.
-- **More than the file, on the move**: keeping the wedge's intervals on broken ground, and
-  bounding along the relief rather than from cover to cover where there is none. Formations
-  and a leader that waits are built (2026-12-08, *Teams*).
-- **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
-  (`ai.inspect` shows who told; `contact` and `contact_lost` say when a team meets the enemy,
-  2026-12-08; nothing says what was seen in words).
-- **Alertness that changes behaviour** beyond the patrol: a stance from alertness for a guard
-  and a behaviour that ducks behind a low wall (below). A stance from alertness for a patrol
-  is built (2026-12-08).
-- **Crouching in cover behind a wall**: a behaviour that ducks behind a low wall and stands
-  up to fire, so that a wall of 1.5 m is cover (now the places around a solid are weighed
-  for a standing body only; behind a fallen trunk it goes down into the stance the place
-  needs, 2026-12-08).
+- **More than the file, on the move**: keeping the wedge's intervals on broken ground.
+  Formations and a leader that waits are built (2026-12-08, *Teams*), and a bound along the
+  relief where there is no cover (2026-12-11, *Teams*).
+- **Reporting**: what was seen in words is built (2026-12-11, *Teams*, *Reporting what was
+  seen*): who, how many, and where as a bearing, a distance and a named place, by key; and a
+  contact is reported again when it changed (*Reported again when it changed*): an enemy that
+  moved, a count that differs, an enemy down, by the team's numbers. Not here: what the enemy
+  is and carries, what it does (moving, loading, a casualty, beyond a down), the words as
+  sound (a voice on the radio), and a report by a member without the AI numbers.
+- **Firing from behind a low wall without standing up**: crouching behind a wall is built
+  (2026-12-11, *A low wall*), and the soldier stands up over it to fire, in the enemy's sight
+  for the length of its peek. Not here: a knee, a rest for the weapon on the wall, and a
+  lean. The stance from alertness is built for a patrol (2026-12-08) and for a guard
+  (2026-12-11).
 - **Peeking by a lean** ([`stance.md`](stance.md)) instead of a sidestep. A hedge as a wall
   and a fallen trunk are built (2026-12-08, *Cover*); a round that goes through leaves and
   loses its way, a log shape kind of the plant library, and a hedge that is not of the
   library's hedge kinds (a pack's own species marked so) are not.
-- **Moving on under fire**: a grenade thrown back, smoke, and a bound that uses the relief
-  where there is no cover (now a member without a cover ahead holds behind the one it has).
-  Holding the fire while a friend bounds across the line is built (2026-12-07, *Teams*).
+- **Moving on under fire**: a grenade thrown back and smoke. Holding the fire while a
+  friend bounds across the line is built (2026-12-07, *Teams*), and a bound along the relief
+  where there is no cover (2026-12-11).
+- **A look over a crest**: behind a rise a holder peeks as behind a wall, by a sidestep: back
+  up the slope where that lets its eyes over the crest, or to a point the query finds on top
+  of a cliff at the foot of which it stands (a sidestep of 2.5 m along the foot lies on the
+  plateau): the query tests a peek against the solids, not against the slope of the ground.
+  A crawl to the crest and a look over it are not built.
 - **The numbers of a pack**: a scenario or a game's data that gives a family of soldiers
   their numbers at once (a layer over the world; [`projects.md`](projects.md)).

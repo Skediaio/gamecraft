@@ -2024,7 +2024,8 @@ pub struct Recipe {
     pub name: String,
     /// A motion file (BVH, GLB or glTF) beside the model, to retarget.
     pub source: Option<String>,
-    /// A clip file beside the model (`gamecraft_clip` 1), as it is.
+    /// A clip file beside the model (`gamecraft_clip` 1), as it is: played under the recipe's
+    /// `name`, whatever name its own clip has.
     pub clip: Option<String>,
     /// Which animation of a glTF source: its name, or its number from 0.
     pub animation: Option<String>,
@@ -2032,10 +2033,14 @@ pub struct Recipe {
     pub unit_m: Option<f64>,
     /// The frame rate a glTF source is sampled at (30).
     pub fps: Option<f64>,
+    /// The moments of a get-up clip ([`crate::skin::Moments`]; `docs/design/animation.md`,
+    /// *Down and alive, and getting up*): `interruptible_s` and `weight_bearing_s`, in front
+    /// of what the file says of a clip of the same name.
+    pub get_up: crate::skin::Moments,
     pub options: Options,
 }
 
-const RECIPE_KEYS: [&str; 14] = [
+const RECIPE_KEYS: [&str; 16] = [
     "name",
     "source",
     "clip",
@@ -2050,7 +2055,12 @@ const RECIPE_KEYS: [&str; 14] = [
     "loop",
     "contact_speed_mps",
     "contact_height_m",
+    "interruptible_s",
+    "weight_bearing_s",
 ];
+
+/// The most a recipe's moments may be, seconds: as a least time of a graph's state.
+pub const MAX_MOMENT_S: f64 = 3600.0;
 
 impl Recipe {
     /// The recipe as the JSON of a clip list.
@@ -2068,6 +2078,14 @@ impl Recipe {
         put("animation", self.animation.clone().map(Value::from));
         put("unit_m", self.unit_m.map(Value::from));
         put("fps", self.fps.map(Value::from));
+        put(
+            "interruptible_s",
+            self.get_up.interruptible_s.map(Value::from),
+        );
+        put(
+            "weight_bearing_s",
+            self.get_up.weight_bearing_s.map(Value::from),
+        );
         put("scheme", self.options.scheme.map(|s| Value::from(s.name())));
         put("facing_deg", self.options.facing_deg.map(Value::from));
         put("scale", self.options.scale.map(Value::from));
@@ -2184,6 +2202,10 @@ impl Recipe {
             animation: text("animation")?,
             unit_m: number("unit_m", 1e-6, 100.0)?,
             fps: number("fps", 1.0, 240.0)?,
+            get_up: crate::skin::Moments {
+                interruptible_s: number("interruptible_s", 0.0, MAX_MOMENT_S)?,
+                weight_bearing_s: number("weight_bearing_s", 0.0, MAX_MOMENT_S)?,
+            },
             options: Options {
                 scheme,
                 map,
@@ -2333,7 +2355,8 @@ pub fn animation_index(doc: &gltf::Document, wanted: Option<&str>) -> Result<usi
 }
 
 /// Builds the clip of a recipe: reads the clip file it names, or retargets its motion file
-/// onto the skeleton. `read` gives the bytes of a file beside the model (the host reads it).
+/// onto the skeleton. The clip has the recipe's name, whichever it is. `read` gives the bytes
+/// of a file beside the model (the host reads it).
 pub fn build(
     recipe: &Recipe,
     target: &Target,
@@ -2343,13 +2366,26 @@ pub fn build(
         let bytes = read(file)?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| format!("{file}: not JSON: {e}"))?;
-        let clip = Clip::from_json(&value).map_err(|e| format!("{file}: {e}"))?;
+        let mut clip = Clip::from_json(&value).map_err(|e| format!("{file}: {e}"))?;
+        // The recipe's `name` is the name the clip plays under, as it is for a motion file:
+        // a pack renames the clip of a file by listing it under another name, as an engine's
+        // import settings do (`decisions.md`, 2026-12-11). The name the file has is said.
+        let own_name = std::mem::replace(&mut clip.name, recipe.name.clone());
         let still: Vec<String> = target
             .joints
             .iter()
             .filter(|j| clip.track(&j.name).is_none())
             .map(|j| j.name.clone())
             .collect();
+        let played_as = if own_name == clip.name {
+            format!("{file} is a clip file: it is played as it is")
+        } else {
+            format!(
+                "{file} is a clip file: it is played as it is, as `{}` (its own name is \
+                 `{own_name}`)",
+                clip.name
+            )
+        };
         let report = Report {
             name: clip.name.clone(),
             scheme: "clip file".to_string(),
@@ -2383,7 +2419,7 @@ pub fn build(
             seam_deg: 0.0,
             pinned: Vec::new(),
             contacts: Vec::new(),
-            notes: vec![format!("{file} is a clip file: it is played as it is")],
+            notes: vec![played_as],
         };
         return Ok((clip, report));
     }

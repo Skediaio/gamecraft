@@ -19,9 +19,9 @@ use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
 use gamecraft_sim::{
     EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
-    Stance, TICK_HZ, Treat, TreatKind, Treating,
+    Stance, TICK_HZ, Treat, TreatKind, Treating, release_damage,
 };
-use gamecraft_world::{Entity, EntityId, Terrain, World};
+use gamecraft_world::{Entity, EntityId, Limb, Terrain, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -77,10 +77,13 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
      limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...], splinted?: \
-     [limb, ...]} (only while any is below 1), \
+     [limb, ...], lost?: [limb, ...]} (how much function each limb has left, 1 sound to 0 \
+     disabled, only while any is below 1; `lost`, only while a tourniquet left on cost a limb \
+     it for good: it works never again), \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
      one runs: `design/ballistics.md`, *Bodies*), down_since_tick?: number, downed_by?: id, \
-     down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\"} (only while its \
+     down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\" | \
+     \"reperfusion\"} (only while its \
      `health` has an `incapacitation` block that is on and it went down: since when it is down, \
      who downed it, how long it has before it dies (null while it is stabilised, nothing of its \
      wounds bleeding) and, once it died, when and of what: `design/ballistics.md`, *Down, revive \
@@ -94,6 +97,18 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}] (its bleeding \
      wounds, each with how fast it bleeds now and whether a tourniquet or a dressing is on it \
      and whether its limb is splinted: `splinted` only while it is), \
+     ischaemia?: [{limb, zone, without_blood_s, function, lost}] (what its limbs remember of \
+     the tourniquets on them, one per limb that was ever without blood: how long it has been, \
+     added up over the tourniquets on it, how much of what its wounds leave it the ischaemia \
+     leaves it (0 once it is lost), and whether it is lost for good; `zone`, the first zone of \
+     that limb with an `ischaemia` block; only while any limb remembers: design/ballistics.md, \
+     *Treatment and healing*), \
+     reperfusion?: [{limb, zone, without_blood_s, damage}] (what a release of each limb would \
+     cost the body now, one per limb that carries a load: how long it has been without blood \
+     since the blood last came back to it, and what taking the last tourniquet that starves it \
+     off would take off the health, at once, by the `reperfusion` block of the first zone of \
+     that limb with one; only while any limb carries a load: design/ballistics.md, \
+     *Reperfusion*), \
      tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
      {treater, zone, kind, started_tick, out_at_tick, done_at_tick, progress, left_s, phase, \
      remove?} (the treatment on it that will be done first; only while one is applied), \
@@ -243,12 +258,12 @@ pub(crate) fn grace_ticks(entity: &Entity, count: u32) -> Option<u32> {
         .map(|_| count)
 }
 
-/// What a character's report says of its dive, only while it keeps a breath (the same words
-/// as in [`CHARACTERS_DOC`]).
-pub(crate) const DIVING_DOC: &str = "diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (a diver: from the tick its eye went under water until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*)";
+/// What a character's report says of its breath under water, a diver's or a wader's, only
+/// while it keeps one (the same words as in [`CHARACTERS_DOC`]).
+pub(crate) const DIVING_DOC: &str = "diving?: {under, eye_depth_m, breath_left_s, breath_s, share} (from the tick its head went under water, wading, swimming or diving, until its breath is whole again, so every other report reads as it did before diving existed; whether its eye is under the surface now, how deep, the breath it has left and how long it is, and the share of it, 0 to 1: `design/water.md`, *Diving and breath*)";
 
-/// Puts what is said of a diver in the `fields` of its report, only while it keeps a breath
-/// ([`DIVING_DOC`]). Nothing for every other character.
+/// Puts what is said of a character under water in the `fields` of its report, only while
+/// it keeps a breath ([`DIVING_DOC`]). Nothing for every other character.
 pub(crate) fn put_diving(fields: &mut serde_json::Map<String, Value>, sim: &Sim, id: EntityId) {
     let Some(diving) = sim.diving(id) else {
         return;
@@ -540,6 +555,26 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     wound
                 })
                 .collect();
+            // What its limbs remember of the tourniquets on them, in `Limb::ALL` order.
+            let ischaemia: Vec<Value> = Limb::ALL
+                .iter()
+                .filter(|limb| body.limbs.was_starved(**limb))
+                .map(|limb| {
+                    let zone = e
+                        .zones()
+                        .iter()
+                        .find(|z| z.limb == Some(*limb) && z.ischaemia.is_some())
+                        .map_or(Value::Null, |z| json!(z.name));
+                    json!({
+                        "limb": limb.name(),
+                        "zone": zone,
+                        "without_blood_s": body.limbs.without_blood_ticks(*limb) as f64
+                            / f64::from(TICK_HZ),
+                        "function": body.limbs.ischaemia_share(*limb),
+                        "lost": body.limbs.is_lost(*limb),
+                    })
+                })
+                .collect();
             if let Value::Object(fields) = &mut listed {
                 if !tourniquets.is_empty() {
                     fields.insert("tourniquets".to_owned(), json!(tourniquets));
@@ -549,6 +584,46 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 }
                 if !wounds.is_empty() {
                     fields.insert("wounds".to_owned(), Value::Array(wounds));
+                }
+                // Only while any limb of its body was ever without blood under a tourniquet.
+                if !ischaemia.is_empty() {
+                    fields.insert("ischaemia".to_owned(), Value::Array(ischaemia));
+                }
+                // Only while any limb carries a load: what a release of it would cost now.
+                let reperfusion: Vec<Value> = Limb::ALL
+                    .iter()
+                    .filter(|limb| body.limbs.carries_a_load(**limb))
+                    .map(|limb| {
+                        // The first zone of the limb whose block says what a release costs.
+                        let zones = e.zones();
+                        let block = zones.iter().find(|z| {
+                            z.limb == Some(*limb)
+                                && z.ischaemia
+                                    .as_ref()
+                                    .is_some_and(|i| i.reperfusion.is_some())
+                        });
+                        let without_blood = body.limbs.load_ticks(*limb);
+                        json!({
+                            "limb": limb.name(),
+                            "zone": block.map_or(Value::Null, |z| json!(z.name)),
+                            "without_blood_s": without_blood as f64 / f64::from(TICK_HZ),
+                            "damage": block.map_or(0.0, |z| {
+                                z.ischaemia
+                                    .as_ref()
+                                    .and_then(|i| i.reperfusion)
+                                    .map_or(0.0, |block| {
+                                        release_damage(
+                                            &block,
+                                            without_blood,
+                                            e.health().map_or(0.0, |h| h.max),
+                                        )
+                                    })
+                            }),
+                        })
+                    })
+                    .collect();
+                if !reperfusion.is_empty() {
+                    fields.insert("reperfusion".to_owned(), Value::Array(reperfusion));
                 }
                 if let Some(treating) = sim.treating(id) {
                     fields.insert(
@@ -573,7 +648,8 @@ fn characters(sim: &Sim) -> Vec<Value> {
 
 /// `{arm_left, arm_right, leg_left, leg_right}`: how much function each limb has left, 1
 /// sound to 0 disabled; `broken`, only while any bone is, the limbs whose bone a round broke
-/// (`leg_right`): a broken leg keeps the body prone.
+/// (`leg_right`): a broken leg keeps the body prone; `lost`, only while any is, the limbs a
+/// tourniquet left on cost for good: they work never again, and a lost leg carries no weight.
 fn limbs_json(limbs: Limbs) -> Value {
     let mut json = json!({
         "arm_left": limbs.arm_left,
@@ -593,6 +669,13 @@ fn limbs_json(limbs: Limbs) -> Value {
     {
         let splinted: Vec<&str> = limbs.splinted().iter().map(|l| l.name()).collect();
         fields.insert("splinted".to_owned(), json!(splinted));
+    }
+    // Only while a limb is lost to ischaemia: its function, 0, is the others' already.
+    if let Value::Object(fields) = &mut json
+        && limbs.any_lost()
+    {
+        let lost: Vec<&str> = limbs.lost().iter().map(|l| l.name()).collect();
+        fields.insert("lost".to_owned(), json!(lost));
     }
     json
 }
@@ -839,8 +922,17 @@ fn step_spec() -> CommandSpec {
 }
 
 /// Keeps the holes, the scuffs and the dust the events of one tick leave ([`crate::MarkRing`]),
-/// with the diameters of the rounds that were in flight before the tick.
-fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: &[(u64, f64)]) {
+/// with the diameters of the rounds that were in flight before the tick, and what each mark
+/// stays on: a character's body or an entity's frame as it was at the hit
+/// ([`crate::marks::anchored`]). `before` is how each character's body stood before the tick
+/// ([`note_postures`]): the capsule a round met when a leg it broke put the body on the ground
+/// later in the same tick.
+fn note_marks(
+    session: &mut Session,
+    events: &[gamecraft_sim::Event],
+    calibres: &[(u64, f64)],
+    before: &[(EntityId, Posture)],
+) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
         for event in events {
@@ -860,14 +952,42 @@ fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: 
                         .find(|p| p.id == id)
                         .and_then(|p| p.diameter_mm)
                 });
-            marks.note(event.tick, &event.kind, calibre, |target| {
-                sim.world()
-                    .entity(target)
-                    .is_some_and(|e| e.character().is_none() && e.body().is_none())
-            });
+            marks.note(
+                event.tick,
+                &event.kind,
+                calibre,
+                |target, point, normal, along| {
+                    crate::marks::anchored(
+                        sim,
+                        |id| {
+                            before
+                                .iter()
+                                .find(|(who, _)| *who == id)
+                                .map(|(_, posture)| *posture)
+                        },
+                        target,
+                        point,
+                        normal,
+                        along,
+                    )
+                },
+            );
         }
     }
     session.play_mut().marks = marks;
+}
+
+/// How every character's body stands before a tick is stepped, for the marks a round leaves in
+/// it ([`note_marks`]): only those not standing tall (the default is understood), from the
+/// simulation's own list of bodies, so the world is never walked for it (AGENTS.md rule 18).
+/// Kept in the play log from one tick to the next so that nothing is allocated per tick.
+fn note_postures(sim: &Sim, out: &mut Vec<(EntityId, Posture)>) {
+    out.clear();
+    out.extend(
+        sim.bodies()
+            .filter(|(_, body)| !body.posture.is_default())
+            .map(|(id, body)| (id, body.posture)),
+    );
 }
 
 pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
@@ -943,6 +1063,12 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         if turn_based {
             session.keep_turn_start();
         }
+        // How each body stands now, for a mark on a body that drops within the tick (the
+        // scratch list of the play log, so that nothing is allocated per tick).
+        let mut postures = std::mem::take(&mut session.play_mut().postures);
+        if let Some(sim) = session.live() {
+            note_postures(sim, &mut postures);
+        }
         let sim = running(session)?;
         // The diameters of the rounds in flight, for the marks they leave: a round that hits is
         // gone from the list by the time its event is out.
@@ -958,7 +1084,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         session.debug.get_mut().step();
         session.mixer_mut().tick();
         session.engines_tick();
-        note_marks(session, &events, &calibres);
+        note_marks(session, &events, &calibres, &postures);
+        session.play_mut().postures = postures;
         crate::effects::note(session, &events);
         crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);
@@ -2278,9 +2405,10 @@ fn state_spec() -> CommandSpec {
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
-             physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
-             wheel_casts}}}}, ruts: {{cells, cap, evicted}}, clock: {{date, time_of_day_h, \
-             time_scale}}, turns?, move_pending?}}"
+             task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
+             contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
+             evicted}}, clock: {{date, time_of_day_h, time_scale}}, wetness?, turns?, \
+             move_pending?}}"
         ),
         json!({}),
     )
@@ -2335,6 +2463,11 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         },
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
+        // Only where the ground is not as wet as it rains: a world of steady rain keeps the
+        // answer, and so the hash of its text, that it always had.
+        if let Some(wetness) = sim.wetness_apart_from_rain() {
+            map.insert("wetness".into(), json!(wetness));
+        }
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
         // Only where a world asks for it: a world that steps by the clock keeps the answer it
@@ -2350,7 +2483,9 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// What the simulation did in its last tick, as counts (AGENTS.md rule 18): the solids the
-/// characters' steps tested, the characters the projectiles tested, and the physics' own work
+/// characters' steps tested, the characters the projectiles tested, the tasks the workers
+/// looked at, the rays the cover queries of the behaviours cast and the places they weighed
+/// (`gamecraft_sim::cover::CoverWork`; 2026-12-11), and the physics' own work
 /// (`gamecraft_sim::physics::Work`): the dynamic bodies awake and asleep as the step left
 /// them, the contact pairs the narrow phase holds and those that touch, the joints solved and
 /// the wheel casts made. `sim.state` lists it, so an agent sees what a tick costs without a
@@ -2361,6 +2496,8 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
         "task_looks": work.task_looks,
+        "cover_rays": work.cover_rays,
+        "cover_weighs": work.cover_weighs,
         "physics": {
             "awake_bodies": work.physics.awake_bodies,
             "sleeping_bodies": work.physics.sleeping_bodies,

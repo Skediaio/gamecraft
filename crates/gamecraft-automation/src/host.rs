@@ -6,7 +6,9 @@
 //! GameCraft's host is one struct, not a trait over a window; there are no models, images or
 //! catalogue; a renderer is handed the world, its height field and the view revision.
 
+use crate::fields::Fields;
 use gamecraft_engine::Session;
+use gamecraft_project::streaming::{StreamCost, StreamingReport, StreamingSettings};
 use gamecraft_project::{MapNotes, MapSheet, Project};
 use gamecraft_world::{CameraMode, EntityId, FireMode, HeightField, World, WorldCamera};
 use serde_json::Value;
@@ -174,6 +176,253 @@ pub trait Frame {
         let _ = entity;
         None
     }
+
+    /// Streaming cells near the viewer for `view.streaming`, as the window's renderer keeps
+    /// them once the command's [`StreamingAsk`] is applied ([`Pictures::set_streaming`]):
+    /// `None` when the ask stopped streaming. The control asks the window right before the
+    /// line that runs the command, as it does for the frame, and keeps one answer a step:
+    /// `ask` is the step's, to answer when the window was asked for it. The default: the
+    /// window was not asked (a bug to report).
+    fn streaming(&mut self, ask: StreamingAsk) -> Result<Option<StreamingReport>, String> {
+        let _ = ask;
+        Err(
+            "the window was not asked for its streamer before this request (a bug): report \
+             it with the line that asked for it"
+                .to_string(),
+        )
+    }
+}
+
+/// What `view.streaming` asks (`docs/design/streaming.md`): each field as the command gave
+/// it. Plain numbers, as everything a host hands a renderer: nothing of it is in a document
+/// or hashed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamingAsk {
+    /// Whether to stream; left out, a setting given turns it on and nothing given changes
+    /// nothing.
+    pub on: Option<bool>,
+    /// A cell enters within this distance of the view, metres.
+    pub radius_m: Option<f64>,
+    /// A cell leaves only beyond `radius_m + band_m`, metres.
+    pub band_m: Option<f64>,
+    /// The most cells a live frame brings in.
+    pub cells_per_frame: Option<u32>,
+    /// The most bytes a live frame uploads for the cells it brings in: vertex, index and
+    /// texture bytes, counted.
+    pub budget_bytes: Option<u64>,
+    /// A memory budget in bytes, 0 for none: with one, `radius_m` is the cap and the radius in
+    /// force is chosen at every view from what the cells are taken to hold.
+    pub memory_bytes: Option<u64>,
+    /// The side of a cell on the ground, metres (a project's `cell_size_m`).
+    pub cell_m: Option<f64>,
+    /// Where the view stands from now on, world metres: every cell within the radius of it
+    /// is resident from the next picture or frame on.
+    pub eye: Option<[f64; 3]>,
+}
+
+/// The keys `view.streaming` takes.
+const STREAMING_KEYS: [&str; 8] = [
+    "on",
+    "radius_m",
+    "band_m",
+    "cells_per_frame",
+    "budget_bytes",
+    "memory_bytes",
+    "cell_m",
+    "eye",
+];
+
+impl StreamingAsk {
+    /// The parameters of `view.streaming` as an object (`None`: none were given): an unknown
+    /// key, a value of the wrong kind or one that is not a number is an error naming it.
+    pub fn read(params: Option<&Value>) -> Result<StreamingAsk, String> {
+        Self::read_fields(&Fields::new(
+            "view.streaming",
+            "parameter",
+            params,
+            &STREAMING_KEYS,
+        )?)
+    }
+
+    /// [`StreamingAsk::read`] of parameters whose keys were checked against a host's spec
+    /// already.
+    pub(crate) fn read_fields(p: &Fields) -> Result<StreamingAsk, String> {
+        let whole = |key: &str,
+                     what: &str,
+                     try_into: fn(u64) -> Option<u32>|
+         -> Result<Option<u32>, String> {
+            match p.get(key) {
+                None => Ok(None),
+                Some(Value::Number(n)) => match n.as_u64().and_then(try_into) {
+                    Some(v) => Ok(Some(v)),
+                    None => Err(format!(
+                        "view.streaming: `{key}` must be a whole number of {what}, got {}",
+                        crate::fields::shorten(&n.to_string())
+                    )),
+                },
+                Some(other) => Err(format!(
+                    "view.streaming: `{key}` must be a whole number of {what}, got {}",
+                    crate::fields::describe(other)
+                )),
+            }
+        };
+        let bytes = |key: &str| -> Result<Option<u64>, String> {
+            match p.get(key) {
+                None => Ok(None),
+                Some(Value::Number(n)) => match n.as_u64() {
+                    Some(v) => Ok(Some(v)),
+                    None => Err(format!(
+                        "view.streaming: `{key}` must be a whole number of bytes, got {}",
+                        crate::fields::shorten(&n.to_string())
+                    )),
+                },
+                Some(other) => Err(format!(
+                    "view.streaming: `{key}` must be a whole number of bytes, got {}",
+                    crate::fields::describe(other)
+                )),
+            }
+        };
+        Ok(StreamingAsk {
+            on: p.bool("on")?,
+            radius_m: p.number("radius_m")?,
+            band_m: p.number("band_m")?,
+            cells_per_frame: whole("cells_per_frame", "cells", |v| u32::try_from(v).ok())?,
+            budget_bytes: bytes("budget_bytes")?,
+            memory_bytes: bytes("memory_bytes")?,
+            cell_m: p.number("cell_m")?,
+            eye: p.point3("eye")?,
+        })
+    }
+
+    /// The settings in force from now on, given those in force until now (`current`;
+    /// `None`: streaming was off): every setting not given stays as it was, or is the
+    /// default when streaming was off; `on: false` makes the whole world resident again
+    /// (`None`) and goes with no setting; nothing asked changes nothing. An invalid
+    /// combination is an error naming the parameter.
+    pub fn resolve(
+        &self,
+        current: Option<StreamingSettings>,
+    ) -> Result<Option<StreamingSettings>, String> {
+        let given = self.radius_m.is_some()
+            || self.band_m.is_some()
+            || self.cells_per_frame.is_some()
+            || self.budget_bytes.is_some()
+            || self.memory_bytes.is_some()
+            || self.cell_m.is_some();
+        if self.on == Some(false) {
+            if given {
+                return Err(
+                    "`on` false goes with no setting: it makes the whole world resident again; \
+                     leave the others out"
+                        .into(),
+                );
+            }
+            return Ok(None);
+        }
+        if self.on.is_none() && !given {
+            return Ok(current);
+        }
+        let mut settings = current.unwrap_or_default();
+        if let Some(v) = self.radius_m {
+            settings.radius_m = v;
+        }
+        if let Some(v) = self.band_m {
+            settings.band_m = v;
+        }
+        if let Some(v) = self.cells_per_frame {
+            settings.cells_per_frame = v;
+        }
+        if let Some(v) = self.budget_bytes {
+            settings.budget_bytes = v;
+        }
+        // Zero bytes is no budget: one of zero could hold nothing.
+        if let Some(v) = self.memory_bytes {
+            settings.memory_bytes = (v > 0).then_some(v);
+        }
+        if let Some(v) = self.cell_m {
+            settings.cell_m = v;
+        }
+        settings.check().map_err(|e| e.to_string())?;
+        Ok(Some(settings))
+    }
+}
+
+/// What `view.streaming` answers of a renderer's streamer
+/// ([`StreamingReport`]): its settings, the radius in force and the memory budget's choice
+/// ([`memory_json`]) when there is one, where the view stands, the cells that are resident
+/// and those that wait, what they hold on the host, what the last build kept of the world and
+/// left out, and what the last change of the resident cells cost ([`cost_json`]).
+pub fn streaming_json(report: &StreamingReport) -> Value {
+    let cells = |cells: &[gamecraft_project::Cell]| -> Value {
+        Value::Array(
+            cells
+                .iter()
+                .map(|c| serde_json::json!([c.x, c.z]))
+                .collect(),
+        )
+    };
+    serde_json::json!({
+        "on": true,
+        "radius_m": report.settings.radius_m,
+        "band_m": report.settings.band_m,
+        "cells_per_frame": report.settings.cells_per_frame,
+        "budget_bytes": report.settings.budget_bytes,
+        "memory_bytes": report.settings.memory_bytes,
+        "cell_m": report.settings.cell_m,
+        "radius_in_force_m": report.radius_m,
+        "memory": report.memory.map(|memory| memory_json(&memory)),
+        "eye": report.point.map(|e| serde_json::json!(e)),
+        "resident": cells(&report.resident),
+        "pending": cells(&report.pending),
+        "resident_bytes": report.resident_bytes,
+        "entities": {"kept": report.entities, "left_out": report.entities_left_out},
+        "terrain_chunks": {"kept": report.chunks, "left_out": report.chunks_left_out},
+        "last_change": report.last_change.map(|cost| cost_json(&cost)),
+    })
+}
+
+/// What `view.streaming` answers of a memory budget's choice
+/// ([`gamecraft_project::streaming::MemoryReport`]): the budget, the radius in force and
+/// its round as the budget takes the cells to hold, all counted.
+pub fn memory_json(memory: &gamecraft_project::streaming::MemoryReport) -> Value {
+    serde_json::json!({
+        "bytes": memory.bytes,
+        "radius_m": memory.radius_m,
+        "round_cells": memory.round_cells,
+        "round_bytes": memory.round_bytes,
+        "fits": memory.fits,
+        "largest_cell_bytes": memory.largest_cell_bytes,
+        "known_cells": memory.known_cells,
+    })
+}
+
+/// What `view.streaming` answers of the last change of the resident cells
+/// ([`StreamCost`]): the cells that came in and went, and the bytes it uploaded.
+pub fn cost_json(cost: &StreamCost) -> Value {
+    serde_json::json!({
+        "cells_added": cost.cells_added,
+        "cells_dropped": cost.cells_dropped,
+        "cells_bytes": cost.cells_bytes,
+        "scene_bytes": cost.scene_bytes,
+        "bytes_uploaded": cost.bytes_uploaded(),
+        "budgeted": cost.budgeted,
+    })
+}
+
+/// What `view.streaming` answers while nothing is streamed: the whole world is resident.
+pub fn streaming_off_json() -> Value {
+    serde_json::json!({
+        "on": false,
+        "eye": null,
+        "radius_in_force_m": null,
+        "memory": null,
+        "resident_bytes": null,
+        "resident": [],
+        "pending": [],
+        "entities": {"kept": null, "left_out": 0},
+        "last_change": Value::Null,
+        "terrain_chunks": {"kept": null, "left_out": 0},
+    })
 }
 
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since
@@ -245,7 +494,7 @@ pub struct BodyState {
 
 /// Where a character sits, as the simulation has it for a picture
 /// (`docs/design/animation.md`, *Sitting*).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum SeatState {
     /// On foot, lying, standing or walking.
     #[default]
@@ -254,6 +503,16 @@ pub enum SeatState {
     Lap,
     /// In the driver's seat.
     Wheel,
+    /// Standing in a seat whose `posture` is `stand` (since 2026-12-09).
+    Stand,
+    /// In a seat with a `cushion` (since 2026-12-09): the pose is solved from it, in the
+    /// occupant's own frame ([`gamecraft_world::SeatFit`]); `driver` for a driver's seat.
+    Fitted {
+        /// A driver's seat: the hands go to the wheel.
+        driver: bool,
+        /// The cushion and the feet in the occupant's own frame.
+        fit: gamecraft_world::SeatFit,
+    },
 }
 
 impl SeatState {
@@ -263,6 +522,33 @@ impl SeatState {
             None => SeatState::None,
             Some(false) => SeatState::Lap,
             Some(true) => SeatState::Wheel,
+        }
+    }
+
+    /// From how the simulation has a character posed in its seat
+    /// ([`gamecraft_sim::Sim::seat_pose`]): standing, fitted, or as [`SeatState::of`].
+    pub fn of_pose(pose: Option<gamecraft_sim::SeatPose>) -> SeatState {
+        match pose {
+            None => SeatState::None,
+            Some(pose) if pose.stands => SeatState::Stand,
+            Some(gamecraft_sim::SeatPose {
+                driver,
+                fit: Some(fit),
+                ..
+            }) => SeatState::Fitted { driver, fit },
+            Some(pose) => SeatState::of(Some(pose.driver)),
+        }
+    }
+
+    /// What a renderer is handed for it: whether the seat is a driver's, whether its
+    /// occupant stands, and the fit; `None` on foot.
+    pub fn parts(self) -> Option<(bool, bool, Option<gamecraft_world::SeatFit>)> {
+        match self {
+            SeatState::None => None,
+            SeatState::Lap => Some((false, false, None)),
+            SeatState::Wheel => Some((true, false, None)),
+            SeatState::Stand => Some((false, true, None)),
+            SeatState::Fitted { driver, fit } => Some((driver, false, Some(fit))),
         }
     }
 }
@@ -580,10 +866,12 @@ pub struct RenderRequest {
     /// in flight.
     pub tracers: Vec<gamecraft_sim::Streak>,
     /// The holes and the dust where rounds hit or went through, and the scuffs where they
-    /// glanced off ([`gamecraft_engine::MarkRing`], oldest first) and the simulation's tick they are aged
-    /// at (`ImpactMark::age_s`). A renderer applies them as
-    /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
-    pub marks: Vec<gamecraft_engine::ImpactMark>,
+    /// glanced off, oldest first, placed as the simulation stands at `tick`
+    /// (`gamecraft_engine::Session::placed_marks`): each where what it stays on is now, on
+    /// the ground, on a body or on an entity that moved. A renderer applies them as
+    /// `gamecraft_render::Effects::marks` (`gamecraft_render::marks::Mark::placed`). Empty
+    /// when nothing plays or nothing was hit.
+    pub marks: Vec<gamecraft_engine::PlacedMark>,
     /// The runs of the effects, for the particles a renderer draws with them
     /// ([`gamecraft_render::WorldRenderer::set_particles`] at `time_s` with `wind`): the
     /// runs the engine lists while the world plays ([`gamecraft_engine::Session::effect_runs`]),
@@ -804,6 +1092,36 @@ pub trait Pictures {
         let _ = (body, title);
     }
 
+    /// Streams cells near the viewer (`docs/design/streaming.md`): from its next picture on
+    /// the renderer keeps the entities, plants and terrain chunks of the cells within the
+    /// settings' radius of the view uploaded, and nothing of the cells beyond the band
+    /// (`Some`), or the whole world resident again (`None`). A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_streaming` and `stop_streaming`. The default
+    /// keeps the whole world and says it cannot stream.
+    fn set_streaming(&mut self, settings: Option<StreamingSettings>) -> Result<(), String> {
+        let _ = settings;
+        Err(
+            "this host's renderer does not stream cells; it needs the command line's pictures \
+             or a window"
+                .to_string(),
+        )
+    }
+
+    /// Where the next picture is looked from, world metres: with cells streamed, every cell
+    /// within the radius of it is resident from the next picture on. A renderer applies it
+    /// as `gamecraft_render::WorldRenderer::set_view_point` before it syncs. The default
+    /// keeps nothing.
+    fn set_view_point(&mut self, eye: [f64; 3]) {
+        let _ = eye;
+    }
+
+    /// What the renderer's streamer keeps and waits for, and what its last build kept of the
+    /// world and left out (`gamecraft_render::WorldRenderer::streaming`); `None` while
+    /// nothing is streamed. The default knows nothing.
+    fn streaming(&mut self) -> Option<StreamingReport> {
+        None
+    }
+
     /// Names where the cooked far levels of the open project are kept: the folder
     /// (`gamecraft_automation::far_cache::cache_dir` of the root pack and the world) and whether the
     /// host may keep files in it; `None` for a world that is no project. Called before every
@@ -845,6 +1163,103 @@ impl Host {
     pub(crate) fn missing_pack_lines(&self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// A network session a host takes part in (`docs/design/networking.md`): a server it runs for
+/// clients, or a server it joined. The engine has no socket; the host that owns one hands it
+/// over as this, and the `net.*` commands ask it what it knows (AGENTS.md rule 4). A host
+/// without one lists them disabled, with the reason.
+pub trait NetBackend {
+    /// Everything the session knows, as JSON (`net.state`): on a server, per seat its role,
+    /// state, entities, inputs (taken, applied, missing), reliable channel, document edits
+    /// and the replication's packets, bytes, relevant entities and what the budget deferred;
+    /// on a client, its seat, the server's clock, its inputs and what it holds.
+    fn state(&mut self) -> Result<Value, String>;
+
+    /// Gives a seat of the server a role (`net.role`): `player`, `spectator` or
+    /// `game_master`. A client's session, and a host that serves none, refuses it.
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        let _ = (seat, role);
+        Err(
+            "net.role: this host does not serve the session; the host that serves it gives \
+             roles"
+                .to_string(),
+        )
+    }
+
+    /// Sends a seat of the server away (`net.kick`), telling its client `reason`. A client's
+    /// session, and a host that serves none, refuses it.
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        let _ = (seat, reason);
+        Err(
+            "net.kick: this host does not serve the session; the host that serves it sends \
+             seats away"
+                .to_string(),
+        )
+    }
+
+    /// Whether the network command `id` can run on this host now: `net.host`, `net.join`,
+    /// `net.leave` or `net.profile`, with a sentence saying why not when it cannot. What a
+    /// host has no socket for it refuses; a backend that can says so itself.
+    fn can(&self, id: &str) -> Result<(), String> {
+        let _ = id;
+        Err(
+            "this host has no socket: it can neither serve a world nor join a server; its \
+             network session is what another host made"
+                .to_string(),
+        )
+    }
+
+    /// Serves the world `document`, the one this host's session opened, on `port` (0: any free
+    /// port; the answer names it) to clients that join it ([`NetBackend::join`])
+    /// (`net.host`). `play` says whether the host plays a character of its own meanwhile, as a
+    /// window plays its player (kept from the seats); a host that watches plays none, and
+    /// every character is the seats'. A host without a player, as the command line's server,
+    /// makes nothing of it. The answer says where and that: `{url, port, play}`.
+    fn host(&mut self, port: u16, play: bool, document: &World) -> Result<Value, String> {
+        let _ = (port, play, document);
+        Err("this host cannot serve a world: it has no listening socket".to_string())
+    }
+
+    /// Joins, as a client, the server at `url` (`ws://HOST:PORT/`) that serves the world
+    /// `document`, this host's (`net.join`). `seat` is the seat to return to when this client
+    /// held it before, else a new seat. The answer is the client's first `net.state`.
+    fn join(&mut self, url: &str, seat: Option<u32>, document: &World) -> Result<Value, String> {
+        let _ = (url, seat, document);
+        Err("this host cannot join a server: it has no socket".to_string())
+    }
+
+    /// Leaves the session: a server stops serving and lets its seats go, a client closes its
+    /// connection (`net.leave`). The answer says which it was: `{left: "server" | "client"}`.
+    fn leave(&mut self) -> Result<Value, String> {
+        Err("this host is in no network session to leave".to_string())
+    }
+
+    /// What the link and the prediction counted (`net.profile`): on a client the packets and
+    /// bytes both ways, the round trip, and the prediction's corrections; on a server the
+    /// same per seat.
+    fn profile(&mut self) -> Result<Value, String> {
+        Err("this host is no client of a network session, and serves none".to_string())
+    }
+}
+
+/// The server a client's host only asks (`docs/design/networking.md`, step 5): the host that
+/// joined sends the world's commands to the server as requests over the reliable channel and
+/// runs none of them itself, for the world is the server's (AGENTS.md rule 6: one authority).
+/// What is the player's own (the HUD, the menus) and every command of the host's own still
+/// runs here. The trait is what a window and an MCP server share; the transport behind it is
+/// the host's.
+pub trait Remote {
+    /// Whether `command`, an engine command, goes to the server instead of running here.
+    fn forwards(&self, command: &str) -> bool;
+
+    /// Sends `command` with `params` to the server as a request. The answer at once says it
+    /// was sent (`{sent: true, request: N}`); the server's own answer comes back later
+    /// through the host's channel as a line that names `N`, for whoever asked to read. A host
+    /// that has no channel of its own, and can wait, answers with the server's own reply
+    /// instead (`gamecraft-cli mcp --net`): an `Err` is then the server's refusal. Every
+    /// error names the command, as the host adds nothing to it.
+    fn request(&mut self, command: &str, params: &Value) -> Result<Value, String>;
 }
 
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
@@ -897,9 +1312,20 @@ pub struct Host {
     /// The frame of the window this host is in, for `view.screenshot`; `None` without a
     /// window.
     pub(crate) frame: Option<Box<dyn Frame>>,
+    /// The network session this host takes part in; without one the `net.*` commands say
+    /// that none runs.
+    pub(crate) net: Option<Box<dyn NetBackend>>,
+    /// The server this host only asks: a client's host sends it the world's commands as
+    /// requests and runs none of them itself ([`Remote`]). `None`: every command runs here.
+    pub(crate) remote: Option<Box<dyn Remote>>,
     /// The open project, if the document came from one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project: Option<crate::projects::OpenProject>,
+    /// A project opened with the cells round a view read first (`project.open` with `near`)
+    /// while the rest of its cells is not read yet: they are read, and the project opened
+    /// whole, before any command but a picture ([`crate::projects::Opening`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) opening: Option<crate::projects::Opening>,
     /// Opens the index of a project; without one, `project.query` says an index is needed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) indexer: Option<Box<dyn Indexer>>,
@@ -986,8 +1412,12 @@ impl Host {
             access,
             pictures: None,
             frame: None,
+            net: None,
+            remote: None,
             #[cfg(not(target_arch = "wasm32"))]
             project: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             indexer: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1157,6 +1587,15 @@ impl Host {
         })
     }
 
+    /// Reads the rest of the cells of a project opened round a view (`project.open` with
+    /// `near` or `at_start`) and makes the document whole, as the next command that is not a
+    /// picture would: for a host that reads the document itself before it runs one (a window
+    /// starting its game). Nothing to do, and no error, when nothing waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_the_rest(&mut self) -> Result<(), String> {
+        self.finish_open()
+    }
+
     /// The open project and its folder, if the document came from one on a native host.
     pub fn project(&self) -> Option<(&Project, &Path)> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1177,6 +1616,37 @@ impl Host {
     /// as a change: a host made without a renderer that gets one).
     pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
         self.pictures = Some(pictures);
+    }
+
+    /// The same host, taking part in the network session `net` (`net.state` asks it).
+    pub fn with_net(mut self, net: Box<dyn NetBackend>) -> Host {
+        self.net = Some(net);
+        self
+    }
+
+    /// The network session this host takes part in from now on ([`Host::with_net`]), or none.
+    pub fn set_net(&mut self, net: Option<Box<dyn NetBackend>>) {
+        self.net = net;
+    }
+
+    /// The server this host only asks from now on, or none: then every command runs here
+    /// again ([`Remote`]).
+    pub fn set_remote(&mut self, remote: Option<Box<dyn Remote>>) {
+        self.remote = remote;
+    }
+
+    /// Whether `command` is sent to the server this host asks ([`Remote::forwards`]) instead
+    /// of run here: never a command of the host's own, nor one whose right is `local` (the
+    /// HUD, the menus, the music: the player's own, which stays on the client whatever the
+    /// remote says).
+    pub fn forwards(&self, command: &str) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.forwards(command))
+            && crate::commands::find_host_spec(command).is_none()
+            && self.session.spec(command).is_none_or(|spec| {
+                gamecraft_engine::right_of(command, spec.scope) != gamecraft_engine::Right::Local
+            })
     }
 
     /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.

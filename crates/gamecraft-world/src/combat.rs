@@ -1935,12 +1935,14 @@ pub struct Behaviour {
     /// 15.
     #[serde(skip_serializing_if = "is_fifteen")]
     pub wary_s: f64,
-    /// Whether a patrol crouches while it is wary or alert (`docs/design/ai.md`, *A stance
-    /// from alertness*): from the alertness `wary_at` every input it writes asks for the
-    /// crouch, walking and standing alike, until it is calm again; a stance ordered with a
-    /// `stance:<name>` tag (`gm.order`) wins. One of the AI numbers: a behaviour that sets
-    /// only this one knows its enemies gradually and has a patrol's mode. Default false;
-    /// written only when true.
+    /// Whether a patrol, or a guard (2026-12-11), crouches while it is wary or alert
+    /// (`docs/design/ai.md`, *A stance from alertness*): from the alertness `wary_at` every
+    /// input it writes asks for the crouch, walking and standing alike, until it is calm
+    /// again; a stance ordered with a `stance:<name>` tag (`gm.order`) wins, and so does a
+    /// cover that names a stance (a fallen trunk's, a low wall's). One of the AI numbers: a
+    /// behaviour that sets only this one knows its enemies gradually and has a mode (a
+    /// patrol's as it remembers, a guard's as its alertness is). Default false; written only
+    /// when true.
     #[serde(skip_serializing_if = "is_off")]
     pub crouch_when_wary: bool,
     /// How it chooses the fire mode of its launcher by the range to what it fires at

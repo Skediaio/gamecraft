@@ -9,6 +9,7 @@ never CI's).
 |---|---|
 | `canonical-humanoid.json` | The canonical humanoid skeleton as data: the 74 joints in palette order with parent, stance role, VRM name, body region, the Anny bones each one takes, and `rest`, where each one stands in the rest pose (metres, model space: the base body's places, which the mannequin keeps). `docs/design/skeleton.md` explains it; this file is what scripts and tests read. |
 | `mannequin.py` | Makes `examples/characters/mannequin.glb` in headless Blender 5.2 LTS: a neutral, clothed-looking mannequin on the canonical skeleton, with the skin, the 16 body region meshes, the bone sockets, the stance clips and the locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle`, `crawl`). **The body the engine's tests draw** (since 2026-12-03). |
+| `get_up_clip.py` | Makes `crates/gamecraft-render/tests/fixtures/get-up.clip.json`, a get-up of 2.4 s for the tests of a get-up from a clip (`docs/design/animation.md`, *Getting up from a clip*): from the mannequin's own `pose_prone`, over all fours and both knees, to its `pose_stand`, the key poses between them aimed by hand with two-bone solves. Pure Python, nothing captured (CC0, `ATTRIBUTION.md`). |
 | `base_body.py` | Generates `examples/characters/base-body.glb`: a neutral adult male on the canonical skeleton, from Anny's MakeHuman assets. Kept for now: the mannequin stands on its joints, its gait maths makes the mannequin's clips, and a test compares the two bodies joint by joint. |
 
 ## The mannequin

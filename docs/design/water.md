@@ -3,12 +3,14 @@
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
 Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7); a flow that
 carries bodies along built 2026-12-08 (roadmap M3, water); a river along a line built 2026-12-08
-(roadmap M3, water); diving and breath built 2026-12-08 (roadmap M3, water); sight under water
+(roadmap M3, water) and one that widens and narrows 2026-12-09; a river that cuts its bed into
+the ground built 2026-12-10 (roadmap M3); diving and breath built 2026-12-08 (roadmap M3, water); sight under water
 built 2026-12-09 (roadmap M3, water); the pose in the water and a drowned body at the surface
 built 2026-12-09. Decisions in
 `decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the character,
 and deep water as ground to it*, *Water with a flow carries what is in it*, *A river is a strip
-along a course, with a level per point*, *A diver is a swimmer below the level it floats at; the
+along a course, with a level per point*, *A river's width per point, and a discharge that is
+kept*, *A river can cut its bed into the ground*, *A diver is a swimmer below the level it floats at; the
 breath is state, hashed only while it is kept*, *The pose in the water is the picture's, and a
 drowned body floats with its chest at the surface*, *A line of sight is shorter under water*).
 
@@ -75,8 +77,9 @@ changes them, as the solids are) and, for each character, the depth at its feet
   beyond: `1 - 0.6 * clamp((depth - 0.5) / 1.0, 0, 1)`.
 - **Deeper than 1.5 m is refused**: a character on dry or wadeable ground does not step into it,
   as a wall blocks it; the step is not taken. A character that is in it (placed or dropped there,
-  or the water rose under it) may move, at the slowest share, and so gets out. Without the
-  `swim` block a character keeps the ground under the water (*Swimming*).
+  or the water rose under it) may move, at the slowest share, and so gets out, spending its
+  breath while its head is under the surface (*Diving and breath*, since 2026-12-09). Without
+  the `swim` block a character keeps the ground under the water (*Swimming*).
 
 Rays pass through water unchanged; lines of sight did until 2026-12-09 (*Sight under water*) and
 projectiles until 2026-12-08 (*Rounds in water*). A world without water moves as before, to the
@@ -143,9 +146,11 @@ means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::
 ## Diving and breath
 
 Since 2026-12-08 a swimmer goes under the surface by its input and holds its breath there
-(`gamecraft_sim::dive`; the M3 item *Diving, breath under water and drowning*). Nothing of it is
-in the document but `breath_s`: the rest follows from where the character is and what its input
-asks, as swimming does.
+(`gamecraft_sim::dive`; the M3 item *Diving, breath under water and drowning*), and since
+2026-12-09 the breath is every character's whose head is under water, wading as much as
+swimming or diving (the M3 item *The breath of a character that wades with its head under
+water*). Nothing of it is in the document but `breath_s`: the rest follows from where the
+character is and what its input asks, as swimming does.
 
 **A diver is a swimmer whose feet are below the level it floats at.** There the water is ground
 to it from the bed up to that level:
@@ -166,12 +171,13 @@ to it from the bed up to that level:
 A diver's eye is 0.15 m over the water at the level it floats at (a default character: 1.65 m at
 the eye, 1.5 m under the surface), so it goes under in the first 9 ticks of a dive.
 
-**Its eye going under starts the breath.** From the tick a swimming character's eye is under the
-surface (`dived`) to the tick it comes out (`surfaced`), and until its breath is whole again, it
-keeps a breath:
+**A head under water starts the breath.** The head is where the eye is by the character's stance
+and size (`Sim::eye`), and from the tick a character's eye is under the surface (`dived`) to the
+tick it comes out (`surfaced`), and until its breath is whole again, it keeps a breath. It wades,
+swims or dives, with the `swim` block or without:
 
-- Under water it spends a second of breath a second: `breath_s` in all, the block's number (left
-  out: 30 s, `SWIM_BREATH_DEFAULT_S`).
+- Under water it spends a second of breath a second: `breath_s` in all, the block's number, the
+  block on or off (left out, or no block: 30 s, `SWIM_BREATH_DEFAULT_S`).
 - Out of the water the breath comes back, the whole of it in `BREATH_RECOVER_S` (6 s), however
   long it is: a long breath comes back faster, per second, than a short one.
 - **Out of breath it drowns**: it loses `DROWN_DAMAGE_PER_S` (10) health a second through the
@@ -182,17 +188,23 @@ keeps a breath:
 - **A character that is down spends no breath and drowns not**: a drowned body rises as any
   body without an input does, at the buoyancy speed, and comes to rest where a body lying in
   the water floats, not where a living one hangs: below.
-- A character that only wades, block or none, drowns not, whatever its head is under: the breath
-  is a diver's (*Open*).
+- **A wader drowns as a diver does** (2026-12-09): a short character in water deeper than its eye
+  height, a tall one crouched in waist-deep water and a character dropped into water too deep to
+  wade out of spend their breath there, and drowning while wading is the same death. A head that
+  stays over the surface costs nothing, however deep the water is at the feet: a default
+  character (1.65 m at the eye) wades dry up to 1.5 m, as deep as it wades. The water is never
+  asked of a character that is down before its head went under: a body lying in the water keeps
+  no breath and says nothing.
 
 **It shows, and it hashes only where it is.** `sim.state`, `sim.step` and `entity.get` give a
-diver `diving: {under, eye_depth_m, breath_left_s, breath_s, share}` from the tick its eye went
-under until its breath is whole again, and say nothing otherwise. The state hash counts the
+character under water, a diver's or a wader's, `diving: {under, eye_depth_m, breath_left_s,
+breath_s, share}` from the tick its eye went under until its breath is whole again, and say
+nothing otherwise. The state hash counts the
 breath that is left and whether the eye is under only while such a record exists, as it counts
 the held breath of a shot: a world where nobody goes under water reads and hashes as it did. The
 HUD reads it as `breath.share`, `breath.left_s`, `breath.under` and `breath.eye_depth_m`
-(`hud.md`, *Bindings*). A trigger or a script waits for the edges, each said once a dive, with
-`{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
+(`hud.md`, *Bindings*). A trigger or a script waits for the edges, each said once a going under,
+with `{"event": "dived", "who"?, "target"?}` and `{"event": "surfaced", "who"?, "target"?}` (`who`
 the character, `target` the water area; `control-protocol.md`).
 
 **A drowned body floats with its chest at the surface** (2026-12-09). In deep water the water
@@ -255,8 +267,9 @@ All of it is `f64` with `+`, `-`, `*` and `/` only, in id order, so the state ha
 ## Rivers
 
 A `water` component with a `river` instead of an `outline` is a river (2026-12-08, roadmap M3,
-water; `gamecraft_world::river`): a strip of one width along a course of the ground plane, with a
-level at each of its points and a current that runs along it.
+water; `gamecraft_world::river`): a strip along a course of the ground plane, of one width or
+of a width at each of its points (*A river that widens and narrows*), with a level at each of
+its points and a current that runs along it.
 
 ```json
 {"type": "water", "river": {"points": [[0, 0], [40, 0], [40, 30]], "levels_m": [2, 1.9, 1.8], "width_m": 8, "speed_mps": 1.2}}
@@ -274,6 +287,12 @@ level at each of its points and a current that runs along it.
 - `speed_mps`: how fast the water runs in mid-stream, 0 to 20 m/s (`WATER_FLOW_MAX_MPS`).
   Default 0: still water, which carries nothing, bit for bit as before; written only when it is
   not that.
+- `widths_m`: a width at each point of the course, for a river that widens and narrows: none
+  (the default, not written) or one per point, each 0.1 to 500 m or `null` for a point that
+  takes `width_m` (*A river that widens and narrows*).
+- `bed`: the bed the river cuts into the ground, `{"depth_m": d, "bank_slope": s?,
+  "blend_m": b?}`: none (the default, not written: the ground under the river is whatever the
+  terrain and the roads say) or one (*A river cuts its bed*).
 
 **A level per point, not a fall per metre** (`decisions.md`, 2026-12-08): a river follows a
 valley, whose fall is not the same everywhere. A steep piece between two close points is rapids,
@@ -289,7 +308,8 @@ area of any entity a river (`points` and `levels_m` both needed) or, with an `ou
 an area: the form it had is forgotten, not merged.
 
 **A point is in a river** when it lies within half the width of the course. Of the piece of the
-course it is nearest to (`RiverCourse::place`) the point is said three things:
+course it is nearest to (`RiverCourse::place`) the point is said four things (the fourth, half
+the width there, is `half_width_m`: half of `width_m` in a river of one width):
 
 - **its level**: that of the piece at the station nearest to the point, between the levels of its
   two ends;
@@ -316,9 +336,125 @@ surface.
 **Rapids and weirs are levels, not steps**: the surface falls in a straight line between two
 points and never rises. A weir is two rivers.
 
+### A river that widens and narrows
+
+As built 2026-12-09 (`decisions.md`, *A river's width per point, and a discharge that is kept*).
+A river may name a width at any point of its course:
+
+```json
+{"type": "water", "river": {"points": [[0, 0], [40, 0], [80, 0]], "levels_m": [2, 1.9, 1.8], "width_m": 8, "speed_mps": 1, "widths_m": [null, 4, null]}}
+```
+
+- **The width** at a point is the one `widths_m` names there, and `width_m` where it says
+  `null`; between two points it goes in a straight line along the piece, as the level does. The
+  widths scale with the entity as `width_m` does. A list is one per point or empty; a river
+  whose points all take `width_m` is the river of one width, to the bit.
+- **Who is in the river**: a point within half the width of a piece *at the station of that
+  piece nearest to the point*; of several such pieces the nearest counts, the one downstream of
+  two as near. So each piece is the trapezoid between its two cross-sections, the ends are
+  round with the width of their point, and the outside of a bend is the slice of the disc of
+  the width at the corner. In a river of one width this is the rule above, unchanged.
+- **The flow keeps its discharge.** The depth profile is not changed by the width (the level
+  is the course's and the bed is the terrain's), so the same water through a narrower
+  cross-section runs faster by the ratio of the widths: `speed_mps` is the mid-stream speed
+  where the river is `width_m` wide, and where it is `w` wide the water runs at
+
+  `speed_mps * width_m / w`
+
+  in mid-stream (`RiverCourse::speed_at`): half as wide, twice as fast. Across the river the
+  profile is the same parabola over the width there, a quarter of that speed at the banks.
+  Still water stays still.
+- **Refused**, naming the field: a list that is not one per point (`water.river.widths_m`), a
+  width out of 0.1 to 500 m (`water.river.widths_m[i]`), and a width so narrow that the water
+  would pass 20 m/s there (`WATER_FLOW_MAX_MPS`; the error says the speed and the least width
+  that is allowed).
+- **Commands**: `water.add` and `water.set` take `river.widths_m` (`[w or null, ...]`, metres);
+  `water.set {river: {widths_m: []}}` makes it a river of one width again, and a `water.set`
+  that changes the course keeps the widths, so a course of another number of points needs its
+  widths given too. `area_m2` is the trapezoids' and the half-discs'.
+- **Every reader follows**: depth, wading, swimming, the carry, the ground queries, the
+  navigation mesh's water and a round's splash all ask `RiverCourse::place`. The strip of the
+  picture is drawn with the same widths (*The picture*).
+
+The maths is `+`, `-`, `*` and `/` on `f64`, as the rest of a river's:
+`gamecraft-wasmcheck`'s `river-narrows` scenario plays a river that narrows natively and as
+wasm, and a world whose rivers have no `widths_m` keeps its file and every state hash.
+
 All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt` only, in id order, so the state hash is the
 oracle: `gamecraft-wasmcheck`'s `river-carry` scenario plays a river natively and as wasm. A
 world without a river takes none of the new path: its file and every state hash are as they were.
+
+### A river cuts its bed
+
+As built 2026-12-10 (`decisions.md`, *A river can cut its bed into the ground*). A river may cut
+a bed into the ground: the ground under its water is lowered to a profile across its width.
+
+```json
+{"type": "water", "river": {"points": [[0, 0], [40, 0], [90, 4]], "levels_m": [2, 1.4, 0.5], "width_m": 5, "speed_mps": 1.2, "bed": {"depth_m": 1, "blend_m": 3}}}
+```
+
+- `depth_m`: how deep the water is over the centre line, metres, 0 to 1000
+  (`RIVER_BED_DEPTH_MAX_M`), times the entity's scale in height. Required.
+- `bank_slope`: how far the bank runs out for every metre it rises, 0.1 to 100
+  (`RIVER_BANK_SLOPE_MIN` to `RIVER_BANK_SLOPE_MAX`): 2 is a bank of one in two, 1 one at 45
+  degrees. Scaled as the width is against the height. Default 2 (`RIVER_BANK_SLOPE_DEFAULT`),
+  written only when it is not that.
+- `blend_m`: how far beyond the bank the ground comes back to the terrain, metres, 0 to 1000
+  (`RIVER_BED_BLEND_MAX_M`), times the entity's scale across. 0 is a step at the bank. Default
+  2 (`RIVER_BED_BLEND_DEFAULT_M`), written only when it is not that.
+
+**The profile.** A sample of the ground `across` metres from the centre line (as the water reads
+the point: `RiverCourse::place`, the width at the station of the nearest piece) is lowered to:
+
+- the surface at that station, less the whole `depth_m`, from the centre line out to
+  `half_width - depth_m * bank_slope`: the flat floor of the bed;
+- from there a straight bank up to the surface, reached exactly at the water's edge (`half_width`
+  out). A river too narrow for its banks at that slope (`depth_m * bank_slope` past half the
+  width) has no floor: its bed is a V;
+- beyond the bank, where the ground stands above the surface, down to the surface over
+  `blend_m` with a smoothstep.
+
+`depth_m` is the *least* depth of the middle, never the exact depth of every point: **the cut
+takes away and never fills**. Where the terrain already lies below the profile the ground stays
+as it is (a river already running in a hollow), and on a slope the cut is in the upper bank only.
+
+**Where rivers meet** the deeper cut counts, of two whose beds reach one sample.
+
+**The order with roads is fixed**: every road that levels the ground is applied first, then the
+rivers cut their beds out of the ground the roads made (`gamecraft-world/src/ground.rs`,
+`level`). A road that fords the river is cut down to the bed where the water is, and level
+elsewhere; a river never lifts what a road lowered, since a cut only lowers.
+
+**Derived, never stored** (`gamecraft-world/src/bed.rs`, `RiverBed`, `Cutter`): as a road's
+levelling, the bed is made again with the ground (`World::build_ground`) and follows the river's
+entity (turned and scaled with it). A sample's cut height reads that sample alone, so a partial
+rebuild is bit for bit the whole build, and the terrain's own field is kept beside the ground
+(`gamecraft_world::Ground::natural`) while a road levels or a river cuts. The maths is `+`, `-`,
+`*`, `/` and `sqrt` on `f64`: the `river-bed` scenario of `gamecraft-wasmcheck` plays a walker
+stopped at the wading depth and a swimmer crossing, natively and as wasm. A river without `bed`
+writes nothing, cuts nothing and hashes as before.
+
+**Every reader of the ground sees it**, for they all read the one field: `query.ground_height`
+and `query.ground` (the ground is the bed, the water as deep as the bed is below the surface),
+a character (wading in over the bank, swimming where the water is deeper than it wades), a
+vehicle's wheels, a ray, the navigation mesh (its water is where the bed is below the level: a
+walker finds no way across a deep river, a swimmer crosses) and the picture (the terrain mesh is
+the ground with the valley in it, the strip of water lies in the valley: *The picture*).
+
+**Commands**: `water.add` and `water.set` take `river.bed` as above; `water.set {river: {bed:
+{depth_m: 2}}}` changes the fields it names and keeps the rest (the bank and the blend), as
+`water.set` does for a river, and `water.set {river: {bed: null}}` takes the bed away: the
+ground is what the terrain and the roads say again. A river made by `water.set` keeps the bed
+it had. While a simulation runs the command acts on the running world, and the document waits
+until the result is kept.
+
+**Refused**, naming the field: a `depth_m` that is not a finite number from 0 to 1000
+(`water.river.bed.depth_m`), a `bank_slope` outside 0.1 to 100 (`water.river.bed.bank_slope`),
+a `blend_m` outside 0 to 1000 (`water.river.bed.blend_m`); a `bed` that is not `null` or an
+object (`river.bed`), one without `depth_m` or with a field that does not exist (`river.bed`).
+**The work is capped**: a river may cut at most `RIVER_BED_WORK_MAX` (16 777 216) terrain
+samples over the boxes of its pieces grown by its reach, and `World::validate` refuses more,
+naming `water.river.bed`, so a command that would make one changes nothing.
 
 ## Asking
 
@@ -462,6 +598,22 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
   twice reads darker. The kite stays at the level of the piece before, where the course counts
   the piece after for the half of it next to the corner: centimetres on a gently falling
   river. A sharper bend, a hairpin or a shorter piece keeps the overlap there.
+  A river with a bed (2026-12-10) lies in the valley it cut: the terrain mesh is drawn from
+  the ground with the bed in it, and the strip lies at its level over the floor. The strip
+  covers the whole width of the river, where the water is and where a bank of the profile
+  stands above the surface; the opaque terrain hides it there. The banks are painted as any
+  ground is, by its slope (`gamecraft_render::mesh::layer_weights`: all grass to 20 degrees
+  and none past 35, rock from 30 and all rock at 45), so a bank of one for one (`bank_slope`
+  1) and a blend as steep as the ground beside it is high (`blend_m` 2 up a meadow 2 m above
+  the river) read as light rock, and shallow water over that rock is bluer than the meadow
+  but brighter (looked at on a software adapter, 2026-12-10). Grass down to the water wants
+  gentler ground: a `bank_slope` of 3 or more and a `blend_m` of about three times the height
+  of the ground above the river.
+  A river that widens and narrows (2026-12-09) is drawn with its widths: each piece is the
+  trapezoid between its cross-sections, the half-discs and the slices outside the bends have
+  the width at their point. A bend is cut only where the river has one width from the point
+  before it to the point after it; where it widens or narrows through a bend the two pieces
+  keep their overlap inside it.
   One item has one reflection plane, at the top of what is visible of it, so its planar
   reflections are right (within VisionCraft's 5 cm) only near that height and fall back to the
   screen's or the sky's further down the course; a river's current does not reach the picture,
@@ -547,10 +699,10 @@ standing in the water) and `render-swim-pose-poses.png` (the same five without t
   a metre going down), and a first-person camera is not in the drawn head while it dives. The
   simulation's model of a diver would have to change for the two to agree.
 - Currents beyond a river's profile (a flow that varies over an area, an eddy behind a rock, a
-  flow that changes over time, a river that widens and narrows: its width is one number); boats.
-- The breath of a character that wades with its head under water (a short character in its
-  deepest wading water): it drowns not, with the block or without; per-character wading depths
-  when a pack needs them.
+  flow that changes over time); boats. A river that widens keeps its discharge by its width
+  alone: its depth does not enter (a pool is not slower for being deep), and the water does not
+  turn towards the narrowing (it runs along the piece). The cut of a bend the river widens
+  through (*The picture*).
 - The numbers of a dive (1 m/s down and up, 0.5 m/s buoyant, 10 health a second out of breath,
   a drowned body 0.3 m under the surface) are estimates, to be measured.
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
@@ -559,8 +711,9 @@ standing in the water) and `render-swim-pose-poses.png` (the same five without t
   at the top of its visible bounds, so a long river reflects planar only near that height; one
   plane per height band of an item, or per visible cluster, is a feature for VisionCraft. A
   flowing river or outlined area drawn flowing (the sea's flow reaches VisionCraft, a pond's and
-  a river's do not), a river that shapes the terrain (a bed cut into the ground: today the ground
-  under a river is whatever the terrain says), a coastline for the endless ground, ice as ground
+  a river's do not), ~~a river that shapes the terrain (a bed cut into the ground)~~ (built
+  2026-12-10, *A river cuts its bed*; open still: a bed the flow deepens over time, a river that
+  lays down gravel or silt), a coastline for the endless ground, ice as ground
   to walk on; the sound of water beyond a splash (swimming strokes, rain on water, a current: a
   splash itself sounds since 2026-12-08, `sound.md`, *The splash*).
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths

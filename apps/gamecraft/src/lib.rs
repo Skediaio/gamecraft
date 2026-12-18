@@ -13,6 +13,8 @@
 //! - `control` (native only) is where those lines come from and how each is answered between
 //!   two frames, with the window's frame for `view.screenshot` and what the latest frame
 //!   played for `graph.state`.
+//! - `asset_reader` (native only) reads the files of the open project's models on threads the
+//!   window owns while frames are drawn, and hands them over in the order asked.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //! - [`bundled`] (native) reads the marker of a game an export put beside the program, which
@@ -20,13 +22,16 @@
 //!   itself (`web`), which the page's head names.
 //! - [`heightmap`] loads the ground the same way (the tiles of the world's heightmap), and
 //!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
+//! - [`stream_budget`] is the memory budget the page in a browser streams its cells within:
+//!   an eighth of what the browser says the device has, `?memory=<MiB>` over it.
 //!
 //! - [`audio`] plays what the listener hears as the picture shows it reaching the ear: a
 //!   pack's samples or the window's own, through Web Audio in the browser, a speaker behind
 //!   the cargo feature `native-audio` (on in the release binaries), or nothing (`audio::NullBackend`).
 //!
 //! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
-//! [`assets`], [`heightmap`], [`keys`], [`limited`], [`audio`]) are tested without a GPU.
+//! [`assets`], [`heightmap`], [`keys`], [`limited`], [`audio`], [`stream_budget`]) are tested
+//! without a GPU.
 
 // The window is outside the deterministic core (layers L0 to L3): its camera and interpolation
 // maths is for display only and never reaches a simulation result, so the platform's sines are
@@ -35,6 +40,8 @@
 
 pub mod app;
 pub mod args;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod asset_reader;
 pub mod assets;
 pub mod audio;
 pub mod bundled;
@@ -51,6 +58,7 @@ pub mod notices;
 pub mod pad;
 pub mod pose;
 pub mod rig;
+pub mod stream_budget;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
 mod web;

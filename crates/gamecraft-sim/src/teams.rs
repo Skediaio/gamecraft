@@ -28,7 +28,13 @@
 //!   bound is ranked by what bounding needs, and the cover query is asked for the covers
 //!   that lie towards the threat ([`crate::cover::CoverAsk::towards`], 2026-12-07): by score
 //!   alone the nearest covers took the budget, and a row of cover ahead was never checked,
-//!   so a team could not bound through two rows. Nobody fires while a team mate crosses its
+//!   so a team could not bound through two rows. A cover to bound to is a place behind a
+//!   solid or one the relief of the terrain hides
+//!   ([`crate::cover::CoverPoint::hidden_by_the_relief`], 2026-12-11): where no solid is in
+//!   reach the team bounds along the relief, from fold to fold (a bound along it closes on
+//!   the threat by half the length of its way at least: by progress alone the team shuttled
+//!   along the last fold), and a member without dead ground ahead holds behind the cover it
+//!   has. Nobody fires while a team mate crosses its
 //!   line of fire ([`HOLD_FIRE_ANGLE_DEG`]). The behaviours make the inputs (`behaviour.rs`,
 //!   *Teams*).
 //!
@@ -38,6 +44,14 @@
 //!   last knew it; once nobody knows any enemy at all for [`CONTACT_LOST_S`], that is said
 //!   once as `contact_lost`. A contact that returns within the time is the same contact.
 //!   What is kept to say it is a report of the state, never a decision: it is in no hash.
+//! - **Reporting what was seen** ([`crate::reports`], 2026-12-11): the tick a member first
+//!   sees, by its own eyes, an enemy it has noticed that nobody of its team reported in this
+//!   contact, it says once what it sees as a `report` event: who, which enemy and where, how
+//!   many, the bearing and the distance, and the named zone the enemy stands in. Each enemy
+//!   is reported once a contact (kept beside the contact's own report, in no hash); a lost
+//!   contact arms the reports again. And the contact is **reported again when it changed**:
+//!   an enemy that moved, a count that differs, an enemy down, at most once every
+//!   `report_every_s` of the team ([`crate::reports`], *Reported again*).
 //! - **A leader that waits** ([`waiting`], 2026-12-08): out of contact, a follower further
 //!   than [`WAIT_FOR_M`] behind its place, counted along the leader's facing, has the leader
 //!   stand until it is within [`WAIT_UNTIL_M`] of it again, for at most [`WAIT_MAX_S`]: a
@@ -52,7 +66,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::{StateHasher, yaw_forward};
-use gamecraft_world::{BehaviourMode, Entity, EntityId, Formation, World};
+use gamecraft_world::{BehaviourMode, Entity, EntityId, Formation, Team, World};
 use serde::Serialize;
 
 use crate::ai::{CoverPhase, Knowledge};
@@ -439,6 +453,10 @@ pub(crate) struct ContactReport {
     entity: EntityId,
     enemy: EntityId,
     position: [f64; 3],
+    /// What was said of the contact ([`crate::reports::Said`]): each enemy is reported once
+    /// a contact, and again when it moved, a member's count changed or it went down, as the
+    /// team's numbers bound it. Kept beside the rest, in no hash.
+    reports: crate::reports::Said,
 }
 
 impl Default for ContactReport {
@@ -449,6 +467,7 @@ impl Default for ContactReport {
             entity: EntityId(0),
             enemy: EntityId(0),
             position: [0.0; 3],
+            reports: crate::reports::Said::default(),
         }
     }
 }
@@ -459,6 +478,19 @@ impl Default for ContactReport {
 pub(crate) struct Contacts {
     teams: BTreeMap<EntityId, ContactReport>,
     lone: BTreeMap<EntityId, ContactReport>,
+}
+
+impl Contacts {
+    /// For the tests of the hash: makes every contact's last report this tick, so that no
+    /// repeat is due, however the contact changes.
+    #[cfg(test)]
+    pub(crate) fn hush(&mut self, tick: u64) {
+        for r in self.teams.values_mut().chain(self.lone.values_mut()) {
+            if r.reports.last_tick.is_some() {
+                r.reports.last_tick = Some(tick);
+            }
+        }
+    }
 }
 
 /// Whether `id` is a behaviour on its own this tick: a character that stands, with a
@@ -539,7 +571,10 @@ impl Contacts {
 /// then, while any reacts or knows any enemy at all, whom the episode is about follows the
 /// best informed; once none does for [`CONTACT_LOST_S`], a `contact_lost` is raised, naming
 /// the member, the enemy and the place it last knew. A contact that returns within the time
-/// is the same contact.
+/// is the same contact. While the contact lasts, the members say what they see
+/// ([`crate::reports::raise`]): the `contact` is said first, the reports after it, and
+/// again when the contact changed, by the team's numbers ([`gamecraft_world::ReportRule`];
+/// a behaviour on its own by the engine's defaults).
 fn episode(
     team: Option<EntityId>,
     deciding: &[EntityId],
@@ -549,6 +584,14 @@ fn episode(
     raised: &mut Vec<EventKind>,
     tick: u64,
 ) {
+    let speaking = crate::reports::Speaking {
+        team,
+        tick,
+        rule: team
+            .and_then(|id| world.entity(id))
+            .and_then(Entity::team)
+            .map_or(gamecraft_world::ReportRule::DEFAULT, Team::report_rule),
+    };
     // (member, enemy, where it last knew it, whether the member reacts to an enemy).
     let mut known: Vec<(EntityId, EntityId, [f64; 3], bool)> = Vec::new();
     for &m in deciding {
@@ -596,6 +639,14 @@ fn episode(
         report.entity = entity;
         report.enemy = enemy;
         report.position = position;
+        crate::reports::raise(
+            &speaking,
+            deciding,
+            world,
+            brains,
+            &mut report.reports,
+            raised,
+        );
         return;
     }
     if let Some(&(entity, enemy, position, _)) =
@@ -618,7 +669,16 @@ fn episode(
             });
             *report = ContactReport::default();
         }
+        return;
     }
+    crate::reports::raise(
+        &speaking,
+        deciding,
+        world,
+        brains,
+        &mut report.reports,
+        raised,
+    );
 }
 
 /// Has every leader that waits for a follower do so or go on ([`waiting`], the module docs),

@@ -2,9 +2,12 @@
 //! the crouch input at a named speed, down to the bed, rises with the jump input and, with
 //! neither, more slowly to the level it floats at; its eye going under starts its breath, which
 //! comes back at the surface, and out of breath it loses health until it goes down by
-//! drowning; the same run twice ends on the same hash; wading drowns nobody, whatever is under;
-//! a body that is down in deep water rises to float with its chest at the surface, a flow
-//! carries it along, and the living and the wadeable are as they were.
+//! drowning; the same run twice ends on the same hash; a body that is down in deep water rises
+//! to float with its chest at the surface, a flow carries it along, and the living and the
+//! wadeable are as they were. Since 2026-12-09 the breath is every character's whose head is
+//! under water: a short one wading in water deeper than its eye drowns as a diver does, with
+//! the `swim` block or without, while a tall one in the same water does not, and crouched in
+//! waist-deep water a character spends its breath and standing up brings it back.
 
 #![allow(
     clippy::unwrap_used,
@@ -108,6 +111,25 @@ fn river(level: f64, flow: [f64; 2]) -> World {
         })
         .unwrap();
     world
+}
+
+/// A character of `character` with no `swim` block and `health` (100) at `position`: a
+/// wader, which never swims.
+fn wader_as(world: &mut World, position: [f64; 3], character: Character) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "wader".into(),
+            position,
+            components: vec![
+                Component::Character(Character {
+                    swim: None,
+                    ..character
+                }),
+                Component::Health(Health::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
 }
 
 /// One tick, with the events of it.
@@ -471,9 +493,11 @@ fn a_diver_swims_under_water_out_of_the_pond_and_is_a_walker_again() {
 }
 
 #[test]
-fn wading_drowns_nobody_and_a_float_depth_past_the_bed_makes_no_diver() {
+fn a_float_depth_past_the_bed_makes_no_swimmer_and_a_head_over_the_water_keeps_no_breath() {
     // A character 6 m at the eye that hangs 5 m under the surface, in water 3 m deep: the
-    // level it would float at lies under the bed, so it wades, and a crouch is a crouch.
+    // level it would float at lies under the bed, so it wades, and a crouch is a crouch. Its
+    // head stays over the surface, crouched too (3.3 m): with the block on and a breath of a
+    // second, twenty seconds in the water cost it nothing.
     let mut world = pond(3.0);
     let tall = diver_as(
         &mut world,
@@ -506,7 +530,7 @@ fn wading_drowns_nobody_and_a_float_depth_past_the_bed_makes_no_diver() {
     assert!((pos(&sim, tall)[1]).abs() < 1e-9, "on the bed, as a wader");
     assert!(
         sim.diving(tall).is_none(),
-        "no dive where it does not float"
+        "no breath where its head never goes under"
     );
     assert_eq!(health(&sim, tall), 100.0);
     assert!(
@@ -514,39 +538,316 @@ fn wading_drowns_nobody_and_a_float_depth_past_the_bed_makes_no_diver() {
             .iter()
             .all(|event| !matches!(event.kind, EventKind::Dived { .. }))
     );
+}
 
-    // A character 1 m at the eye in water as deep as it wades (1.5 m): its head is under the
-    // surface, and it drowns not: the breath is a diver's, and it wades.
-    let mut world = pond(1.5);
-    let short = diver_as(
-        &mut world,
-        [7.0, 0.0, 0.0],
-        Swim {
-            float_depth_m: 0.5,
-            breath_s: Some(1.0),
-            ..Swim::on()
-        },
-        Character {
-            eye_height_m: 1.0,
-            height_m: 1.2,
-            ..Character::default()
-        },
+#[test]
+fn a_short_character_wading_with_its_head_under_water_drowns_and_a_tall_one_does_not() {
+    // Water as deep as a character wades, 1.5 m, and in it, on the bed, three characters a
+    // metre at the eye and one of two metres. The short ones have their heads under water and
+    // spend their breath there as a diver does: with the `swim` block on (it wades: water it
+    // only wades in made no swimmer of it), with the block off (its number counts all the
+    // same) and without any block (the engine's 30 s). The tall one's head is over the
+    // surface: nothing is kept, nothing is said and nothing is lost.
+    const LEVEL: f64 = 1.5;
+    let short = || Character {
+        eye_height_m: 1.0,
+        height_m: 1.2,
+        ..Character::default()
+    };
+    let tall = || Character {
+        eye_height_m: 2.0,
+        height_m: 2.2,
+        ..Character::default()
+    };
+    let play = || {
+        let mut world = pond(LEVEL);
+        let on = diver_as(
+            &mut world,
+            [7.0, 0.0, 0.0],
+            Swim {
+                float_depth_m: 0.5,
+                breath_s: Some(10.0),
+                ..Swim::on()
+            },
+            short(),
+        );
+        let off = diver_as(
+            &mut world,
+            [7.0, 0.0, 4.0],
+            Swim {
+                enabled: false,
+                float_depth_m: 0.5,
+                breath_s: Some(5.0),
+                ..Swim::on()
+            },
+            short(),
+        );
+        let bare = wader_as(&mut world, [7.0, 0.0, 8.0], short());
+        let high = wader_as(&mut world, [7.0, 0.0, -4.0], tall());
+        let mut sim = Sim::new(world).unwrap();
+        settle(&mut sim);
+        let mut events = sim.take_events();
+        let mut hashes = vec![sim.state_hash()];
+        for id in [on, off, bare, high] {
+            assert!(pos(&sim, id)[1].abs() < 1e-9, "on the bed");
+        }
+        assert_ne!(sim.swimming(on), Some(true), "it wades");
+        assert_ne!(sim.swimming(off), Some(true), "it wades");
+        assert_eq!(sim.swimming(bare), None, "no block: it never swims");
+        // The first tick under water: `dived` once each, and the breath is theirs, by its
+        // block: the block's number, on or off, and the engine's without one.
+        for (id, breath_s) in [(on, 10.0), (off, 5.0), (bare, SWIM_BREATH_DEFAULT_S)] {
+            assert_eq!(
+                count(
+                    &events,
+                    |k| matches!(k, EventKind::Dived { who, .. } if *who == id)
+                ),
+                1,
+                "{events:?}"
+            );
+            let diving = sim.diving(id).unwrap();
+            assert!(diving.under, "{diving:?}");
+            assert!(
+                (diving.eye_depth_m - (LEVEL - 1.0)).abs() < 1e-9,
+                "{diving:?}"
+            );
+            assert_eq!(diving.breath_s, breath_s);
+            assert!((diving.left_s - (breath_s - DT)).abs() < 1e-9, "{diving:?}");
+            assert!((diving.share - (breath_s - DT) / breath_s).abs() < 1e-12);
+        }
+        // Five seconds of breath and ten of health: with the block off it goes down by
+        // drowning after fifteen seconds under water, and loses nothing while it has breath.
+        events.extend(run(&mut sim, 280));
+        assert_eq!(health(&sim, off), 100.0, "no damage while it has breath");
+        assert!(
+            sim.diving(off).unwrap().left_s > 0.3,
+            "{:?}",
+            sim.diving(off)
+        );
+        hashes.push(sim.state_hash());
+        let (ticks, more) = until(&mut sim, 1200, |s| s.world().entity(off).unwrap().is_down());
+        events.extend(more);
+        assert!(
+            (614..=626).contains(&ticks),
+            "ten seconds of health, less the five that went by: {ticks}"
+        );
+        hashes.push(sim.state_hash());
+        // Ten seconds of breath with the block on: twenty seconds under water in all, ten of
+        // breath and ten of health, so five seconds after the other one.
+        let (ticks, more) = until(&mut sim, 1200, |s| s.world().entity(on).unwrap().is_down());
+        events.extend(more);
+        assert!((294..=306).contains(&ticks), "five seconds more: {ticks}");
+        hashes.push(sim.state_hash());
+        // The engine's thirty seconds without a block: forty seconds in all, twenty more.
+        let (ticks, more) = until(&mut sim, 1800, |s| {
+            s.world().entity(bare).unwrap().is_down()
+        });
+        events.extend(more);
+        assert!(
+            (1194..=1206).contains(&ticks),
+            "twenty seconds more: {ticks}"
+        );
+        hashes.push(sim.state_hash());
+        // Down, they stay down: no breath is spent for a body that is down, and no second
+        // `down`.
+        events.extend(run(&mut sim, 600));
+        hashes.push(sim.state_hash());
+        (sim, [on, off, bare, high], events, hashes)
+    };
+    let (sim, [on, off, bare, high], events, hashes) = play();
+    let (_, _, events_again, hashes_again) = play();
+    assert_eq!(hashes, hashes_again, "the same run twice, stage by stage");
+    assert_eq!(events, events_again);
+    for id in [on, off, bare] {
+        assert!(sim.world().entity(id).unwrap().is_down(), "{events:?}");
+        assert_eq!(health(&sim, id), 0.0, "dead is dead");
+    }
+    // Drowning while wading is the death of a diver: the character its own author, the water
+    // the cause, and no hit that downed it. Each went under once, and never came out.
+    let downs: Vec<&Event> = events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::Down { .. }))
+        .collect();
+    assert_eq!(downs.len(), 3, "{events:?}");
+    for event in downs {
+        let EventKind::Down {
+            who,
+            target,
+            zone,
+            delayed,
+            cause,
+            ..
+        } = &event.kind
+        else {
+            panic!("{event:?}")
+        };
+        assert_eq!(who, target, "its own author: {event:?}");
+        assert!(zone.is_none() && *delayed, "{event:?}");
+        assert_eq!(*cause, Some(Cause::Drowning), "{event:?}");
+    }
+    for id in [on, off, bare] {
+        assert_eq!(
+            count(
+                &events,
+                |k| matches!(k, EventKind::Dived { who, .. } if *who == id)
+            ),
+            1,
+            "{events:?}"
+        );
+    }
+    assert_eq!(
+        count(&events, |k| matches!(k, EventKind::Surfaced { .. })),
+        0
     );
-    let mut sim = Sim::new(world).unwrap();
-    settle(&mut sim);
-    assert_eq!(sim.swimming(short), Some(false), "it wades");
-    assert!(
-        sim.eye(short).unwrap()[1] < 1.5,
-        "its eye is under the surface"
+    // The tall one in the same water: no breath kept, nothing said, nothing lost, on its feet.
+    assert!(sim.diving(high).is_none());
+    assert_eq!(health(&sim, high), 100.0);
+    assert!(!sim.world().entity(high).unwrap().is_down());
+    assert_eq!(
+        count(
+            &events,
+            |k| matches!(k, EventKind::Dived { who, .. } if *who == high)
+        ),
+        0
     );
-    let events = run(&mut sim, 1200);
-    assert!(sim.diving(short).is_none(), "no breath kept");
-    assert_eq!(health(&sim, short), 100.0, "and nothing lost");
-    assert!(
-        events
-            .iter()
-            .all(|event| !matches!(event.kind, EventKind::Dived { .. }))
-    );
+}
+
+#[test]
+fn crouching_in_waist_deep_water_spends_breath_and_standing_up_brings_it_back() {
+    // Water 1.2 m deep, to the waist of a character of 1.65 m at the eye: standing, its head
+    // is over the surface and nothing is spent; crouched, at 0.55 of its height (0.91 m at
+    // the eye), its head is under, and it spends its breath; standing up brings it back, the
+    // whole of it in six seconds. The same crouch on dry land keeps no breath.
+    const LEVEL: f64 = 1.2;
+    const EYE: f64 = 1.65;
+    let play = || {
+        let mut world = pond(LEVEL);
+        let wet = wader_as(&mut world, [7.0, 0.0, 0.0], Character::default());
+        let dry = wader_as(&mut world, [-5.0, 0.0, 0.0], Character::default());
+        let mut sim = Sim::new(world).unwrap();
+        settle(&mut sim);
+        let mut events = sim.take_events();
+        let mut hashes = vec![sim.state_hash()];
+        let dived_of = |events: &[Event], who: EntityId| {
+            count(
+                events,
+                |k| matches!(k, EventKind::Dived { who: w, .. } if *w == who),
+            )
+        };
+        let surfaced_of = |events: &[Event], who: EntityId| {
+            count(
+                events,
+                |k| matches!(k, EventKind::Surfaced { who: w, .. } if *w == who),
+            )
+        };
+        // Standing in waist-deep water: its head is over the surface. A second of it: nothing.
+        events.extend(run(&mut sim, 60));
+        assert!(sim.diving(wet).is_none() && sim.diving(dry).is_none());
+        assert_eq!(
+            dived_of(&events, wet) + dived_of(&events, dry),
+            0,
+            "{events:?}"
+        );
+        hashes.push(sim.state_hash());
+        // The crouch by name, its middle notch: the body sinks, and from the tick its eye is
+        // under the surface it spends its breath: `dived`, once.
+        let crouch = Input {
+            stance: Stance::Crouch,
+            stance_height: 0.5,
+            ..Input::default()
+        };
+        for id in [wet, dry] {
+            sim.set_input(id, crouch.clone()).unwrap();
+        }
+        let (went, more) = until(&mut sim, 120, |s| s.diving(wet).is_some_and(|d| d.under));
+        events.extend(more);
+        assert!(
+            (6..=14).contains(&went),
+            "under as the body sinks, in a quarter of a second: {went}"
+        );
+        assert_eq!(dived_of(&events, wet), 1, "{events:?}");
+        assert!(sim.diving(dry).is_none(), "a crouch on dry land is no dive");
+        // Three seconds crouched: 0.29 m under the surface, the tick it went under and the 180
+        // since spent of its breath, and no health lost.
+        events.extend(run(&mut sim, 180));
+        let diving = sim.diving(wet).unwrap();
+        assert!(diving.under, "{diving:?}");
+        assert!(
+            (diving.eye_depth_m - (LEVEL - 0.55 * EYE)).abs() < 1e-3,
+            "{diving:?}"
+        );
+        assert!(
+            (diving.left_s - (SWIM_BREATH_DEFAULT_S - 181.0 * DT)).abs() < 1e-9,
+            "{diving:?}"
+        );
+        assert_eq!(diving.breath_s, SWIM_BREATH_DEFAULT_S);
+        assert_eq!(sim.posture(wet).unwrap().stance(), Stance::Crouch);
+        assert_eq!(health(&sim, wet), 100.0);
+        hashes.push(sim.state_hash());
+        // Standing up: every tick until its eye is out spends its breath, `surfaced` says the
+        // tick it comes out, and from that tick the breath comes back.
+        for id in [wet, dry] {
+            sim.set_input(id, Input::default()).unwrap();
+        }
+        let spent_before = sim.diving(wet).unwrap().left_s;
+        let mut came = 0;
+        let out;
+        loop {
+            came += 1;
+            events.extend(tick(&mut sim));
+            let d = sim.diving(wet).unwrap();
+            if !d.under {
+                out = d.left_s;
+                assert_eq!(d.eye_depth_m, 0.0, "{d:?}");
+                break;
+            }
+            assert!(
+                (d.left_s - (spent_before - f64::from(came) * DT)).abs() < 1e-9,
+                "every tick under spends its breath: {d:?}"
+            );
+            assert!(came < 120, "still under after {came} ticks");
+        }
+        assert!(
+            (13..=22).contains(&came),
+            "out as the body rises, in a third of a second: {came}"
+        );
+        // `surfaced` says the tick it comes out; that tick spends nothing and is the first to
+        // bring breath back.
+        assert_eq!(surfaced_of(&events, wet), 1, "{events:?}");
+        assert!(
+            (out - (spent_before - f64::from(came - 1) * DT
+                + SWIM_BREATH_DEFAULT_S / BREATH_RECOVER_S * DT))
+                .abs()
+                < 1e-9,
+            "the tick it came out spent nothing and already brought some back: {out} after {came} ticks"
+        );
+        hashes.push(sim.state_hash());
+        // The rest comes back at the same rate, the whole of it within six seconds, and then
+        // nothing is kept. Nothing was lost.
+        let per_tick = SWIM_BREATH_DEFAULT_S / BREATH_RECOVER_S * DT;
+        let (whole, more) = until(&mut sim, 400, |s| s.diving(wet).is_none());
+        events.extend(more);
+        assert!(
+            (f64::from(whole) - (SWIM_BREATH_DEFAULT_S - out) / per_tick).abs() <= 1.5,
+            "what is left comes back at {per_tick} a tick: {whole} ticks"
+        );
+        assert!(
+            whole <= (BREATH_RECOVER_S / DT) as u32,
+            "whole again within six seconds: {whole}"
+        );
+        assert_eq!(health(&sim, wet), 100.0);
+        assert_eq!(sim.posture(wet).unwrap().stance(), Stance::Stand);
+        assert!(sim.diving(dry).is_none());
+        assert_eq!(dived_of(&events, dry) + surfaced_of(&events, dry), 0);
+        hashes.push(sim.state_hash());
+        (sim, wet, dry, events, hashes)
+    };
+    let (sim, wet, dry, events, hashes) = play();
+    let (_, _, _, events_again, hashes_again) = play();
+    assert_eq!(hashes, hashes_again, "the same run twice, stage by stage");
+    assert_eq!(events, events_again);
+    assert_eq!(sim.diving(wet), None);
+    assert_eq!(sim.diving(dry), None);
 }
 
 #[test]

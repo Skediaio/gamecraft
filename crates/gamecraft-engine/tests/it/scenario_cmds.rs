@@ -12,6 +12,7 @@
 use crate::common;
 
 use common::{example, playing, refuse};
+use gamecraft_engine::{CommandError, Recipient};
 use gamecraft_world::{ObjectiveStatus, VarValue};
 use serde_json::json;
 
@@ -353,6 +354,81 @@ fn messages_show_while_playing_and_expire() {
     s.run("sim.step", &json!({"seconds": 0.5})).unwrap();
     let state = s.run("sim.state", &json!({})).unwrap();
     assert_eq!(state["messages"], json!([]), "expired at 1 s");
+}
+
+/// The messages are numbered from one, never again (also not over a `sim.start`), so a host
+/// that shows elsewhere what the session shows its players is given only those shown since
+/// it last looked: with the words, who they are for and whom they reach now.
+#[test]
+fn messages_are_numbered_so_a_host_is_given_only_those_shown_since_it_looked() {
+    let mut s = example();
+    assert!(s.messages_since(0).is_empty(), "nothing plays");
+    s.run("sim.start", &json!({})).unwrap();
+    let at_start: Vec<u64> = s.messages_since(0).iter().map(|m| m.seq).collect();
+    let last = at_start.last().copied().unwrap_or(0);
+    s.run("message.show", &json!({"text": "One", "seconds": 60}))
+        .unwrap();
+    let scout = s.document().find("Scout").unwrap();
+    s.run(
+        "message.show",
+        &json!({"text": "Two", "to": "Scout", "seconds": 60, "role": "objective"}),
+    )
+    .unwrap();
+    let shown = s.messages_since(last);
+    assert_eq!(
+        shown.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [last + 1, last + 2]
+    );
+    let (one, two) = (&shown[0], &shown[1]);
+    assert_eq!(one.text, "One");
+    assert!(one.to.is_none() && one.recipients.is_none() && one.role.is_none());
+    let tick = s.live().unwrap().tick();
+    assert_eq!(
+        (two.text.as_str(), two.until_tick, two.until_s),
+        ("Two", tick + 3600, 60.0)
+    );
+    assert_eq!(two.to, Some(Recipient::Entity(scout)));
+    assert_eq!(two.recipients, Some(vec![scout]));
+    assert_eq!(two.role.as_ref().map(|role| role.name()), Some("objective"));
+    assert!(two.by_key.is_none());
+    assert!(s.messages_since(two.seq).is_empty(), "nothing newer");
+    assert_eq!(s.messages_since(one.seq).len(), 1);
+    // Expired ones are not given either.
+    s.run("sim.step", &json!({"ticks": 3600})).unwrap();
+    assert!(s.messages_since(0).is_empty(), "over");
+
+    // A message a failed transaction took back is not shown, and its number is not given again.
+    let taken: Result<(), CommandError> = s.transaction(|s| {
+        s.run(
+            "message.show",
+            &json!({"text": "Taken back", "seconds": 60}),
+        )?;
+        Err(CommandError::Failed("no".into()))
+    });
+    assert!(taken.is_err());
+    assert!(s.messages_since(0).iter().all(|m| m.text != "Taken back"));
+    s.run("message.show", &json!({"text": "Three", "seconds": 60}))
+        .unwrap();
+    let three = s.messages_since(two.seq);
+    assert_eq!(three.len(), 1);
+    assert_eq!(
+        (three[0].seq, three[0].text.as_str()),
+        (two.seq + 2, "Three")
+    );
+
+    // Not over a restart either: a new run shows nothing, and its first message is the next.
+    s.run("sim.stop", &json!({})).unwrap();
+    assert!(s.messages_since(0).is_empty(), "nothing plays");
+    s.run("sim.start", &json!({})).unwrap();
+    let newest = s.messages_since(0).last().map_or(three[0].seq, |m| m.seq);
+    s.run("message.show", &json!({"text": "Four"})).unwrap();
+    let four = s.messages_since(newest);
+    assert_eq!(four.len(), 1);
+    assert_eq!(four[0].seq, newest + 1);
+    assert!(
+        four[0].seq > three[0].seq,
+        "a restart gives no number again"
+    );
 }
 
 #[test]

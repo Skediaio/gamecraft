@@ -1,7 +1,9 @@
 //! Water on a real GPU: two ponds at different levels both draw as water (blue where the
 //! grass was), each in the picture's statistics with its tier; a river draws as water along
-//! its course and bend, and only there; the pictures are written to `out/render-water*.png`. The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
+//! its course and bend, and only there, and one that narrows as wide as it is at each place;
+//! a river with a bed is drawn in the valley it cut into a meadow above it, where without the
+//! bed it lies buried; the pictures are written to `out/render-water*.png`. The GPU tests skip without an adapter
+//! (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
 //! triangulation are tested without a GPU in `src/water.rs` and `src/mesh.rs`.
 
 #![allow(
@@ -14,7 +16,7 @@
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::{
-    Component, EntityDraft, River, RiverCourse, Terrain, TerrainSource, Water, World,
+    Component, EntityDraft, River, RiverBed, RiverCourse, Terrain, TerrainSource, Water, World,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -107,7 +109,9 @@ fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
 /// read 34, 26, 14 at 0.5 m and 13, 10, 9 at 0.1 m. The thresholds sit under the faintest water
 /// of these stills and over the meadow's own variation (1.6). Blue over red by 15, the pond
 /// test's rule, holds for 0.6 m of water in one place: it fails at every point of a brook this
-/// shallow.
+/// shallow. The rule is against ground that is grass: over a bed lighter than grass (the rock
+/// of a river bed's bank) shallow water is bluer than the meadow but brighter, and only its
+/// comparison with its own bed, dry, shows the water.
 fn is_water(
     p: &Picture,
     dry: &Picture,
@@ -405,6 +409,276 @@ fn a_river_draws_as_water_along_its_course_and_only_there() {
             "({x}, {z}) is meadow again: {moved_c:?} vs {dry_c:?}"
         );
     }
+}
+
+/// Mean (r, g, b) of a square of `half` pixels around the pixel of the world point `at`.
+fn colour(camera: &Camera, at: [f64; 3], p: &Picture, half: usize) -> [f64; 3] {
+    around(p, pixel(camera, at, p).expect("in view"), half)
+}
+
+#[test]
+fn a_river_with_a_bed_is_drawn_in_the_valley_it_cut() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    // A meadow 2 m above the river's surface, 64 m at cells of a metre, seen from the south.
+    let mut world = World::new("valley", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 2.0 },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 14.0;
+    let camera = Camera {
+        position: [0.0, 18.0, 26.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    let bare = world.terrain.clone().unwrap().build().unwrap();
+    assert_eq!(r.sync(&world, Some(&bare)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    // A river along the x axis from one side of the meadow to the other, its surface at 0, 10 m
+    // wide. Without a bed it lies 2 m under the meadow: drawn, but buried.
+    let id = world
+        .add_entity(EntityDraft {
+            name: "River".into(),
+            position: [-32.0, 0.0, 0.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(vec![[0.0, 0.0], [64.0, 0.0]], vec![0.0; 2]).with_width(10.0),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let whole = world.build_ground().unwrap().unwrap();
+    assert!(whole.natural.is_none(), "nothing is cut yet");
+    let problems = r.sync(&world, Some(&whole.field));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let buried = picture(&mut r, camera);
+    save("render-water-river-buried.png", &buried);
+    assert_eq!(buried.stats.water_areas, 1, "{:?}", buried.stats.water);
+    for (x, z) in [(0.0, 0.0), (0.0, 4.0), (0.0, -4.0), (-10.0, 0.0)] {
+        let dry_c = colour(&camera, [x, 2.0, z], &dry, 3);
+        let buried_c = colour(&camera, [x, 2.0, z], &buried, 3);
+        println!("buried ({x}, {z}): dry {dry_c:?}, with the river under it {buried_c:?}");
+        assert!(
+            (0..3).all(|k| (dry_c[k] - buried_c[k]).abs() < 4.0),
+            "({x}, {z}): the meadow hides the river: {buried_c:?} against {dry_c:?}"
+        );
+    }
+    // With a bed 1.5 m deep, banks of one for one and a blend of 2 m, cut into the meadow: the
+    // floor 1.5 m down out to 3.5 m from the centre line, the bank rising to the surface at
+    // 5 m (the water's edge), and the blend up the meadow's 2 m from 5 to 7 m.
+    world
+        .entity_mut(id)
+        .unwrap()
+        .water_mut()
+        .unwrap()
+        .river
+        .as_mut()
+        .unwrap()
+        .bed = Some(RiverBed::new(1.5).with_bank_slope(1.0).with_blend_m(2.0));
+    let whole = world.build_ground().unwrap().unwrap();
+    assert!(whole.natural.is_some(), "the meadow's own field is kept");
+    r.set_natural_heights(whole.natural.as_ref());
+    let problems = r.sync(&world, Some(&whole.field));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let cut = picture(&mut r, camera);
+    save("render-water-river-bed.png", &cut);
+    assert_eq!(cut.stats.water_areas, 1, "{:?}", cut.stats.water);
+    // What this view makes of the valley. The camera looks down at 35 degrees (40 at the near
+    // crest, 31 at 4 m past the middle), so a sample shows not the point it is taken at but
+    // what the view meets behind it. Through the surface from 4.6 m out on this side to 1.2 m
+    // past the middle the view goes on down to the floor, under all of the water's 1.5 m: dark
+    // blue, water over the meadow's ground by `is_water`'s rule.
+    let mid = is_water(&cut, &dry, &camera, [0.0, 0.0, 0.0], 3, "mid-stream");
+    for x in [-14.0, 14.0] {
+        is_water(
+            &cut,
+            &dry,
+            &camera,
+            [x, 0.0, 0.0],
+            3,
+            "mid-stream along the course",
+        );
+    }
+    for x in [-10.0, 10.0] {
+        is_water(
+            &cut,
+            &dry,
+            &camera,
+            [x, 0.0, 4.0],
+            2,
+            "near the bank, this side",
+        );
+    }
+    // The far bank above the water is seen head-on, all along the river. The cut's ground is
+    // steep there, 45 degrees (the bank one for one, and the blend's 2 m over 2 m), and the
+    // picture paints steep ground as rock (`mesh::layer_weights`: grass is gone at 35 degrees,
+    // all rock from 45): light and of little hue, lighter than the meadow it was cut out of,
+    // in red and in blue.
+    let places = [-10.0, 0.0, 10.0];
+    let mut rock = [[0.0; 3]; 3];
+    for (x, slot) in places.iter().zip(rock.iter_mut()) {
+        let meadow = colour(&camera, [*x, 2.0, -6.0], &dry, 2);
+        *slot = colour(&camera, [*x, 1.0, -6.0], &cut, 2);
+        println!("the far bank ({x}, 1, -6): {slot:?} where the meadow was {meadow:?}");
+        assert!(
+            slot[0] > meadow[0] + 20.0 && slot[2] > meadow[2] + 20.0,
+            "({x}, 1, -6) is the light rock of the far bank: {slot:?} against the meadow \
+             {meadow:?}"
+        );
+    }
+    // Near the far edge, a metre inside it, the view meets the bank's slope under 0.4 m of
+    // water: the rock shows through, with a little of the sky's reflection over it. Light rock
+    // under so little water is bluer than the meadow, and brighter, not darker: `is_water`'s
+    // rule against the meadow cannot hold there. Against its own bed the water shows: it
+    // passes less of the rock's light than the dry rock sends up, so over the water the bank
+    // is darker than the dry rock above the edge.
+    for (x, rock) in places.into_iter().zip(rock) {
+        let meadow = colour(&camera, [x, 0.0, -4.0], &dry, 2);
+        let shallow = colour(&camera, [x, 0.0, -4.0], &cut, 2);
+        println!(
+            "near the far edge ({x}, 0, -4): {shallow:?} over the bank's rock {rock:?}, where \
+             the meadow was {meadow:?}"
+        );
+        assert!(
+            shallow[2] > meadow[2] + 3.0 && shallow[0] > meadow[0],
+            "({x}, 0, -4) is shallow water over light rock, bluer than the meadow: {shallow:?} \
+             against {meadow:?}"
+        );
+        assert!(
+            rock[0] > shallow[0] + 6.0 && rock[1] > shallow[1] + 5.0,
+            "({x}, 0, -4) is water over the bank's rock: {shallow:?} against the dry rock \
+             {rock:?}"
+        );
+    }
+    // In proportion to the depth, down the far bank: the view meets the slope under 0.2 m of
+    // water half a metre inside the edge (4.5 m out), under 0.6 m at 3.5 m out, under 1.0 m at
+    // 2.5 m out, and the floor in mid-stream under all 1.5 m. The deeper the darker.
+    let mut shallower = colour(&camera, [0.0, 0.0, -4.5], &cut, 2);
+    println!("the far bank under 0.2 m of water: {shallower:?}");
+    for (z, depth_m) in [(-3.5, 0.6), (-2.5, 1.0), (0.0, 1.5)] {
+        let deeper = colour(&camera, [0.0, 0.0, z], &cut, 2);
+        println!("under {depth_m} m of water: {deeper:?}");
+        assert!(
+            deeper[0] < shallower[0] - 6.0 && deeper[1] < shallower[1] - 6.0,
+            "{depth_m} m of water over the bank is darker than the shallower water before it: \
+             {deeper:?} against {shallower:?}"
+        );
+        shallower = deeper;
+    }
+    // Beyond the valley the meadow is what it was, pixel for pixel: behind the near crest,
+    // which hides the near bank (the view of it is flatter than the slope), a metre past it,
+    // and 2 m past the end of the blend on either side.
+    for (x, z) in [
+        (0.0, 8.0),
+        (-10.0, 8.0),
+        (0.0, -9.0),
+        (0.0, 9.0),
+        (-12.0, 12.0),
+    ] {
+        let dry_c = colour(&camera, [x, 2.0, z], &dry, 2);
+        let cut_c = colour(&camera, [x, 2.0, z], &cut, 2);
+        println!("meadow ({x}, {z}): dry {dry_c:?}, with the valley {cut_c:?}");
+        assert!(
+            (0..3).all(|k| (dry_c[k] - cut_c[k]).abs() < 6.0),
+            "({x}, {z}) is the meadow again: {cut_c:?} against {dry_c:?}"
+        );
+    }
+    assert!(mid[0] >= 6.0, "{mid:?}");
+}
+
+#[test]
+fn a_river_that_narrows_is_drawn_as_wide_as_it_is_at_each_place() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat();
+    let camera = Camera {
+        position: [0.0, 26.0, 20.0],
+        target: [0.0, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let dry = picture(&mut r, camera);
+    // A river along the x axis from (-16, 0) through (0, 0) to (16, 0), 0.5 m over the flat
+    // meadow: 10 m wide at its source and its mouth and 3 m wide at its middle point.
+    world
+        .add_entity(EntityDraft {
+            name: "Narrows".into(),
+            position: [-16.0, 0.5, 0.0],
+            components: vec![Component::Water(Water::with_river(
+                River::new(vec![[0.0, 0.0], [16.0, 0.0], [32.0, 0.0]], vec![0.0; 3])
+                    .with_width(10.0)
+                    .with_speed(1.0)
+                    .with_widths(vec![None, Some(3.0), None]),
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "the river is drawn: {problems:?}"
+    );
+    let wet = picture(&mut r, camera);
+    save("render-water-river-narrows.png", &wet);
+    assert_eq!(wet.stats.water_areas, 1, "{:?}", wet.stats.water);
+    let areas = gamecraft_world::water_areas(&world);
+    let course = areas[0].river.as_ref().unwrap();
+    // Water where the course says water: mid-stream all along, and 4 m from the centre line
+    // near the source and near the mouth, where the river is over 9 m wide.
+    for (x, z, label) in [
+        (-14.0, 0.0, "mid-stream near the source"),
+        (0.0, 0.0, "mid-stream at the narrow point"),
+        (14.0, 0.0, "mid-stream near the mouth"),
+        (-14.0, 3.5, "towards the bank near the source"),
+        (14.0, -3.5, "towards the bank near the mouth"),
+    ] {
+        assert!(course.covers(x, z), "({x}, {z}) is water");
+        is_water(&wet, &dry, &camera, [x, 0.5, z], 2, label);
+    }
+    // And meadow where it says none: 3.5 m from the centre line at the narrow point, where a
+    // river of one width (10 m) would be water, on either side.
+    for (x, z) in [(0.0, 3.5), (0.0, -3.5), (2.0, 3.5), (-2.0, -3.5)] {
+        assert!(!course.covers(x, z), "({x}, {z}) is not water");
+        let pixel = pixel(&camera, [x, 0.0, z], &wet).expect("in view");
+        let wet_c = around(&wet, pixel, 2);
+        let dry_c = around(&dry, pixel, 2);
+        println!("beside the narrows ({x}, {z}) dry {dry_c:?} wet {wet_c:?}");
+        assert!(
+            wet_c[1] > wet_c[2] && (wet_c[0] - dry_c[0]).abs() < 12.0,
+            "({x}, {z}) is still grass: {wet_c:?} vs {dry_c:?}"
+        );
+    }
+    // The strip is as wide as the river is there: across it, every quarter of a metre, the
+    // places that are darker than the meadow by what water is.
+    let wet_width_at = |x: f64| {
+        let mut n = 0;
+        let mut z = -6.0;
+        while z <= 6.0 {
+            if let Some(at) = pixel(&camera, [x, 0.5, z], &wet) {
+                let (w, d) = (around(&wet, at, 1), around(&dry, at, 1));
+                n += usize::from(d[0] - w[0] >= 6.0 && d[1] - w[1] >= 5.0);
+            }
+            z += 0.25;
+        }
+        n as f64 * 0.25
+    };
+    let (at_source, at_narrows) = (wet_width_at(-14.0), wet_width_at(0.0));
+    println!("drawn {at_source} m wide near the source, {at_narrows} m at the narrow point");
+    assert!(
+        (at_source - 9.125).abs() < 1.5 && (at_narrows - 3.0).abs() < 1.0,
+        "drawn {at_source} m wide near the source (9.125 m) and {at_narrows} m at the narrow \
+         point (3 m)"
+    );
 }
 
 #[test]

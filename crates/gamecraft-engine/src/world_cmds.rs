@@ -341,10 +341,12 @@ fn environment_set_spec() -> CommandSpec {
     spec(
         "environment.set",
         "Set Environment",
-        "Sets the time, the date and the place on Earth, the weather and the exposure of the \
-         picture; only the fields given change. The date, the time, the latitude and the \
-         longitude give the sun, the moon and the stars; a world with a date has a clock that \
-         runs while it plays (design/clock.md: `clock.set` moves it while playing).",
+        "Sets the time, the date and the place on Earth, the weather, how wet the ground is \
+         and the exposure of the picture; only the fields given change. The date, the time, \
+         the latitude and the longitude give the sun, the moon and the stars; a world with a \
+         date has a clock that runs while it plays (design/clock.md: `clock.set` moves it \
+         while playing). The rain is followed by the wetness of the ground over time, which \
+         a tyre's grip reads (design/vehicle-dynamics.md, Step 2).",
         vec![
             param(
                 "time_of_day_h",
@@ -372,7 +374,48 @@ fn environment_set_spec() -> CommandSpec {
                 "Fraction of the sky covered by cloud, 0 to 1.",
             ),
             param("mist", T::Number, "Mist density, 0 to 1."),
-            param("rain", T::Number, "Rain intensity, 0 to 1."),
+            param(
+                "rain",
+                T::Number,
+                "Rain intensity, 0 to 1. While the world plays a change of it is followed by \
+                 the wetness of the ground over time (`wetness`), so the road stays slippery \
+                 for a while after a shower; given before the first tick, it is the weather \
+                 the world starts in and the ground is as wet as it rains. Works on a running \
+                 world too.",
+            ),
+            param(
+                "wetness",
+                T::Number,
+                "How wet the ground is, 0 (dry) to 1 (soaked): what a tyre's grip reads, so a \
+                 road stays slippery after a shower (the same 0.7 of its grip under full \
+                 rain). While the world plays the ground wets and dries towards `rain` at \
+                 `wetting_rate_per_s` and `drying_rate_per_s`; a change of `rain` alone is \
+                 followed over that time (before the first tick it is the weather the world \
+                 starts in: soaked or dry at once), and `wetness` soaks or dries it at once. \
+                 null (the \
+                 default, written only when set) is as wet as it rains: how every world \
+                 loaded before the ground could dry, and what a run leaves once the rain has \
+                 been steady. Out of range is refused naming `environment.wetness`. The \
+                 picture does not follow it yet: puddles come with the rain. Works on a \
+                 running world too: a game master soaks or dries the ground at once.",
+            ),
+            param(
+                "wetting_rate_per_s",
+                T::Number,
+                "How much wetter the ground gets each second while it rains harder than the \
+                 ground is wet: above 0 and at most 1. The default, 1/60, soaks it in a \
+                 minute. null is the default. Out of range is refused naming \
+                 `environment.wetting_rate_per_s`. Works on a running world too.",
+            ),
+            param(
+                "drying_rate_per_s",
+                T::Number,
+                "How much drier the ground gets each second once the rain is lighter than the \
+                 ground is wet: above 0 and at most 1. The default, 1/600, dries it in ten \
+                 minutes, so a road stays slippery for a while after a shower. null is the \
+                 default. Out of range is refused naming `environment.drying_rate_per_s`. \
+                 Works on a running world too.",
+            ),
             param(
                 "temperature_c",
                 T::Number,
@@ -482,7 +525,8 @@ fn environment_set_spec() -> CommandSpec {
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
              utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, leaf_fraction, \
              ambient_occlusion, wind_direction_deg, wind_speed_mps, \
-             cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
+             cloud_cover, mist, rain, wetness, wetting_rate_per_s, drying_rate_per_s, \
+             temperature_c, sea_level_m, exposure}}, sun: \
              {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
         json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2, "exposure": 0.5, "dark_night": true}),
@@ -533,8 +577,9 @@ pub(crate) fn clock_json(env: &Environment) -> Value {
 /// The environment as JSON, every field shown (a file leaves out the defaults that are not
 /// written: the air's, the exposure's, the clock's, the dark night's, the haze's and the
 /// season's), the day of the year
-/// as the date gives it when there is one, and the dark night as the world says it (null:
-/// the clock's rule).
+/// as the date gives it when there is one, the dark night as the world says it (null:
+/// the clock's rule), and the ground's wetness as it stands: what the world says, else as
+/// wet as it rains, at the rates in force (the engine's where the world says none).
 pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError> {
     let mut v = serde_json::to_value(env).map_err(failed)?;
     if let Value::Object(m) = &mut v {
@@ -559,6 +604,9 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
         m.insert("turbidity".into(), json!(env.turbidity));
         m.insert("leaf_fraction".into(), json!(env.leaf_fraction));
         m.insert("ambient_occlusion".into(), json!(env.ambient_occlusion));
+        m.insert("wetness".into(), json!(env.ground_wetness()));
+        m.insert("wetting_rate_per_s".into(), json!(env.wetting_rate()));
+        m.insert("drying_rate_per_s".into(), json!(env.drying_rate()));
     }
     Ok(v)
 }
@@ -579,6 +627,7 @@ pub(crate) fn date_param(p: &Params<'_>) -> Result<Option<Option<Date>>, Command
 
 fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let mut env: Environment = edit.world.environment.clone();
+    let before: Environment = env.clone();
     let fields: [(&str, &mut f64); 10] = [
         ("time_of_day_h", &mut env.time_of_day_h),
         ("latitude_deg", &mut env.latitude_deg),
@@ -640,6 +689,37 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         env.ambient_occlusion = None;
     } else if let Some(v) = p.bool("ambient_occlusion")? {
         env.ambient_occlusion = Some(v);
+    }
+    // null: as wet as it rains (the ground's wetness); the engine's rates (the two rates).
+    if p.is_null("wetness") {
+        env.wetness = None;
+    } else if let Some(v) = p.f64("wetness")? {
+        env.wetness = Some(v);
+    }
+    if p.is_null("wetting_rate_per_s") {
+        env.wetting_rate_per_s = None;
+    } else if let Some(v) = p.f64("wetting_rate_per_s")? {
+        env.wetting_rate_per_s = Some(v);
+    }
+    if p.is_null("drying_rate_per_s") {
+        env.drying_rate_per_s = None;
+    } else if let Some(v) = p.f64("drying_rate_per_s")? {
+        env.drying_rate_per_s = Some(v);
+    }
+    // While the world plays, the ground follows a rain that moves over time: the road stays
+    // wet for a while after a shower. Nothing said of the ground: it keeps the wetness it
+    // has (the simulation keeps it too: `gamecraft-sim`'s `wetness`). `wetness` null: the
+    // new rain's own value at once, said as that value, which the take-over leaves unsaid.
+    // Before the first tick, and on a document, a change of the rain is the weather the
+    // world starts in: the ground is as wet as it rains.
+    if edit.tick().is_some_and(|t| t > 0) && env.rain != before.rain {
+        if p.has("wetness") {
+            if env.wetness.is_none() {
+                env.wetness = Some(env.rain);
+            }
+        } else if env.wetness.is_none() {
+            env.wetness = Some(before.ground_wetness());
+        }
     }
     // The date says the day of the year.
     if let Some(date) = env.date {

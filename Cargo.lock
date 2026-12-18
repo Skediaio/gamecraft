@@ -1449,6 +1449,7 @@ dependencies = [
  "gamecraft-engine",
  "gamecraft-gm",
  "gamecraft-math",
+ "gamecraft-net",
  "gamecraft-project",
  "gamecraft-render",
  "gamecraft-sim",
@@ -1486,6 +1487,7 @@ dependencies = [
  "gamecraft-engine",
  "gamecraft-index",
  "gamecraft-math",
+ "gamecraft-net",
  "gamecraft-project",
  "gamecraft-render",
  "gamecraft-sim",
@@ -1552,9 +1554,12 @@ dependencies = [
 name = "gamecraft-net"
 version = "0.1.0"
 dependencies = [
+ "gamecraft-engine",
  "gamecraft-math",
+ "gamecraft-project",
  "gamecraft-sim",
  "gamecraft-world",
+ "serde_json",
 ]
 
 [[package]]

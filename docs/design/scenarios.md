@@ -54,7 +54,9 @@ name no theme (AGENTS.md rule 16):
   - `do` is a list of **commands**, exactly as an agent sends them (`environment.set`,
     `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`,
     `body.teleport`, ...), and `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
-    caused the event and the entity it was about.
+    caused the event and the entity it was about; in a trigger on a `report` event the `text`
+    of a `message.show` may be `$report`, the report's words by key (`design/ai.md`, *Teams*,
+    *Reporting what was seen*).
 - **Messages**: `message.show {text, to?, seconds?, role?}` puts a line on the players' screens
   (a notice of the HUD, `design/hud.md`, *Notices*) and in `sim.state`; it is how a scenario, a
   script and a game master talk to players. `role` (`objective`, `warning`, `friend`, `foe`,

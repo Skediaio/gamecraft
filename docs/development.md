@@ -15,8 +15,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
   with ALSA's development files: `cargo test -p gamecraft --features native-audio`.
 - For Windows (optional): on Windows the stable toolchain is `x86_64-pc-windows-msvc`, and the
   build needs the C++ build tools of Visual Studio (the linker) and the Windows SDK (`rc.exe`,
-  which the build script of a dependency runs). CI checks the programs for that target on every
-  run (`check-windows`), and a release builds them on a Windows runner (`build-windows`,
+  which the build script of a dependency runs). The gate of a release checks the programs for
+  that target (`check-windows`), and a release builds them on a Windows runner (`build-windows`,
   `docs/releasing.md`). From another system
   `cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask`
   needs the target (`rustup target add x86_64-pc-windows-msvc`) and links nothing: the window
@@ -36,22 +36,31 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 `ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
 `--only` selects one or more names, repeated or space-separated. Use `package::binary` to
-disambiguate; a bare name selects all matching binaries. CI runs T1, the GPU shards (`SHARD_COUNT`
-of `xtask/src/gpu_tests.rs`, sixteen now), with
-`RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner, and a
-`cargo check` of the programs for Windows (`check-windows`).
+disambiguate; a bare name selects all matching binaries.
+
+GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing on a
+push. On a pull request, draft or ready, it runs only the light jobs `quick` and `quick-tests`
+(formatting, clippy, layers, wasm and the tests of xtask and of the crates the pull request
+changes). The full gate is T2, `cargo xtask ci`, on the build server before a merge
+(`AGENTS.md`, *Merging*). On GitHub it runs only for a release (`docs/releasing.md`): T1 as the
+`check` job, the pictures as `cargo xtask gpu-tests --shard N/M` in sixteen shards
+(`SHARD_COUNT` of `xtask/src/gpu_tests.rs`) with
+`RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner; and what
+`cargo xtask ci` does not do: a `cargo check` of the programs for Windows (`check-windows`), the
+browser smoke test, the tests of the window's sound and `cargo deny`.
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
 
-The first CI step runs `cargo metadata --locked --format-version 1` to check `Cargo.lock`.
+The first step of `cargo xtask ci` runs `cargo metadata --locked --format-version 1` to check
+`Cargo.lock`.
 The `xtask` alias also uses `--locked`, so Cargo cannot silently update the lockfile before
 the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a build locally
 and commit `Cargo.lock`.
 
 ```sh
-cargo xtask gpu-tests --shard 1/16   # a sixteenth of the picture tests (CI's `gpu-tests` job)
+cargo xtask gpu-tests --shard 1/16   # a sixteenth of the picture tests (the release gate's `gpu-tests` job)
 cargo xtask gpu-tests --shard 1/16 --dry-run   # its binaries and the seconds expected per shard
 cargo xtask gpu-build gpu-artifacts   # build once into a new directory
 ./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
@@ -152,6 +161,19 @@ release bench that is ignored otherwise:
 ```sh
 cargo test --release -p gamecraft-engine --test it tick_walks:: -- --ignored --nocapture
 ```
+
+A test that starts a program with a piped standard error reads that pipe to the end
+(`apps/gamecraft-cli/tests/common/mod.rs`, `Log::drain`): a pipe nobody reads fills, and a
+reader that goes away fails the program's next write to it. The command line says its
+diagnostics through `say!` (`apps/gamecraft-cli/src/diag.rs`), which lets a failed write go, so
+a server whose standard error nobody reads keeps serving (`net_play`, 2026-12-18): `eprintln!`
+panics on a broken pipe, and `net_mcp`'s tests, which read the server's address line and
+dropped the pipe, failed on GitHub's four-vCPU runner (the woken reader closed the pipe before
+the server wrote its second line: `Connection refused`, in two runs of two) and passed on the
+build server's thirty-two cores. A race that shows on a hosted runner and not on the build
+server is reproduced there with the runner's userland and CPUs: in an `ubuntu:24.04` container
+(`--network=host`, a toolchain of its own, `taskset -c 0-3` on the test binary and its programs)
+that test failed 11 of 20 runs with the base and 0 of 20 with the fix (2026-12-18).
 
 ### The AppImage
 

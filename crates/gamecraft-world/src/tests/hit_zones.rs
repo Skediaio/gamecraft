@@ -4,8 +4,8 @@
 
 use super::EXAMPLE_PRETTY;
 use crate::{
-    Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Launcher, Limb, Material,
-    Plate, PlateFacing, PlateSides, Plates, World,
+    Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Ischaemia, Launcher, Limb,
+    Material, Plate, PlateFacing, PlateSides, Plates, Reperfusion, World,
 };
 
 /// A plate of `sheet_steel` `thickness_m` thick on `zone`, facing `facing`, over the whole
@@ -1147,4 +1147,490 @@ fn the_fragmentation_block_is_written_only_when_set_and_checked() {
         r#"{"fragmentation": {"reliable_above_mps": 823, "bogus": 1}}"#,
     );
     assert!(bad.is_err(), "an unknown field of the block is refused");
+}
+
+#[test]
+fn a_plate_s_width_and_bands_per_side_are_written_only_when_set_and_read_back() {
+    // A SAPI 24.1 cm wide, and a high-cut helmet cut over the ears.
+    let sapi: Plate = serde_json::from_str(
+        r#"{"zone":"thorax","material":"sheet_steel","thickness_m":0.006,"width_m":0.241}"#,
+    )
+    .unwrap();
+    assert_eq!(sapi.width_m, Some(0.241));
+    assert!(sapi.bands.is_empty());
+    let helmet: Plate = serde_json::from_str(
+        r#"{"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.002,
+            "from":0.6,"bands":{"right":{"from":0.8},"left":{"from":0.8,"to":0.95}}}"#,
+    )
+    .unwrap();
+    assert_eq!(helmet.band(PlateFacing::Front), (0.6, 1.0));
+    assert_eq!(helmet.band(PlateFacing::Right), (0.8, 1.0));
+    assert_eq!(helmet.band(PlateFacing::Left), (0.8, 0.95));
+    // Written in the sides' own order, each value only when given.
+    assert_eq!(
+        serde_json::to_value(&helmet).unwrap(),
+        serde_json::json!({"zone":"head","facing":"all","material":"sheet_steel",
+            "thickness_m":0.002,"from":0.6,
+            "bands":{"left":{"from":0.8,"to":0.95},"right":{"from":0.8}}})
+    );
+    let mut w = world();
+    w.add_entity(soldier(
+        None,
+        Some(Plates {
+            plates: vec![sapi.clone(), helmet.clone()],
+        }),
+    ))
+    .unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(flat(&text).contains(r#""width_m": 0.241"#), "{text}");
+    assert_eq!(World::from_json(&text).unwrap(), w);
+    // Without them nothing is written: a plate's text is what it always was.
+    let bare = whole_plate("thorax", PlateFacing::Front, 0.006);
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"zone":"thorax","facing":"front","material":"sheet_steel",
+            "thickness_m":0.006})
+    );
+}
+
+#[test]
+fn a_boot_is_worn_from_the_lower_end_on_every_side_it_lies_on() {
+    let mut boot = whole_plate("leg_right", PlateFacing::All, 0.005);
+    assert!(boot.worn_from_the_lower_end(), "from 0, as it always was");
+    boot.from = 0.4;
+    assert!(!boot.worn_from_the_lower_end(), "from 0.4 of the zone up");
+    // Every side brought down to the lower end by its band: the sole, by the plate's own
+    // band, is bare.
+    for side in PlateFacing::SIDES {
+        boot.bands.insert(
+            side,
+            crate::PlateBand {
+                from: Some(0.0),
+                to: None,
+            },
+        );
+    }
+    assert!(!boot.worn_from_the_lower_end(), "the sole is bare");
+    // From 0 all round, the front cut away at the bottom: not worn from the lower end on
+    // that side.
+    boot.from = 0.0;
+    boot.bands.clear();
+    boot.bands.insert(
+        PlateFacing::Front,
+        crate::PlateBand {
+            from: Some(0.4),
+            to: None,
+        },
+    );
+    assert!(!boot.worn_from_the_lower_end(), "the front is cut away");
+    // Where a side ends, at the top, is nothing to it.
+    boot.bands.clear();
+    boot.bands.insert(
+        PlateFacing::Front,
+        crate::PlateBand {
+            from: None,
+            to: Some(0.8),
+        },
+    );
+    assert!(boot.worn_from_the_lower_end());
+    // On no side, which validation refuses: worn nowhere, whatever its band.
+    boot.bands.clear();
+    let on_no_side: [PlateFacing; 0] = [];
+    boot.facing = PlateSides::new(on_no_side);
+    assert!(!boot.worn_from_the_lower_end(), "on no side");
+}
+
+#[test]
+fn a_plate_without_a_band_per_side_is_worn_from_the_lower_end_as_it_always_was() {
+    // The fall's boot test read `from <= 0` alone before there were bands: on every list of
+    // sides, and for a `from` that is not a number, the two agree.
+    let sides = [
+        PlateSides::new([PlateFacing::Front]),
+        PlateSides::new([PlateFacing::Back]),
+        PlateSides::new([PlateFacing::Left]),
+        PlateSides::new([PlateFacing::Right]),
+        PlateSides::new([PlateFacing::All]),
+        PlateSides::new([PlateFacing::Front, PlateFacing::Back]),
+        PlateSides::new([PlateFacing::Left, PlateFacing::Right]),
+        PlateSides::new([PlateFacing::Back, PlateFacing::Front]),
+    ];
+    for facing in sides {
+        for from in [-0.5, 0.0, 1e-12, 0.4, 1.0, f64::NAN] {
+            let plate = Plate {
+                from,
+                facing: facing.clone(),
+                ..whole_plate("leg_right", PlateFacing::Front, 0.005)
+            };
+            assert_eq!(
+                plate.worn_from_the_lower_end(),
+                from <= 0.0,
+                "{facing:?} from {from}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bad_width_or_band_per_side_names_the_field() {
+    let msg = |plates: Vec<Plate>| refusing(vec![Component::Plates(Plates { plates })]);
+    let front = whole_plate("thorax", PlateFacing::Front, 0.006);
+    for bad in [0.0, -0.2, 2.5, f64::NAN, f64::INFINITY] {
+        let m = msg(vec![Plate {
+            width_m: Some(bad),
+            ..front.clone()
+        }]);
+        assert!(
+            m.contains("plates[0].width_m") && m.contains("at most 2"),
+            "{bad}: {m}"
+        );
+    }
+    // A plate all around has no side to be centred on.
+    let m = msg(vec![Plate {
+        width_m: Some(0.24),
+        ..whole_plate("head", PlateFacing::All, 0.002)
+    }]);
+    assert!(
+        m.contains("plates[0].width_m") && m.contains("`all`"),
+        "{m}"
+    );
+    let banded = |side: PlateFacing, from: Option<f64>, to: Option<f64>, facing: PlateFacing| {
+        let mut plate = whole_plate("head", facing, 0.002);
+        plate.from = 0.6;
+        plate.bands.insert(side, crate::PlateBand { from, to });
+        plate
+    };
+    // A band for `all`, or for a side the plate does not lie on.
+    let m = msg(vec![banded(
+        PlateFacing::All,
+        Some(0.5),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.all"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        Some(0.5),
+        None,
+        PlateFacing::Front,
+    )]);
+    assert!(
+        m.contains("plates[0].bands.left") && m.contains("`facing` is front"),
+        "{m}"
+    );
+    // Out of range, and a band whose `to` is not above its `from` (the plate's own, when the
+    // band leaves it out).
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        Some(-0.1),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.left.from"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Left,
+        None,
+        Some(1.5),
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.left.to"), "{m}");
+    let m = msg(vec![banded(
+        PlateFacing::Back,
+        None,
+        Some(0.5),
+        PlateFacing::All,
+    )]);
+    assert!(
+        m.contains("plates[0].bands.back.to") && m.contains("0.6"),
+        "{m}"
+    );
+    let m = msg(vec![banded(
+        PlateFacing::Right,
+        Some(f64::NAN),
+        None,
+        PlateFacing::All,
+    )]);
+    assert!(m.contains("plates[0].bands.right.from"), "{m}");
+    // A file with a side that is none, or a field a band does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "bands": {"top": {"from": 0.5}}}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("top") && e.contains("front"), "{e}");
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "bands": {"left": {"start": 0.5}}}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("start") && e.contains("from"), "{e}");
+}
+
+#[test]
+fn an_ischaemia_block_round_trips_and_every_world_without_it_writes_what_it_did() {
+    // The defaults say none of it, so every world that does not use it writes what it did.
+    for z in HitZone::defaults() {
+        assert_eq!(z.ischaemia, None);
+    }
+    let text = serde_json::to_string(&zone("thorax", 0.7, 0.86, 0.63)).unwrap();
+    assert!(!text.contains("ischaemia"), "{text}");
+    // A thigh whose limb loses function after two hours without blood and is lost after six.
+    let thigh = HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+            reperfusion: None,
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    assert_eq!(
+        serde_json::to_string(&thigh).unwrap(),
+        r#"{"name":"leg_right","from":0.05,"to":0.47,"radius":0.4,"limb":"leg_right","ischaemia":{"suffers_after_s":7200.0,"lost_after_s":21600.0}}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&thigh).unwrap()).unwrap();
+    assert_eq!(back, thigh);
+    let mut w = world();
+    let zones = HitZones { zones: vec![thigh] };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    let flat = flat(&text);
+    assert!(
+        flat.contains(r#""ischaemia""#)
+            && flat.contains(r#""suffers_after_s": 7200.0"#)
+            && flat.contains(r#""lost_after_s": 21600.0"#),
+        "{flat}"
+    );
+    assert_eq!(text.matches("ischaemia").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_ischaemia_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |suffers_after_s, lost_after_s| HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s,
+            lost_after_s,
+            reperfusion: None,
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    // Both above 0 and at most a day, and numbers.
+    for (field, bad, shown) in [
+        ("suffers_after_s", -3.0, "-3"),
+        ("suffers_after_s", 0.0, "0"),
+        ("suffers_after_s", f64::NAN, "NaN"),
+        ("suffers_after_s", 90000.0, "90000"),
+        ("lost_after_s", -3.0, "-3"),
+        ("lost_after_s", f64::NAN, "NaN"),
+        ("lost_after_s", 90000.0, "90000"),
+    ] {
+        let m = msg(vec![if field == "lost_after_s" {
+            with(100.0, bad)
+        } else {
+            with(bad, 100.0)
+        }]);
+        assert!(
+            m.contains(&format!("zones[0].ischaemia.{field}"))
+                && m.contains(shown)
+                && m.contains("86400"),
+            "{field}: {m}"
+        );
+    }
+    // The limb is lost no sooner than it begins to suffer.
+    let m = msg(vec![with(7200.0, 3600.0)]);
+    assert!(
+        m.contains("zones[0].ischaemia.lost_after_s")
+            && m.contains("3600")
+            && m.contains("suffers_after_s")
+            && m.contains("7200"),
+        "{m}"
+    );
+    accepted(with(7200.0, 7200.0));
+    accepted(with(7200.0, 21600.0));
+    accepted(with(0.001, 86400.0));
+    // Only on a limb's zone: a tourniquet starves the limb it is tied to.
+    let m = refusing(vec![Component::HitZones(HitZones {
+        zones: vec![HitZone {
+            ischaemia: Some(Ischaemia {
+                suffers_after_s: 7200.0,
+                lost_after_s: 21600.0,
+                reperfusion: None,
+            }),
+            ..zone("thorax", 0.7, 0.86, 0.63)
+        }],
+    })]);
+    assert!(
+        m.contains("zones[0].ischaemia") && m.contains("limb") && m.contains("thorax"),
+        "{m}"
+    );
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(-1.0, 10.0)],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].ischaemia.suffers_after_s") && m.contains("-1"),
+        "{m}"
+    );
+    // A field the block does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.40, "limb": "leg_right", "ischaemia": {"suffers_after_s": 7200, "lost_after_s": 3600}}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("ischaemia.lost_after_s") && e.contains("3600"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_reperfusion_block_round_trips_and_a_block_without_it_writes_what_it_did() {
+    // An `ischaemia` block without `reperfusion` writes what it did this morning.
+    let plain = Ischaemia {
+        suffers_after_s: 7200.0,
+        lost_after_s: 21600.0,
+        reperfusion: None,
+    };
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("reperfusion")
+    );
+    // ... and one that says what a release costs the body writes the three numbers.
+    let thigh = HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+            reperfusion: Some(Reperfusion {
+                above_s: 5400.0,
+                worst_at_s: 18000.0,
+                takes: 0.4,
+            }),
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    assert_eq!(
+        serde_json::to_string(&thigh).unwrap(),
+        r#"{"name":"leg_right","from":0.05,"to":0.47,"radius":0.4,"limb":"leg_right","ischaemia":{"suffers_after_s":7200.0,"lost_after_s":21600.0,"reperfusion":{"above_s":5400.0,"worst_at_s":18000.0,"takes":0.4}}}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&thigh).unwrap()).unwrap();
+    assert_eq!(back, thigh);
+    let mut w = world();
+    let zones = HitZones { zones: vec![thigh] };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    let flat = flat(&text);
+    assert!(
+        flat.contains(r#""reperfusion""#)
+            && flat.contains(r#""above_s": 5400.0"#)
+            && flat.contains(r#""worst_at_s": 18000.0"#)
+            && flat.contains(r#""takes": 0.4"#),
+        "{flat}"
+    );
+    assert_eq!(text.matches("reperfusion").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_reperfusion_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |reperfusion| HitZone {
+        limb: Some(Limb::LegRight),
+        ischaemia: Some(Ischaemia {
+            suffers_after_s: 7200.0,
+            lost_after_s: 21600.0,
+            reperfusion: Some(reperfusion),
+        }),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    let block = |above_s, worst_at_s, takes| Reperfusion {
+        above_s,
+        worst_at_s,
+        takes,
+    };
+    // Times above 0 and at most a day, and numbers.
+    for (field, bad, shown) in [
+        ("above_s", -3.0, "-3"),
+        ("above_s", 0.0, "0"),
+        ("above_s", f64::NAN, "NaN"),
+        ("above_s", 90000.0, "90000"),
+        ("worst_at_s", -3.0, "-3"),
+        ("worst_at_s", f64::NAN, "NaN"),
+        ("worst_at_s", 90000.0, "90000"),
+    ] {
+        let m = msg(vec![if field == "worst_at_s" {
+            with(block(100.0, bad, 0.5))
+        } else {
+            with(block(bad, 100.0, 0.5))
+        }]);
+        assert!(
+            m.contains(&format!("zones[0].ischaemia.reperfusion.{field}"))
+                && m.contains(shown)
+                && m.contains("86400"),
+            "{field}: {m}"
+        );
+    }
+    // The share of the body's health: above 0, at most 1, and a number.
+    for (bad, shown) in [(-0.5, "-0.5"), (0.0, "0"), (1.5, "1.5"), (f64::NAN, "NaN")] {
+        let m = msg(vec![with(block(3600.0, 7200.0, bad))]);
+        assert!(
+            m.contains("zones[0].ischaemia.reperfusion.takes") && m.contains(shown),
+            "{m}"
+        );
+    }
+    // A release costs no less for a limb that was longer without blood.
+    let m = msg(vec![with(block(7200.0, 3600.0, 0.5))]);
+    assert!(
+        m.contains("zones[0].ischaemia.reperfusion.worst_at_s")
+            && m.contains("3600")
+            && m.contains("above_s")
+            && m.contains("7200"),
+        "{m}"
+    );
+    accepted(with(block(3600.0, 3600.0, 1.0)));
+    accepted(with(block(0.001, 86400.0, 0.001)));
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(block(10.0, 5.0, 0.5))],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].ischaemia.reperfusion.worst_at_s") && m.contains("5"),
+        "{m}"
+    );
+    // A field the block does not have.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.40, "limb": "leg_right", "ischaemia": {"suffers_after_s": 7200, "lost_after_s": 21600, "reperfusion": {"above_s": 3600, "worst_at_s": 7200, "takes": 0.5, "per_hour": 1}}}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("unknown field `per_hour`") && e.contains("`worst_at_s`"),
+        "{e}"
+    );
 }

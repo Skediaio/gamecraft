@@ -198,11 +198,13 @@ const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
     crate::clock_cmds::SPECS,
     crate::record_cmds::SPECS,
+    crate::report_cmds::SPECS,
     crate::view_cmds::SPECS,
     crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
+    crate::projectile_cmds::SPECS,
     crate::debug_cmds::SPECS,
     crate::parts_cmds::SPECS,
     crate::inspect_cmds::SPECS,
@@ -215,6 +217,7 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::network_cmds::SPECS,
     crate::effect_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
@@ -348,6 +351,11 @@ pub struct Session {
     /// What the scenario keeps while playing: messages, trigger errors, variables changed
     /// since the last step.
     play: PlayLog,
+    /// The number the next message shown gets (`triggers::Message::seq`), from 1. It belongs to
+    /// the session, not to the play log, so a `sim.start`, a `sim.load` or a new document
+    /// never gives a number again: a host that asks [`Session::messages_since`] keeps the
+    /// newest it was given.
+    message_seq: u64,
     /// The turns of a turn-based world ([`crate::play_cmds`], `docs/design/turns.md`): the
     /// states `sim.undo` can give back, oldest first: the simulation as it stood when the run
     /// started, then as it stood at the end of each of its last ticks (at most
@@ -362,6 +370,8 @@ pub struct Session {
     /// out when it is read or saved: the hash walks every entity that has health, which a
     /// window stepping every frame cannot afford.
     journal_hashes: bool,
+    /// The most entries one journal (one epoch) records ([`Session::set_journal_cap`]).
+    journal_cap: usize,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
     journal_stash: Option<Option<Journal>>,
@@ -451,9 +461,11 @@ impl Session {
             in_transaction: false,
             cleared_in_transaction: false,
             play: PlayLog::new(),
+            message_seq: 0,
             turns: Arc::default(),
             journal: None,
             journal_hashes: true,
+            journal_cap: MAX_JOURNAL_ENTRIES,
             journal_stash: None,
             depth: 0,
             validated: None,
@@ -600,6 +612,48 @@ impl Session {
         self.journal_hashes = on;
     }
 
+    /// The most entries one journal records before it is cut short (truncated): at most
+    /// [`MAX_JOURNAL_ENTRIES`], the default, and at least 1. A host that runs for hours starts
+    /// a new epoch before the cap ([`Session::begin_epoch`]); a test sets a small cap to show
+    /// it.
+    pub fn set_journal_cap(&mut self, cap: usize) {
+        self.journal_cap = cap.clamp(1, MAX_JOURNAL_ENTRIES);
+    }
+
+    /// The most entries one journal records ([`Session::set_journal_cap`]).
+    pub fn journal_cap(&self) -> usize {
+        self.journal_cap
+    }
+
+    /// Ends the journal's epoch and starts the next one where the run stands
+    /// (`docs/design/journal.md`, *Epochs*): the journal ended is handed back, with its final
+    /// tick and hash, for the host to write away (`journal.epoch`, `net.save`), and the
+    /// session's journal starts again empty, saying it follows that one. The epochs of a run
+    /// replay one after the other ([`Journal::replay_epochs`]). Not a command and not
+    /// journaled: nothing of the world changes. Refused while nothing plays and for a journal
+    /// already cut short, which does not end where the run stands.
+    pub fn begin_epoch(&mut self) -> Result<Journal, String> {
+        if self.live.is_none() {
+            return Err(
+                "no simulation runs, so its journal has no epoch to end; run sim.start".into(),
+            );
+        }
+        let end = self.journal_end().ok_or(
+            "the journal was cut short at its cap, so it cannot end an epoch; a run \
+                    starts epochs before its journal is full",
+        )?;
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or("the simulation has no journal")?;
+        let next = journal
+            .next_epoch(end.clone())
+            .ok_or("the journal was cut short at its cap, so it cannot end an epoch")?;
+        let mut ended = std::mem::replace(journal, next);
+        ended.end = Some(end);
+        Ok(ended)
+    }
+
     /// Whether the journal hashes the state after every entry ([`Session::set_journal_hashes`]).
     pub fn journal_hashes(&self) -> bool {
         self.journal_hashes
@@ -616,7 +670,7 @@ impl Session {
         if journal.truncated {
             return;
         }
-        if journal.entries.len() >= MAX_JOURNAL_ENTRIES {
+        if journal.entries.len() >= self.journal_cap {
             journal.truncated = true;
             return;
         }
@@ -666,6 +720,46 @@ impl Session {
     /// The running simulation while playing.
     pub fn live(&self) -> Option<&Sim> {
         self.live.as_ref()
+    }
+
+    /// Exchanges what the two sessions show of a running world: the simulation and the play
+    /// log (the shots, the effects, the marks, the messages and what the HUD remembers of the
+    /// last seconds), and moves this session's view revision. For a host that shows another
+    /// session's steps through its own without copying a world, as a client's window shows
+    /// its prediction (`gamecraft-net`'s `Predictor`): the other steps, and this session is
+    /// handed what it stepped each time. Neither document, journal nor history moves. Not a
+    /// command: nothing of the world changes, and whether anybody asks changes nothing.
+    pub fn swap_running(&mut self, other: &mut Session) {
+        std::mem::swap(&mut self.live, &mut other.live);
+        std::mem::swap(&mut self.play, &mut other.play);
+        self.view_revision = self.view_revision.saturating_add(1);
+    }
+
+    /// Hands what `other` runs over to this session, which leaves the other running nothing:
+    /// for a host whose own simulation is stale (the other made itself a new one) and shows
+    /// the other's from now on, exchanging it each tick ([`Session::swap_running`]).
+    pub fn take_running_from(&mut self, other: &mut Session) {
+        self.live = other.live.take();
+        self.play = std::mem::take(&mut other.play);
+        self.view_revision = self.view_revision.saturating_add(1);
+    }
+
+    /// Puts the character `id` of the running world in `state` ([`Sim::set_character_state`]):
+    /// what a client that predicts its own character does when the server's state differs
+    /// from its own (`docs/design/networking.md`, *Prediction and reconciliation*). Not a
+    /// command: the state is the server's, written into the client's copy of a world it does
+    /// not own; the document is untouched. Refused while nothing plays, and as the simulation
+    /// refuses it.
+    pub fn set_character_state(
+        &mut self,
+        id: gamecraft_world::EntityId,
+        state: &gamecraft_sim::CharacterState,
+    ) -> Result<(), String> {
+        let sim = self.live.as_mut().ok_or_else(|| {
+            format!("no simulation runs, so character {id} has no state to write; run sim.start")
+        })?;
+        sim.set_character_state(id, state)
+            .map_err(|e| e.to_string())
     }
 
     /// What the running simulation has of the launchers' separable parts for a picture
@@ -1260,11 +1354,24 @@ impl Session {
         self.mixer.borrow().bus_fade_json(bus)
     }
 
-    /// The play log.
     /// The marks the rounds of the running simulation left (holes and dust; a picture's,
     /// `crate::marks`): empty when nothing plays.
     pub fn impact_marks(&self) -> &crate::marks::MarkRing {
         &self.play.marks
+    }
+
+    /// The marks of the running simulation as a picture has them, placed as the simulation
+    /// stands at its tick ([`MarkRing::pictures`]): each where what it stays on is now. Empty
+    /// when nothing plays.
+    pub fn placed_marks(&self) -> Vec<crate::marks::PlacedMark> {
+        let Some(sim) = self.live() else {
+            return Vec::new();
+        };
+        self.play.marks.pictures(
+            |id| sim.world().entity(id),
+            |id| sim.posture(id),
+            sim.tick(),
+        )
     }
 
     /// What the launchers did in the ticks stepped since the last call, in order and each
@@ -1274,6 +1381,42 @@ impl Session {
     /// same shot. Empty while nothing plays and after a start. Never hashed.
     pub fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
         self.play_mut().take_shots()
+    }
+
+    /// The messages shown since the host last asked: those numbered above `after`, oldest
+    /// first ([`crate::ShownMessage::seq`]; 0 for all still showing). A host that shows the
+    /// players what the session shows elsewhere (a network server) calls it after each step
+    /// and after each of its own commands, and keeps the newest number it was given. Empty
+    /// while nothing plays and when nothing was shown since. Like the messages themselves it
+    /// is the session's presentation: it changes no state and no hash.
+    pub fn messages_since(&self, after: u64) -> Vec<crate::ShownMessage> {
+        let mut out = Vec::new();
+        if !self.play.messages.iter().any(|m| m.seq > after) {
+            return out;
+        }
+        let world = self.current_world();
+        // The ids of the characters: the simulation's bodies while playing, so listing them
+        // costs nothing in proportion to the entities.
+        let characters: Vec<gamecraft_world::EntityId> = self
+            .live
+            .iter()
+            .flat_map(|sim| sim.bodies().map(|(id, _)| id))
+            .collect();
+        let texts = self.texts();
+        out.extend(
+            self.play
+                .messages
+                .iter()
+                .filter(|m| m.seq > after)
+                .map(|m| m.shown(world, &characters, &texts)),
+        );
+        out
+    }
+
+    /// The number the next message shown gets: one above the last, never again.
+    pub(crate) fn next_message_seq(&mut self) -> u64 {
+        self.message_seq = self.message_seq.saturating_add(1);
+        self.message_seq
     }
 
     /// The effects playing ([`crate::effects`]): the runs, what they ask of the caps. Empty

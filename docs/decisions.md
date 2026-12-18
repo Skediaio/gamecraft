@@ -8,6 +8,933 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: A window reads its models' files on threads of its own, a hand-over arrives whole and in its order, and a model read ahead is used only when the renderer holds the files it saw
+
+A window read the files of every model a world shows, and read the models from them, on the
+frame that first needed them. Decided by the orchestrator's agent, as most engines load
+assets (a worker reads and decodes, the main thread uploads):
+
+- **The threads are the window's** (`apps/gamecraft/src/asset_reader.rs`, layer L5; two of
+  them, joined when the game ends). Nothing below L5 got a thread. The host only *lists*
+  what it would hand over (`Host::wanted_assets`: where each file lies, in the order of the
+  hand-over); `Host::hand_over_assets` is that list read on the spot, as before, for the
+  command line's pictures.
+- **A hand-over arrives whole, and hand-overs arrive in the order asked**, whichever read
+  finished first. So the renderer goes through the states a window that reads on the spot
+  goes through, only later: a model is never seen without the files that came with it (a
+  state machine graph it names, a texture of the store). Not chosen: file by file as each
+  finishes, which is sooner but lets a model be read without a graph that comes a frame
+  later, and makes the picture depend on which read won.
+- **A live frame neither reads nor waits; a picture on demand waits.** `view.screenshot`
+  waits for the reader, so it never depends on how far the reading is, and so does the first
+  frame of a window, which opens on the whole picture as it did. A model whose file is not
+  in yet is not drawn yet.
+- **The model is read on the thread too** (`gamecraft_render::read_model_ahead`, plain data
+  in and out, no GPU), and the renderer takes that read in the place of its own **only when
+  every file the read asked for is, in what the renderer holds, the bytes the read saw** (or
+  absent, as the read saw). Otherwise the build reads the model itself. A read ahead is the
+  same function over the same bytes, so the picture cannot differ. Not chosen: a hash of the
+  files (a collision would draw the wrong model); trusting the order of arrival.
+- **What it costs:** a model's files are held twice between its read and its upload (the
+  read ahead keeps what it saw, to be compared); at most 256 reads ahead wait at a time.
+- **Not done:** the images of a model are still decoded by the build that uploads it; a
+  model with nodes left out or with parts is read by its build; the browser fetches every
+  file before its first frame, as before (no frame of a page reads a file, and none is read
+  ahead there); the cells' own files (`project.open` with `near`) are still read by the
+  command that needs them.
+
+### 2026-12-16: A world in cells records where it starts, and a window opens from the cells round that place
+
+A window that opens a project in cells should read the cells round its start view first
+(`design/streaming.md`, *A window opens at the world's start*), but the start view is found
+from entities, and the entities are in the cell files. **Decided by the orchestrator, as
+engine practice** (a start point in the part of a level that is always loaded, the rest
+streamed round it):
+
+- **What the start view is.** The player's character, which is the first character in id
+  order (whom a window follows); else the place of the camera the world names
+  (`view.camera.position`); else nothing. The world model has no spawn point, so there is no
+  third source, and a world with neither is opened whole. A spawn point, when a game needs
+  one, becomes the first source of this list.
+- **Where it is kept.** A save of a world in cells writes the place as `start: [x, z]` in the
+  root pack's `world.json`, a key of the project like `cell_size_m`: in no document and no
+  state hash, derived from the document at every save, left out for a world in one file per
+  layer. It decides the order files are read in and nothing else, so a stale one costs time
+  only: the player is found again from the whole document.
+- **How it is used.** `project.open {at_start: true}` is `near` at that place; the window
+  opens a project with it at the streamer's default radius and reads the rest before its
+  game starts, since a game plays the whole document.
+
+Rejected: reading cell files in id order until the first character is found (it reads an
+unknown share of the world before the first picture, all of it in a world without a
+character); asking the derived index (native only, and absent in a fresh checkout); a start
+the author must write by hand (forgotten, then stale).
+
+### 2026-12-16: A slow page never steers further ahead: the lead stays capped, and the server corrects
+
+Closes *Networking: how far ahead a slow page may steer* (open since 2026-12-11). A joined
+window's prediction runs a lead ahead of the server: two ticks, the round trip and its last
+frame, at most a hundred ticks (`MAX_LEAD_TICKS`, 1.67 s), and the server keeps a seat's
+inputs 120 ticks ahead. **Decided by the orchestrator, as engine practice: the lead stays
+capped at what it is.** A page whose frame takes longer than the cap steers the ticks of the
+lead and is corrected by the server for the rest; it never steers further ahead, and no
+client predicts or rewinds further for its sake. The options not taken were a higher cap
+with a longer look-ahead on the server (every client would predict and rewind further) and
+a script of inputs beyond the lead applied by the server tick by tick. A page that slow is
+not playable in any case, and the browser smoke test sizes its pictures so that its frames
+stay under the lead (`design/networking.md`, *As built: the example in two pages and a
+window*).
+
+### 2026-12-16: GitHub runs only the light jobs on a pull request, and the full gate only for a release
+
+The owner does not want GitHub loaded any further: its runners are used as little as possible.
+Decided by the owner:
+
+- **`ci.yml` has no `push` trigger**, not for main and not for a `gate/<name>` branch. On a
+  pull request, draft or ready, only `quick` and `quick-tests` run. The full gate before a
+  merge is `cargo xtask ci` on the build server; on GitHub it runs only in the release
+  workflow, which calls `ci.yml` on the tagged commit as before. A test of `xtask` keeps the
+  triggers and the condition of every job.
+- **What that costs:** the GPU shards, the browser smoke test, the Windows check
+  (`check-windows`) and `deny` run for a release only: a change that breaks one of them is
+  seen at its gate. `cargo xtask ci` has no Windows check, so a change that breaks Windows is
+  first seen by a release.
+- Not chosen: the full gate on a ready pull request, as before 2026-12-16 (a full gate per
+  merge was the load to remove), and `paths-ignore` for a pull request that changes
+  documentation only (where a status check is required, a run that never starts keeps the merge
+  waiting).
+
+### 2026-12-16: An exported game carries its HUD profiles and its menus beside its world file, named by the manifest there, and a world file draws those of the pack it finds
+
+The page of a web bundle drew the engine's built-in HUD and menus: Hearthward's hand-offs
+counter and its end menus were in the project and not in the bundle (found 2026-12-11). The
+choices:
+
+- **Files beside the world file, not in the world document.** As for the languages: the
+  interface is the window's, outside the world and its hash (`design/hud.md`), so the document
+  stays as it is and `hud/<id>.json` and `menus/<id>.json` are written beside it, layered by id,
+  with the text each file has in its pack (no writer of profiles or menus is needed, and a
+  file in the bundle is the file its author wrote).
+- **The manifest beside the file names the profiles and the default.** A `pack.json` is the
+  one place that says which profile a window starts with, and the export already writes one
+  for the sounds (the pack `export`). It is now written when the packs give a profile too. A
+  consequence: such an exported file finds its pack `above` (the manifest in its own folder),
+  where a project without sounds and without profiles is still found `beside` by its
+  `assets/` marker. The export's check and one test of `file.open` say so.
+- **Every world file takes its pack's interface,** not only an exported one: `file.open` hands
+  the session the profiles and the menus of the pack it finds, as it hands it the languages. A
+  world file inside a pack now opens with that pack's HUD and menus, and a broken profile or
+  menu of that pack is an error of `file.open` (`pack: null` opens without).
+- **The marker names them for the page** (`hud`, in the form of a `pack.json`'s, and `menus`),
+  since a page cannot list a folder. When one file fails, the page keeps the engine's interface
+  whole: half a game's menus could have a button that opens a menu that is not there.
+
+Not done here: the layout of the inventory screen (`ui/inventory.json`) and the state machine
+graphs of a pack are not carried by a web bundle; an image a menu names is not copied (a
+profile's is).
+
+### 2026-12-11: An exported game carries its languages beside its world file, as it carries its sounds, and a world file speaks those of the pack it finds
+
+The open item of the same day (below, closed): a page of Hearthward's exported bundle showed
+`hearthward.msg_welcome` where a window of the project shows the sentence, because a web
+export is one world file and nothing handed its languages to the session, and `file.open`
+itself never gave a world file its pack's language files. Decided by the orchestrator for the
+developer:
+
+- **A bundle carries its languages the way it carries its fonts and its sounds.** Not (a), the
+  texts in the world file: nothing of a language is in the document (`design/locale.md`), and
+  the texts are a pack's as its menus are. Linux and Windows already mirror the packs with
+  their `lang/`; the Web gets the languages beside the world file.
+- **`project.export {with_assets: true}` writes them**: one `lang/<tag>.json` a language with
+  every pack's texts layered (a later pack's key over an earlier one's; the engine's own
+  strings stay in the engine), the same format a pack's file has, so the reader is one. The
+  answer's `languages` is `{dir, files, written}`. A layered language beyond a file's limits
+  (4096 messages, 256 KiB) refuses the export, naming it: nothing is written.
+- **The marker names the tags** (`languages`, with a `file` only): the page cannot list a
+  folder, so it fetches what the marker names and hands the tables to the session as one
+  layer over the engine's own. A native host needs no marker: `file.open` reads, with the
+  assets and the sounds, the `lang/` of the pack it finds (the folder an export wrote beside
+  the file stands for a pack), so a world file inside a pack, or an exported one opened by the
+  window, `run`, `render` or `play`, speaks the pack's words too. Its `pack.languages` says
+  which.
+- **The export is checked**: the languages the exported world file finds are compared with the
+  project's `locale.list`, as its sounds are; an export that lost a language file is refused.
+
+Why: the page fetches by URL and a chain of packs is not there to walk; the engine's own
+strings are compiled in and never a file's; and a message by key (`message.show`) is in the
+world document, so a world file needs its pack's languages wherever it opens.
+
+### 2026-12-11: The lead of a joined window covers its last frame, and a plan acts on where the server has its character
+
+Built for Hearthward in two browser pages (`design/networking.md`, *As built: the example in
+two pages and a window*).
+
+- **The lead is two ticks, the measured round trip (at least the window's last frame) and that
+  frame, at most a hundred** (`LEAD_TICKS`, `MAX_LEAD_TICKS`). It was two ticks and the round
+  trip. A page reads the server and answers its echoes once a frame, so its round trip is
+  about its frame: the two ticks were all the room its next burst had, and at frames of half a
+  second, steady, the older half of every burst came after its tick (measured in Chromium on
+  a software adapter: 1672 inputs applied, 1700 missing). Two frames close together once
+  measured no round trip, and that stood for the next half second with the lead down to two
+  ticks. With the frame in the lead a window of a frame a second applies every tick's input
+  (3323, none late; 57 were late before). Chosen over a fixed margin: a window of sixty frames
+  a second gains one tick, and nothing changes for it.
+- **A `walk_to` step ends when the server's character is at the mark too, and a `take` walks
+  on while the server's character is far from the body** (`NetClient::server_position`). The
+  prediction leads the server and the server acts on its own present: ending a step on the
+  prediction alone put the ember down a lead short of the handing stone, out of the second
+  keeper's reach, and had the second keeper stand within reach in its prediction, 2.89 m from
+  the ember on the server, asking in place until the step ran out. Chosen over a smaller lead:
+  the lead is what makes a slow page steerable.
+- **A plan is ticked on the server's clock only**, never on the window's joined ticks before
+  the first session packet: a page joins a server thousands of ticks on, and its first step
+  had "not finished in 3600 ticks" at its second tick.
+
+### 2026-12-11: Getting up is a pack's clip by name, with its moments read from the file; the engine's own swing stays as the fallback
+
+Roadmap item M6, *getting up as it really goes, from a pack's clip* (`design/animation.md`,
+*Getting up from a clip*). The decision of 2026-12-09 left it open: the engine's get-up is one
+swing up about the feet, and no clip under a licence the engine may ship has a get-up. Decisions:
+
+- **The clip is the pack's, by name.** `get_up` for a body that lies face down or on its side,
+  `get_up_supine` for one on its back, as `down` and `idle` are named (rule 16: the mechanism
+  here, the clip in a pack), whether in the model's file or in a clip list beside it. The
+  engine ships none: the decision of 2026-11-29 on captures stands, and the mannequin's tests
+  use a clip made for them (CC0, `ATTRIBUTION.md`).
+- **The clip carries its own length and two moments**, in its `extras.gamecraft` or in the
+  recipe of a clip list: `interruptible_s`, from when what the character does may cut it
+  short, and `weight_bearing_s`, from when the body bears its weight again (the feet are put on
+  the ground and a weapon is held over the clip's pose). Chosen over fixed shares of the clip:
+  a get-up from a kneel bears weight long before one from a roll, and only the pack knows. A
+  value of another kind is as good as one absent; one beyond the clip is its length: the file
+  is input (rule 12), never a panic and never a guess beyond what it says.
+- **On the picture's clock, in phases**, with the engine's own blend at both ends: in over
+  0.2 s from the picture the body lay in (so at 0 it is that picture, to the bit), the clip
+  as a locomotion clip stands (in place, scaled, nothing shifted), out over the last 0.2 s to
+  the stance as the corrections left it. Chosen over playing the clip alone: the lying picture
+  is one the player saw (a breath, a small movement), and a cut from it to a clip's first key
+  would jump; and over moving the instance: a clip with root motion would need the simulation
+  to follow it, which is a mechanism for when a pack brings such a clip (2026-12-09).
+- **A cut depends on the frames a host drew**, and is the one thing here that does: from
+  `interruptible_s`, at the first picture on which the character acts, the clip stops where it
+  is and the same crossfade takes the body to the stance; on the first picture of the rise with
+  the action under way, the cut is the moment itself. Chosen over cutting at a fixed share of
+  the clip on a host that saw no frame: it would show the clip long after the character walked.
+  Nothing of it is hashed (rule 3 on the picture's side, as the breath).
+- **Which clip: by where the belly turns in the lying picture**, more than 30 degrees towards
+  the sky being on its back. The engine's own fall lays a body on its side with its axis
+  lifted a little: numerically its belly turns up by a few degrees, so "above horizontal"
+  would have read it as supine and found no clip (found by the drawn test on its first run).
+- **The fallback is unchanged to the bit** (no clip, crouched or prone, a seat, water): the
+  drawn test of 2026-12-09 still passes with its numbers, and its halfway still is the same
+  file as the base's.
+
+Why: rule 1 (nothing new to command: the clip is data, `asset.list` says what the model's file
+names), rule 3 (nothing in a hash moves: the native wasmcheck report is the base's), rule 4
+(`asset.list`'s `get_up`), rule 9 (the renderer reads the clip and the record the host hands
+over), rule 11 (red before green, counted poses), rule 12 (a clock, a clip or a picture that
+is not a number draws nothing of the clip: the stance, never a panic), rule 16, rule 17 (the
+stills were opened and looked at: all fours, both knees, rising over the feet).
+
+Out, and left open (`animation.md`, *Not yet*): a get-up clip under a licence the engine may
+ship for the default character; a sequence of poses for a pack that has no clip; a get-up
+that ends in a crouch. Since the recipe rename (below), a recipe of a clip file renames its
+clip to the recipe's `name` (`mocap.md`), so a pack can list one clip file twice, as `get_up`
+and as `get_up_supine`.
+
+### 2026-12-11: The `name` of a recipe renames the clip of a clip file, as an engine's import settings do
+
+A recipe of a clip list beside a model (`<model>.clips.json`, `design/mocap.md`) gives `name`:
+the clip's name, as the locomotion graph and a host name it. For a motion file that was
+always so, since the clip is built under the recipe's name; for a clip file the clip kept the
+name its own file has. So a pack that wanted one edited clip under two names had to copy the
+file and rename the clip in the copy (`gettingup-report.md`, in the handover briefs, *Open
+questions*), and two
+readers of the same list disagreed on what the model holds: `anim.play` takes the names of the
+list, the renderer took the file's. Decisions:
+
+- **The recipe's `name` is the clip's name, whatever its source.** The clip a clip file holds
+  is played under the name of its recipe, in front of the file's own clips as before: a
+  recipe named like one of them takes its place, and one clip file listed twice gives two
+  clips under two names. Chosen over keeping the file's name because it is what an engine's
+  import settings do (the clip's name is given at import), because it is one rule for both
+  kinds of recipe, and because the list's names were already what `anim.play` and `asset.list`
+  said of the model.
+- **The file's own name is not lost:** the report says it in a note (`notes`), which the
+  renderer prints when the model is loaded and `anim.get` and `model.check` answer. The clip
+  as `anim.get` gives it under `full: true` carries the recipe's name too, so what is saved
+  reads back as what plays. A clip file read by itself keeps the name its file has: the list
+  is what renames.
+- Nothing of it is in a hash: a clip is the picture's, as every clip is.
+
+Oracles: `gamecraft-project` (`retarget/tests.rs`: one file under two names, keys and all,
+both names in the note), `gamecraft-automation` (`tests/it/anim.rs`: `anim.get`, `anim.check`,
+`anim.list`, `model.check` and the file by itself) and `gamecraft-render`
+(`tests/skinned_parse.rs`: the file's clip in the place of the file's own `walk`, the file's
+name no clip of the model).
+
+### 2026-12-11: A contact is reported again when it changed: an enemy that moved, a count that differs or an enemy down, at most once every `report_every_s` of the team, by numbers of the `team` component
+
+Roadmap M7, the open item of *What was seen is an event* (above): report again when the enemy
+moved far enough or the count changed, without flooding the reader. Decisions:
+
+- **The thresholds are data of the `team` component**, as its other numbers are:
+  `report_moved_m` (1 to 1000 m, default 50), `report_every_s` (0.1 to 3600 s, default 5) and
+  `report_down` (default on). Written to the file only when they differ from their defaults,
+  so no document of before changes and no pinned hash moves; refused out of range naming the
+  field. `team.add` and `team.set` take them, `component.list` documents them and
+  `team.inspect` shows them. Why 50 m and 5 s: about the width of a slice of ground in a fire
+  fight and long enough that a count that flickers is not said; a behaviour on its own reports
+  by the same defaults. Chosen over a per-world setting: a team is who reports, and a pack
+  sets it per team (`design/ai.md`, *Teams*, *Reported again when it changed*).
+- **Three reasons, one event.** The same `report` event, with the same words by key, says why
+  it was said again in `again`: `moved` (an enemy `report_moved_m` or farther from where it
+  was reported **last**: the next move is measured from there, so a soldier working a wall is
+  a report every 50 m, not every second), `count` (a member sees a number of enemies that
+  differs from the `count` it said last, judged per member so that two members with a
+  different view do not answer each other for ever) and `down` (a reported enemy went
+  down, said once, by the member that saw it; with `report_down` off the count is said but the
+  enemy is not named). `again` is left out of a first sighting, so that JSON is as it was.
+  Chosen over events of their own: a trigger, a script and `ai.reports` read one event.
+- **The clock is the team's, and news does not wait.** A repeat is said only when the team's
+  last report is `report_every_s` old, at most one a tick, and only what still holds then (an
+  enemy that moved and moved back says nothing: a report of the state, not of a history). A
+  **new** enemy is news: it is said at once and starts the clock over. So a member says at
+  most one report a tick, a repeat never comes in the tick of news, and besides its news a
+  team says at most one repeat every `report_every_s`, however many members and enemies there
+  are. Chosen over a clock per enemy: ten enemies moving are
+  one sentence every five seconds, not ten.
+- **Nothing of it is in a hash.** The book of what was said (`Said`: where each enemy was
+  reported last, whether it was reported down, the tick and the count of the last report) is
+  kept beside the contact's own report, out of the state: the same world steps to the same
+  hash with the repeats said or hushed. The team's numbers are in the static hash as any
+  document text is (as `spacing_m` is), which is why the proof is the unchanged
+  `ai-report` scenario (the native wasmcheck report byte-identical to the base) and not a
+  world with other numbers.
+
+Oracles: `gamecraft-world` (`tests/team.rs`: the defaults, the file and the refusals),
+`gamecraft-sim` (`tests/it/reports.rs`: a move measured from the last report, the clock and
+the news, a count that still holds and is judged per member, a down once and not named, a
+behaviour on its own;
+`src/reports.rs`: the cap, the clock and the hash with the repeats hushed) and
+`gamecraft-engine` (`tests/it/teams.rs`: the commands; `tests/it/reports.rs`: the event and
+`ai.reports`).
+
+### 2026-12-11: A page chooses its streaming radius from a memory budget: an eighth of what the browser says the device has, 256 MiB by default, counted and never timed
+
+The last bullet of step 2 of `design/streaming.md`, *The browser*. A page has far less memory
+than a native host. Decisions:
+
+- **The budget is a setting, `memory_bytes`, with a named default** (256 MiB,
+  `DEFAULT_MEMORY_BYTES`), held by the streamer's settings and set by `view.streaming` like
+  the others; not by a project's document, as none of the streamer's settings are (rule 3).
+  With one, `radius_m` is the cap. Chosen over a budget of the renderer's own: one rule, in
+  `gamecraft-project`, for any host.
+- **The radius in force is the largest whole number of cells whose round fits the budget**,
+  chosen again at every view; one cell (the cap below one cell) when not one cell's round
+  fits. Chosen over shrinking the radius only when the budget is passed: a view that moves
+  into heavier cells would then always overshoot first.
+- **What a cell holds is what the host was told it uploaded** (`Streamer::held`), and a cell
+  never told of is taken to hold the largest told of (8 MiB before any): the first view is
+  cautious, and the radius grows as cells are found lighter. The budget remembers 4096 cells
+  and forgets the farthest quarter. Counted, never timed (rule 18): nothing is measured by
+  the clock, and no simulation hash moves (rule 3).
+- **The view's own cell comes in whatever it holds; no other cell passes the budget**, in a
+  live frame and in a view that is not one alike. Chosen over a strict limit: the cell the
+  camera stands in must be drawn, and a frame already over brings nothing in until cells
+  leave.
+- **The page takes an eighth of `navigator.deviceMemory`** (`DEVICE_MEMORY_SHARE`): the one
+  number a browser says of the device, approximate (a power of two, 8 GiB at the most,
+  Chromium only, secure contexts), so 32 MiB to 1 GiB; nothing said, the default.
+  `?memory=<MiB>` overrides it and `?memory=0` streams not at all. Chosen over a budget read
+  from the adapter or the page's heap: no browser tells a page what it may allocate.
+- **The page starts its streamer with the budget and places it at the first frame's camera
+  before the first sync**, so the whole world is never built in parts; the native window
+  streams only when `view.streaming` asks, as before. The page publishes the report as
+  `window.__gcStream` for its smoke test.
+- **A server's residency refuses a budget**: nothing tells it what a cell holds. Chosen over
+  ignoring the setting silently: a seat would be sent more than the budget allows and nothing
+  would say so (rule 4).
+
+Why: rule 3 (nothing of it is in a document or a hash), rule 4 (`view.streaming` reports the
+radius in force, what the resident cells hold and the budget's choice as JSON),
+rule 8 (bytes and metres, named constants), rule 11 (the radius is the largest that fits by
+a closed form over a table of what cells hold; the resident bytes stay within the budget
+along walks; two streamers with one budget choose alike; on the GPU one byte leaves the own
+cell alone and a gigabyte reaches the cap), rule 18 (counted, never timed), and the browser
+smoke test stays green.
+
+### 2026-12-11: A client keeps the records of its resident cells, an entity stands in the cell of its root, and relevancy never reaches past residency
+
+The step-2 bullet *A client's resident set* of `design/streaming.md` is built: a network
+client's document is a view of the cells round its view points, over what the server sends.
+
+- **The rule is the streamer's, with several view points** (`Residency`, in
+  `gamecraft-project`, beside the streamer): a cell is resident within `radius_m` of any view
+  point and leaves beyond `radius_m + band_m` of all of them. With one view point it is the
+  host's set. Chosen over a rule of its own for the network: one rule at both ends of a link
+  and of a picture, as decided the day before.
+- **An entity stands in the cell of its root**, or of its container when it sits in a slot:
+  the rule of the cells' files, so that what a host loads round a view and what a server sends
+  for the same cells are the same records. The renderer's view still judges an entity by its
+  own place: open, for a child whose own place is in another cell than its root's.
+- **Relevancy may never reach past residency.** `enter_m` within `radius_m` and `leave_m`
+  within `radius_m + band_m` are checked where the two meet (`check_agreement`): a server
+  widens the streamer's defaults to its replication, and explicit settings that disagree are
+  refused. Chosen over letting them disagree: a mover a seat is shown would stand in a cell
+  whose ground that seat does not hold, and nothing would say so.
+- **A seat that looked at nothing holds everything**, as every client did before, until its
+  first view point; then its document is made a view once (`drop_rest`). Chosen over sending
+  such a seat nothing: a game master and a spectator read the whole world, and a client that
+  opens the whole project already has it.
+- **The records of a cell travel whole, 256 a message, with no budget.** Chosen for this step
+  over a budget in bytes: the cells that come in at a walk hold few entities, and a cell of
+  plants is the case to measure first.
+
+Why: rule 3 (nothing of it is in the document the server simulates, in the journal or in the
+hash: a client's view is its own), rule 4 (`net.state` says each seat's cells, records and
+changes, and the rule in force), rule 7 (records are cut by the cell of an entity's root, so
+an id means the same on both ends), rule 11 (the cells and the records round a running view
+are the rule's own statement at every packet tick, counted; 45 cells and 45 records at the
+join; the picture bit for bit a whole build), rule 12 (a hostile resident message is an
+error), rule 18 (cells, records, enters and leaves are counted, never timed).
+
+### 2026-12-11: A tourniquet left on costs the limb it is on: the rule is the engine's, the times are a block on the limb's zone, the count is whole ticks, and the limb is lost for good at `lost_after_s`
+
+Roadmap M5, the open item *a limb under a tourniquet does not suffer (about two hours, then
+the limb is lost)* of `design/ballistics.md` (`*Ischaemia*`). Decisions:
+
+- **The rule is the engine's, the numbers are the limb's zone's.** A hit zone with a `limb`
+  takes an optional `ischaemia {suffers_after_s, lost_after_s}` block; the engine has no
+  table of how long a limb bears a tourniquet. Left out, as in every world before it, the
+  limb loses nothing. Why: starving under a tourniquet is a capability (AGENTS.md rule 16)
+  and how long a body bears it is a thing of the body, a pack's; and a block nobody sets
+  moves no hash and no world's text.
+- **The count is whole ticks, counted on and kept.** The tick a tourniquet goes on in counts
+  as a whole one; the count of a limb adds up over the tourniquets on it and is kept when one
+  comes off, so one on the same limb again goes on where it was. Why: rule 3, an integer has
+  no rounding to differ by platform; and a limb does not get its minutes back because the
+  tourniquet was off for a while (the literature counts the ischaemia, not the dressings).
+  Where two zones of one limb with a block are tied, the block of the first tied counts: one
+  rule, in the order the tourniquets went on.
+- **A straight line between two bands, and lost for good at the second.** The limb keeps 1 of
+  what its wounds leave it until `suffers_after_s`, a line down to 0 at `lost_after_s`, and
+  at 0 the limb is lost. Why: the literature gives bands (under 2 h of warm ischaemia is low
+  risk, 2 to 6 h intermediate, over 6 h a high risk of nonviability: Lammers et al., J Trauma
+  Acute Care Surg 2026) and no measured function against time. A cliff at
+  `suffers_after_s` would hide the cost until it is paid; a curve would claim a knowledge
+  nobody has; a line is the simplest estimate and a closed form a test checks against (rule
+  11). Lost for good, not a chance of salvage: the series that saved most limbs after a mean
+  of 7 hours did so with a protocol, dialysis and surgery (Lukiianchuk et al., J Trauma Acute
+  Care Surg 2025), none of it the simulation's; a pack that wants limbs to bear more sets
+  `lost_after_s` higher. The line being an estimate is written in the *Open* of
+  `ballistics.md`.
+- **The wound's function and the ischaemia's share are kept apart.** What the simulation uses
+  is what the wounds and splints leave the limb times the share the ischaemia leaves of
+  that. Why: a splint should give what it gives and a tourniquet take what it takes, and the
+  order of the two must not change the result: splinted while starved and then unstarved is
+  the same limb as unstarved and then splinted. So a splint is judged on what the wounds
+  leave, and nothing splints a lost limb.
+- **A limb, not the body.** A lost leg carries no weight, as a broken one, from the tick it
+  is lost; and the cost stops at the limb: the reperfusion that kills after hours
+  (hyperkalaemia, acute kidney injury) is not built, so taking a tourniquet off costs
+  nothing. Why: the engine models what a body's state can say with the components it has;
+  the systemic cost is a model of its own (blood chemistry), a decision for when a pack
+  asks for it. It stays in the *Open* of `ballistics.md`.
+- **In the state hash under a mark of its own, only while a limb remembers** (its ticks and
+  whether it is lost): what it costs is in the limbs' function already, and a count that
+  cost nothing yet is state all the same (a replay that unties a tick earlier must part
+  from one that does not). Why the mark and the guard: no pinned hash of any other world
+  moves (rule 3), as every mark since the first.
+- **`limb_lost` is an event about a character with nobody acting**: `$target` and no `$who`,
+  the first of its kind in the triggers, so `When::has_target` says so for it alone.
+
+No hash moved: the native wasmcheck report of this change is the base's for every other
+scenario, and `limb-ischaemia` is pinned natively (`treatment-report.md`, in the handover
+briefs). Oracles: `gamecraft-sim/tests/it/ischaemia.rs` (the line to the tick, the count kept
+and added up, the wound's function apart, lost for good, a junction starving no limb, a
+character down and alive starving on, the same inputs twice) and
+`gamecraft-engine/tests/it/ischaemia.rs` (the commands, the state, the trigger, a journal
+replay, every refusal).
+
+### 2026-12-11: The body pays for the blood coming back, by a rule of the engine and numbers of a pack
+
+The ischaemia's last open item: a tourniquet off after hours can kill by reperfusion. Decided:
+
+- **The rule is the engine's, every number a pack's**, as for the ischaemia itself (rule 16).
+  The literature gives bands of time and the outcomes of casualties who were treated, and no
+  dose: no health lost against the time a limb was without blood. So the engine builds the
+  mechanism with a block of three numbers a pack sets, and says in *Open* that the shape is
+  a choice.
+- **The shape: nothing, a straight line, a ceiling.** `reperfusion {above_s, worst_at_s,
+  takes}` in the `ischaemia` of a zone: the simplest closed form with a floor (under two
+  hours a removal is safe), a ceiling (nobody loses more than all of `takes`) and one line
+  between; it can be made a step (`worst_at_s` just above `above_s`) or a long ramp. A
+  pack that finds a better curve asks for a field.
+- **Two counts per limb.** The limb's own count adds up over the tourniquets and is kept
+  (the limb does not get its time back); the body's load starts over at every release (the
+  blood that came back was cleared). So a tourniquet put back for a moment and taken off
+  again costs the body nothing more, where TCCC's "a failed conversion does not reset the
+  clock" is about the limb, which is kept. A tourniquet off a limb another still starves is
+  no release.
+- **It happens at once, off the health**, as the hypotension of a conversion does; a
+  character up that loses its last health to it goes down as one that bled out (`cause:
+  "reperfusion"`), and one down and alive is judged by the rule a hit is judged by
+  (`die_above_damage`), with its own `DeathCause`. Kidney failure over days, a compartment
+  syndrome and the limb's slow recovery are not modelled: a model of their own, for when a
+  pack asks for it.
+- **The load in the state hash under a mark of its own, only while any limb carries one**:
+  two plays that untie at different loads must part, and no world without the block writes
+  anything, so no pinned hash moves (rule 3).
+- **`reperfused` has a `$who`** (the character that took the tourniquet off, itself for
+  self-aid), where `limb_lost` has none: something is done here.
+
+Oracles: `gamecraft-sim/tests/it/reperfusion.rs` (the closed form at the floor, one tick past
+it, half-way, at the ceiling and beyond; the load since the blood last came back; no release
+while another tourniquet starves the limb; down as one that bled out, dead without the
+block, down and alive with it, finished above `die_above_damage` and not under it; a lost
+limb costing too; a block without `reperfusion` costing nothing; the same inputs twice) and
+`gamecraft-engine/tests/it/reperfusion.rs` (the commands, the state, the trigger, a journal
+replay, every refusal). No hash moved: the native wasmcheck report of this change is the
+base's for every other scenario, and `limb-reperfusion` is pinned natively.
+
+### 2026-12-11: The work of the cover queries is counted in a tick's work, in no hash, and a caller's query counts nowhere
+
+AGENTS.md rule 18 (performance is a feature: count work where a test can, and record before
+and after when a hot path changes) for the cover query, whose rays and weighs the low wall
+and the relief bound made more. Decisions:
+
+- **A weigh is a place weighed for one body; a ray is one line the query casts through the
+  spatial index.** Counted where the query does it (`cover::CoverWork`): at the threats of a
+  weigh, at each line of sight (to the eyes and to the chest, again from the highest ground
+  within the arrival slack), through the leaves, of the way and of a peek. Chosen over timing
+  the query: a time is a machine's, a count is the query's own, the same on every target for
+  the same ticks, and it says what to make cheaper.
+- **The behaviours' queries are the tick's work; a caller's `query.cover` is a read.** What
+  the minds' cover searches did in a tick is `TickWork`'s (`cover_rays`, `cover_weighs`, in
+  `sim.state`'s `work` beside `solid_tests` and `task_looks`) and the sums of the run are
+  `Sim::cover_rays` and `Sim::cover_weighs`; `Sim::cover_counted` hands a query's own work to
+  whoever asks, and the command's query adds to nothing. Why: the work of a tick is what the
+  simulation did to the world (rule 4: whatever the engine knows, an agent can ask for), not
+  what somebody asked about it.
+- **In no hash** (rule 3), like the rest of `work`.
+
+No state hash moved (`cargo xtask wasm-hash`, 95 scenarios native = wasm; the native
+wasmcheck report of the base byte-identical but for one). One pinned hash moved on purpose:
+`held-back`'s `scout arrived` is the hash of the text of `sim.state`'s answer, which lists
+the two counts now; repinned with the reason. Measured on `ai-bound-depth` (four guards
+through three rows of walls, 50 s): 30 657 rays and 3 253 weighs before the low wall and the
+relief bound (`local/batch4` with the counters ported), 43 137 and 4 835 after, for five per
+cent more wall time; the counting itself costs nothing measurable. Oracles:
+`gamecraft-sim/tests/it/cover_work.rs`, `gamecraft-engine/tests/it/play_cmds.rs`, and the
+counts the scenarios `ai-low-wall` and `ai-relief-bound` pin.
+
+### 2026-12-11: What was seen is an event with its words by key: the simulation says who, how many and where, the language files give the words, and nothing of it is in a hash
+
+Roadmap M7, the item *reporting* of `design/ai.md` (*What is not here yet*). Decisions:
+
+- **The simulation raises the report; it writes no sentence.** A `report` event of the
+  simulation says what a member sees (who, which enemy, how many, the enemy's position, a
+  bearing and a distance from the reporter and the named zone it stands in), as `contact`
+  does. The words are the language files': the event carries a `key` and `args`, and `text`
+  is the key resolved in the language in use. Why: the engine holds no English (rule 16: a
+  pack's language files override the engine's), the same words serve a trigger, a script,
+  a HUD and an agent, and a text resolved once would be in one language for everybody.
+- **A member reports what it sees by its own eyes, having noticed it, once per enemy per
+  contact.** `seen` is perception's own and knowledge 0.25 is the `REACT_KNOWLEDGE` a member
+  reacts from, so a member that is only told never reports and one does not report what it
+  has not made out. Once per enemy per contact, and armed again by a lost contact: a report
+  for every tick an enemy is in sight is noise an agent cannot read, and a fight that starts
+  again is news. Chosen over reporting from told knowledge too: the member told did not see
+  it, and the one that did is the lowest id away from saying it in the same tick.
+- **A member without the AI numbers does not report.** A behaviour that sets none of the
+  numbers keeps the hash of a world without it (`design/ai.md`, *Proven by*), notices an
+  enemy too gradually to tell of it in time, and has no cover, no alertness and no stress to
+  tell of either (`ai.inspect` reads null). The report itself is in no hash, so this is a line drawn for
+  one rule: the numbers are what makes a soldier a soldier.
+- **Where is a bearing, a distance and a named place.** A compass bearing clockwise from
+  north, as the map's ruler, in eight points of the compass of 45°, and a distance rounded
+  to ten metres: what a soldier says on a radio, and words a language file can pluralise.
+  The place is the smallest named `zone` that holds the enemy (the porch of a yard, not the
+  yard), so a scenario names the places its world wants heard; a zone without a name is no
+  place, and in the open the key is `report.sighting.<direction>` without one.
+- **`$report` is the words by key, and only in a `message.show` of a trigger on `report`.**
+  The message is shown by key, so every player reads it in their own language; `trigger.add`
+  refuses the placeholder in a trigger on another event, in another parameter and nested,
+  naming the step. A script has `event.key` and `event.args` for the same. Chosen over a
+  resolved string: it would be in one language, and the placeholders `$who` and `$target`
+  are ids for the same reason (the words are made where the language is known).
+- **`ai.reports` lists the reports of the run, outside the world and the hash**, as the
+  messages are: the last 64, with `text` resolved anew when listed (rule 4: nothing is
+  hidden, and an agent that was not listening to the events of a step still reads what was
+  said).
+
+No hash moved: a report is raised from what the tick already knew, through the events a step
+hands out, and what is kept of it (`ContactReport::reported`) is beside the contact's own
+report, in no state (`cargo xtask wasm-hash`; the native wasmcheck report byte-identical to
+the base). Oracles: `gamecraft-sim/tests/it/reports.rs` and
+`gamecraft-engine/tests/it/reports.rs` (*Proven by* of `design/ai.md`).
+
+### 2026-12-11: Dead ground is a cover to bound to, judged where the soldier stops and worth its way; a team bounds along the relief where there is no cover
+
+Roadmap M7, the item *a bound along the relief where there is no cover* of `design/ai.md`
+(*Teams*, *What is not here yet*). Decisions:
+
+- **Relief is what the query already measures: no second definition of dead ground.** A
+  candidate is hidden by the relief of the terrain where it protects and no solid blocks the
+  lines (`CoverPoint::hidden_by_the_relief`: `protection` above 0 and `protected_by` null),
+  by the rays `query.cover` casts for every candidate, to the eyes and to the chest as the
+  threat sees it. Chosen over a slope or a curvature test of the height field: it is the same
+  sight the simulation and its rounds use, on any terrain, with no number of its own. The
+  fault was not the measure but the budget: only a solid's places had their way looked for
+  when a bound asked the query, and the dead ground ahead was never among the eight best by
+  score (the nearest places), so it could not be reached. Now a place the relief hides is a
+  cover to bound to as well (`Picker::a_bound_cover`, `Mind::choose_team_cover`), and the
+  query looks for the way to the covers that gain the most ground towards the threat.
+- **Dead ground is where the arriving soldier is hidden, not the point.** Where the relief
+  hides a place, the lines must be blocked from the highest ground within `ARRIVAL_SLACK_M`
+  (the cover cycle's `COVER_ARRIVE_M`, 0.35 m) of it too. Why: a character stops that far
+  from the place it was bound to, and on the 0.6 slope of the test's ground a place the point
+  was hidden at by 12 cm had the holder seen 0.3 m short of it. Chosen over a taller target
+  point (the top of the head): near a crest the blocking rise is within a step of the place,
+  and raising the target changes the line there by a few millimetres, while a step back up
+  the slope changes the soldier by the slope times the step. It costs two rays per threat,
+  only where that ground is higher, and nothing on flat ground or behind a solid.
+- **A place the relief hides closes on the threat by at least half the length of its way.**
+  For a solid's place the rule of 2026-12-07 stands (a metre of bearing at least, the most
+  progress in steps of 2 m, the shorter way). Why: dead ground runs along a fold, and with
+  the enemy straight ahead a 15 m bound along the last fold still gained a metre and a half
+  of bearing on one side of it and four on the other, and the team shuttled from one end to
+  the other (found by the test: 14.7 m moved in the last five seconds). A bound along a
+  wall gains a place to fire from; a bound along a fold gains nothing unless it closes.
+- **Taking cover is as it was**: a team takes cover behind a solid, and where there is none
+  the cycle's own choice among all candidates, which is how the team comes to stand in dead
+  ground in the first place. A member without dead ground ahead holds behind the cover it
+  has, as one without a row ahead does.
+- **A look over a crest is not here.** Behind a rise a holder peeks by a sidestep as behind a
+  wall, back up the slope where that lets its eyes over the crest; the query tests a peek
+  against the solids and not against the slope, so from the foot of a cliff it can offer a
+  point on top of it. Left as it is: it is the peek's rule on any steep ground, not the
+  bound's, and the holder at the foot is hidden all the while.
+
+No hash moved: the AI scenarios and the examples are flat or behind solids (`cargo xtask
+wasm-hash`; the native wasmcheck report byte-identical to the base). Oracles:
+`gamecraft-sim/tests/it/relief_bound.rs` (*Proven by* of `design/ai.md`).
+
+### 2026-12-11: A low wall is cover for a crouched body, weighed with the character's own heights; a guard takes its stance from its alertness
+
+Roadmap M7, the two open items of `design/ai.md` left by *Cover* and *A stance from
+alertness*: crouching behind a low wall, and a stance from alertness for a guard. Decisions:
+
+- **A place a threat sees a standing body at is weighed again for the same body crouched,
+  and is the crouch's where that body is hidden there.** `Picker::behind_a_wall`
+  (`gamecraft-sim/src/cover.rs`), for the places around every solid that is not a fallen
+  trunk. Why: the character's own eyes and chest against the top of the solid decide, so no
+  height of a wall is assumed, nothing is data a pack sets, and the body is the one the
+  simulation puts there (`Body::in_stance`, as a trunk's places are). The place keeps its
+  score and gains the peek of a place the standing eyes see over: the behaviour hides down
+  and rises at the place itself to fire, as it does behind a trunk (`hide_stance`). Chosen
+  over a fixed "a wall below eye height is cover" (a 1.5 m wall was called cover while the
+  enemy saw the soldier over it, 2026-12-06) and over a stance the query would ask a pack
+  for.
+- **A body that is down gets the answer a standing one would.** A character is asked with the
+  posture it has, so a soldier on its way into the crouch asked with a body that was hidden
+  in every place behind the wall, ring points included, while the place at the wall came back
+  as standing cover without a peek: it scored below a ring point and the soldier left its
+  wall for it. Now a place around a solid is cover standing where it hides the body standing
+  tall, and the crouch's where only a crouched body is hidden, whoever asks; the other places
+  are weighed as the body is, as before. The places the standing body is hidden at are the
+  same bits as before.
+- **A guard's mode is its alertness.** `patrol::guard_mode`: alert from `alert_at` or while it
+  reacts to an enemy it does not see, wary from `wary_at`. Why: `Patrol::mode` is a patrol's,
+  made of what it remembers (the shot, the corner, the place it searched), and a guard keeps
+  none of that and must not (it would be hashed under the patrols' mark, and it has no route
+  to stay on); what it is wary of is what the simulation already says. So the flag costs a
+  guard nothing until it is set, and nothing new is hashed: the stance is what the input asks
+  for, and the cover is hashed as it was (point, protection, phase), by where it is.
+- **A cover that names a stance is the body's, before the flag.** `in_its_stance` leaves the
+  crouch of wariness to a cover that asks for one (a trunk's, a low wall's), as it already
+  left a body the cover asked to lie.
+
+Every hash of a world that sets none of it holds: no scenario and no example has a wall that
+hides a crouched body and not a standing one where a behaviour with the cover numbers looks
+(`cargo xtask wasm-hash`). Oracles: `gamecraft-sim/tests/it/low_wall.rs`, `contact.rs` and
+`gamecraft-engine/tests/it/ai_cmds.rs` (*Proven by* of `design/ai.md`).
+
+### 2026-12-10: A river can cut its bed into the ground, as a layer derived over the ground the roads made
+
+Roadmap M3 (`design/water.md`, *A river cuts its bed*): the ground under a river was whatever
+the terrain said, so a river lay over a meadow like a film of water and was as deep
+everywhere. Built as the levelling of a road is (`gamecraft-world/src/bed.rs`, `ground.rs`;
+`water.add` and `water.set` take `river.bed`). Decisions:
+
+- **An option of the river, off by default.** `river.bed = {depth_m, bank_slope?, blend_m?}`
+  on the component (`water.add`, `water.set`; `null` takes it away). Left out it is not
+  written, so no document, file text or state hash changes. `depth_m` is required: a bed says
+  how deep the water is over the centre line. Chosen over terrain edits generated from the
+  river, as for a road's levelling: those would be results kept in the document and would
+  follow a moved river only through a script.
+- **What one river does.** A sample of the ground is lowered to the surface at the nearest
+  station of the course less `depth_m` over a share that falls from the whole at the centre
+  line to nothing at the bank: the whole depth out to `half_width - depth_m * bank_slope`
+  (the flat floor), a straight bank up to the surface, reached exactly at the water's edge,
+  and beyond the bank, over `blend_m`, the ground that stands above the surface comes down
+  to it with a smoothstep. A river too narrow for its banks at that slope has a V for a bed.
+  The width is the one at that station, so a river that widens and narrows cuts a bed of the
+  width there. `bank_slope` is metres out per metre up (2 by default: one in two).
+- **Never a fill.** The cut takes away and never adds: where the terrain already lies below
+  the profile it stays (a river in a hollow of the terrain's own), and on a slope the cut is
+  in the upper bank only. So `depth_m` is the least depth of the middle. Chosen over setting
+  the height: a river that built ground up would raise a road that fords it.
+- **Where rivers meet, the deeper cut counts**, of two whose beds reach one sample.
+- **After the roads.** Every road that levels the ground is applied before any river cuts: a
+  river cuts its bed out of the ground the roads made. A road that fords the river is cut
+  down to the bed where the water is and level elsewhere. Chosen over the other order: a
+  road's levelling sets the height, so a road applied last would fill the bed in.
+- **One ground, nothing stored, exact by tile.** The bed is made again with the ground
+  (`World::build_ground`, `rebuild_ground`), in the one field every reader is handed: the
+  queries, the simulation (wading, swimming, wheels, rays), the navigation mesh and the
+  picture. A sample's cut height reads that sample alone, so a rebuild computes again only
+  the tiles the change touches (the zones of the rivers that went, came or changed) and is
+  bit for bit the whole build; the terrain's own field is kept beside the ground while a
+  road levels or a river cuts. The maths is `+ - * /` and `sqrt` on `f64`. A river's speed
+  is no part of its cut: changing it moves no ground.
+- **With the entity.** The depth scales with its height, the blend across, and the bank's
+  slope as the width against the height; the course is turned and scaled as the water's is.
+- **Capped, and refused by name.** `depth_m` 0 to 1000 m, `bank_slope` 0.1 to 100,
+  `blend_m` 0 to 1000 m, each refused naming `water.river.bed.<field>` with the value and
+  the range; a `bed` that is no object, one without `depth_m` or with a field that does not
+  exist is refused naming `river.bed`. A river may cut at most `RIVER_BED_WORK_MAX`
+  (16 777 216) terrain samples under its course, grown by its reach; `World::validate`
+  refuses more, naming `water.river.bed`, so a command that would make one changes nothing.
+- **The same while playing.** `water.set` with a bed acts on the running world: the running
+  ground takes it and the document waits until the result is kept.
+- **The water's edge is dry ground.** Where the bank comes up to the surface the ground equals
+  the level, and water is where the ground lies below the surface, as it was for an area: so
+  the last sample of the bank is ground.
+
+Why: rule 1 (a block of the component, set by two commands, also while playing), rule 2 (data
+in the document, nothing derived kept), rule 3 (the same bits natively and in wasm: the
+`river-bed` scenario of `gamecraft-wasmcheck`, a walker stopped at the wading depth and a
+swimmer crossing), rule 4 (`query.ground_height` says the bed), rule 8 (three fields with
+ranges and units), rule 11 (the profile in closed form at the samples, never a fill on a
+slope, the deeper cut where two rivers cross, a road levelled first, a rebuild the bits of the
+whole build, two runs one hash), rule 12 (a hostile bed is refused by name; `panic_hunt`),
+rule 17 (the GPU test that draws `render-water-river-bed.png`, the valley with the river in it
+against the same river buried under the meadow; looked at on 2026-12-10 on a software
+adapter: the water, its edge and the rock of the banks are where the profile says, and a bank
+at 45 degrees is rock, as any ground that steep is).
+
+### 2026-12-09: The wetness of the ground is state that follows the rain over time, a world loads as wet as it rains, and it is in the hash only while the ground is not as wet as the rain
+
+Vehicle dynamics step 2's second open item (`design/vehicle-dynamics.md`, *Step 2*: a wet surface
+that dries). In `gamecraft-world` the data (`wetness`, `wetting_rate_per_s` and
+`drying_rate_per_s` of `environment`, their ranges and defaults; the text of the static hash
+without the wetness), in `gamecraft-sim` the model (the module `wetness`: one number, stepped
+at the end of every tick), in the engine the commands and the readings, in
+`gamecraft-wasmcheck` the scene `surface-dries`.
+
+- **One number for the whole world.** `environment.wetness`, 0 to 1, is how wet the ground is,
+  and every wheel's share of its grip is `share x (1 - 0.3 wetness)`: the same 0.7 at 1 as the
+  rain gave at once until today. Chosen over a wetness per surface or per tile (as the ruts
+  are): a tyre reads one lookup, nothing is allocated, the hash writes one number, and no
+  world says anything new. What is lost: a road under trees dries as fast as the open field.
+  A second number comes when a game asks for it.
+- **A straight line, at the end of the tick, at the rates the world names.** Up by
+  `wetting_rate_per_s` while the rain is heavier than the ground is wet, down by
+  `drying_rate_per_s` once it is lighter, clamped at the rain: a sum and a clamp per tick in
+  a fixed order, so the oracle is the closed form `min(rain, w0 + rate x t)` and
+  `max(rain, w0 - rate x t)`, and the bits are the same natively and in wasm. Chosen over an
+  exponential approach: the brief's times (about a minute of wetting, ten of drying) are exact
+  with a line and only asymptotes with an exponential, and the corner where the ground reaches
+  the rain is not visible in a tyre's grip. The step is the last thing a tick does, so the
+  wheels of a tick read the ground as the tick before left it: a reading is a tick behind,
+  which the tests allow for; and the rounding of 36 000 small steps leaves a soaked or a dry
+  ground a tick or two late.
+- **The defaults: 1/60 and 1/600 a second; the range above 0 to 1.** A minute from dry to
+  soaked and ten minutes from soaked to dry, in a straight line; above 1 a second the ground
+  would jump in a tick. The rates and the wetness are written only when set.
+- **A world loads as wet as it rains.** `wetness` null (the default) is the rain's own value:
+  every world of steady rain drives as it did, to the bit. A document may say otherwise (a
+  road still dry under a shower that has just begun: `"wetness": 0.0`), a value that is the
+  rain's own is nothing (a run settles it), and a run a session keeps writes the wetness only
+  while the ground is not as wet as the rain. Chosen over starting every world dry: that
+  would have moved the hash of every wet play (Ridgeback Run in the rain) for a state nobody
+  asked for.
+- **The rain a world is given before its first tick is the weather it starts in.** No tick has
+  passed: the command is the document's, as a start menu's choice or a scenario's opening is,
+  and the ground is as wet as the new rain, at once. Chosen over following it there too: the
+  wet race of Ridgeback Run turns the rain on at tick 0 from its rules, and its driver's
+  recorded lap (115.5 s on a soaked road) would have started on a road that wets under it and
+  not won. From the first tick on, a change of the rain is a change while the world plays.
+- **A rain that moves while the world plays is followed, not copied: the ground keeps the
+  wetness it had.** The take-over of `gamecraft-sim` carries it over, whatever path changed
+  the rain (a command, a script, a game master), and the ground wets or dries towards the new
+  rain over the minutes the rates say. `wetness` given soaks or dries the ground at once, and
+  `wetness` null together with a new rain is that rain's value at once. A document that is
+  not played keeps only what it says: an editor's `rain: 0` is a dry world. `environment.set`
+  does the same itself, so its answer says the truth the same tick.
+- **In the hash, and in a kept run, only where it differs from the rain.** The tick writes
+  `wetness` into the running world's environment only while the ground is not as wet as the
+  rain; the state hash writes it then and only then, under its own mark; and the text the
+  static hash is taken of leaves the wetness out, as it leaves a character's place out, so two
+  runs whose grounds start apart hash alike once both are as wet as the rain. `sim.state`
+  lists `wetness` on the same condition; `world.inspect`, `environment.set` and `gm.overview`
+  always say how wet the ground is, with the rates in force.
+- **Hashes: no scene and no pinned play moves; two committed journals are written again, with
+  the reason.** A world of steady rain hashes as before (the wetness is in the hash only while
+  the ground is not as wet as the rain, and the text of the static hash leaves it out): the 92
+  scenarios of `gamecraft-wasmcheck`, Ridgeback Run in the rain included (its rain is set
+  before the first tick), the engine's `hash_pins` and every pinned hash of the simulation's
+  and the CLI's playthroughs stayed, to the bit. The two directed games turn the rain on while
+  the world plays: the game master of `gm-scenario` at 10 s (a drizzle, 0.4) and the fog bank
+  of the Skirmish at 43.5 s (1.0). Their committed journals (`examples/gm-scenario/directed.journal.json`
+  and `examples/skirmish/directed.journal.json`) are written again with `GAMECRAFT_BLESS`:
+  from the tick of the command on the ground wets over a minute where it was wet at once, and
+  the hashes in between are others. The end of the `gm-scenario` game (tick 3300) is not moved,
+  `dccf3d3e36dc3707`: its ground is as wet as its drizzle by then. The end of the Skirmish
+  game moved, `8e65dacad9eefe70` to `c24364ee019be538`: 11 s after the fog bank the ground is
+  a fifth wet. The commands, the ticks and the game master's moves are the same; only hashes
+  changed.
+- **Not in this step, and said so in the design.** The picture: `view.render` and the window
+  draw the rain's own look (`rain`) and no puddles that follow the wetness (the picture's key
+  ignores the wetness, so a drying ground does not set the sun, the sky and the water again
+  every frame); a wetness per surface or per place.
+
+Why: rule 3 (the step is a sum per tick in a fixed order, and the state hash is the oracle:
+pinned natively and in wasm), rule 4 (`sim.state`, `world.inspect` and `gm.overview` say the
+wetness; a refusal names its field and the nearest valid value), rule 6 (a game master turns
+the rain on a running world and the ground follows; `wetness` acts at once), rule 8 (the rates
+have ranges and named defaults), rules 11 and 12 (each behaviour has a test that failed before;
+a hostile number is refused or ignored, never a panic).
+
+### 2026-12-09: The breath under water is every character's whose head is under, a wader's as a diver's, with the `swim` block or without
+
+Roadmap M3 water, *The breath of a character that wades with its head under water*
+(`design/water.md`, *Diving and breath*). It takes back the decision of 2026-12-08 below that
+the breath was a swimmer's only. Decisions:
+
+- **The water is asked of the head of every character on its feet**, where its eye is by its
+  stance and size (`Sim::eye`), and of every character that keeps a breath, so that what it
+  spent comes back; never of a body that was down before its head went under. Wading,
+  swimming and diving are one rule, as the roadmap item asks: a character standing on the bed
+  of deep water with its head under it was the odd one out. A head over the surface costs
+  nothing, however deep the water is at the feet: a default character wades dry up to 1.5 m,
+  as deep as it wades.
+- **The capacity is the `swim` block's `breath_s`, the block on or off**, else
+  `SWIM_BREATH_DEFAULT_S` (30 s): the number lives in the block, and `enabled` only says
+  whether it swims.
+- **A wader that goes down keeps its record and spends nothing**, as a diver that is down
+  does, and drowning while wading is the same death: `cause: "drowning"`. In deep water such
+  a body floats with its chest at the surface, as any body that is down does (2026-12-09,
+  *The pose in the water*); where the simulation then puts its eye over the surface it is
+  said to surface, and its breath comes back though it is down, as for a diver.
+- **The record, the events and the hash are as they were**, so a world where no head goes
+  under water keeps every hash. A character on the bed of deep water keeps a breath from now
+  on, and the checkpoints of such a scenario move with it.
+- **Per-character wading depths stay open** (a pack's numbers).
+
+### 2026-12-09: A plate's width is `width_m` in metres across its zone's axis, and a band per side is a `bands` map that overrides the plate's own
+
+M5, the last plate item of `design/ballistics.md`, *Open*. A plate covered the quadrant of each
+of its sides over one band of its zone, so a SAPI on a 38 cm chest covered the flanks and a
+high-cut helmet needed two or three plates (one record of wear each). Decisions:
+
+- **A width in metres, not an arc in degrees.** Armour is sold and measured by its width (a
+  medium SAPI 24.1 cm, an ESBI 15 cm), so a pack copies the number from the specification and
+  the meaning does not change with the zone it lies on; an arc would have to be worked out
+  again for every zone and every body. It is measured square to the side's axis and the
+  zone's axis, the plate's silhouette seen from its side: a round so many centimetres beside
+  the axis meets it or not, a closed form a test can check. With a width a side is that side's
+  half of the zone within the width, not its quadrant, so a plate wider than its quadrant
+  wraps round into the flank; a plate `all` around has no side to be centred on and is
+  refused one.
+- **A band per side is a map of overrides, not a new type for `from` and `to`.** `bands:
+  {"left": {"from": 0.8}}` names only the sides that differ, and a value left out is the
+  plate's own, so a high-cut helmet is the helmet with one line more. Making `from` and `to`
+  a number or a map would have changed the type of two fields every reader of a plate uses
+  (the fall's boots among them); a separate map leaves them as they were. The keys are the
+  sides the plate lies on, and `all` is refused as a key: the plate's own band is that.
+- **Absence is the old path, not an equal one.** A plate without `width_m` and without `bands`
+  goes through the code it went through, so no hash can move by a rounding of a new formula.
+  The written text of such a plate is unchanged too (both are left out when not given).
+
+Why: data names the thing as its maker measures it (AGENTS.md rule 8, units are not assumed),
+the document keeps a stable, diffable text (rule 2), and the state hash of every world without
+the new fields stands (rule 3).
+
+### 2026-12-09: a body's centre of mass is moved by an offset added to the derived centre, not set as an absolute centre
+
+A pack tuning a vehicle asked for a way to lower its body's centre of mass, to tune the pitch
+under braking. The `body` component takes `centre_of_mass_offset_m: [x, y, z]`, metres along
+the body's own axes, added to the centre the physics library derives from the body's
+colliders (`docs/design/physics.md`, *The centre of mass*).
+
+- **An offset** because the derived centre is not fixed: an attachment with a mass moves it,
+  and it is taken on and off while a world runs. An offset says the same thing before and
+  after ("this body is heavy low down"), composes with what the body carries, and its zero is
+  exactly the body every world had, so no hash of a world without the field moves. An
+  absolute centre would silently undo the attachments' weight, or have to be given again at
+  every change.
+- **The mass and the inertia about the centre stay.** The offset says where the body weighs,
+  not how it is spread; this is what the centre-of-mass setting of the common engines does,
+  and it keeps the field to one meaning. Each collider that weighs gets its own mass
+  properties back with its centre moved, so the library's own sum is the body's and nothing
+  of ours keeps a second centre.
+- **Two limits, by who can know.** The document checks what it can see: finite, at most 100 m
+  either way. The simulation knows the colliders and refuses a centre more than 1 m outside
+  the box around them, naming the field and the nearest offset; the body is left out and
+  `problems` say so, as for any body that cannot be built. A metre leaves room for ballast
+  under a floor; more makes every contact a lever.
+- **Changed with `body.add`** on the document and on a running world, where the body is made
+  again at rest, as for its mass. A change that keeps the body's motion can come when a game
+  needs it.
+
+### 2026-12-09: A seat fits its seated pose with a `cushion` and `feet` point, says a standing occupant with `posture`, and only a cushioned seat moves the simulation's eye
+
+Roadmap M4, step 8, vehicles, and M6, animation (`design/physics.md`, *Seats*;
+`design/animation.md`, *Sitting*; a pack's request: a crewman on a low seat with his head
+through the roof, and a gunner who should stand in his ring). Decisions:
+
+- **Points in the entity's frame, as `position` and `eye` are.** `cushion` is the point
+  between the hips' joints, `feet` the point on the floor between the soles, both optional.
+  Rejected: a cushion height and a leg room as numbers relative to `position` (a seat's
+  cushion is not always over its base: a bench's is behind it), and a whole seat pose asset
+  (the engine makes the pose from the skeleton, as for every seat so far). The joint, not the
+  cushion's top, is the point: the closed form a test can check, and a pack measures it as a
+  hand over the cushion. `position` stays the floor and the body's base, so nothing else of a
+  seat (exit, hit, hash) changes meaning.
+- **`posture: "sit" | "stand"`, default `sit`, written only when `stand`.** A text, not a
+  boolean, so a later posture (kneeling, lying in a bunk) is one more value and no new field;
+  a role does not imply it (a pack's gunner may sit at a remote sight). A standing seat with a
+  `cushion` or `feet` is refused, naming the field.
+- **The simulation sees the eye only of a cushioned seat.** The eyes of its occupant stand over
+  the cushion by its eye height less 0.52 of its height (`SEAT_HIPS_SHARE`, the hips' joint of
+  a standing body, as people measure; the skeleton of the picture is not the simulation's),
+  for its camera and for the shots of its own weapon (`Sim::bore`), because a shot from a
+  standing body's eyes over a low seat leaves through the roof. Perception, cover and sound
+  still take a standing body's eyes over the base (open in *Seats*): that changes what others
+  see, a larger change of its own. A standing occupant already had a standing body's eyes over
+  the seat's floor, so `stand` changes the picture only. An `eye` given wins over the
+  cushion, for the camera and the shots alike. Every world written before the fields hashes as
+  it did: the fields are written only when given, and nothing is read from a seat without them.
+- **Every reader of a character's eyes asks `Sim::eye` (the same day, later).** The open point
+  above is built: perception, cover and sound now take the eyes of the one in a seat with a
+  `cushion` or an `eye` from where the seat puts them, through that one function, and its
+  chest is as far from them as a standing body's (a rigid torso); a cover query hides from a
+  seated threat where its eyes are and weighs the place a seated character sits as it sits;
+  `entity.get` and `vehicle.inspect` report it as `eye_m`. Chosen: the one function over a
+  rule per reader, because three readers each held a copy of a standing eye. Still open in
+  *Seats*: its own shots in a seat with an `eye` and no `cushion`, what it throws, what
+  others aim at. No hash moves for a seat without the fields: nothing is read from one.
+- **The renderer gets the fit through the seat it already had.** `Seat::Fitted(SeatFit)` and
+  `Seat::Stand` are variants of the render crate's `Seat` (and `SeatState` of the automation),
+  so no body motion grew a field; the host makes them from `Sim::seat_pose`, which turns the
+  points into the occupant's own frame (`gamecraft_world::Seat::fit`). The legs are solved with
+  the leg solver of the feet on uneven ground under any shift, not only a vertical one
+  (`plant_leg_by`); the seat of today goes through the same code with a vertical shift and
+  keeps its bits.
+
 ### 2026-12-09: The network model: an authoritative server that replicates relevant state, clients that predict what they play, and the seven forks closed
 
 M9. The developer gave the target on 2026-12-09 and left the model to whoever builds it: one
@@ -507,7 +1434,8 @@ breath*). Decisions:
   back whole in `BREATH_RECOVER_S` (6 s, as the held breath of a shot). A character that only
   wades, block or none, drowns not whatever its head is under: the wading depths are one
   rule for every character, and a short character in chest-deep water must not start dying
-  the day the block exists (*Open* of `design/water.md`).
+  the day the block exists (*Open* of `design/water.md`). (Taken back 2026-12-09: the breath
+  is a wader's too, see above.)
 - **It drowns through the health it has**, `DROWN_DAMAGE_PER_S` (10) a second once the breath
   is spent, and goes down by the path every down takes, with `cause: "drowning"` (`who` and
   `target` the character itself, `delayed: true`): a character with the `incapacitation`
@@ -635,7 +1563,8 @@ width and a speed, read by every rule that reads an area and drawn as a sloped s
   breakpoints anyway. The surface never rises along the course (refused), and falls in a
   straight line between two points.
 - **One width for the whole river** (`width_m`), one strip with round ends. A river that widens
-  is two rivers, as a weir is (a step in the surface is refused).
+  is two rivers, as a weir is (a step in the surface is refused). (Since 2026-12-09 a river may
+  name a width per point: *A river's width per point, and a discharge that is kept*.)
 - **The water is found from the nearest piece of the course**, and the piece downstream counts
   where two are as near, so a course that crosses itself is its lower reach there. Every reader
   goes through one function (`water_areas`' `surface_at`), as for an area: of several waters the
@@ -659,7 +1588,47 @@ width and a speed, read by every rule that reads an area and drawn as a sloped s
   only; `gamecraft-wasmcheck`'s `river-carry` scenario plays it natively and as wasm.
 
 Open after this: a river that shapes the terrain (a bed cut into the ground), a river that
-widens, a sloped river's reflections in the picture.
+widens (built 2026-12-09, below), a sloped river's reflections in the picture.
+
+### 2026-12-09: A river's width per point, and a discharge that is kept
+
+`design/water.md` left "a river that widens and narrows: its width is one number" open. A river
+may now name a width at each point of its course (`river.widths_m`; `design/water.md`, *A river
+that widens and narrows*). Decisions:
+
+- **A list beside `levels_m`, one per point, with `null` for a point that takes `width_m`.**
+  The course is a list of `[x, z]` pairs with its levels in a list beside it, and a road has
+  `widths_m` beside its points too: the same shape and the same name. A road's list has no
+  `null`; a river's has, because most of a river has its one width and a narrows is one point
+  of it. An empty list is a river of one width, and so is one whose points all take `width_m`:
+  such a river is read by the arithmetic it always had, to the bit, so no world without widths
+  moves a hash or a pixel.
+- **The width goes in a straight line between two points,** as the level does: a piece is the
+  trapezoid between its cross-sections. A point is in the river when a piece holds it, within
+  half the width at its station of that piece; of several the nearest counts, downstream of two
+  as near. "The nearest piece of all, if it is near enough" (the rule of one width) would call
+  a point dry that a wider piece further off covers; in a river of one width the two rules are
+  the same rule.
+- **The discharge is kept by the width alone**: `speed_mps` is the mid-stream speed where the
+  river is `width_m` wide, and where it is `w` wide the water runs at `speed_mps * width_m / w`.
+  Narrower is faster by the ratio of the widths, and the depth profile is unchanged. Chosen
+  over a speed per point: one number says how much water the river carries
+  and the narrows follow from it, which is what a narrows is. The depth does not enter: the
+  surface is the course's and the bed the terrain's, and the simulation has no cross-section.
+- **A width that would make the water pass 20 m/s is refused** (`WATER_FLOW_MAX_MPS`), naming
+  `water.river.widths_m[i]` with the speed it would give and the least width allowed, rather
+  than clamped: a clamped speed would break the rule the document states. A course built by
+  hand (not through a document) is clamped to the limit and covers nothing when a width is not
+  a positive number.
+- **`water.set` keeps the widths with the rest** when the course changes, so a course of
+  another number of points is refused until its widths are given (or `[]`), as its levels are.
+- **The picture draws the same trapezoids** (`water_strip`), with the half-discs and the
+  slices outside the bends at the width of their point. The cut that draws the inside of a bend
+  once is made only where the river has one width through the bend: it is the cut of two strips
+  of one width.
+
+Open after this: the cut of a bend the river widens through; a current that turns towards a
+narrowing; a depth that enters the speed.
 
 ### 2026-12-08: A clip of a model's nodes loops and blends where its file says so, a model may autoplay a clip, and a host without a window is handed the steps' shots
 
@@ -8367,6 +9336,15 @@ project was open.
 
 ## Open
 
+### An exported game's languages (closed 2026-12-11)
+
+A page of Hearthward's exported bundle showed the key `hearthward.msg_welcome` where a window
+of the project shows the sentence: a web export is one world file and carried no language
+(`locale.list` of the bundle's world file counted 166 keys a language, the project's 187).
+The proposal was (a), the texts in the world file. **Closed 2026-12-11** (*An exported game
+carries its languages beside its world file*, above): (b), as the fonts and the sounds are
+carried, since nothing of a language is in the world document.
+
 ### Brakes and tyres: the default brake locks the rear wheels
 
 Since vehicle dynamics step 2 (2026-12-04) the default `brake_force_n` of 10 kN over four wheels
@@ -10103,3 +11081,148 @@ pieces of 5.625 J on top of the blow of a stopped round; the cap binds on a plat
 millimetre thick), rule 12 (a bad block is refused by name; a world built in code with one
 throws nothing rather than dividing by zero).
 
+### 2026-12-10: A wheel's strut is stepped once the tyres' grip is known; the load a turn or a stop moves is the closed form's, a car lifts its inside wheels where the closed form says, and the pins of four vehicle scenes move
+
+The limit circle as an oracle (`gamecraft-sim`: `tests/it/limit_circle.rs`, 2026-12-09) found
+the default car running wide on asphalt at 0.74 g with 1.42 times the rigid load on its outer
+wheels. The cause is in vehicle dynamics step 2 (`design/vehicle-dynamics.md`, *Step 2*, *As
+built*): in `VehicleModel::step_inner` the body's acceleration and its angular acceleration,
+which every strut's equation takes for the wheel's mount, were summed from the forces and the
+torques gathered before the tyres' grip was added.
+
+- **The grip first, then the struts.** In a turn or a stop the grip is most of what the body
+  feels sideways and lengthways, so each mount seemed to accelerate in a roll or a pitch that
+  was not there, and its wheel took that for a force along its strut: `m_w (m_b h / I) (t/2)
+  a`, 80 N per m/s^2 on each of the default car's wheels (464 N at 0.60 g). The wheel loop
+  now runs after the grip loop, on the body's true acceleration. Nothing else in the order
+  moved: the grip loop reads only the slip and the spin it writes itself, and the strut loop
+  reads no steering.
+- **What the step gives now.** The load a steady turn moves is `m (a + g sin(roll)) h / (2 t)`
+  within 1 per cent above 1 m/s^2 (it was 1.19 to 1.21 times it), on asphalt and on ice; in a
+  steady stop the front gains `m a h / (2 L)` within 1 per cent. On asphalt the car lifts its
+  inside wheels at 8.64 m/s^2 (0.88 g) where the closed form puts the lift at 8.97, and at
+  8.03 with wheels of 8 kg where it puts 8.23; before, it was wide at 7.26 (0.71 of the
+  closed form), and the light wheels, with less of the false force, went further than the
+  heavy ones, which the statics do not allow. On ice nothing visible moved: 1.12 m/s^2 against
+  a closed form of 1.11.
+- **The bands go.** `ASPHALT_REACHED` and `LIGHT_REACHED`, kept on 2026-12-09 for the
+  limitation, are replaced by the oracle: the highest steady lateral acceleration is the
+  closed form's within ten per cent on both surfaces, and the transfer has an oracle of its
+  own (red at 21 per cent off, green within 2).
+- **Hashes: four scenes move, pinned anew here, natively.** `vehicle-suspension-drop`,
+  `vehicle-soft-ground` (one reading with them: a millimetre more of rut under the fourth
+  wheel where it stopped, 30 for 29), `vehicle-drivetrain` and `handbrake-turn`. Only the pin
+  of tick 0 is that of before in each; every reading they assert still holds.
+  `vehicles-straight-turn-stop`, `vehicle-seats`, `vehicle-slope` and `vehicle-damage` kept
+  their hashes. The two plays of Ridgeback Run move as well, and the recorded laps of its car
+  no longer won: a stop now dives as it should, and the driver of those laps brakes in its
+  corners (53 of its 933 input records, 41 of them steering, as counted on 2026-12-09), so on
+  gravel the rear lets go: the recorded dry lap spun in the braking turn into the hollow (its
+  heading swung 338 degrees where the road turns 27), took 16 s backing out, and was still
+  open at 97 s.
+- **The car of Ridgeback Run is retuned, and its laps recorded again with the same driver**
+  (`tools/drive.py`, pure pursuit and slowing for the corners ahead): brake bias 0.6 to 0.86
+  and the tyres 190 to 150 kPa, the pack's numbers in `tools/car.py`, not the engine's
+  defaults; 94.0 s dry and 116.6 s in the rain, for 95.0 and 115.5, all eight gates and no
+  penalty. On the review of the fix: an example a player drives should not spin under
+  ordinary trail braking, and the laps first recorded again on the untuned car (117.5 s dry,
+  139.3 s in the rain) spun in the hollow. Measured with 26 s of the same driver through the
+  hollow: the heading swings 28.2 degrees there dry and 23.7 in the rain, under the 30 asked
+  (the road's own turn is 27; the spinning lap: 338), and so does it for every neighbour of
+  the tune (bias 0.84 to 0.88, 140 to 170 kPa), which matters because the driver's on-and-off
+  control either catches this car in that bend or does not: a bias alone passes from 0.78
+  dry but slides at 0.84 and runs off the road from 0.88, and in the rain it slides up to
+  0.85. The tyre is a second spring of air, and the softer one keeps its patch on the bumps
+  of the descent; the front now locks first, so the car runs wide, which a driver catches.
+  A bias of 0.70 on the same tyres also passes the hollow but runs off the road further on,
+  in the dry lap. The plays end at 97 s and 118 s; the pins of the two plays, of the clock
+  lost and of the rolled loss (`tools/pin.py`) move with them.
+- **Chosen over** leaving the order and subtracting the grip's share in the strut's equation:
+  the same numbers, two places to keep equal.
+
+Why: rule 3 (the same order of sums everywhere, the state hash the oracle: the pins move once,
+with the reason), rule 11 (the oracle stayed an oracle: the bands it could not explain were
+kept until the cause was found, then replaced by the closed form), rule 12 (no path was added:
+the loops were reordered).
+
+### 2026-12-10: Streaming keeps the picture resident, never the simulation
+
+The roadmap's *streaming cells near the player in the renderer and the simulation* is split in
+two, and the simulation's half is closed: **the simulation stays authoritative over the whole
+document** (`design/streaming.md`). It was settled before the first step was built, and the
+step follows it.
+
+- **Nothing of streaming reaches the document, the journal or the state hash.** The same
+  world and the same inputs hash the same on every host, wherever a viewer stands and whether
+  anybody looks. A server holds everything: it has no viewer. A world too large for that is
+  not made playable by streaming, and how it could be is not decided here.
+- **Streaming decides what a host keeps drawn and resident.** Step 1 (built): the renderer's
+  scene holds only the entities (plants are entities) of the cells within a radius of the view
+  and only the terrain chunks they touch; the followed character, the environment, the lights,
+  the sea and the endless ground stay whole. Step 2: a client's resident set, built
+  2026-12-11 (*A client keeps the records of its resident cells*, above).
+- **The rule lives in `gamecraft-project`, beside the cells it names**, not in the renderer
+  and not in the simulation: a cell enters when its nearest point is within `radius_m` (2000 m)
+  of the view and leaves only beyond `radius_m + band_m` (200 m more), nearest first and as
+  near as each other by x then z, with `cells_per_frame` (16) a live frame and every cell at
+  once for a picture. Chosen over an entity's distance from the view (the rule the network's
+  relevancy uses): the files are cells, a client's resident set will be cells, and one rule
+  for both ends of a picture and of a link. Chosen over the cell's centre: with the nearest
+  point nothing within the radius is ever missing.
+- **A host that never says where it looks never streams**: before the first view everything is
+  resident, as it always was, and no existing host changes behaviour.
+- **A change of the resident cells is a whole build of the scene** in step 1. Accepted for
+  now: at a walk it is one build per cell crossed; making a build incremental is step 2.
+
+Why: rule 3 (the hash is the oracle, and a hash that moved with a viewer would make a replay
+a different run), rule 4 (`view.streaming` reports the resident cells and what the last build
+kept, as JSON), rule 6 (the command works while a world plays, and touches no document), rule
+8 (metres, named constants with ranges), rule 11 (the resident set of a camera path against a
+closed form; a small project's picture the same streamed and not), rule 13 (no VisionCraft type
+in the streamer's interface), rule 18 (work counted: a frame costs at most one build, a
+character that walks costs no walk of the world).
+
+### 2026-12-11: A project opens in two steps, and the host takes the second itself
+
+The step-2 bullet *Opening from the cells' files* of `design/streaming.md` is built as two
+steps of one open (`project.open` with `near: [x, z]` and `radius_m`, 2000 m). The simulation's
+half of streaming stays closed as decided the day before: a host that plays still needs the
+whole document, and the document is the small part of a world.
+
+- **The cells round the view are read first, nearest first, by the streamer's own rule.**
+  `cells_round` is `Streamer::update`'s entering half with no band, so what is drawn and what
+  is read follow one rule, in `gamecraft-project`. Which world opens and the side of its cells
+  are known from the `pack.json` and `world.json` files alone (`Project::opening`), so the
+  grid is known before any cell is read. Chosen over reading the files in the order they lie
+  on disk: the first picture would wait for every cell.
+- **The rest is read before any command but a picture, and the host does it, not the caller.**
+  A picture (`view.render`, `view.screenshot`, `view.streaming`) is drawn from the cells read
+  so far; every other command first reads the rest and opens the project whole
+  (`Project::load`), then runs. Chosen over a world that stays partial until the caller says
+  `project.complete` (as `cells` does): a caller that forgot would play or save a part of the
+  world, and the pin of that error is a state hash that depends on what was read.
+- **Nothing but a picture runs on the part.** So no edit is made on it, nothing is lost when
+  the whole replaces it, and a save of the completed project is byte-identical to a whole
+  open's (a test). A runtime id is an entity's place in the resolved order and the cells unread
+  hold places, so a picture taken from the part refuses an entity named by id, naming the
+  parameter: by name is right, as it always is (rule 7). The SQL index waits for the whole.
+- **A failure leaves the part as it was.** A command that replaces what is open drops the rest
+  when it succeeds only. A cell file of the rest that cannot be read, or is no layer file, is
+  checked as it is read (`check_layer_file`) and fails every command but a picture, naming the
+  file, until it is mended. Chosen over a cached parse of each cell in the pack (it would be
+  the same work once, but a public field of `PackSource`): the rest is parsed twice, counted,
+  and the round once.
+- **`cells` stays what it was**: those cells only, never the rest, for a host that looks at an
+  area and saves nothing; it refuses to save, and the sentence names `near`. The two are not
+  given together. A world not saved in cells opens whole with a warning.
+- **Not yet: the window.** Its start view is found from the document (the character it follows,
+  or the world camera), which is not there before the cells are read; a start place in the
+  world file is a decision for the developer. Reading the rest on a thread while frames are
+  drawn comes after that.
+
+Why: rule 3 (the document never depends on where a viewer stands: the opened town's pinned
+state hash holds, and the whole is the world a whole open gives), rule 4 (the open, the picture
+and `project.info` say in JSON what was read first and what waits), rule 6 (a running world
+takes the same commands: nothing changes for a world already whole), rule 7 (by name until the
+ids are the whole's), rule 12 (a bad file is an error naming it, never a panic), rule 18 (the
+order of the files on disk is counted in a test, and so is what a load parses).

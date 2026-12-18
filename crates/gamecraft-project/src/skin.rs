@@ -204,6 +204,92 @@ pub struct AnimationSummary {
     /// (`docs/design/clips.md`, *Looping clips and blends*). `None` where it says nothing: the
     /// engine's own time then.
     pub blend_s: Option<f64>,
+    /// What the file says of it as a get-up (`extras.gamecraft.interruptible_s` and
+    /// `weight_bearing_s`, [`GetUpInfo`]): `None` for a clip that is not named a get-up
+    /// ([`get_up_clip`]).
+    pub get_up: Option<GetUpInfo>,
+}
+
+/// How a body lies when a get-up clip starts ([`get_up_clip`]): face down or on its side
+/// (`Prone`), or on its back (`Supine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lying {
+    /// Face down, or on its side: how the engine's own fall lays a body at health 0.
+    Prone,
+    /// On its back.
+    Supine,
+}
+
+impl Lying {
+    /// Its name in `asset.list` and in a pack's files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lying::Prone => "prone",
+            Lying::Supine => "supine",
+        }
+    }
+}
+
+/// The clips a character's file names its get-ups by (`docs/design/animation.md`, *Down and
+/// alive, and getting up*): the clip, and how the body lies when it starts.
+pub const GET_UP_CLIPS: [(&str, Lying); 2] =
+    [("get_up", Lying::Prone), ("get_up_supine", Lying::Supine)];
+
+/// Whether the clip `name` is a get-up, and from how it starts ([`GET_UP_CLIPS`]); the name
+/// as the file gives it, trimmed.
+pub fn get_up_clip(name: &str) -> Option<Lying> {
+    GET_UP_CLIPS
+        .iter()
+        .find(|(id, _)| *id == name.trim())
+        .map(|(_, lying)| *lying)
+}
+
+/// The moments of a get-up clip, seconds from its start (`docs/design/animation.md`, *Down
+/// and alive, and getting up*): from when an action may cut it short, and from when the body
+/// bears its own weight again. What a file says in the clip's `extras.gamecraft`, or a recipe
+/// of a clip list beside a model; `None` where neither says: the clip's length then (the
+/// moment is its end). A value of another kind than a number from 0 is as good as one that is
+/// absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Moments {
+    /// `interruptible_s`: from when what the character does may cut the get-up short.
+    pub interruptible_s: Option<f64>,
+    /// `weight_bearing_s`: from when the feet are put on the ground and a weapon is held.
+    pub weight_bearing_s: Option<f64>,
+}
+
+/// What `asset.list` says of a clip that is a get-up ([`get_up_clip`]): how the body lies when
+/// it starts and its two moments ([`Moments`]), as the file says them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GetUpInfo {
+    /// How the body lies when the clip starts.
+    pub from: Lying,
+    /// From when an action may cut it short; `None` where the file says nothing.
+    pub interruptible_s: Option<f64>,
+    /// From when the body bears its own weight again; `None` where the file says nothing.
+    pub weight_bearing_s: Option<f64>,
+}
+
+impl GetUpInfo {
+    /// What is said of the clip `name` with the moments `said` ([`ClipExtras::get_up`]):
+    /// `None` for a clip that is not named a get-up.
+    pub fn of(name: &str, said: Moments) -> Option<GetUpInfo> {
+        get_up_clip(name).map(|from| GetUpInfo {
+            from,
+            interruptible_s: said.interruptible_s,
+            weight_bearing_s: said.weight_bearing_s,
+        })
+    }
+
+    /// The JSON of `asset.list`: `from` (`prone` or `supine`) and the two moments, null where
+    /// the file says nothing.
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "from": self.from.name(),
+            "interruptible_s": self.interruptible_s,
+            "weight_bearing_s": self.weight_bearing_s,
+        })
+    }
 }
 
 /// The node tree of a file: each node's parent (the last node that lists it, as the
@@ -1028,6 +1114,7 @@ where
                 joints: moved.iter().filter(|j| joints.contains(*j)).count(),
                 looped: false,
                 blend_s: None,
+                get_up: None,
             }
         })
         .collect()
@@ -1045,14 +1132,16 @@ pub fn mark_loops(animations: &mut [AnimationSummary], root: &serde_json::Value)
             .map(|(_, said)| *said);
         a.looped = of.and_then(|said| said.looped).unwrap_or(false);
         a.blend_s = of.and_then(|said| said.blend_s);
+        a.get_up = of.and_then(|said| GetUpInfo::of(&a.name, said.get_up));
     }
 }
 
 /// What the file says of a clip in `extras.gamecraft` (`docs/design/animation.md`, *The
 /// file*, and `docs/design/clips.md`, *Looping clips and blends*): the speed a moving clip
-/// was captured at, whether it loops, and how long a play of it blends in. A value of another
-/// kind than the format asks (`speed_mps` a number above 0, `blend_s` one from 0, `loop` true
-/// or false) is as good as one that is absent.
+/// was captured at, whether it loops, how long a play of it blends in, and the moments of a
+/// get-up. A value of another kind than the format asks (`speed_mps` a number above 0,
+/// `blend_s` one from 0, `loop` true or false, the moments numbers from 0) is as good as one
+/// that is absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipExtras {
     /// `speed_mps`: the speed the clip was captured at, metres per second.
@@ -1062,6 +1151,9 @@ pub struct ClipExtras {
     /// `blend_s`: over how many seconds a play of the clip blends in over what shows under
     /// it on the same node.
     pub blend_s: Option<f64>,
+    /// `interruptible_s` and `weight_bearing_s`: the moments of a get-up, read whatever the
+    /// clip is named (which clips are get-ups is [`get_up_clip`]).
+    pub get_up: Moments,
 }
 
 /// What the file says of each of its animations in `extras.gamecraft`
@@ -1104,10 +1196,21 @@ pub fn clip_extras_of(root: &serde_json::Value) -> Vec<(String, ClipExtras)> {
                     blend_s: field("blend_s")
                         .and_then(|v| v.as_f64())
                         .filter(|v| v.is_finite() && *v >= 0.0),
+                    get_up: Moments {
+                        interruptible_s: moment(field("interruptible_s")),
+                        weight_bearing_s: moment(field("weight_bearing_s")),
+                    },
                 },
             )
         })
         .collect()
+}
+
+/// A moment of a clip in its `extras.gamecraft`: a finite number from 0, or `None`.
+fn moment(value: Option<&serde_json::Value>) -> Option<f64> {
+    value
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 /// The clip an asset names in `asset.extras.gamecraft.autoplay`
@@ -1296,5 +1399,16 @@ mod tests {
             locomotion_graph(br#"{"extras": {"gamecraft": {"locomotion_graph": "x"}}}"#),
             None
         );
+    }
+
+    /// The get-up clips are named, trimmed as the readers give a clip's name.
+    #[test]
+    fn the_get_up_clips_are_found_by_name() {
+        assert_eq!(get_up_clip("get_up"), Some(Lying::Prone));
+        assert_eq!(get_up_clip(" get_up_supine "), Some(Lying::Supine));
+        assert_eq!(get_up_clip("getup"), None);
+        assert_eq!(get_up_clip(""), None);
+        assert_eq!(Lying::Prone.name(), "prone");
+        assert_eq!(Lying::Supine.name(), "supine");
     }
 }

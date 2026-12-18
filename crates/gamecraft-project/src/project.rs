@@ -53,6 +53,24 @@ pub struct Provenance {
     pub world_fields: BTreeMap<String, String>,
 }
 
+/// The files of a project's interface, layered ([`Project::interface_files`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceFiles {
+    /// The HUD profiles: `hud/<id>.json` to the file's text, by path.
+    pub profiles: BTreeMap<String, String>,
+    /// The id of the profile a window starts with, when a pack names one.
+    pub default: Option<String>,
+    /// The menus of the packs: `menus/<id>.json` to the file's text, by path.
+    pub menus: BTreeMap<String, String>,
+}
+
+impl InterfaceFiles {
+    /// Whether the packs give no profile, no default and no menu.
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.default.is_none() && self.menus.is_empty()
+    }
+}
+
 /// A pack of the project, in load order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackInfo {
@@ -68,6 +86,9 @@ pub struct PackInfo {
     pub effect_presets: EffectCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
+    /// The text of each profile file, as it was read, in the order of `hud` (empty for a
+    /// project made in memory): what an export writes beside a world file.
+    pub hud_texts: Vec<String>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
     /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
@@ -77,6 +98,8 @@ pub struct PackInfo {
     pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
     /// The pack's menus (`menus/<id>.json`), parsed.
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
+    /// The text of each menu file, as it was read, in the order of `menus`.
+    pub menu_texts: Vec<String>,
     /// The fonts its manifest names for its interface, checked ([`crate::fonts`]).
     pub fonts: Option<crate::fonts::Fonts>,
 }
@@ -218,7 +241,94 @@ pub fn manifests(
     Ok(out)
 }
 
-/// The assets and the sounds of a chain of packs, both layered ([`pack_layer`]).
+/// Which world of a project opens and the side of the cells it is saved in, known from the
+/// `pack.json` and `world.json` files alone ([`Project::opening`]): a host knows the grid
+/// before it reads any cell, so it can read the cells round a view first
+/// (`docs/design/streaming.md`, *Opening from the cells' files*).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    /// The world that opens: the one asked for, else the first of the root pack, else of the
+    /// nearest dependency that lists one (as [`Project::load`] chooses).
+    pub world: String,
+    /// The side of the cells the world's layers are saved in, metres; `None` when every layer
+    /// is one file. What [`Project::cell_size`] says once the project is loaded.
+    pub cell_size_m: Option<f64>,
+    /// The packs in load order, dependencies first and the root last.
+    pub packs: Vec<String>,
+    /// Where the world's start view stands on the ground, `[x, z]` in metres, as the last
+    /// save of the world in cells recorded it (`start` in `world.json`;
+    /// [`crate::streaming::start_view`]); `None` when no file says. It decides only which
+    /// cells a host reads first: the start itself is found again from the whole document.
+    pub start: Option<[f64; 2]>,
+}
+
+impl Project {
+    /// [`Opening`] of the project whose root pack is `root`: the world `world` names or the
+    /// one a load chooses, and the side of its cells, from the `pack.json` and `world.json`
+    /// files alone. Every other file is left unread: a host reads the cells round a view
+    /// first ([`Self::load_cells`]) and the rest after. A world no pack lists, a bad
+    /// `cell_size_m` or a pack that is missing is refused as a load refuses it.
+    pub fn opening(
+        root: &str,
+        packs: &BTreeMap<String, PackSource>,
+        world: Option<&str>,
+    ) -> Result<Opening, ProjectError> {
+        let manifests = manifests(packs)?;
+        let order = dependency_order(root, &manifests)?;
+        let mut worlds: Vec<String> = Vec::new();
+        for id in &order {
+            let manifest = manifests
+                .get(id)
+                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
+            for w in &manifest.worlds {
+                if !worlds.contains(w) {
+                    worlds.push(w.clone());
+                }
+            }
+        }
+        let chosen = match world {
+            Some(w) if worlds.iter().any(|x| x == w) => w.to_string(),
+            Some(w) => {
+                return Err(ProjectError::new(format!(
+                    "no pack of the project has the world `{w}`; the worlds are: {}",
+                    list(&worlds)
+                )));
+            }
+            None => order
+                .iter()
+                .rev()
+                .find_map(|id| manifests.get(id).and_then(|m| m.worlds.first().cloned()))
+                .ok_or_else(|| {
+                    ProjectError::new(format!(
+                        "neither the pack `{root}` nor its dependencies list a world in `worlds`; \
+                         a game is a pack with worlds"
+                    ))
+                })?,
+        };
+        // The world's fields merge in load order, as `resolve` merges them: the cell size is
+        // whatever the last `world.json` that speaks of it says (a `null` drops it).
+        let mut fields: Map<String, Value> = Map::new();
+        for id in &order {
+            let source = packs
+                .get(id)
+                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
+            let path = world_path(&chosen);
+            if let Some(text) = source.files.get(&path) {
+                let given =
+                    crate::fields::parse_world(text, &format!("{}/{path}", source.location))?;
+                crate::fields::merge(&mut fields, &given);
+            }
+        }
+        Ok(Opening {
+            world: chosen,
+            cell_size_m: fields.get("cell_size_m").and_then(Value::as_f64),
+            packs: order,
+            start: fields.get("start").and_then(crate::fields::start_of),
+        })
+    }
+}
+
+/// The assets, the sounds and the languages of a chain of packs, each layered ([`pack_layer`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PacksLayered {
     /// The assets by path inside `assets/`: a later pack's replaces an earlier one's.
@@ -229,6 +339,18 @@ pub struct PacksLayered {
     /// The effect presets of the packs' `effects.json` files, layered by id
     /// ([`crate::effects::of_packs`]).
     pub presets: Vec<gamecraft_world::EffectPreset>,
+    /// The language files of each pack, parsed, in load order (a language tag to its texts;
+    /// an empty layer for a pack without them): what a host layers over the engine's own
+    /// ([`crate::locale::Catalog::of_packs`]), as [`Project::locale_tables`] gives an open
+    /// project's.
+    pub locale: Vec<BTreeMap<String, crate::locale::Table>>,
+    /// The HUD profiles of the packs, layered by id, and the one a window starts with
+    /// ([`Project::hud_catalog`] gives an open project's): a world file inside a pack, or
+    /// beside an export's files, draws its game's HUD (`docs/design/hud.md`, *A bundle*).
+    pub hud: crate::hud::HudCatalog,
+    /// The menus of the packs under the engine's own, layered by id
+    /// ([`Project::menu_catalog`] gives an open project's).
+    pub menus: crate::menu::Catalog,
 }
 
 /// The assets of the project whose root pack is `root`, without loading any world
@@ -254,12 +376,37 @@ pub fn pack_layer(
     let manifests = manifests(packs)?;
     let order = dependency_order(root, &manifests)?;
     let mut checked = Vec::with_capacity(order.len());
+    let mut locale = Vec::with_capacity(order.len());
     for id in &order {
         let source = packs
             .get(id)
             .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
         checked.push((id.as_str(), source.location.as_str(), check_assets(source)?));
+        locale.push(crate::locale::pack_tables(&source.files, &source.location)?);
     }
+    // The interface the packs give: their HUD profiles and their menus, layered as a
+    // project's are and checked the same way (the default is a profile, every button opens
+    // a menu and a screen there is).
+    let mut hud = crate::hud::HudCatalog::default();
+    let mut menus = crate::menu::Catalog::engine();
+    for id in &order {
+        let (Some(source), Some(manifest)) = (packs.get(id), manifests.get(id)) else {
+            continue;
+        };
+        let profiles: Vec<_> = crate::pack::hud_profiles(manifest, source)?
+            .into_iter()
+            .map(|(profile, _)| profile)
+            .collect();
+        let default = manifest.hud.as_ref().and_then(|h| h.default.as_deref());
+        hud.add_pack(id, &profiles, default);
+        let given: Vec<_> = crate::pack::menus_of(source)?
+            .into_iter()
+            .map(|(menu, _)| menu)
+            .collect();
+        menus.add_pack(id, &given);
+    }
+    hud.check_default("pack.json")?;
+    menus.check_links()?;
     let assets = merged_assets(
         checked
             .iter()
@@ -283,6 +430,9 @@ pub fn pack_layer(
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
         presets: crate::effects::of_packs(packs, &order)?,
+        locale,
+        hud,
+        menus,
     })
 }
 
@@ -368,8 +518,13 @@ impl Project {
     }
 
     /// [`Project::load`] of only the entities in `cells` of layers split into cells (every
-    /// entity of a layer that is one file is loaded): what a streamer loads near a player.
-    /// Such a project refuses to save, since the other cells are not in its world.
+    /// entity of a layer that is one file is loaded): the first step of opening a large
+    /// world round a view. The cells come from [`crate::streaming::cells_round`], nearest
+    /// first; once they are loaded a picture can be drawn, and [`Project::load`] over the
+    /// packs with every cell read opens the project whole (the same world, ids included, as
+    /// if it had been opened whole from the start), which saves as any project does. A
+    /// project left at the first step refuses to save, since the other cells are not in its
+    /// world.
     pub fn load_cells(
         root: &str,
         packs: &BTreeMap<String, PackSource>,
@@ -465,10 +620,12 @@ impl Project {
                     marking_catalog: p.markings.clone(),
                     effect_presets: p.presets.clone(),
                     hud: p.hud.clone(),
+                    hud_texts: p.hud_texts.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
                     graphs: p.graphs.clone(),
                     menus: p.menus.clone(),
+                    menu_texts: p.menu_texts.clone(),
                     fonts: p.fonts.clone(),
                 })
                 .collect(),
@@ -588,10 +745,12 @@ impl Project {
                 marking_catalog: crate::marking::MarkingCatalog::default(),
                 effect_presets: EffectCatalog::default(),
                 hud: Vec::new(),
+                hud_texts: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
                 graphs: BTreeMap::new(),
                 menus: Vec::new(),
+                menu_texts: Vec::new(),
                 fonts: None,
             }],
             worlds: vec![world_name.to_string()],
@@ -820,6 +979,27 @@ impl Project {
         out
     }
 
+    /// The files of the interface the packs give, layered, as an export writes them beside a
+    /// world file (`docs/design/hud.md`, *A bundle*): each HUD profile as `hud/<id>.json` and
+    /// each menu as `menus/<id>.json`, with the text its file had; a later pack's profile or
+    /// menu of the same id is the one kept. The engine's own menus and its built-in profile are
+    /// not among them: every host has those.
+    pub fn interface_files(&self) -> InterfaceFiles {
+        let mut out = InterfaceFiles::default();
+        for pack in &self.packs {
+            for (profile, text) in pack.hud.iter().zip(&pack.hud_texts) {
+                out.profiles
+                    .insert(format!("hud/{}.json", profile.id), text.clone());
+            }
+            for (menu, text) in pack.menus.iter().zip(&pack.menu_texts) {
+                out.menus
+                    .insert(crate::menu::menu_path(&menu.id), text.clone());
+            }
+        }
+        out.default = self.hud_catalog().default;
+        out
+    }
+
     /// The menus of every pack of the project under the engine's own (`start`, `pause`,
     /// `settings`), in load order: a later pack's menu of the same id replaces an earlier
     /// one's (`docs/design/ui.md`), as a HUD profile does.
@@ -971,7 +1151,8 @@ impl Project {
         if let Some(cells) = &self.partial {
             return Err(ProjectError::new(format!(
                 "the project was opened with {} of its cells only, so its world lacks the \
-                 others; open it whole (project.open without `cells`) to save",
+                 others; open it whole (project.open without `cells`, or with `near`, which \
+                 reads the rest of the cells before anything but a picture) to save",
                 cells.len()
             )));
         }
@@ -1164,15 +1345,24 @@ impl Project {
         let cell_key = self.cell_key();
         let cells_changed =
             own.fields.as_ref().and_then(|f| f.get("cell_size_m")) != cell_key.as_ref();
+        // Where the start view stands, for a world in cells: what a host reads first.
+        let start_key = self.start_key(world);
+        let start_changed = own.fields.as_ref().and_then(|f| f.get("start")) != start_key.as_ref();
         if saved_fields != self.saved_fields
             || (own.fields.is_none() && owns_world)
             || cells_changed
+            || start_changed
         {
             let mut patch = diff(&self.base.fields, &saved_fields);
             let mut keep = own.fields.clone().unwrap_or_default();
-            keep.retain(|k, _| PROJECT_KEYS.contains(&k.as_str()) && k != "cell_size_m");
+            keep.retain(|k, _| {
+                PROJECT_KEYS.contains(&k.as_str()) && k != "cell_size_m" && k != "start"
+            });
             if let Some(v) = cell_key {
                 keep.insert("cell_size_m".into(), v);
+            }
+            if let Some(v) = start_key {
+                keep.insert("start".into(), v);
             }
             if own.fields.is_none() && owns_world {
                 keep.insert(
@@ -1274,6 +1464,25 @@ impl Project {
         }
         self.cell_size = size_m;
         Ok(())
+    }
+
+    /// What the root pack's `world.json` holds as `start`: the place of the start view of
+    /// `world` ([`crate::streaming::start_view`]) when the world is saved in cells, so that a
+    /// host can read the cells round it first without reading any cell to find it; nothing
+    /// for a world in one file per layer (there is nothing to read first) or without a start
+    /// view, and `null` then to drop a dependency's.
+    fn start_key(&self, world: &World) -> Option<Value> {
+        let inherited = self.base.fields.get("start");
+        let found = self
+            .cell_size
+            .and_then(|_| crate::streaming::start_view(world))
+            .map(|start| json!([start.at[0], start.at[1]]));
+        match found {
+            Some(v) if inherited == Some(&v) => None,
+            Some(v) => Some(v),
+            None if inherited.is_some_and(|v| !v.is_null()) => Some(Value::Null),
+            None => None,
+        }
     }
 
     /// What the root pack's `world.json` holds as `cell_size_m`: nothing when the dependencies
@@ -2086,6 +2295,63 @@ mod tests {
     fn the_root_packs_lines_are_kept_unless_the_world_says_more_than_they_do() {
         own_agrees(&hand_written(true), "p", 4);
         own_agrees(&hand_written(false), "p", 4);
+    }
+
+    /// A load round a view parses the cells of the round only, though the pack holds them
+    /// all (counted); the whole load after parses every cell file, and the two together
+    /// give the world a whole open gives.
+    #[test]
+    fn a_load_round_a_view_parses_those_cells_only_and_the_whole_load_all_of_them() {
+        use crate::pack::CELL_FILES_PARSED;
+        let (packs, world) = written();
+        let cell_files = |cells: &BTreeSet<Cell>| {
+            cells
+                .iter()
+                .filter(|c| {
+                    packs["probe"]
+                        .files
+                        .contains_key(&format!("worlds/main/layers/main/{c}.json"))
+                })
+                .count()
+        };
+        let all: BTreeSet<Cell> = packs["probe"]
+            .files
+            .keys()
+            .filter_map(|p| {
+                p.strip_prefix("worlds/main/layers/main/")?
+                    .strip_suffix(".json")
+            })
+            .filter_map(Cell::parse)
+            .collect();
+        let opening = Project::opening("probe", &packs, None).unwrap();
+        let round =
+            crate::streaming::cells_round([0.0, 0.0, 0.0], 500.0, opening.cell_size_m.unwrap())
+                .unwrap();
+        let only: BTreeSet<Cell> = round.iter().copied().collect();
+        assert!(
+            only.len() > cell_files(&only),
+            "cells of the round without a file"
+        );
+        CELL_FILES_PARSED.with(|n| n.set(0));
+        let (part, part_world) = Project::load_cells("probe", &packs, None, Some(&only)).unwrap();
+        assert_eq!(
+            CELL_FILES_PARSED.with(|n| n.get()),
+            cell_files(&only),
+            "the cells of the round only"
+        );
+        assert!(part_world.entity_count() < world.entity_count());
+        assert!(part.plan_save(&part_world).is_err());
+        CELL_FILES_PARSED.with(|n| n.set(0));
+        let (whole, loaded) = Project::load("probe", &packs, None).unwrap();
+        assert_eq!(CELL_FILES_PARSED.with(|n| n.get()), all.len());
+        assert!(whole.partial().is_none());
+        let (_, again) = Project::load("probe", &packs, None).unwrap();
+        assert!(
+            loaded == again,
+            "the world a whole open gives, ids included"
+        );
+        assert_eq!(loaded.entity_count(), world.entity_count());
+        assert!(whole.plan_save(&loaded).unwrap().plan.is_empty());
     }
 
     #[test]

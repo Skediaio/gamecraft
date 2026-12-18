@@ -20,6 +20,7 @@ use crate::model::{
     ModelClips, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, ModelPart, NodePart,
     Nodes,
 };
+use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
@@ -112,6 +113,10 @@ pub struct World {
     /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
     /// `sound_range_m` and nothing else sounds, as every world did before.
     pub sound: Option<Sound>,
+    /// How a shared world treats its players (`network`, `docs/design/networking.md`): what
+    /// becomes of a dropped player's characters and how long its seat waits. `None`: a
+    /// network server keeps its own configuration.
+    pub network: Option<Network>,
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
@@ -292,6 +297,10 @@ pub struct Document {
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<Sound>,
+    /// Absent when the world says nothing of how it is shared, so it writes the text it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
     /// Absent when the world says nothing about where sound is heard, so it writes the text
     /// it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +532,7 @@ impl World {
             triggers: Vec::new(),
             scripts: Vec::new(),
             sound: None,
+            network: None,
             audio_environment: None,
             audio: None,
             physics: None,
@@ -1623,6 +1633,16 @@ impl World {
         Ok(id)
     }
 
+    /// Raises the id the world hands out next to `next` when it is below it; never lowers
+    /// it. A copy of a world that another keeps (a network client's copy of the server's
+    /// document, `docs/design/networking.md`) can then take an entity under the id it has
+    /// there ([`World::restore_entity`]).
+    pub fn reserve_entity_ids(&mut self, next: EntityId) {
+        if next > self.next_entity_id {
+            self.next_entity_id = next;
+        }
+    }
+
     /// Puts back an entity taken out by [`World::remove_entity`] under the id it had (a
     /// dropped magazine that was in flight): refused when the id is in use, is not below
     /// `next_entity_id`, or the entity is not valid, and nothing changes.
@@ -2550,6 +2570,9 @@ impl World {
         if let Some(sound) = &self.sound {
             sound.validate()?;
         }
+        if let Some(network) = &self.network {
+            network.validate()?;
+        }
         if let Some(audio) = &self.audio_environment {
             audio.validate(Ctx::WORLD)?;
         }
@@ -2595,8 +2618,9 @@ impl World {
         }
         Lookup::new(&self.prefabs)?;
         // A road that flattens the ground may take at most ROAD_FLATTEN_WORK_MAX on the
-        // terrain's grid: checked here, where the terrain is known, as the terrain's own edits
-        // are above. Only a flattening road costs anything.
+        // terrain's grid, and a river that cuts its bed RIVER_BED_WORK_MAX: checked here,
+        // where the terrain is known, as the terrain's own edits are above. Only a flattening
+        // road or a cutting river costs anything.
         let grid = self.terrain.as_ref().map(Terrain::grid).transpose()?;
         let regrid = crate::ground::grid_changed(self.terrain.as_ref(), before);
         let checked = match before.and_then(|b| self.changed_entities(b)) {
@@ -2631,13 +2655,15 @@ impl World {
                         self.check_entity(key, entity, &prefabs)?;
                         if let Some(grid) = &grid {
                             crate::ground::check_flatten_work(entity, grid)?;
+                            crate::ground::check_bed_work(entity, grid)?;
                         }
                     }
                 }
-                // Another grid: every flattening road's work is another.
+                // Another grid: every flattening road's work, and every river bed's, is another.
                 if let Some(grid) = grid.filter(|_| regrid) {
                     for entity in self.entities.values() {
                         crate::ground::check_flatten_work(entity, &grid)?;
+                        crate::ground::check_bed_work(entity, &grid)?;
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
@@ -2659,6 +2685,7 @@ impl World {
                     self.check_entity(key, entity, &prefabs)?;
                     if let Some(grid) = &grid {
                         crate::ground::check_flatten_work(entity, grid)?;
+                        crate::ground::check_bed_work(entity, grid)?;
                     }
                 }
                 self.check_bodies(self.entities.values())?;
@@ -3294,6 +3321,19 @@ impl World {
         lookup: &Lookup<'_>,
         plan: &Written,
     ) -> Result<String, WorldError> {
+        self.write_as(view, lookup, plan, false)
+    }
+
+    /// [`World::write`] with the environment written without the wetness of the ground when
+    /// `without_wetness` (the text a simulation's static hash is taken of:
+    /// [`Text::of_without_wetness`](crate::Text::of_without_wetness)).
+    pub(crate) fn write_as(
+        &self,
+        view: Seen<'_, '_>,
+        lookup: &Lookup<'_>,
+        plan: &Written,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
         let mut entities =
             Vec::with_capacity(self.entities.len().saturating_sub(plan.absorbed.len()));
         for e in self.entities.values() {
@@ -3303,24 +3343,42 @@ impl World {
             let seen = view(e.id).unwrap_or(Cow::Borrowed(e));
             entities.push(self.entity_file(lookup, plan, view, &seen));
         }
-        self.to_text(entities, plan.derived)
+        self.to_text(entities, plan.derived, without_wetness)
     }
 
     /// The document's text around its entities, with none of them: the head up to the `[`
     /// of the `entities` array and the tail from its `]` ([`Text`](crate::Text)). `derived`:
     /// whether any instance has children from its prefab (the file then says so).
-    pub(crate) fn frame(&self, derived: bool) -> Result<String, WorldError> {
-        self.to_text(Vec::new(), derived)
+    /// `without_wetness`: as [`World::write_as`].
+    pub(crate) fn frame_as(
+        &self,
+        derived: bool,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), derived, without_wetness)
     }
 
-    /// The document as `entities` are written, in the `.gamecraft` format.
-    fn to_text(&self, entities: Vec<EntityFile>, derived: bool) -> Result<String, WorldError> {
+    /// The document as `entities` are written, in the `.gamecraft` format, with the
+    /// environment without the wetness of the ground when `without_wetness`.
+    fn to_text(
+        &self,
+        entities: Vec<EntityFile>,
+        derived: bool,
+        without_wetness: bool,
+    ) -> Result<String, WorldError> {
         let file = Document {
             gamecraft: FORMAT_VERSION,
             name: self.name.clone(),
             seed: self.seed,
             terrain: self.terrain.clone(),
-            environment: self.environment.clone(),
+            environment: if without_wetness {
+                Environment {
+                    wetness: None,
+                    ..self.environment.clone()
+                }
+            } else {
+                self.environment.clone()
+            },
             view: self.view.clone(),
             prefabs: self.prefabs.clone(),
             next_entity_id: Some(self.next_entity_id),
@@ -3336,6 +3394,7 @@ impl World {
             deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
             sound: self.sound.clone(),
+            network: self.network.clone(),
             audio_environment: self.audio_environment.clone(),
             // An entry with nothing in it is not written, as one with lists left empty.
             audio: self.audio.clone().filter(|a| !a.is_empty()),
@@ -3536,6 +3595,7 @@ impl World {
             deformation: document.deformation,
             sheets: document.sheets,
             sound: document.sound,
+            network: document.network,
             audio_environment: document.audio_environment,
             audio: document.audio,
             physics: document.physics,

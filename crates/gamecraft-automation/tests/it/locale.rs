@@ -404,3 +404,352 @@ fn a_message_by_key_speaks_the_language_in_use_when_it_is_listed() {
         assert!(error.contains(said), "{params}: {error}");
     }
 }
+
+/// The rows of `locale.list` as `lang:keys/of`: what a project's languages count, to compare
+/// them with what an exported world file finds.
+fn counts(listed: &Value) -> Vec<String> {
+    listed["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| format!("{}:{}/{}", l["lang"].as_str().unwrap(), l["keys"], l["of"]))
+        .collect()
+}
+
+#[test]
+fn an_export_with_its_assets_carries_the_project_s_languages_and_a_world_file_speaks_them() {
+    let (dir, mut h) = project();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let listed = ok(&mut h, "locale.list", json!({}));
+    // The project: the engine's languages and the pack's `fr`, with the pack's keys over the
+    // engine's.
+    let tags: Vec<&str> = listed["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["lang"].as_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["en", "fr", "nl-BE"]);
+    let of = |lang: &str| {
+        listed["languages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["lang"] == lang)
+            .unwrap()
+            .clone()
+    };
+    // `fr` is the pack's alone: its one key is not one of the engine's that `locale.list`
+    // counts (the pack gives no `en`, so `of` is the engine's set), so none is found; `nl-BE`
+    // is the engine's with the pack's over it.
+    assert_eq!(
+        (of("fr")["keys"].as_u64(), of("fr")["of"].as_u64()),
+        (Some(0), of("en")["of"].as_u64()),
+        "{}",
+        of("fr")
+    );
+    let project_rows = counts(&listed);
+
+    // With its assets, the export writes the project's languages, layered, beside the file.
+    fs::create_dir_all(dir.path().join("handover")).unwrap();
+    let out = dir.path().join("handover/game.gamecraft");
+    let exported = ok(
+        &mut h,
+        "project.export",
+        json!({"path": out.display().to_string(), "with_assets": true}),
+    );
+    assert_eq!(
+        exported["languages"]["files"],
+        json!(["lang/fr.json", "lang/nl-BE.json"]),
+        "{exported}"
+    );
+    assert_eq!(
+        exported["languages"]["written"],
+        json!(["lang/fr.json", "lang/nl-BE.json"])
+    );
+    assert_eq!(
+        exported["languages"]["dir"],
+        dir.path().join("handover/lang").display().to_string()
+    );
+    // Each is a language file of its tag with the pack's messages, as the engine reads one.
+    let text = fs::read_to_string(dir.path().join("handover/lang/nl-BE.json")).unwrap();
+    let file = gamecraft_project::locale::LangFile::parse(&text, "lang/nl-BE.json").unwrap();
+    assert_eq!(file.lang, "nl-BE");
+    assert_eq!(
+        file.messages["hud.magazine.full"],
+        "MAGAZIJN VOL (uit het pak)"
+    );
+    assert_eq!(file.messages["pack.hud.dutch"], "Nederlands uit het pak");
+    assert_eq!(
+        file.messages.len(),
+        2,
+        "the engine's own strings stay in the engine"
+    );
+    // Again: the same bytes are left alone, nothing written.
+    let again = ok(
+        &mut h,
+        "project.export",
+        json!({"path": out.display().to_string(), "with_assets": true, "overwrite": true}),
+    );
+    assert_eq!(again["languages"]["written"], json!([]), "{again}");
+    // Without the flag the languages stay in the pack, as the models' files do.
+    let plain = ok(
+        &mut h,
+        "project.export",
+        json!({"path": dir.path().join("handover/plain.gamecraft").display().to_string()}),
+    );
+    assert!(plain["languages"].is_null(), "{plain}");
+
+    // The exported file finds them beside it: a host that opens only the file lists what the
+    // project lists, and speaks the pack's words.
+    let mut other = host_in(&dir);
+    let opened = ok(
+        &mut other,
+        "file.open",
+        json!({"path": out.display().to_string()}),
+    );
+    // The project has a HUD profile, so the export wrote a manifest that names it beside the
+    // file (`docs/design/hud.md`, *A bundle*): the file finds that pack above it, in its own
+    // folder (a project without sounds or profiles is found `beside`, by its `assets/`).
+    assert_eq!(opened["pack"]["found"], "above", "{opened}");
+    assert_eq!(opened["pack"]["id"], "export", "{opened}");
+    assert_eq!(opened["pack"]["languages"], json!(["fr", "nl-BE"]));
+    let again = ok(&mut other, "locale.list", json!({}));
+    assert_eq!(counts(&again), project_rows, "{again}");
+    let got = ok(
+        &mut other,
+        "locale.get",
+        json!({"key": "hud.magazine.full", "lang": "nl-BE"}),
+    );
+    assert_eq!(
+        (got["text"].as_str(), got["found"].as_str()),
+        (Some("MAGAZIJN VOL (uit het pak)"), Some("language")),
+        "{got}"
+    );
+    let got = ok(
+        &mut other,
+        "locale.get",
+        json!({"key": "pack.hud.dutch", "lang": "fr"}),
+    );
+    assert_eq!(got["text"], "Néerlandais du pack", "{got}");
+    // A message by key speaks them too, in the language in use.
+    other.session_mut().set_system_language(Some("fr"));
+    ok(&mut other, "sim.start", json!({}));
+    let shown = ok(
+        &mut other,
+        "message.show",
+        json!({"text": {"key": "pack.hud.dutch"}, "seconds": 2}),
+    );
+    assert_eq!(shown["text"], "Néerlandais du pack", "{shown}");
+    // Without the pack (`pack: null`): the engine's own languages only.
+    let mut bare = host_in(&dir);
+    ok(
+        &mut bare,
+        "file.open",
+        json!({"path": out.display().to_string(), "pack": null}),
+    );
+    let listed = ok(&mut bare, "locale.list", json!({}));
+    let tags: Vec<&str> = listed["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["lang"].as_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["en", "nl-BE"], "the engine's own");
+
+    // A pack above the file (a world file inside a pack, or an export's manifest beside the
+    // file): its `lang/` is read the same way, found `above`.
+    let above = dir.path().join("with-pack");
+    fs::create_dir_all(above.join("lang")).unwrap();
+    fs::write(
+        above.join("pack.json"),
+        r#"{"gamecraft_pack": 1, "id": "beside", "name": "Beside", "version": "0.1.0", "depends": [], "worlds": []}"#,
+    )
+    .unwrap();
+    fs::write(
+        above.join("lang/it.json"),
+        r#"{"gamecraft_lang": 1, "lang": "it", "messages": {"pack.word": "Parola del pacco"}}"#,
+    )
+    .unwrap();
+    let world = above.join("w.gamecraft");
+    fs::copy(&out, &world).unwrap();
+    let mut third = host_in(&dir);
+    let opened = ok(
+        &mut third,
+        "file.open",
+        json!({"path": world.display().to_string()}),
+    );
+    assert_eq!(opened["pack"]["found"], "above", "{opened}");
+    assert_eq!(opened["pack"]["languages"], json!(["it"]));
+    let got = ok(
+        &mut third,
+        "locale.get",
+        json!({"key": "pack.word", "lang": "it"}),
+    );
+    assert_eq!(got["text"], "Parola del pacco", "{got}");
+    // A broken language file of the pack the file finds is an error naming the file, and the
+    // session stays as it was.
+    let kept = ok(
+        &mut third,
+        "locale.get",
+        json!({"key": "pack.word", "lang": "it"}),
+    );
+    fs::write(
+        above.join("lang/it.json"),
+        r#"{"gamecraft_lang": 1, "lang": "it", "messages": {"bad key": "x"}}"#,
+    )
+    .unwrap();
+    let error = err(
+        &mut third,
+        "file.open",
+        json!({"path": world.display().to_string()}),
+    );
+    assert!(error.contains("with-pack/lang/it.json"), "{error}");
+    let still = ok(
+        &mut third,
+        "locale.get",
+        json!({"key": "pack.word", "lang": "it"}),
+    );
+    assert_eq!(still, kept, "the session stays as it was");
+}
+
+/// The ids of `list` (`profiles` of `hud.list`, `menus` of `menu.list`), in its order.
+fn ids(listed: &Value, list: &str) -> Vec<String> {
+    listed[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_export_with_its_assets_carries_the_project_s_hud_and_menus_and_a_world_file_draws_them() {
+    let (dir, mut h) = project();
+    // A menu of the pack beside its HUD profile.
+    fs::create_dir_all(dir.join("game/menus")).unwrap();
+    let menu = json!({"gamecraft_menu": 1, "id": "won", "screens": [{"id": "won",
+    "title": {"key": "pack.hud.dutch"}, "columns": [{"items": [
+        {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"}}
+    ]}]}]})
+    .to_string();
+    fs::write(dir.join("game/menus/won.json"), &menu).unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let project_hud = ok(&mut h, "hud.list", json!({}));
+    let project_menus = ok(&mut h, "menu.list", json!({}));
+    assert_eq!(ids(&project_hud, "profiles"), ["dutch", "builtin"]);
+    assert_eq!(project_hud["default"], "dutch");
+    assert!(ids(&project_menus, "menus").contains(&"won".to_string()));
+
+    // With its assets, the export writes the profiles and the menus beside the file, and a
+    // manifest that names the profiles and the one a window starts with.
+    fs::create_dir_all(dir.path().join("handover")).unwrap();
+    let out = dir.path().join("handover/game.gamecraft");
+    let exported = ok(
+        &mut h,
+        "project.export",
+        json!({"path": out.display().to_string(), "with_assets": true}),
+    );
+    assert_eq!(
+        exported["interface"],
+        json!({
+            "manifest": "pack.json",
+            "profiles": ["hud/dutch.json"],
+            "default": "dutch",
+            "menus": ["menus/won.json"],
+            "written": ["hud/dutch.json", "menus/won.json"],
+        }),
+        "{exported}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("handover/hud/dutch.json")).unwrap(),
+        fs::read_to_string(dir.join("game/hud/dutch.json")).unwrap(),
+        "the profile's file as its pack has it"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("handover/menus/won.json")).unwrap(),
+        menu
+    );
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("handover/pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["hud"],
+        json!({"profiles": ["hud/dutch.json"], "default": "dutch"}),
+        "{manifest}"
+    );
+    // Without the flag they stay in the pack, as the languages do.
+    let plain = ok(
+        &mut h,
+        "project.export",
+        json!({"path": dir.path().join("handover2.gamecraft").display().to_string()}),
+    );
+    assert!(plain["interface"].is_null(), "{plain}");
+
+    // A host that opens only the exported file draws the game's HUD and opens its menus.
+    let mut other = host_in(&dir);
+    let opened = ok(
+        &mut other,
+        "file.open",
+        json!({"path": out.display().to_string()}),
+    );
+    assert_eq!(
+        opened["pack"]["hud"],
+        json!({"profiles": ["dutch"], "default": "dutch"}),
+        "{opened}"
+    );
+    assert_eq!(opened["pack"]["menus"], json!(["won"]), "{opened}");
+    let hud = ok(&mut other, "hud.list", json!({}));
+    assert_eq!(
+        ids(&hud, "profiles"),
+        ids(&project_hud, "profiles"),
+        "{hud}"
+    );
+    assert_eq!(hud["default"], project_hud["default"]);
+    assert_eq!(hud["current"], project_hud["current"], "{hud}");
+    let menus = ok(&mut other, "menu.list", json!({}));
+    assert_eq!(
+        ids(&menus, "menus"),
+        ids(&project_menus, "menus"),
+        "{menus}"
+    );
+    let shown = ok(&mut other, "ui.open", json!({"menu": "won"}));
+    assert_eq!(shown["menu"], "won", "{shown}");
+    // The profile's words by key speak the pack's language, as the project's do.
+    let state = ok(&mut other, "hud.state", json!({"profile": "dutch"}));
+    assert_eq!(
+        state,
+        ok(&mut h, "hud.state", json!({"profile": "dutch"})),
+        "the HUD of the exported file is the project's"
+    );
+
+    // Without the pack (`pack: null`), and for a new world: the engine's own only.
+    let mut bare = host_in(&dir);
+    ok(
+        &mut bare,
+        "file.open",
+        json!({"path": out.display().to_string(), "pack": null}),
+    );
+    assert_eq!(
+        ids(&ok(&mut bare, "hud.list", json!({})), "profiles"),
+        ["builtin"]
+    );
+    let error = err(&mut bare, "ui.open", json!({"menu": "won"}));
+    assert!(error.contains("won"), "{error}");
+    ok(&mut other, "file.new", json!({"name": "New", "seed": 1}));
+    assert_eq!(
+        ids(&ok(&mut other, "hud.list", json!({})), "profiles"),
+        ["builtin"]
+    );
+    let error = err(&mut other, "ui.open", json!({"menu": "won"}));
+    assert!(error.contains("won"), "{error}");
+
+    // A broken profile the manifest beside the file names is an error naming the file.
+    fs::write(dir.path().join("handover/hud/dutch.json"), "{").unwrap();
+    let error = err(
+        &mut bare,
+        "file.open",
+        json!({"path": out.display().to_string()}),
+    );
+    assert!(error.contains("hud/dutch.json"), "{error}");
+}

@@ -138,7 +138,10 @@ height), in this order:
    how far the body lies.
 6. **Plant.** Each leg is solved, by the law of cosines and with the knee towards the body's
    front, back to the ankle its clip planted, the sole as it was; a knee that would go through
-   the ground bends the other way.
+   the ground bends the other way. The knee keeps its own rotation through the solve (the
+   shin swings in the plane of the leg, with no roll about itself), so the shin, drawn from
+   the knee by the knee joint's rotation, ends on that ankle however far the clip bent the
+   knee.
 
 The model is scaled so that its stand height is the character's `height_m`. The scale and the
 shift are one matrix that multiplies the palette; the instance matrix stays what it is. The
@@ -390,7 +393,13 @@ inside a solid it meets, or a surface that faces down, is no ground.
    leg is nearly straight (`POLE_MIN_SHARE`) says no side, and the hips' forward serves. A
    knee that would go through the ground bends the other way. Thigh and shin keep their
    lengths: a leg is never stretched, and how far the ankle fell short of its ground is in the
-   report (`FootCorrection::miss_m`).
+   report (`FootCorrection::miss_m`). The knee keeps its own rotation through the solve: the
+   shin is turned onto the target with no roll about itself, so the shin, drawn from the knee
+   by the knee joint's rotation, ends on the ankle however far the clip bent the knee. (Fixed 2026-12-17, reported by the sandbox game: until then the knee
+   took the hip's rotation, which is right only for a straight leg; a crouch that bent a knee
+   127 degrees drew both shins along the thighs, their ends 0.47 m forward and 0.55 m up from
+   the ankles, and the boots stretched from the ground to the knees. The same solve plants the
+   legs of the stance pose, of a seat, and the arms of the weapon pose and of a seat.)
 
 **When.** Each foot takes the correction times a share: nothing in the air (`grounded`),
 scaled by how upright the body is (nothing prone, from the crouch up in full), and fading out
@@ -408,10 +417,17 @@ its bones over a ledge; a 20 degree slope across and along the facing turns each
 20 degrees and the pelvis comes down by the larger drop; the same inputs give the same bits and
 no simulation state changes; a prone or an airborne body keeps its clip; the box mannequin's
 walk and the mannequin's walk on the slope keep every planted foot within 1.5 cm of it, on
-its normal, with no sole below it. On the GPU (`the_mannequin_stands_on_a_slope_and_on_a_step`):
-the renderer draws the palette the maths gives to 2e-4, each shoe's sole is on the ground of
-the scene within 1.5 cm where before one floated and one sank, and the stills are the evidence
-(`out/foot-ik-evidence/`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
+its normal, with no sole below it. A crouched leg keeps its shin on its ankle through every
+solve: the shin, drawn from the knee by the knee joint's rotation, ends within 1 cm of the
+ankle for the box mannequin at the crouch key and between it and standing, on the slope, on a
+step and over a drop (`a_crouched_leg_keeps_its_shin_on_its_ankle`; the unit test of
+`pose::two_bone` does the same for a chain bent 120 degrees under a turned hip). On the GPU
+(`the_mannequin_stands_on_a_slope_and_on_a_step`) the renderer draws the palette the maths
+gives to 2e-4, each shoe's sole is on the ground of the scene within 1.5 cm where before one
+floated and one sank; the mannequin crouched on the slope, its knees bent 53 degrees, keeps
+both shins on their ankles after the ground is handed over
+(`the_crouched_mannequin_keeps_its_shins_on_its_ankles`); and the stills are the evidence
+(`out/foot-ik-evidence/`, the crouch in `crouch-slope-*.png`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
 than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
 
 ### Sitting (2026-12-08)
@@ -439,6 +455,24 @@ ground) and then sits:
   (`StanceReport::seat`: the pelvis' drop, how far each knee is ahead of its hip, the top of
   the head over the base, each hand's miss).
 
+**A seat fitted to its body (2026-12-09).** A seat that says where the hips and the feet rest
+(`cushion` and `feet`, `physics.md`, *Seats*) is handed over as `Seat::Fitted`, the two points
+in the occupant's own frame (metres from the base, the model's axes), and the pose is solved
+from them instead of the fixed drop: the pelvis moves until the point between the hips' joints
+is on the cushion (forward or aside as well as down); each ankle goes over the floor at the
+height its stance gave it over the base and on its own side of the hips, at the seat's foot
+point, or ahead of its hip by what its thigh spans from the hip to the top of a shin leaning
+12 degrees (`sqrt(thigh^2 - rise^2) + shin sin 12`, `rise` the hip's height over that knee:
+negative on a low seat, so the knees come up over the hips); the same two-bone solver folds
+each leg to it, and the hands go to the wheel or the thighs as before. A cushion the legs do
+not reach down from leaves the feet short of the floor, the miss in the report
+(`SeatReport::feet_miss_m`); a fit whose numbers are not finite, or are more than 4 m from the
+base, is sat on as a seat without one. A seat whose occupant stands (`posture: "stand"`) is
+handed over as `Seat::Stand`: the stance pose as it is, with no locomotion clip and no foot
+put on ground, as for any seat. The eye follows the pose: the simulation has the eyes of a
+fitted seat's occupant over the cushion by its eye height less 0.52 of its height, and the
+first person stands there.
+
 A character that holds a weapon keeps the weapon pose for its arms (`held-weapon.md`), as after
 the feet on uneven ground. The same inputs give the same bits; nothing is hashed and nothing
 reaches the simulation. A seat's `eye` belongs where a sitting body's eyes are over the seat's
@@ -451,7 +485,15 @@ that its eye is the camera, so the two belong together.
 forward, the foot on the base ahead of the hips by the thigh and the lean of the shin, the head
 down by the pelvis' drop, to 1.39 m); on the engine's mannequin a drop between 0.3 and 0.5 m,
 the head's top under a cab's roof with room to spare, the hands over the knees and on the rim,
-no leg or arm longer than its bones, and nothing moved for a body that does not sit.
+no leg or arm longer than its bones, and nothing moved for a body that does not sit. Since
+2026-12-09, a low seat on the box mannequin in closed form (the hips' joints within 1 cm of
+the cushion 0.35 m over the floor, each ankle within 1 cm of where the closed form puts it, the
+knees over the hips, the head under a roof of 1.35 m that the seat of today puts it through),
+a foot point, a cushion out of the legs' reach (the miss reported, no leg stretched), a fit
+that cannot be sat on sat on as today to the bit, a standing seat left standing to the bit,
+the engine's mannequin on the low seat under that roof; and on the GPU the
+stills `seat-poses-evidence/low-seat-today.png`, `low-seat-fitted.png` and
+`standing-gunner.png`.
 
 ### In the water (2026-12-09)
 
@@ -505,7 +547,8 @@ by the engine from its skeleton, as the pose of a seat is; no asset of its own i
 - **Getting up takes `GET_UP_S` (1.5 s)**, eased in and out, from the tick the simulation says
   the character came back up in (a revive, or a command that gave a character down and alive
   its health again; `sim.state` lists `up_since_tick` while it is up again and for half a
-  minute). The renderer keeps the pose each body down and alive was last drawn lying in, and
+  minute), unless the character's file names a get-up clip: then that clip plays (*Getting
+  up from a clip*, 2026-12-11, below). The renderer keeps the pose each body down and alive was last drawn lying in, and
   blends: every joint's local transform from the lying pose to the stance the character is in
   now (its weapon pose and its feet on the ground included), so no bone is stretched, and
   the pelvis carried from where it lay to where it stands by the one screw motion that takes
@@ -566,6 +609,85 @@ nowhere, and a revived body is between lying and standing three quarters of a se
 came up. The stills: `down-dead.png`, `down-alive-breath-bottom.png`,
 `down-alive-breath-top.png`, `down-get-up-halfway.png`.
 
+### Getting up from a clip (2026-12-11)
+
+Roadmap M6, *getting up as it really goes, from a pack's clip*. A character's file names its
+get-up **by name**, as it names `down` and `idle`: `get_up`, for a body that lies face down or
+on its side (as one that fell), and `get_up_supine`, for a body on its back. The clip is the
+pack's: it has its length (its keys) and two moments in its `extras.gamecraft`, seconds from
+its start:
+
+- `interruptible_s`: from when what the character *does* may cut the get-up short. Before it
+  the clip holds the body, whatever the input (the simulation has it up from the tick of its
+  revive; the picture lags behind it on purpose). Absent: never (the clip's length).
+- `weight_bearing_s`: from when the body is on its own feet again: the corrections of a
+  stance (the feet on the ground, the weapon held) are made over the clip's pose. Before it
+  the clip is shown as it was made: a hand on the ground is not corrected. Absent: the clip's
+  length.
+
+A value of another kind than a number from 0 is as good as one that is absent; one beyond the
+clip is its length. A clip of a clip list beside a model (`mocap.md`) declares the same two
+numbers in its recipe, and plays under the recipe's `name`. `asset.list` says of a get-up clip
+what the model's file says of its own (`get_up: {from, interruptible_s, weight_bearing_s}`, a
+key only a clip named a get-up has; `control-protocol.md`); the rig reads its get-up clips by
+name from the model's clips, clip-list ones included.
+
+**The picture** (`getup.rs`; nothing of it is in the world document or in a hash):
+
+- **The rig reads the clips once** (`CharacterRig::get_up`): the prone one and the supine one,
+  each with its length and its moments. A clip of one key is a still pose, not a get-up.
+- **When it plays:** a body that comes back up gets up with the clip when it comes up *to its
+  feet*: standing after the revive (the locomotion's band is standing), not in a seat, not in
+  the water, and from a picture it lay in (as the blend above needs). Which clip: by where the
+  belly turns in that picture, read from the shoulder line. To the ground, or level (a body on
+  its side, lifted a little off the ground: as the engine's own fall lays it): `get_up`; more
+  than 30 degrees towards the sky (`SUPINE_ABOVE`): `get_up_supine`.
+- **Its phases** (`getup::phase`), on the picture's clock, from the tick the simulation says
+  it came up (`since_s`):
+  - *In*, the first `GET_UP_BLEND_S` (0.2 s, at most half the clip): from the lying picture to
+    the clip's pose at its time, by the blend of the engine's own get-up (`Skeleton::rises`:
+    the joints on the line, the pelvis on the screw). At 0 it is the picture it lay in, to
+    the bit.
+  - *The clip:* its pose at its time, sampled once as the locomotion samples, in the model's
+    frame at the standing instance, the model scaled to the character's height and nothing
+    shifted (as a locomotion clip stands: a get-up is in place). The head takes the look.
+  - *Out*, the last `GET_UP_BLEND_S` of the clip: a crossfade from the clip's pose to the
+    stance as the corrections left it. Over, nothing of the clip is drawn and the picture it
+    lay in is let go.
+  - *A cut:* from `interruptible_s`, when the character acts (its locomotion is not the
+    standing idle, it aims or reloads, or it plays a clip by name), the clip stops where the
+    picture has it and the same crossfade takes the body to the stance. The renderer keeps the
+    moment per body; a host that first sees the body rise with the action already under way
+    cannot know when it began and takes the earliest, `interruptible_s` itself. A cut is the
+    one thing here that depends on the frames a host drew, not on the clock alone.
+- While the clip holds the body (in it, and in the clip's own phases) **a clip played by name
+  is hidden**; it shows again with the crossfade of the way out.
+- **Without a clip** the engine's own get-up plays as above, unchanged to the bit: the file
+  names none, the body comes up crouched or prone, is seated, or is in the water.
+
+**Checked** (`crates/gamecraft-render/tests/get_up.rs`), red before green. On the CPU, on the
+engine's mannequin with a test clip (`tests/fixtures/get-up.clip.json`, made by
+`tools/characters/get_up_clip.py`: all fours, up on both knees, rising over the feet, standing
+tall over 2.4 s): the rig holds its clips by name, with the moments resolved (said in the
+file's extras and in a recipe; a moment beyond the clip is its length, one of another kind is
+absent, a clip of one key is no get-up); the posture of a lying picture by where the belly
+turns (on its side either way and lifted: prone; on its back: supine; not finite: nothing);
+the phases on the clock (in, the clip, out, over; a short clip's blends at most half of it; a
+clock or a clip that is not a number is over); a cut from its moment at the first picture of
+the action and never before, the earliest one on the first picture of the rise, standing once
+made; the pose at 0 is the picture it lay in to the bit, in the clip's phases the clip's
+sampled pose to the bit, counted where the clip's own key poses put the body (the pelvis at
+0.30 m and back at all fours, both hands on the ground, the toes on the ground; at 0.42 m on
+both knees with the head at 1.07 m; at 0.76 m rising over the feet), the head turning by the
+look's angle about the model's up; the way out blending as the engine's own does, from where
+the clip stands; nothing drawn for a picture or a stance that is not finite. Drawn (llvmpipe):
+three bodies side by side, one with the clip, one without, one with the clip and walking:
+with the clip the pelvis is where the key poses put it at 0.45, 1.0 and 1.6 s; before its
+moment the clip holds the body, to the bit the same pose as the still one's while it walks;
+at its moment it is cut where the clip stands and 0.1 s later is well on its way to standing;
+at the end the body with the clip and the body without one stand in the same idle pose, to
+the bit. The stills: `get-up-0-lying.png` to `get-up-7-stand.png`.
+
 ### Not yet
 
 - Captures under a licence the engine may ship, with directional variants, turns in place,
@@ -581,10 +703,11 @@ came up. The stills: `down-dead.png`, `down-alive-breath-bottom.png`,
   new play cut; a clip's root travel is not taken out and it does not steer the character (a
   clip that turns or travels shows in place); and a play on a character that the far level of
   a cell merges is not seen.
-- Getting up as it really goes (a roll on to a knee, a push off a hand): today's is one swing
-  up about the feet, the fall run back (*Down and alive, and getting up*, 2026-12-09); a
-  `get_up` clip or a sequence of poses is for a pack to bring. A `down` clip is read by name
-  only.
+- A get-up clip under a licence the engine may ship, for the default character: the mechanism
+  is built (*Getting up from a clip*, 2026-12-11), the engine's mannequin names none and its
+  tests use a clip made for them, so the mannequin itself still gets up by the swing of
+  2026-12-09. A sequence of poses, for a pack that has no clip, and a get-up that ends in a
+  crouch are not built. A `down` clip is read by name only.
 
 ## Playing a clip by name
 

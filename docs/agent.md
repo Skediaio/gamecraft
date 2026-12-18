@@ -130,10 +130,12 @@ true}` makes it the document, as one undo step.
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **What a tick did.** `sim.state` also answers `work`: `{solid_tests, character_tests,
-  task_looks, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
-  wheel_casts}}`, the counts of the last tick: the pushes the characters' steps needed against
-  solids and against other characters' capsules, the tasks the workers looked at to find
-  work (`design/tasks.md`, *Choosing at scale*), the rigid bodies the physics stepped and
+  task_looks, cover_rays, cover_weighs, physics: {awake_bodies, sleeping_bodies,
+  contact_pairs, touching_pairs, joints, wheel_casts}}`, the counts of the last tick: the
+  pushes the characters' steps needed against solids and against other characters' capsules,
+  the tasks the workers looked at to find work (`design/tasks.md`, *Choosing at scale*), the
+  rays the cover searches of the behaviours cast and the places they weighed
+  (`design/ai.md`, *The query*; since 2026-12-11), the rigid bodies the physics stepped and
   those it left asleep, the pairs of colliders it kept and those of them that touch, the
   joints, and the wheels it cast down (four for a car). The same ticks give the same counts
   on every machine. They say what a world costs: a tick is as long as what is awake, a
@@ -532,8 +534,9 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   (`design/water.md`, *Flow*).
 - A river is a water with a course: `water.add {name, level_m, river: {points: [[x, z], ...] in
   world metres from the source to the mouth, levels_m: [y above `level_m`, ...], width_m?,
-  speed_mps?}}` is a strip `width_m` wide along the line whose surface falls from point to
-  point; its water runs along the course, fastest in mid-stream and a quarter of that at the
+  speed_mps?, widths_m?}}` is a strip `width_m` wide along the line whose surface falls from
+  point to point (`widths_m: [null, 4, null]` narrows it to 4 m at its second point, and the
+  water runs faster there by the ratio of the widths); its water runs along the course, fastest in mid-stream and a quarter of that at the
   banks, and carries a swimmer round every bend without a stroke. Every ground query,
   `sim.state`, `nav.path` and the picture read it as any water (`design/water.md`, *Rivers*).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
@@ -588,10 +591,14 @@ replaces the prefab, an entity with an existing `id` replaces it, `{"id": "...",
 true}` removes it, `world.json` fields merge one by one, a layer file with `"replace": true`
 drops the earlier layer of its name).
 
-- **`project.open {path}`** loads a project and its dependencies into the document;
-  **`project.info`** lists packs, worlds, layers with entity counts, prefabs with their pack,
-  and the files `project.save` would write. **`project.new {path, id, name, world?}`** makes a
-  project of the current world.
+- **`project.open {path}`** loads a project and its dependencies into the document. A large
+  world saved in cells opens around a view sooner with `near: [x, z]` (and `radius_m`, 2000 m
+  unless given): the cells round that place are read first and the answer's `near` says which
+  ones and how many files wait; `view.render` draws them at once (name entities by name in it
+  until the rest is read), and the next command that is not a picture reads the rest, so the
+  project is whole and saves as any other. **`project.info`** lists packs, worlds, layers with
+  entity counts, prefabs with their pack, and the files `project.save` would write.
+  **`project.new {path, id, name, world?}`** makes a project of the current world.
 - **Layers.** `entity.add {layer}`, `entity.set {layer}` and `prefab.spawn {layer}` put an entity
   in a layer (a plain name; `""` or none is the world's default layer); `entity.get` and
   `world.inspect` show it. A layer is a file: put each area or kind in its own (`village`,
@@ -673,6 +680,14 @@ drops the earlier layer of its name).
   opens: `file.open` answers with `heightmap: {tiles: 0, error}` naming the missing tile,
   and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
+- A large world streams the cells round the viewer (`docs/design/streaming.md`): the
+  simulation always holds the whole world and its state hash never depends on where a viewer
+  stands; what streams is what a host keeps drawn and resident. `view.streaming {on: true,
+  radius_m: 1500}` makes the renderer draw only the cells of the ground within 1500 m of the
+  view (a band beyond the radius keeps a cell at the edge from loading and unloading again and
+  again), the nearest first, and answers the cells that are resident and those that wait; a
+  picture is always complete for its own eye. Nothing changes in the document, there is
+  nothing to undo, and a small world gains nothing from it.
 
 ### Exporting a game
 
@@ -695,7 +710,13 @@ its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a 
 `assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
 a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The sounds of every
 pack are copied with their records, and a web export's `pack.json` beside the world file
-names them layered for the page (the marker's `sounds`). The marker
+names them layered for the page (the marker's `sounds`). The project's languages are written
+beside the file too (`lang/<tag>.json`, every pack's texts layered), and the marker names
+their tags for the page (`languages`); a world file opened natively speaks them through the
+pack it finds (`docs/design/locale.md`, *A bundle*). The HUD profiles and the menus of the
+packs go beside the file the same way (`hud/<id>.json`, `menus/<id>.json`; the marker's `hud`
+and `menus`), so the page of a web export draws the game's own HUD and menus
+(`docs/design/hud.md`, *A bundle*). The marker
 `game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
@@ -818,7 +839,7 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   what it was fed (`design/state-machines.md`, *A behaviour's graph*).
 - **A squad that acts together** is a `team` component on an entity of its own:
   `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
-  bound_s?, formation?}`. Out of contact the members keep their places `spacing_m` apart
+  bound_s?, report_moved_m?, report_every_s?, report_down?, formation?}`. Out of contact the members keep their places `spacing_m` apart
   behind their leader (the first member, or `leader`), in a `file` (the default), a `wedge` or
   a `line` abreast, over the navigation mesh when their behaviour walks it, and the leader
   waits for a follower more than 15 m behind its place until it is within 5 m (for at most
@@ -826,8 +847,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
   (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
   moves from cover to cover for `bound_s` while the other holds its cover and fires
-  from its peeks, and they swap. A patrol crouches while it is wary or alert when its
-  behaviour sets `crouch_when_wary` (`ai.set`).
+  from its peeks, and they swap. A patrol, or a guard, crouches while it is wary or alert
+  when its behaviour sets `crouch_when_wary` (`ai.set`). A contact is reported again when it
+  changed: an enemy `report_moved_m` (default 50 m) from where it was reported, a count that
+  differs, or an enemy down (`report_down`), at most once every `report_every_s` (default 5 s);
+  a new enemy never waits.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
 - **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
@@ -840,7 +864,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `contact` and `contact_lost` (a team, or a behaviour on its own, first reacts to an
   enemy, and knows none any more for ten seconds: once each; `$who` the member, `$target` the
-  enemy), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
+  enemy), `report` (a member with the AI numbers sees an enemy nobody of its team reported in
+  that contact: once per enemy, and again when it changed (`again` is `moved`, `count` or
+  `down`; at most once every `report_every_s` of its team); the event says who, how many and
+  where, a bearing, a distance and the named place, with its words by key in the language in
+  use, `ai.reports` lists the reports of the run, and a trigger's `message.show` with
+  `"text": "$report"` relays the words to the players in their own languages; `design/ai.md`,
+  *Teams*, *Reporting what was seen*), `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
   in water deep enough to swim in: `$who` is the character, and the event says the speed and

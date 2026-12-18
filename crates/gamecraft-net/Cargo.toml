@@ -1,6 +1,6 @@
 [package]
 name = "gamecraft-net"
-description = "Many players in one GameCraft world: the replication core. Quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget, and a loopback link whose latency and loss are data. No socket, no clock, no thread."
+description = "Many players in one GameCraft world: the replication core (quantised replicas of what moves, relevancy per client, acknowledged deltas within a byte budget) and the session over it (seats, the handshake, a reliable channel, the document stream, inputs by tick), with a loopback link whose latency and loss are data; natively a WebSocket behind the same link trait and a server over it that the command line, the window and the MCP server share. No clock: time is the tick a caller hands in."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,3 +15,10 @@ workspace = true
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
+# The client's prediction runs the engine's own commands on a session of its world (`predict`).
+gamecraft-engine = { workspace = true }
+# The reliable channel's messages and the input record are JSON values (`message`, `input`).
+serde_json = { workspace = true }
+# A client's resident set is the streamer's rule, beside the cells it names (`resident`).
+gamecraft-project = { workspace = true }
+

@@ -616,6 +616,188 @@ fn the_assets_of_a_chain_of_packs_without_a_world() {
 }
 
 #[test]
+fn the_languages_of_a_chain_of_packs_without_a_world_are_each_pack_s_in_load_order() {
+    // A world file inside the mod finds the chain: the base's language files and the mod's,
+    // each as that pack's tables, in load order (what a host layers over the engine's own).
+    let mut base = pack(
+        "base",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "base", "name": "Base"}"#,
+            ),
+            (
+                "lang/en.json",
+                r#"{"gamecraft_lang": 1, "lang": "en", "messages": {"pack.word": "Base"}}"#,
+            ),
+        ],
+    );
+    base.location = "base".into();
+    let mut modded = pack(
+        "demo",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "demo", "name": "Demo", "depends": [{"id": "base"}]}"#,
+            ),
+            (
+                "lang/nl-BE.json",
+                r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"pack.word": "Woord"}}"#,
+            ),
+            (
+                "lang/en.json",
+                r#"{"gamecraft_lang": 1, "lang": "en", "messages": {"pack.word": "Mod"}}"#,
+            ),
+        ],
+    );
+    modded.location = "demo".into();
+    let sources = packs(vec![("base", base), ("demo", modded)]);
+    let layered = gamecraft_project::pack_layer("demo", &sources).unwrap();
+    assert_eq!(layered.locale.len(), 2, "a layer a pack, the base first");
+    assert_eq!(layered.locale[0]["en"]["pack.word"], "Base");
+    assert_eq!(layered.locale[1]["nl-BE"]["pack.word"], "Woord");
+    assert_eq!(layered.locale[1]["en"]["pack.word"], "Mod");
+    // What an export writes beside a world file: the packs' texts layered, the mod's over the
+    // base's.
+    let tables = gamecraft_project::locale::packs_layered(&layered.locale);
+    assert_eq!(tables["en"]["pack.word"], "Mod");
+    assert_eq!(tables["nl-BE"]["pack.word"], "Woord");
+    // The base alone: its own, and a pack without language files gives an empty layer.
+    let layered = gamecraft_project::pack_layer("base", &sources).unwrap();
+    assert_eq!(layered.locale.len(), 1);
+    assert_eq!(layered.locale[0]["en"]["pack.word"], "Base");
+    // A broken language file of a pack the chain reads is an error naming it.
+    let mut broken = pack(
+        "demo",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "demo", "name": "Demo"}"#,
+            ),
+            ("lang/en.json", "{"),
+        ],
+    );
+    broken.location = "demo".into();
+    let e = gamecraft_project::pack_layer("demo", &packs(vec![("demo", broken)]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("demo/lang/en.json"), "{e}");
+}
+
+#[test]
+fn the_hud_profiles_and_the_menus_of_a_chain_of_packs_without_a_world_are_layered_by_id() {
+    let profile = |id: &str, words: &str| {
+        format!(
+            r#"{{"gamecraft_hud": 1, "id": "{id}", "widgets": [{{"kind": "text", "anchor": "top", "size": 0.03, "format": "{words}"}}]}}"#
+        )
+    };
+    let menu = |id: &str, title: &str| {
+        format!(
+            r#"{{"gamecraft_menu": 1, "id": "{id}", "screens": [{{"id": "{id}", "title": "{title}", "columns": [{{"items": [{{"kind": "button", "id": "quit", "text": {{"key": "menu.quit"}}, "act": {{"op": "quit"}}}}]}}]}}]}}"#
+        )
+    };
+    let mut base = pack(
+        "base",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "base", "name": "Base",
+                    "hud": {"profiles": ["hud/plain.json", "hud/own.json"], "default": "plain"}}"#,
+            ),
+            ("hud/plain.json", &profile("plain", "BASE")),
+            ("hud/own.json", &profile("own", "OWN")),
+            ("menus/won.json", &menu("won", "Base won")),
+            ("menus/lost.json", &menu("lost", "Base lost")),
+        ],
+    );
+    base.location = "base".into();
+    let mut modded = pack(
+        "demo",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "demo", "name": "Demo", "depends": [{"id": "base"}],
+                    "hud": {"profiles": ["hud/other-file.json"]}}"#,
+            ),
+            ("hud/other-file.json", &profile("plain", "MOD")),
+            ("menus/won.json", &menu("won", "Mod won")),
+        ],
+    );
+    modded.location = "demo".into();
+    let sources = packs(vec![("base", base), ("demo", modded.clone())]);
+    // A world file inside the mod finds the chain: the mod's profile and menu of an id stand
+    // in for the base's, in their place, and the base's default stays.
+    let layered = gamecraft_project::pack_layer("demo", &sources).unwrap();
+    let profiles: Vec<(&str, Option<&str>)> = layered
+        .hud
+        .profiles
+        .iter()
+        .map(|e| (e.profile.id.as_str(), e.pack.as_deref()))
+        .collect();
+    assert_eq!(profiles, [("plain", Some("demo")), ("own", Some("base"))]);
+    assert_eq!(layered.hud.default.as_deref(), Some("plain"));
+    assert_eq!(
+        layered.menus.get("won").unwrap().pack.as_deref(),
+        Some("demo")
+    );
+    assert_eq!(
+        layered.menus.get("lost").unwrap().pack.as_deref(),
+        Some("base")
+    );
+    assert_eq!(
+        layered.menus.get("pause").unwrap().pack,
+        None,
+        "the engine's own under them"
+    );
+    // A pack without any: the engine's menus, no profile.
+    let bare = pack(
+        "bare",
+        &[(
+            "pack.json",
+            r#"{"gamecraft_pack": 1, "id": "bare", "name": "Bare"}"#,
+        )],
+    );
+    let layered = gamecraft_project::pack_layer("bare", &packs(vec![("bare", bare)])).unwrap();
+    assert!(layered.hud.profiles.is_empty() && layered.hud.default.is_none());
+    assert_eq!(layered.menus, gamecraft_project::menu::Catalog::engine());
+    // What is wrong is an error naming the file: a profile the manifest names that is not
+    // there, a menu that does not parse, a default that is no profile.
+    let mut missing = modded.clone();
+    missing.files.remove("hud/other-file.json");
+    let e = gamecraft_project::pack_layer(
+        "demo",
+        &packs(vec![("base", sources["base"].clone()), ("demo", missing)]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("hud/other-file.json") && e.contains("missing"),
+        "{e}"
+    );
+    let mut broken = modded.clone();
+    broken.files.insert("menus/won.json".into(), "{".into());
+    let e = gamecraft_project::pack_layer(
+        "demo",
+        &packs(vec![("base", sources["base"].clone()), ("demo", broken)]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("demo/menus/won.json"), "{e}");
+    let mut defaulted = pack(
+        "solo",
+        &[(
+            "pack.json",
+            r#"{"gamecraft_pack": 1, "id": "solo", "name": "Solo", "hud": {"profiles": [], "default": "nowhere"}}"#,
+        )],
+    );
+    defaulted.location = "solo".into();
+    let e = gamecraft_project::pack_layer("solo", &packs(vec![("solo", defaulted)]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("hud.default"), "{e}");
+}
+
+#[test]
 fn credits_name_every_cc_by_asset() {
     let source = with_assets(
         &[("assets/a.glb", 1), ("assets/b.glb", 1)],

@@ -84,6 +84,9 @@ pub mod settings;
 pub mod skin;
 pub mod sound_catalog;
 pub mod sound_events;
+/// Streaming: the cells of a project a host keeps resident around the viewer
+/// (`docs/design/streaming.md`).
+pub mod streaming;
 mod terrain;
 mod text;
 pub mod textures;
@@ -121,8 +124,8 @@ pub use locale::{
     Catalog, CatalogTexts, Category, Fallback, LANG_DIR, LANG_FORMAT, LANG_KEY, LANG_VERSION,
     LangFile, MAX_ARGS, MAX_KEY_CHARS, MAX_LANG_BYTES, MAX_LANGS, MAX_MESSAGES, Message, REFERENCE,
     Report, Table, canonical_tag, categories, format_str, is_key, is_language_tag, keyed,
-    language_file, language_of, number_text, pack_tables, plural_category, system_language,
-    tag_of_file,
+    language_file, language_of, number_text, pack_tables, packs_layered, plural_category,
+    system_language, tag_of_file,
 };
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
@@ -148,15 +151,17 @@ pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
     ModelSummary, inspect, is_collider_name,
 };
-pub use pack::{MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource};
+pub use pack::{
+    MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource, check_layer_file,
+};
 pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
 };
 pub use project::{
-    DEFAULT_LAYER, EntitySource, PackInfo, PacksLayered, Project, ProjectAsset, Provenance,
-    SavePlan, Saving, manifests, pack_assets, pack_layer,
+    DEFAULT_LAYER, EntitySource, InterfaceFiles, Opening, PackInfo, PacksLayered, Project,
+    ProjectAsset, Provenance, SavePlan, Saving, manifests, pack_assets, pack_layer,
 };
 pub use reticle::Reticle;
 pub use settings::{
@@ -173,6 +178,13 @@ pub use sound_events::{
     MAX_AMBIENCE_LAYERS, MAX_EVENT_LAYERS, MAX_FILE_GAIN_DB, MAX_GAIN_VAR_DB, MAX_LAYER_DB,
     MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,
     SoundLayer,
+};
+pub use streaming::{
+    CellCost, DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELL_BYTES, DEFAULT_CELLS_PER_FRAME,
+    DEFAULT_MEMORY_BYTES, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_BUDGET_BYTES, MAX_CELLS_PER_FRAME,
+    MAX_KNOWN_CELLS, MAX_MEMORY_BYTES, MAX_RADIUS_M, MIN_BAND_M, MIN_BUDGET_BYTES,
+    MIN_CELLS_PER_FRAME, MIN_MEMORY_BYTES, MIN_RADIUS_M, MemoryBudget, MemoryReport, StartFrom,
+    StartView, StreamCost, Streamer, StreamingReport, StreamingSettings, cells_round, start_view,
 };
 pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

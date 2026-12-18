@@ -16,8 +16,10 @@ use crate::common;
 use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 37] = [
+const HOST_COMMANDS: [&str; 47] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -40,9 +42,18 @@ const HOST_COMMANDS: [&str; 37] = [
     "input.conflicts",
     "input.reset",
     "input.unbind",
+    "journal.epoch",
     "journal.save",
     "map.list",
     "model.check",
+    "net.host",
+    "net.join",
+    "net.kick",
+    "net.leave",
+    "net.profile",
+    "net.role",
+    "net.save",
+    "net.state",
     "pack.add_dependency",
     "project.cells",
     "project.export",
@@ -55,7 +66,300 @@ const HOST_COMMANDS: [&str; 37] = [
     "terrain.import",
     "view.render",
     "view.screenshot",
+    "view.streaming",
 ];
+
+/// A network session that knows one thing.
+struct StubNet;
+
+impl gamecraft_automation::NetBackend for StubNet {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "server", "seats": []}))
+    }
+
+    fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
+        Ok(json!({"seat": seat, "role": role, "entities": []}))
+    }
+
+    fn kick(&mut self, seat: u32, reason: &str) -> Result<Value, String> {
+        Ok(json!({"seat": seat, "kicked": true, "reason": reason}))
+    }
+}
+
+/// What a page's socket says of `net.host`.
+const PAGE_CANNOT_SERVE: &str = "a page cannot serve a world: it has no listening socket";
+
+/// A socket that records what it was asked: what a window's or a page's backend does.
+struct Socket {
+    calls: Rc<RefCell<Vec<String>>>,
+    /// A page's socket serves nothing: it only joins.
+    page: bool,
+}
+
+impl Socket {
+    fn new(page: bool) -> (Socket, Rc<RefCell<Vec<String>>>) {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        (
+            Socket {
+                calls: calls.clone(),
+                page,
+            },
+            calls,
+        )
+    }
+
+    fn note(&self, call: String) {
+        self.calls.borrow_mut().push(call);
+    }
+}
+
+impl gamecraft_automation::NetBackend for Socket {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "none"}))
+    }
+
+    fn can(&self, id: &str) -> Result<(), String> {
+        // A page: it joins, and cannot serve.
+        if self.page && id == "net.host" {
+            return Err(PAGE_CANNOT_SERVE.to_string());
+        }
+        Ok(())
+    }
+
+    fn host(
+        &mut self,
+        port: u16,
+        play: bool,
+        document: &gamecraft_world::World,
+    ) -> Result<Value, String> {
+        if self.page {
+            return Err(PAGE_CANNOT_SERVE.to_string());
+        }
+        self.note(format!(
+            "host {port} {} {}",
+            if play { "playing" } else { "watching" },
+            document.entity_count()
+        ));
+        Ok(json!({"url": "ws://127.0.0.1:7000/", "port": 7000, "play": play}))
+    }
+
+    fn join(
+        &mut self,
+        url: &str,
+        seat: Option<u32>,
+        document: &gamecraft_world::World,
+    ) -> Result<Value, String> {
+        self.note(format!(
+            "join {url} {} {}",
+            seat.map_or("-".to_string(), |s| s.to_string()),
+            document.entity_count()
+        ));
+        Ok(json!({"role": "client", "state": "connecting", "seat": seat, "url": url}))
+    }
+
+    fn leave(&mut self) -> Result<Value, String> {
+        self.note("leave".to_string());
+        Ok(json!({"left": "client"}))
+    }
+
+    fn profile(&mut self) -> Result<Value, String> {
+        self.note("profile".to_string());
+        Ok(json!({"role": "client", "rtt_ms": 16}))
+    }
+}
+
+/// A network session this host joined as a client: it gives no roles.
+struct ClientNet;
+
+impl gamecraft_automation::NetBackend for ClientNet {
+    fn state(&mut self) -> Result<Value, String> {
+        Ok(json!({"role": "client"}))
+    }
+}
+
+#[test]
+fn net_role_and_kick_are_the_serving_hosts_and_name_their_parameters() {
+    let mut h = host();
+    for (id, params) in [
+        ("net.role", json!({"seat": 1, "role": "player"})),
+        ("net.kick", json!({"seat": 1})),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains("no network session"), "{error}");
+        let listed = commands(&mut h, json!({"id": id}));
+        assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+        assert_eq!(listed[0]["right"], "host", "{}", listed[0]);
+    }
+    h.set_net(Some(Box::new(StubNet)));
+    let given = ok(
+        &mut h,
+        "net.role",
+        json!({"seat": 2, "role": "game_master"}),
+    );
+    assert_eq!(given["role"], "game_master");
+    let bad = err(&mut h, "net.role", json!({"seat": 2, "role": "king"}));
+    assert!(bad.contains("role"), "{bad}");
+    let bad = err(&mut h, "net.role", json!({"seat": -1, "role": "player"}));
+    assert!(bad.contains("seat"), "{bad}");
+    let bad = err(&mut h, "net.kick", json!({}));
+    assert!(bad.contains("seat"), "{bad}");
+    let kicked = ok(&mut h, "net.kick", json!({"seat": 3}));
+    assert_eq!(kicked["kicked"], true);
+    // A client's session gives no roles: the default answer says whose they are.
+    h.set_net(Some(Box::new(ClientNet)));
+    let error = err(&mut h, "net.role", json!({"seat": 2, "role": "player"}));
+    assert!(error.contains("does not serve"), "{error}");
+    assert!(!h.is_dirty());
+}
+
+#[test]
+fn a_socket_hosts_joins_leaves_and_profiles_and_the_rest_names_why_it_cannot() {
+    let mut h = host();
+    for (id, params) in [
+        ("net.host", json!({})),
+        ("net.join", json!({"url": "ws://127.0.0.1:7000/"})),
+        ("net.leave", json!({})),
+        ("net.profile", json!({})),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains("no socket"), "{id}: {error}");
+        let listed = commands(&mut h, json!({"id": id}));
+        assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+        assert_eq!(listed[0]["right"], "host", "{}", listed[0]);
+        assert!(
+            listed[0]["disabledReason"]
+                .as_str()
+                .unwrap()
+                .contains("no socket"),
+            "{}",
+            listed[0]
+        );
+    }
+    let (socket, _) = Socket::new(true);
+    h.set_net(Some(Box::new(socket)));
+    // A page's socket: it cannot serve, and the listing says why.
+    let error = err(&mut h, "net.host", json!({}));
+    assert!(
+        error.contains("net.host") && error.contains("cannot serve"),
+        "{error}"
+    );
+    let listed = commands(&mut h, json!({"id": "net.host"}));
+    assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    assert_eq!(listed[0]["disabledReason"], PAGE_CANNOT_SERVE);
+
+    // Bad parameters name the parameter.
+    for (id, params, word) in [
+        ("net.host", json!({"port": 70000}), "port"),
+        ("net.host", json!({"port": -1}), "port"),
+        ("net.host", json!({"port": "seven"}), "port"),
+        ("net.host", json!({"play": "yes"}), "play"),
+        ("net.host", json!({"play": 1}), "play"),
+        ("net.join", json!({}), "url"),
+        ("net.join", json!({"url": 7}), "url"),
+        (
+            "net.join",
+            json!({"url": "ws://127.0.0.1:7000/", "seat": -1}),
+            "seat",
+        ),
+        (
+            "net.join",
+            json!({"url": "ws://127.0.0.1:7000/", "seat": "one"}),
+            "seat",
+        ),
+        ("net.leave", json!({"seat": 1}), "seat"),
+        ("net.profile", json!({"seat": 1}), "seat"),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains(id) && error.contains(word), "{id}: {error}");
+    }
+    assert!(!h.is_dirty(), "no network command changes the document");
+}
+
+#[test]
+fn the_examples_of_the_network_commands_run_as_they_say() {
+    let mut h = host();
+    let (socket, asked) = Socket::new(false);
+    h.set_net(Some(Box::new(socket)));
+    let entities = h.session().document().entity_count();
+    let list = commands(&mut h, json!({"filter": "net."}));
+    let mut ran = 0;
+    for c in &list {
+        let id = c["id"].as_str().unwrap();
+        if matches!(id, "net.host" | "net.join" | "net.leave" | "net.profile") {
+            let example = c["example"].clone();
+            let _ = ok(&mut h, id, example);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, 4);
+    let given = ok(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 2}),
+    );
+    assert_eq!(given["seat"], 2);
+    assert_eq!(given["state"], "connecting");
+    let served = ok(&mut h, "net.host", json!({"port": 0}));
+    assert_eq!(
+        served,
+        json!({"url": "ws://127.0.0.1:7000/", "port": 7000, "play": true})
+    );
+    // A window that only hosts and watches plays no character: every character is the
+    // seats'.
+    let watched = ok(&mut h, "net.host", json!({"play": false}));
+    assert_eq!(watched["play"], false);
+    let profile = ok(&mut h, "net.profile", json!({}));
+    assert_eq!(profile["rtt_ms"], 16);
+    assert_eq!(
+        ok(&mut h, "net.leave", json!({})),
+        json!({"left": "client"})
+    );
+    // What the socket was asked, in order: the examples first (net.host's with any port,
+    // net.join's without a seat, net.leave's, net.profile's).
+    let calls = asked.borrow().clone();
+    assert_eq!(
+        calls,
+        vec![
+            format!("host 0 playing {entities}"),
+            format!("join ws://127.0.0.1:7000/ - {entities}"),
+            "leave".to_string(),
+            "profile".to_string(),
+            format!("join ws://127.0.0.1:7000/ 2 {entities}"),
+            format!("host 0 playing {entities}"),
+            format!("host 0 watching {entities}"),
+            "profile".to_string(),
+            "leave".to_string(),
+        ]
+    );
+    assert!(!h.is_dirty());
+}
+
+#[test]
+fn net_state_says_what_the_session_knows_or_that_none_runs() {
+    let mut h = host();
+    let error = err(&mut h, "net.state", json!({}));
+    assert!(
+        error.contains("net.state") && error.contains("no network session"),
+        "{error}"
+    );
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    assert!(
+        listed[0]["disabledReason"]
+            .as_str()
+            .unwrap()
+            .contains("no network session")
+    );
+    let bad = err(&mut h, "net.state", json!({"seat": 1}));
+    assert!(bad.contains("seat"), "{bad}");
+    h.set_net(Some(Box::new(StubNet)));
+    let state = ok(&mut h, "net.state", json!({}));
+    assert_eq!(state, json!({"role": "server", "seats": []}));
+    let listed = commands(&mut h, json!({"id": "net.state"}));
+    assert_eq!(listed[0]["enabled"], true, "{}", listed[0]);
+    // The document does not change.
+    assert!(!h.is_dirty());
+}
 
 #[test]
 fn a_command_that_succeeds_has_a_time() {
@@ -322,6 +626,16 @@ fn every_listed_example_runs() {
             || id.starts_with("pack.")
             || id.starts_with("asset.")
             || id == "journal.save"
+            || id == "journal.epoch"
+            || id == "net.save"
+            // They need a socket: `a_socket_hosts_joins_leaves_and_profiles` runs their
+            // examples behind one.
+            || id == "net.host"
+            || id == "net.join"
+            || id == "net.leave"
+            || id == "net.profile"
+            // A round in flight is the engine's examples' to make (tests/it/examples.rs).
+            || id == "projectile.place"
             || id == "map.list"
             || id == "terrain.import"
             || id.starts_with("geodata.")
@@ -735,6 +1049,9 @@ fn every_listed_example_runs() {
                 eye: None,
                 door: true,
                 weapons: true,
+                posture: gamecraft_world::SeatPosture::Sit,
+                cushion: None,
+                feet: None,
                 mount: None,
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
@@ -768,6 +1085,9 @@ fn every_listed_example_runs() {
                     eye: None,
                     door: true,
                     weapons: true,
+                    posture: gamecraft_world::SeatPosture::Sit,
+                    cushion: None,
+                    feet: None,
                     mount: Some(
                         serde_json::from_value(json!({
                             "ring": "ring", "cradle": "cradle",
@@ -916,6 +1236,10 @@ fn every_listed_example_runs() {
             }
             fresh.session_mut().replace_document(world);
             ok(&mut fresh, "sim.start", json!({}));
+        }
+        // The network session is the host's to give.
+        if id.starts_with("net.") {
+            fresh.set_net(Some(Box::new(StubNet)));
         }
         // The window's frame is the window's to give (the bridge tests give one too).
         if id == "view.screenshot" {

@@ -10,13 +10,19 @@ use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::{
     BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
-    SocketFrame,
+    SocketFrame, StreamingAsk, streaming_json, streaming_off_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
+use gamecraft_project::DEFAULT_CELL_SIZE_M;
+use gamecraft_project::cells::MAX_AREA_CELLS;
+use gamecraft_project::streaming::{
+    DEFAULT_BAND_M, DEFAULT_BUDGET_BYTES, DEFAULT_CELLS_PER_FRAME, DEFAULT_RADIUS_M,
+    MAX_BUDGET_BYTES, MAX_MEMORY_BYTES,
+};
 use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
@@ -279,6 +285,177 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
+            "net.state",
+            "Network State",
+            "Everything the network session this host takes part in knows, as JSON \
+             (docs/design/networking.md). On a server: per seat its role (`player`, \
+             `spectator`, `game_master`), its state (`connected`, `absent`), the entities it \
+             plays, how long it has been silent, its inputs (buffered, applied in their tick, \
+             missing when their tick came), its reliable channel (units pending and resent), \
+             the edits of the document and the records of moving entities it was sent, and \
+             the replication's packets, bytes, relevant entities and the records the byte \
+             budget deferred; besides, the journal's length, the hellos refused and the bad \
+             packets, how many messages it was sent and how often the host changed its role. \
+             Besides, the journal's length, the hellos refused, the bad packets, the messages \
+             sent to the seats and those dropped, and the role changes. On a client: its seat \
+             and role, the server's clock and how far ahead its inputs are buffered, what it \
+             holds, how many messages came and how often its role was changed, and the messages \
+             that still show. A host that takes part in no session refuses it, saying so. The \
+             document does not change.",
+            vec![],
+            "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
+             connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
+             document, requests, bad_packets, bad_messages, replication, notices_sent, \
+             role_changes}], connections, journal, document_edits, refused, bad_packets, notices, \
+             notices_dropped, role_changes} or {role: \"client\", state, seat, seat_role, \
+             entities, server_tick, input_depth, inputs_pending, held, document, channel, \
+             replication, bad_packets, bad_messages, role_changes, notices_received, messages}",
+            json!({}),
+        ),
+        host_spec(
+            "net.host",
+            "Host a Session",
+            "Serves the world this host plays to clients over the network \
+             (docs/design/networking.md, *Transport*, step 5): from now on clients join it \
+             with net.join (a window, a page with `?net=`, `gamecraft-cli join`), each is \
+             given a character that is free, and the world goes on being played and edited \
+             here, as it was. A host that plays a character of its own (a window's player) \
+             keeps it, so no seat is given it; with `play` false the host only serves and \
+             watches, and every character is the seats' (the warden's window of a game whose \
+             players are all at the seats). \
+             The server is the one `gamecraft-cli serve --net` runs. `port` 0 (the default) \
+             takes any free port of this machine; the world is served on 127.0.0.1, so only \
+             this machine reaches it unless the host says otherwise. A host that serves \
+             already, or that joined, refuses it: net.leave first. The answer says where, and \
+             whether it plays: `{url, port, play}`. The world does not change; net.state and \
+             net.profile tell what the server knows.",
+            vec![
+                param(
+                    "port",
+                    T::Integer,
+                    "The port to serve on, 0 to 65535. Default 0: any free port.",
+                )
+                .default(json!(0)),
+                param(
+                    "play",
+                    T::Boolean,
+                    "Whether this host plays a character of its own while it serves, as a \
+                     window plays its player: that character is kept from the seats. False: it \
+                     only serves and watches, and every character is the seats'. Default \
+                     true.",
+                )
+                .default(json!(true)),
+            ],
+            "{url, port, play}",
+            json!({"port": 0}),
+        ),
+        host_spec(
+            "net.join",
+            "Join a Session",
+            "Joins, as a client, the server at `url` that serves this host's world \
+             (docs/design/networking.md, step 5): the same world file or project, the same \
+             engine build. The client is seated, is given a character, shows the world as the \
+             server has it and plays its character; from then on the world's commands sent to \
+             this host go to the server as requests (their answer comes back as a line that \
+             names the request), and none runs here: the world is the server's. A seat this \
+             client held before it dropped is returned to with `seat`. A host that serves or \
+             joined already refuses it: net.leave first. The answer is the client's first \
+             net.state; net.profile shows what its link and prediction counted. The world \
+             here does not change.",
+            vec![
+                param("url", T::String, "The server's address: ws://HOST:PORT/.").required(),
+                param(
+                    "seat",
+                    T::Integer,
+                    "The seat to return to, as net.state listed it when this client held it. \
+                     Default: a new seat.",
+                ),
+            ],
+            "{role: \"client\", state, seat, url}",
+            json!({"url": "ws://127.0.0.1:7000/"}),
+        ),
+        host_spec(
+            "net.leave",
+            "Leave the Session",
+            "Leaves the network session: a server stops serving and lets its seats go (their \
+             clients are told the connection closed), a client closes its connection and its \
+             seat goes absent. The world goes on here as it was: a client's window plays its \
+             own again from its document. A host in no session refuses it. The document does \
+             not change.",
+            vec![],
+            "{left: \"server\" | \"client\"}",
+            json!({}),
+        ),
+        host_spec(
+            "net.profile",
+            "Link Profile",
+            "What the network session's link counted, as JSON, for whoever wants to know how \
+             the connection behaves: on a client the packets and bytes both ways, the round \
+             trip in milliseconds as the echo packets measure it, how far ahead its inputs \
+             are stamped and how far behind the newest state it shows the others, and the \
+             prediction (ticks predicted, server states that matched it, corrections and the \
+             ticks stepped again after one); on a server the same per seat. A host in no \
+             session refuses it. The document does not change.",
+            vec![],
+            "{role, url, bytes: {sent, received}, packets: {sent, received}, rtt_ms, ...} on a \
+             client with {seat, state, lead_ticks, interp_ticks, render_tick, server_tick, \
+             prediction: {predicted, matched, corrected, resimulated, dropped, restarts}, \
+             echoes: {sent, measured, answered}}; on a server with {seats: [{seat, state, \
+             rtt_ms, bytes, packets}]}",
+            json!({}),
+        ),
+        host_spec(
+            "net.role",
+            "Network Role",
+            "Gives a seat of the session this host serves a role: what it may send from now \
+             on (docs/design/networking.md, *Game masters and rights*; each command's `right` \
+             in engine.commands). A `game_master` changes and directs the world with the \
+             world's commands, a `player` acts for its own characters, a `spectator` only \
+             asks. A seat made a player that plays nothing is given the first free character, \
+             or the change is refused. The seat's client is told at once, reliably, and reports \
+             the new role in net.state. Only the host that serves the session gives roles; the \
+             document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param("role", T::String, "The role.")
+                    .allowed(&["player", "spectator", "game_master"])
+                    .required(),
+            ],
+            "{seat, role, entities}",
+            json!({"seat": 1, "role": "game_master"}),
+        ),
+        host_spec(
+            "net.kick",
+            "Send Away",
+            "Sends a seat of the session this host serves away: its client is told why, its \
+             connection and seat are dropped and its token no longer brings it back. The \
+             characters it played stay in the world. Only the host that serves the session \
+             sends seats away; the document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat, as net.state lists it.").required(),
+                param(
+                    "reason",
+                    T::String,
+                    "What the client is told, at most 200 characters. Default: none given.",
+                ),
+            ],
+            "{seat, kicked: true}",
+            json!({"seat": 1, "reason": "the round is over"}),
+        ),
+        host_spec(
+            "net.save",
+            "Save Server",
+            "The save of the session this host serves (docs/design/networking.md, *Joining \
+             late, dropping, coming back*): ends the journal's epoch and writes it to \
+             `epoch-NNNN.json` in `dir`, inside the write root, as journal.epoch does. The \
+             epochs of a dir, replayed in order (`gamecraft-cli replay`), are the server's \
+             history; no client depends on them. Only a host that serves a session saves it; \
+             the world does not change.",
+            vec![param("dir", T::String, "A directory inside the write root.").default(json!("."))],
+            "{path, bytes, epoch, entries, final: {tick, hash}, next_epoch}",
+            json!({"dir": "server-saves"}),
+        ),
+        host_spec(
             "view.screenshot",
             "Screenshot",
             "The window's latest frame as the person at the window sees it: its camera (first \
@@ -289,6 +466,126 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             vec![],
             "{mime: \"image/png\", base64, width, height, view, followed, time_s}",
             json!({}),
+        ),
+        host_spec(
+            "view.streaming",
+            "Stream cells",
+            "Streams the cells of the ground near the viewer, or says how they are streamed \
+             (docs/design/streaming.md): with `on` true (or any setting given) the renderer \
+             keeps only the entities, plants and terrain chunks of the cells within `radius_m` \
+             of the view uploaded, and nothing of the cells beyond `radius_m + band_m`; between \
+             the two a cell stays as it was, so one at the edge does not load and unload again \
+             and again. Cells come in nearest first; a live frame brings in at most \
+             `cells_per_frame` of them and until they upload `budget_bytes` (at least one cell \
+             a frame), and a picture every one within the radius. With `memory_bytes` the radius \
+             is chosen from that budget at every view (`radius_in_force_m`, `memory`): the \
+             largest whose round of cells fits what they are taken to hold, counted by what the \
+             host was told of each cell, never timed; a page has far less memory than a native \
+             host. A cell that enters adds its \
+             items to the scene and a cell that leaves drops them; what the last change cost \
+             is in `last_change`. The followed \
+             character stays drawn wherever it stands, a cable only when both its ends are \
+             resident, the environment, the lights, the sea and the endless ground stay the \
+             whole world's, and the simulation is unchanged: it \
+             stays authoritative over the whole document. With `on` false the whole world is \
+             resident again. Without parameters, or with `eye` alone, it only reports. Needs a \
+             renderer (the command line's pictures, or a window); the document does not change.",
+            vec![
+                param(
+                    "on",
+                    T::Boolean,
+                    "Whether to stream cells. Left out with a setting given: on; with nothing \
+                     given, nothing changes and the command only reports. False goes with no \
+                     setting.",
+                ),
+                param(
+                    "radius_m",
+                    T::Number,
+                    &format!(
+                        "A cell enters when its nearest point is this close to the view, metres, \
+                         16 to 20000, measured on the ground from where the view stands (a \
+                         camera high above the ground needs a radius that reaches what it \
+                         looks at). Default {DEFAULT_RADIUS_M}."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_RADIUS_M)),
+                param(
+                    "band_m",
+                    T::Number,
+                    &format!(
+                        "A resident cell leaves only beyond radius_m + band_m, metres, 0 to 2000. \
+                         Default {DEFAULT_BAND_M}."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_BAND_M)),
+                param(
+                    "cells_per_frame",
+                    T::Integer,
+                    &format!(
+                        "The most cells a live frame (a window's) brings in; the others wait, \
+                         nearest first. A picture brings in every cell within the radius. 1 to \
+                         4096, default {DEFAULT_CELLS_PER_FRAME}."
+                    ),
+                )
+                .default(json!(DEFAULT_CELLS_PER_FRAME)),
+                param(
+                    "budget_bytes",
+                    T::Integer,
+                    &format!(
+                        "The most bytes a live frame uploads for the cells it brings in: the \
+                         vertex, index and texture bytes of what they add, counted before they \
+                         are uploaded. Cells come in nearest first until the next would go over \
+                         it; one cell at the least, whatever it weighs. 1 to {MAX_BUDGET_BYTES}, \
+                         default {DEFAULT_BUDGET_BYTES}."
+                    ),
+                )
+                .unit("bytes")
+                .default(json!(DEFAULT_BUDGET_BYTES)),
+                param(
+                    "memory_bytes",
+                    T::Integer,
+                    &format!(
+                        "A memory budget in bytes, 1 to {MAX_MEMORY_BYTES}, 0 for none (the \
+                         default). With one, radius_m is the cap: the radius in force is chosen \
+                         at every view as the largest whose round of cells, the cells within the \
+                         radius and the band, is taken to hold at most the budget. What a cell \
+                         holds is counted, never timed: what the host uploaded for it, and for a \
+                         cell it was not told of yet the largest it was told of (8 MiB before \
+                         any). No update brings a cell in over the budget, the view's own cell \
+                         excepted: it comes in whatever it holds. The answer's `memory` says the \
+                         choice. A page has far less memory than a native host: the window in the \
+                         browser starts with a budget of its own."
+                    ),
+                )
+                .unit("bytes"),
+                param(
+                    "cell_m",
+                    T::Number,
+                    &format!(
+                        "The side of a cell on the ground, metres, 16 to 16384: a project's \
+                         cell_size_m. Default {DEFAULT_CELL_SIZE_M}. With the radii it decides how \
+                         many cells the streamer looks at: at most {MAX_AREA_CELLS} at once."
+                    ),
+                )
+                .unit("metres")
+                .default(json!(DEFAULT_CELL_SIZE_M)),
+                param(
+                    "eye",
+                    T::Point3,
+                    "[x, y, z] in metres: where the view stands from now on. Every cell within the \
+                     radius of it is resident from the next picture on (the command line tells \
+                     its renderer where a picture is looked from by itself); left out, the \
+                     streamer keeps its place. Does nothing while streaming is off.",
+                ),
+            ],
+            "{on, radius_m?, band_m?, cells_per_frame?, budget_bytes?, memory_bytes?, cell_m?, eye, \
+radius_in_force_m, memory: null | {bytes, radius_m, round_cells, round_bytes, fits, largest_cell_bytes, \
+known_cells}, resident: [[x, z]], pending: [[x, z]], resident_bytes, entities: {kept, left_out}, \
+terrain_chunks: {kept, left_out}, last_change: null | {cells_added, cells_dropped, cells_bytes, \
+scene_bytes, bytes_uploaded, budgeted}}",
+            json!({"on": true, "radius_m": 1500}),
         ),
         host_spec(
             "attachment.posed",
@@ -387,8 +684,10 @@ fn file_specs() -> Vec<CommandSpec> {
              the nearest pack.json above the file (searched up to the read root), else the \
              assets/ folder an export wrote beside the file (project.export with with_assets), \
              so a world file inside a pack or beside its exported assets draws its models and \
-             its solid models collide; `pack: null` wants none. That pack's assets are read (each through the licence gate: a broken \
-             one is an error that names the file). A world whose terrain is a heightmap \
+             its solid models collide; `pack: null` wants none. That pack's assets, sounds and \
+             language files are read (each asset through the licence gate: a broken \
+             one is an error that names the file): the world's messages by key and its HUD speak the \
+             pack's languages, over the engine's own, as a project's do. A world whose terrain is a heightmap \
              finds the samples the file does not keep in terrain/heightmap/ beside it, where \
              project.export with with_assets writes them (read through the same reader as a \
              project's): a missing or bad tile is named in `heightmap.error`, and the world \
@@ -412,7 +711,10 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
              has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\" | \"beside\", assets, sounds (null, or what the packs' sounds hold: events, \
+             | \"above\" | \"beside\", assets, languages (the tags of the language files the pack's \
+             chain gives, sorted), hud ({profiles: the ids of the HUD profiles the chain gives, \
+             default}) and menus (the ids of the menus it gives; the session draws both, as a \
+             project's), sounds (null, or what the packs' sounds hold: events, \
              ambience, blast, crack, step, impact, files, packs)}; heightmap is null, or {tiles, error} when the \
              terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
              missing or bad tile",
@@ -458,6 +760,24 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, bytes, entries, final: {tick, hash}}",
             json!({"path": "session.journal.json"}),
+        ),
+        host_spec(
+            "journal.epoch",
+            "End Journal Epoch",
+            "Ends the running simulation's journal epoch (docs/design/journal.md, *Epochs*): \
+             writes the journal as journal.save does, with its epoch, to a .json file inside \
+             the write root, and starts the next epoch where the run stands, empty. A run of \
+             hours, a server's, cuts its journal this way so that none grows past its cap; \
+             `gamecraft-cli replay EPOCH0 EPOCH1 ... --check` replays the epochs in order to the \
+             same hash. sim.save is refused from the second epoch on (a save holds the history \
+             from tick 0). Refused while nothing plays. The world does not change.",
+            vec![
+                param("path", T::String, "A .json file inside the write root.").required(),
+                param("overwrite", T::Boolean, "Replace an existing file.")
+                    .default(json!(false)),
+            ],
+            "{path, bytes, epoch, entries, final: {tick, hash}, next_epoch}",
+            json!({"path": "epoch-0000.json"}),
         ),
     ]
 }
@@ -541,7 +861,7 @@ pub(crate) fn find_host_spec(id: &str) -> Option<CommandSpec> {
 
 /// What a listing lists.
 #[derive(Default)]
-pub(crate) struct ListQuery<'a> {
+pub struct ListQuery<'a> {
     /// Case-insensitive part of an id or label.
     pub filter: Option<&'a str>,
     /// One command by its exact id.
@@ -575,6 +895,7 @@ impl Host {
         docs.extend(host_specs().iter().map(|s| {
             let mut d = from_spec(s);
             d.scope = "host".into();
+            d.right = "host".into();
             d
         }));
         docs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -596,9 +917,23 @@ impl Host {
             "attachment.posed" if self.pictures.is_none() => {
                 Err("this host has no renderer, and posing a body needs one".into())
             }
+            "net.state" | "net.role" | "net.kick" | "net.save" if self.net.is_none() => Err(
+                "this host takes part in no network session: it serves no world to clients and \
+                 joined none"
+                    .into(),
+            ),
+            "net.host" | "net.join" | "net.leave" | "net.profile" => match &self.net {
+                None => Err(NO_SOCKET.to_string()),
+                Some(net) => net.can(id),
+            },
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
                  window (gamecraft-cli mcp --bridge) it is the window's"
+                    .into(),
+            ),
+            "view.streaming" if self.pictures.is_none() && self.frame.is_none() => Err(
+                "this host has no renderer, and streaming cells needs one: the command line's \
+                 pictures, or a window"
                     .into(),
             ),
             "file.open" if self.access.read_root.is_none() => {
@@ -609,6 +944,12 @@ impl Host {
             }
             "journal.save" if self.session.journal().is_none() => {
                 Err("there is no journal yet; it starts with sim.start".into())
+            }
+            "journal.epoch" | "net.save" if self.access.write_root.is_none() => {
+                Err("no write root is set (--automation-write-root DIR)".into())
+            }
+            "journal.epoch" | "net.save" if !self.session.is_playing() => {
+                Err("nothing plays, so there is no epoch to end; run sim.start".into())
             }
             "file.save"
             | "project.new"
@@ -716,6 +1057,17 @@ impl Host {
     }
 
     fn dispatch(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        // A project opened round a view reads the rest of its cells before any command but a
+        // picture, and is whole from then on (`docs/design/streaming.md`, *Opening from the
+        // cells' files*). A command that replaces what is open has no use for the rest.
+        #[cfg(not(target_arch = "wasm32"))]
+        match command {
+            "view.render" | "view.screenshot" | "view.streaming" => {}
+            // One that replaces what is open drops the rest when it succeeds; when it fails,
+            // what was open stays as it was, rest included.
+            "project.open" | "project.new" | "file.open" | "file.new" => {}
+            _ => self.finish_open()?,
+        }
         // The saved games a menu lists are this host's, like the rows of its controls: they
         // are listed again whenever a save or a load may have changed them.
         if self.saves_listed.is_none() {
@@ -748,6 +1100,21 @@ impl Host {
             return self
                 .run_host(command, &fields)
                 .map_err(|why| format!("{command}: {why}"));
+        }
+        // A host that only asks a server sends the world's commands there (AGENTS.md rule 6).
+        // The parameters are checked here as well: a bad one is refused at once, not a round
+        // trip later.
+        if self.forwards(command) {
+            let Some(spec) = self.session.spec(command) else {
+                return Err(unknown_command(command, &self.command_docs()));
+            };
+            spec.check(params)
+                .map_err(|why| format!("{command}: bad parameters: {why}"))?;
+            if let Some(remote) = self.remote.as_mut() {
+                // The error is the server's own sentence, which names the command, or the
+                // remote's, which does too.
+                return remote.request(command, params);
+            }
         }
         if self.session.spec(command).is_some() {
             if command.starts_with("hud.") {
@@ -790,6 +1157,63 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "view.streaming" => self.view_streaming(p),
+            "net.role" | "net.kick" => {
+                let seat = p
+                    .raw("seat")
+                    .and_then(Value::as_u64)
+                    .and_then(|seat| u32::try_from(seat).ok())
+                    .ok_or_else(|| {
+                        format!("{command}: `seat` is not a seat number; net.state lists them")
+                    })?;
+                let net = self.net.as_mut().ok_or_else(|| {
+                    format!("{command}: this host takes part in no network session")
+                })?;
+                if command == "net.role" {
+                    net.set_role(seat, p.required_str("role")?)
+                } else {
+                    net.kick(seat, p.str("reason")?.unwrap_or("none given"))
+                }
+            }
+            "net.host" => {
+                let port = port_of(p)?;
+                let play = p.bool("play").map_err(strip_owner)?.unwrap_or(true);
+                let document = self.session.document().clone();
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| NO_SOCKET.to_string())?
+                    .host(port, play, &document)
+                    .map_err(|why| format!("{command}: {why}"))
+            }
+            "net.join" => {
+                let url = p.required_str("url")?;
+                let seat = seat_of(p)?;
+                let document = self.session.document().clone();
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| NO_SOCKET.to_string())?
+                    .join(url, seat, &document)
+                    .map_err(|why| format!("{command}: {why}"))
+            }
+            "net.leave" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| NO_SOCKET.to_string())?
+                .leave(),
+            "net.profile" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| NO_SOCKET.to_string())?
+                .profile(),
+            "net.state" => self
+                .net
+                .as_mut()
+                .ok_or_else(|| {
+                    "this host takes part in no network session: it serves no world to clients \
+                     and joined none"
+                        .to_string()
+                })?
+                .state(),
             "attachment.posed" => self.attachment_posed(p),
             "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -798,6 +1222,46 @@ impl Host {
             "file.open" => self.file_open(p),
             #[cfg(not(target_arch = "wasm32"))]
             "journal.save" => self.journal_save(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "journal.epoch" => {
+                let given = p.required_str("path").map_err(strip_owner)?.to_string();
+                self.journal_epoch(&given, p)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "net.save" => {
+                let serves = self
+                    .net
+                    .as_mut()
+                    .and_then(|net| net.state().ok())
+                    .is_some_and(|state| state.get("role") == Some(&json!("server")));
+                if !serves {
+                    return Err(
+                        "net.save: this host serves no session (it takes part in no \
+                         network session, or only joined one); the host that serves it saves it"
+                            .into(),
+                    );
+                }
+                let dir = p.str("dir").map_err(strip_owner)?.unwrap_or(".");
+                // The folder is made inside the write root, as a relative path without `..`;
+                // anything else is left to the path's own checks.
+                let relative = std::path::Path::new(dir);
+                if let Some(root) = &self.access.write_root
+                    && relative.is_relative()
+                    && relative
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    std::fs::create_dir_all(root.join(relative))
+                        .map_err(|e| format!("net.save: cannot make the folder `{dir}`: {e}"))?;
+                }
+                let epoch = self
+                    .session
+                    .journal()
+                    .and_then(|j| j.epoch.as_ref())
+                    .map_or(0, |e| e.index);
+                let given = format!("{}/epoch-{epoch:04}.json", dir.trim_end_matches('/'));
+                self.journal_epoch(&given, p)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             "file.save" => self.file_save(p),
             "sim.saves" => self.sim_saves(),
@@ -1164,7 +1628,7 @@ impl Host {
                                 grounded: body.grounded,
                                 run: sim.input(id).is_some_and(|i| i.run),
                                 aiming: sim.input(id).is_some_and(|i| i.aiming),
-                                seat: crate::host::SeatState::of(sim.seated_as_driver(id)),
+                                seat: crate::host::SeatState::of_pose(sim.seat_pose(id)),
                                 swimming: sim.swimming(id).unwrap_or_default(),
                                 under_water: sim.diving(id).is_some_and(|d| d.under),
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
@@ -1267,6 +1731,33 @@ impl Host {
     }
 
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
+        // A picture from the cells round the view that were read first, the rest unread: the
+        // ids of the part are not the whole's (an id is an entity's place in the resolved
+        // order, and the cells unread hold places), so no entity is named by id until the
+        // rest is read. By name is right, as it always is.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(opening) = &self.opening {
+            let said = |what: &str, value: Option<&Value>| match value {
+                Some(Value::Number(n)) => Err(format!(
+                    "`{what}`: the project was opened with the cells round the view read first \
+                     and {} of its cells are not read yet, so the id {n} is not the whole's; \
+                     name the entity by name, or run any other command first, which reads the \
+                     rest",
+                    opening.rest.len()
+                )),
+                _ => Ok(()),
+            };
+            said("follow", p.get("follow").and_then(|f| f.get("entity")))?;
+            said(
+                "follow.map",
+                p.get("follow")
+                    .and_then(|f| f.get("map"))
+                    .and_then(|m| m.get("entity")),
+            )?;
+            said("camera", p.get("camera").and_then(|c| c.get("entity")))?;
+            said("for", p.get("for"))?;
+            said("other", p.get("other"))?;
+        }
         let width = picture_side(p, "width", RENDER_DEFAULT_WIDTH)?;
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
         // Whether the picture looks through the character's eyes raised into what it carries.
@@ -1637,11 +2128,9 @@ impl Host {
             reveals,
             parts,
             tracers,
-            marks: self
-                .session
-                .live()
-                .map(|_| self.session.impact_marks().marks().cloned().collect())
-                .unwrap_or_default(),
+            // Placed where what each mark stays on stands at the simulation's tick
+            // (`Session::placed_marks`): a picture draws them as they are handed over.
+            marks: self.session.placed_marks(),
             // What the launchers did in the steps: the clips, the kicks and the flashes, as the
             // window hands them over from each step's answer.
             shots: self.live_shots(),
@@ -1710,6 +2199,19 @@ impl Host {
         }
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
+        // Drawn from the cells round the view that were read first, the rest unread: the
+        // picture says so, and what it left out is read before any other command.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(opening) = &self.opening {
+            out.insert(
+                "near".into(),
+                json!({
+                    "read_first": opening.parts.near.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>(),
+                    "entities": self.session.current_world().entity_count(),
+                    "unread": opening.rest.len(),
+                }),
+            );
+        }
         if let Some(info) = hud_info {
             out.insert("hud".into(), info);
         }
@@ -1856,6 +2358,38 @@ impl Host {
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
         Ok(Value::Object(out))
+    }
+
+    /// `view.streaming`: streams cells near the viewer, or says how they are, from the
+    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures sets its
+    /// renderer's streamer and answers from it; a window answers what its control asked the
+    /// window right before the line ran, as `view.screenshot` answers its kept frame.
+    fn view_streaming(&mut self, p: &Fields) -> Result<Value, String> {
+        let ask = StreamingAsk::read_fields(p).map_err(strip_owner)?;
+        if let Some(pictures) = self.pictures.as_mut() {
+            let current = pictures.streaming().map(|report| report.settings);
+            let settings = ask.resolve(current)?;
+            if settings != current {
+                pictures.set_streaming(settings)?;
+            }
+            if let Some(eye) = ask.eye {
+                pictures.set_view_point(eye);
+            }
+            return Ok(match pictures.streaming() {
+                Some(report) => streaming_json(&report),
+                None => streaming_off_json(),
+            });
+        }
+        match self.frame.as_mut() {
+            Some(frame) => frame
+                .streaming(ask)
+                .map(|report| report.map_or_else(streaming_off_json, |r| streaming_json(&r))),
+            None => Err(
+                "this host has no renderer, and streaming cells needs one: the command line's \
+                 pictures, or a window"
+                    .into(),
+            ),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2136,6 +2670,7 @@ impl Host {
         self.session.replace_document(world);
         self.path = None;
         self.project = None;
+        self.opening = None;
         self.assets.clear();
         self.sounds = None;
         self.provided.clear();
@@ -2143,6 +2678,11 @@ impl Host {
         self.pack = None;
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
+        self.session.set_locale_tables(&[]);
+        self.session
+            .set_hud_catalog(gamecraft_project::hud::HudCatalog::default());
+        self.session
+            .set_menus(gamecraft_project::menu::Catalog::engine());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -2203,11 +2743,11 @@ impl Host {
             may_cache(&self.access, &path),
         )?;
         // The pack whose assets the world's models come from; its models measured, their
-        // bounds handed over with the world, and its ambience layers handed to the session.
-        // Nothing is kept until all of it could be read.
+        // bounds handed over with the world, its ambience layers and its languages handed to
+        // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, sounds) = match pack {
+        let (pack_json, assets, pack_dir, sounds, locale, hud, menus) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -2226,10 +2766,19 @@ impl Host {
                     ammo,
                     sounds,
                     presets,
+                    locale,
+                    hud,
+                    menus,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
+                let mut languages: Vec<&str> = locale
+                    .iter()
+                    .flat_map(|pack| pack.keys().map(String::as_str))
+                    .collect();
+                languages.sort_unstable();
+                languages.dedup();
                 world.set_ammo_catalog(ammo);
                 world.set_effect_presets(presets);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
@@ -2244,6 +2793,12 @@ impl Host {
                 // says the same of its sounds): what a bundle's check compares.
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
+                    "languages": languages,
+                    "hud": {
+                        "profiles": hud.profiles.iter().map(|e| e.profile.id.as_str()).collect::<Vec<_>>(),
+                        "default": hud.default,
+                    },
+                    "menus": menus.menus.iter().filter(|e| e.pack.is_some()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
                     "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
@@ -2251,13 +2806,16 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), sounds)
+                (described, catalog, Some(dir), sounds, locale, hud, menus)
             }
             None => (
                 Value::Null,
                 std::collections::BTreeMap::new(),
                 None,
                 gamecraft_project::SoundCatalog::default(),
+                Vec::new(),
+                gamecraft_project::hud::HudCatalog::default(),
+                gamecraft_project::menu::Catalog::engine(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -2277,7 +2835,16 @@ impl Host {
         self.session.replace_document(world);
         self.path = Some(path);
         self.project = None;
+        self.opening = None;
         self.assets = assets;
+        // The languages of the pack the file found, over the engine's own (`docs/design/locale.md`):
+        // a world file's messages by key and HUD speak them, as a project's do. A file without
+        // a pack has the engine's own only.
+        self.session.set_locale_tables(&locale);
+        // Its interface too (`docs/design/hud.md`, *A bundle*): the HUD profiles and the menus
+        // of the pack the file found, as a project's; a file without a pack has the engine's.
+        self.session.set_hud_catalog(hud);
+        self.session.set_menus(menus);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();
@@ -2354,6 +2921,42 @@ impl Host {
             "bytes": text.len(),
             "entries": journal.entries.len(),
             "final": journal.end.as_ref().map(|e| json!({"tick": e.tick, "hash": e.hash})),
+        }))
+    }
+
+    /// Writes the journal's epoch to `given` and starts the next (`journal.epoch`,
+    /// `net.save`): the file first, so that a write that fails loses nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn journal_epoch(&mut self, given: &str, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, resolve, write_whole};
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let journal = self
+            .session
+            .journal()
+            .ok_or("there is no journal yet; it starts with sim.start")?;
+        let end = self
+            .session
+            .journal_end()
+            .ok_or("the journal was cut short at its cap, so it cannot end an epoch")?;
+        let epoch = journal.epoch.as_ref().map_or(0, |e| e.index);
+        let entries = journal.entries.len();
+        let target = resolve(&self.access, given, Direction::Write, "json")?;
+        if target.exists() && !overwrite {
+            return Err(format!(
+                "`{}` exists; give overwrite: true to replace it",
+                target.display()
+            ));
+        }
+        let text = journal.to_json_with_end(Some(&end))?;
+        write_whole(&target, text.as_bytes())?;
+        self.session.begin_epoch()?;
+        Ok(json!({
+            "path": target.display().to_string(),
+            "bytes": text.len(),
+            "epoch": epoch,
+            "entries": entries,
+            "final": {"tick": end.tick, "hash": end.hash},
+            "next_epoch": epoch.saturating_add(1),
         }))
     }
 
@@ -2496,14 +3099,72 @@ fn failed_steps(report: &Value) -> u64 {
 }
 
 /// Sets `key` of a batch report (an object).
+/// The report of an atomic batch refused before any step ran.
+fn refused(index: usize, error: &str, terse: bool) -> Value {
+    let mut report = json!({"completed": 0, "failed": 1, "rolledBack": true});
+    if terse {
+        set(
+            &mut report,
+            "errors",
+            json!([{"step": index, "error": error, "ms": Value::Null}]),
+        );
+        set(&mut report, "last", Value::Null);
+    } else {
+        set(
+            &mut report,
+            "results",
+            json!([{"ok": false, "error": error, "ms": Value::Null}]),
+        );
+    }
+    report
+}
+
 fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
     if let Some(map) = report.as_object_mut() {
         map.insert(key.into(), value.into());
     }
 }
 
-/// One step of a batch.
-pub(crate) struct Step {
+/// Why a host without a socket refuses `net.host`, `net.join`, `net.leave` and `net.profile`.
+const NO_SOCKET: &str =
+    "this host has no socket: it can neither serve a world to clients nor join a server";
+
+/// The `port` of `net.host`: 0 (any free port) to 65535.
+fn port_of(p: &Fields) -> Result<u16, String> {
+    match p.raw("port") {
+        None => Ok(0),
+        Some(port) => port
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .ok_or_else(|| {
+                format!(
+                    "`port` is {}, and a port is 0 to 65535 (0: any free one)",
+                    describe(port)
+                )
+            }),
+    }
+}
+
+/// The `seat` of `net.join`, when given: a seat number.
+fn seat_of(p: &Fields) -> Result<Option<u32>, String> {
+    match p.raw("seat") {
+        None | Some(Value::Null) => Ok(None),
+        Some(seat) => seat
+            .as_u64()
+            .and_then(|seat| u32::try_from(seat).ok())
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "`seat` is {}, and a seat is a number net.state lists",
+                    describe(seat)
+                )
+            }),
+    }
+}
+
+/// One step of a batch: a command and its parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
     /// The command id.
     pub command: String,
     /// Its parameters (an object).
@@ -2571,8 +3232,8 @@ pub(crate) fn command_of<'a>(fields: &Fields<'a>, keys: &[&str]) -> Result<&'a s
 }
 
 /// How a batch runs.
-#[derive(Clone, Copy)]
-pub(crate) struct BatchOptions {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchOptions {
     /// Stop at the first command that returns an error (default true).
     pub stop_on_error: bool,
     /// Report only the failures and the last result.
@@ -2638,6 +3299,19 @@ impl Host {
                 );
             }
             return report;
+        }
+        // A step sent to a server is not this host's to take back.
+        if let Some((index, step)) = steps
+            .iter()
+            .enumerate()
+            .find(|(_, s)| self.forwards(&s.command))
+        {
+            let error = format!(
+                "{}: cannot be part of an atomic batch on a host that asks a server; send it as \
+                 its own request",
+                step.command
+            );
+            return refused(index, &error, options.terse);
         }
         let (path, saved_revision) = (self.path.clone(), self.saved_revision);
         // The session leaves the host for the transaction and comes back inside it, so the

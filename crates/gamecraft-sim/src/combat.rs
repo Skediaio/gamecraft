@@ -766,6 +766,24 @@ impl<'a> Field<'a> {
             .get(&id)
             .map_or_else(Posture::default, |b| b.posture)
     }
+
+    /// Where the character `e` hears from, its ear: where its posture puts its eye, over
+    /// where it stands; the eyes themselves of one in a seat that says where they are
+    /// ([`crate::seats::eye_of`]; `docs/design/physics.md`, *Seats*; since 2026-12-09).
+    /// `None` for anything that is not a character.
+    pub(crate) fn ear(&self, e: &Entity) -> Option<[f64; 3]> {
+        let character = e.character()?;
+        if crate::seats::seat_eye_of(self.world, self.bodies, e.id).is_some() {
+            return crate::seats::eye_of(self.world, self.bodies, e.id);
+        }
+        let [x, _, z] = e.position;
+        Some([
+            x,
+            self.posture(e.id)
+                .eye(e.position, e.rotation_y_deg, character)[1],
+            z,
+        ])
+    }
 }
 
 /// Fires `launcher` of `shooter` if it is ready: what it did and what the magazine says of
@@ -859,8 +877,9 @@ pub(crate) enum Cast<'a> {
 }
 
 /// The `heard` events of a shot from `point` by `shooter` in a world without `sound`
-/// settings: every character but the shooter, not down, whose eyes (by its posture) are
-/// within `range_m`, in id order.
+/// settings: every character but the shooter, not down, whose ear (where its posture puts
+/// its eye, the eyes themselves of one seated in a seat that says where they are) is within
+/// `range_m`, in id order.
 pub(crate) fn heard_within(
     field: &Field,
     shooter: EntityId,
@@ -874,15 +893,13 @@ pub(crate) fn heard_within(
         let Some(e) = world.entity(id) else {
             continue;
         };
-        let Some(c) = e.character() else {
-            continue;
-        };
         if e.id == shooter || e.is_down() {
             continue;
         }
-        let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-        let [x, _, z] = e.position;
-        let (dx, dy, dz) = (x - point[0], eye_y - point[1], z - point[2]);
+        let Some(at) = field.ear(e) else {
+            continue;
+        };
+        let (dx, dy, dz) = (at[0] - point[0], at[1] - point[1], at[2] - point[2]);
         let d = (dx * dx + dy * dy + dz * dz).sqrt();
         if d.is_finite() && d <= range_m {
             out.push(EventKind::Heard {
@@ -1430,7 +1447,16 @@ pub(crate) fn fly(
                 // Down already: alive on its clock, a hit that hurts more than its block
                 // says finishes it; dead at once, nothing.
                 if let Some(kind) = incapacity::hit_downed(
-                    world, downs, bleeds, pending, target, damage, p.shooter, None, tick,
+                    world,
+                    downs,
+                    bleeds,
+                    pending,
+                    target,
+                    damage,
+                    p.shooter,
+                    None,
+                    tick,
+                    incapacity::DeathCause::Damage,
                 ) {
                     events.push(kind);
                 }
@@ -1540,6 +1566,7 @@ fn wound_body(
             p.shooter,
             wound.zone.clone(),
             tick,
+            incapacity::DeathCause::Damage,
         ) {
             events.push(kind);
         }

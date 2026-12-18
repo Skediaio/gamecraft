@@ -78,8 +78,10 @@
 //! goes to a cover, the half that will hold to one it can fire from; then one half bounds from
 //! cover to cover towards the threat (the next cover of a bound is ranked by what bounding
 //! needs: forward progress, protection from the threats known, the length of the way,
-//! [`Mind::choose_team_cover`]), hiding [`ai::HIDE_S`] at each, while the other holds where
-//! it is and fires at what it sees from there, and they swap every `bound_s`. A member
+//! [`Mind::choose_team_cover`]; behind a solid, or where none is in reach, in the dead ground
+//! the relief of the terrain hides, 2026-12-11), hiding [`ai::HIDE_S`] at each, while the
+//! other holds where it is and fires at what it sees from there, and they swap every
+//! `bound_s`. A member
 //! without the cover numbers holds where it is in contact. Nobody of a team fires while a
 //! team mate crosses its line of fire ([`teams::HOLD_FIRE_ANGLE_DEG`], 2026-12-07).
 //!
@@ -824,6 +826,9 @@ pub(crate) struct Mind<'a> {
     /// of them ([`crate::teams`]).
     pub(crate) teams: &'a [TeamView],
     pub(crate) minds: &'a BTreeMap<EntityId, TeamMind>,
+    /// What the cover queries of this decision did ([`cover::CoverWork`]): counted where the
+    /// query casts and weighs, read by the simulation when the decision is made.
+    pub(crate) work: core::cell::Cell<cover::CoverWork>,
 }
 
 /// The team `me` is a member of this tick: the team as the simulation sees it, its overwatch,
@@ -1330,15 +1335,21 @@ impl Mind<'_> {
             concealment_weight: self.behaviour.concealment_weight,
             towards,
             upright: posture.upright,
+            // In a seat that says where its eyes are, where it sits is weighed as it sits.
+            seated: crate::seats::seated_body_of(self.world, self.bodies, self.me.id),
         };
-        cover::evaluate(
+        let mut work = cover::CoverWork::ZERO;
+        let found = cover::evaluate(
             self.world,
             self.heights,
             Some(self.index),
             self.solids,
             self.plants,
             &ask,
-        )
+            &mut work,
+        );
+        self.work.set(self.work.get().plus(work));
+        found
     }
 
     /// Whether a member on its way to the cover of its bound keeps it: while that cover
@@ -1397,9 +1408,16 @@ impl Mind<'_> {
     /// team mate stands on or is going to ([`teams::BOUND_FRIEND_M`]), the one with the most
     /// progress towards it; of equal progress the shorter way (the length of the way is the
     /// exposure of a bound: between two covers nothing hides), of equal length the better
-    /// score. Without such a cover, it holds where it is when that still protects from as many
-    /// threats (nothing to bound to), else it takes the best protecting cover it can reach
-    /// that is not where it stands (one to bound to first); without one, what it has. The
+    /// score. A cover to bound to is a place behind a solid ([`Mind::a_team_cover`]) or a
+    /// place the relief of the terrain hides ([`cover::CoverPoint::hidden_by_the_relief`],
+    /// 2026-12-11: dead ground behind a rise as the threat sees it; before, only a solid's
+    /// place was, and a member without one ahead held behind the cover it had for the rest of
+    /// the fight); a place the relief hides only where the bound closes on the threat by at
+    /// least half the length of its way (dead ground runs along a fold: by progress alone the
+    /// team shuttled along it). Without such a cover, it holds where it is when that still
+    /// protects from as many threats (nothing to bound to), else it takes the best protecting
+    /// cover it can reach that is not where it stands (one to bound to first); without one,
+    /// what it has. The
     /// query is asked with the threat as the place to make progress towards, so that the way
     /// to and the peek of the covers that gain ground towards it are looked for too
     /// ([`CoverAsk::towards`]): ranked by score alone, the nearest covers took the whole
@@ -1420,6 +1438,9 @@ impl Mind<'_> {
             },
         };
         let a_team_cover = |c: &cover::CoverPoint| self.a_team_cover(c, first);
+        // A cover to bound to: behind a solid, or hidden by the relief of the terrain
+        // (2026-12-11).
+        let a_bound_cover = |c: &cover::CoverPoint| a_team_cover(c) || c.hidden_by_the_relief();
         let weight = self.behaviour.concealment_weight;
         if !towards {
             // Ranked by what taking cover needs (2026-12-07): the nearest cover of the team
@@ -1498,11 +1519,17 @@ impl Mind<'_> {
         for c in found
             .iter()
             .filter(|c| c.reachable == Some(true) && c.protection >= teams::BOUND_MIN_PROTECTION)
-            .filter(|c| a_team_cover(c))
+            .filter(|c| a_bound_cover(c))
             .filter(|c| free(c))
         {
             let progress = progress_of(c.point);
-            if progress.is_nan() || progress < ARRIVE_M {
+            // A bound along the relief closes on the threat by at least half the length of
+            // its way (2026-12-11): dead ground runs along a fold, and by progress alone a
+            // member shuttled from one end of the last fold to the other for a metre and a
+            // half of bearing. A solid's place is the row's, and a bound along it gains a
+            // place to fire from.
+            let worth_the_way = !c.hidden_by_the_relief() || 2.0 * progress >= c.distance_m;
+            if progress.is_nan() || progress < ARRIVE_M || !worth_the_way {
                 continue;
             }
             let step = band(progress);
@@ -1523,7 +1550,7 @@ impl Mind<'_> {
         let other = || {
             found
                 .iter()
-                .find(|c| reachable(c) && a_team_cover(c))
+                .find(|c| reachable(c) && a_bound_cover(c))
                 .or_else(|| found.iter().find(|c| reachable(c)))
                 .map(|c| moving_to(*c))
         };
@@ -1791,18 +1818,14 @@ impl Mind<'_> {
         (input, steering)
     }
 
-    /// How far above where it last knew the enemy `id` (its chest) the enemy's eyes are, a
-    /// standing character's: what a behaviour adds to that place to judge its cover from
-    /// where the enemy sees ([`cover::Threat`]). The enemy seen crouched, its eyes are lower
-    /// than this; judged as standing, since a behaviour does not remember a posture.
+    /// How far above where it last knew the enemy `id` (its chest) the enemy's eyes are:
+    /// what a behaviour adds to that place to judge its cover from where the enemy sees
+    /// ([`cover::Threat`]). A standing character's ([`ai::eye_rise`]): the enemy seen
+    /// crouched, its eyes are lower than this; judged as standing, since a behaviour does not
+    /// remember a posture. Of one seated in a seat that says where its eyes are, its seated
+    /// eyes' ([`ai::eye_rise_in`]; since 2026-12-09).
     fn eye_rise(&self, id: EntityId) -> f64 {
-        self.world
-            .entity(id)
-            .and_then(Entity::character)
-            .map_or(0.0, |c| {
-                let standing = Posture::default();
-                standing.eye_height(c) - standing.chest([0.0; 3], 0.0, c)[1]
-            })
+        ai::eye_rise_in(self.world, self.bodies, id)
     }
 
     /// Whether a patrol on its route stands this tick to look, and which way (`Some(None)`
@@ -1822,10 +1845,20 @@ impl Mind<'_> {
         )
     }
 
+    /// Where its eyes are: as the simulation has them where its own weapon fires from
+    /// ([`crate::seats::fitted_seat_eye_of`], [`crate::Sim::bore`]): over the cushion of the
+    /// seat it sits in when it has one (since 2026-12-09), else where its posture puts them
+    /// over where it stands. Not [`crate::Sim::eye`]: in a seat with an `eye` and no
+    /// `cushion` its round still leaves from a standing body's eyes over the seat's base,
+    /// and it aims from nowhere else.
     fn eye(&self) -> [f64; 3] {
         self.me.character().map_or(self.me.position, |c| {
-            self.posture(self.me.id)
-                .eye(self.me.position, self.me.rotation_y_deg, c)
+            crate::seats::fitted_seat_eye_of(self.world, self.bodies, self.me.id).unwrap_or_else(
+                || {
+                    self.posture(self.me.id)
+                        .eye(self.me.position, self.me.rotation_y_deg, c)
+                },
+            )
         })
     }
 
@@ -2620,25 +2653,32 @@ impl Mind<'_> {
         }
     }
 
-    /// Makes `input` ask for the crouch while a patrol with `crouch_when_wary` is wary or
-    /// alert (`docs/design/ai.md`, *A stance from alertness*): the stance is its mode's
-    /// (`patrol::PatrolMode`), from the alertness after this tick's knowledge, in whatever
-    /// state it is. A behaviour in any other mode, a calm patrol and one without the flag
-    /// keep the stance it chose, and so does one ordered to stand or lie (`gm.order`); so
-    /// does a body a cover asked to crouch or lie ([`Mind::hide_stance`], behind a fallen
-    /// trunk): the crouch of wariness would stand it up over the wood.
+    /// Makes `input` ask for the crouch while a patrol or a guard with `crouch_when_wary`
+    /// is wary or alert (`docs/design/ai.md`, *A stance from alertness*; for a guard too
+    /// since 2026-12-11): the stance is its mode's (`patrol::PatrolMode`), a patrol's as it
+    /// remembers and knows, a guard's as its alertness is ([`patrol::stance_mode`]), in
+    /// whatever state it is. A behaviour in any other mode, a calm one and one without the
+    /// flag keep the stance it chose, and so does one ordered to stand or lie (`gm.order`);
+    /// so does a body whose cover names a stance ([`Mind::hide_stance`], behind a fallen
+    /// trunk or a low wall): the cover's stance is the body's, down to hide and up to fire.
     fn in_its_stance(&self, brain: &Brain, mut input: Input) -> Input {
         let Some(ai) = brain.ai.as_ref() else {
             return input;
         };
+        // A cover that names a stance owns the body's: it goes down into it to hide and up
+        // from it to fire (a low wall, a fallen trunk), whatever the flag asks.
         if !self.behaviour.crouch_when_wary
-            || !patrol::of_a_route(true, self.behaviour.mode)
+            || !patrol::takes_a_stance(true, self.behaviour.mode)
             || input.stance != Stance::Stand
             || ordered_stance(self.me).is_some_and(|s| s != Stance::Crouch)
+            || ai
+                .cover
+                .as_ref()
+                .is_some_and(|c| c.at.stance != Stance::Stand)
         {
             return input;
         }
-        if ai.patrol.mode(ai, self.behaviour) != patrol::PatrolMode::Calm {
+        if patrol::stance_mode(&ai.patrol, ai, self.behaviour) != patrol::PatrolMode::Calm {
             input.stance = Stance::Crouch;
         }
         input

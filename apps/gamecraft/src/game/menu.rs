@@ -114,6 +114,24 @@ impl Game {
         self.session_mut().ui_open_menu(START_ID, None).is_ok()
     }
 
+    /// Hands the session the interface of a bundled game, read from beside its world file
+    /// (`crate::bundled::interface`; `docs/design/hud.md`, *A bundle*): its HUD profiles with
+    /// the one a window starts with, and its menus over the engine's own. A start menu that
+    /// is open is opened again, since the game's own `start` may be the one to show; when it
+    /// cannot be opened the one that was open stays.
+    pub fn set_bundle_interface(
+        &mut self,
+        hud: gamecraft_project::hud::HudCatalog,
+        menus: gamecraft_project::menu::Catalog,
+    ) {
+        let at_start = self.showing_start();
+        self.session_mut().set_hud_catalog(hud);
+        self.session_mut().set_menus(menus);
+        if at_start {
+            self.show_start_menu();
+        }
+    }
+
     /// Escape: closes the open menu, or opens the pause menu. The start menu stays while
     /// nothing plays: Play or Quit ends it.
     pub(super) fn menu_pressed(&mut self) {

@@ -1,8 +1,9 @@
 //! Teams that act together (`docs/design/ai.md`, *Teams*): `team.add` (a squad of one side:
 //! a leader, its members and a spacing, with what a member's knowledge of an enemy is worth to
-//! the others and the step of their bounding overwatch), `team.set`, `team.remove` and
-//! `team.inspect` (who leads now, who is there, and the overwatch while playing). The
-//! simulation makes the members act (`gamecraft_sim::teams`); these commands keep the data.
+//! the others, the step of their bounding overwatch and when a contact is reported again),
+//! `team.set`, `team.remove` and `team.inspect` (who leads now, who is there, and the
+//! overwatch while playing). The simulation makes the members act (`gamecraft_sim::teams`);
+//! these commands keep the data.
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
@@ -12,8 +13,8 @@ use gamecraft_sim::DT;
 use gamecraft_sim::behaviour::team_of;
 use gamecraft_sim::{Overwatch, WAIT_MAX_S, WaitingFor};
 use gamecraft_world::limits::{
-    BEHAVIOUR_TIME_MAX_S, TEAM_BOUND_MIN_S, TEAM_MEMBERS_MAX, TEAM_SPACING_MAX_M,
-    TEAM_SPACING_MIN_M,
+    BEHAVIOUR_TIME_MAX_S, TEAM_BOUND_MIN_S, TEAM_MEMBERS_MAX, TEAM_REPORT_EVERY_MIN_S,
+    TEAM_REPORT_MOVED_MAX_M, TEAM_REPORT_MOVED_MIN_M, TEAM_SPACING_MAX_M, TEAM_SPACING_MIN_M,
 };
 use gamecraft_world::{
     Behaviour, Component, Entity, EntityDraft, EntityId, Formation, Team, World,
@@ -79,7 +80,10 @@ fn add_spec() -> CommandSpec {
          is within 5 m, for at most 30 s; what one member knows of an enemy is told to the \
          others `share_delay_s` after it knew it, less `share_loss`; in contact the squad \
          bounds: one half moves from cover to cover while the other holds and fires, swapping \
-         every `bound_s`. Every member is a \
+         every `bound_s`. A member reports what it sees of a new enemy at once, and again when \
+         an enemy moved `report_moved_m` from where it was reported, the count changed or it \
+         went down (`report_down`): at most once every `report_every_s`, so a reader is not \
+         flooded. Every member is a \
          character of one side (its behaviour's `team` or a `team:<tag>`), in no other team; a \
          member without a behaviour gets one with the defaults, except the leader given \
          (`leader`: it leads by its own input, with a behaviour or without, and its side may \
@@ -136,6 +140,27 @@ fn add_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "report_moved_m",
+                T::Number,
+                "How far from where it was reported an enemy must stand for a member to report \
+                 it again (`design/ai.md`, *Reporting what was seen*), 1 to 1000. Default 50.",
+            )
+            .unit("m"),
+            param(
+                "report_every_s",
+                T::Number,
+                "The least time between two reports of the team, 0.1 to 3600: a move, a changed \
+                 count or an enemy down is said when it is up; a new enemy does not wait. \
+                 Default 5.",
+            )
+            .unit("s"),
+            param(
+                "report_down",
+                T::Boolean,
+                "Whether a member reports that an enemy the team reported went down. Default \
+                 true.",
+            ),
+            param(
                 "formation",
                 T::String,
                 "The shape the followers keep out of contact (`design/ai.md`, *Formations*): \
@@ -152,7 +177,8 @@ fn add_spec() -> CommandSpec {
             .unit("m"),
         ],
         "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s, \
-        formation, behaviours_given?}}",
+        report_moved_m?, report_every_s?, report_down?, formation, behaviours_given?}} (the \
+        numbers of the reports as given, when they differ from the defaults)",
         json!({"name": "Squad", "members": ["Scout"], "formation": "wedge"}),
     )
 }
@@ -201,13 +227,32 @@ fn set_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "report_moved_m",
+                T::Number,
+                "How far from where it was reported an enemy must stand to be reported again, 1 \
+                 to 1000.",
+            )
+            .unit("m"),
+            param(
+                "report_every_s",
+                T::Number,
+                "The least time between two reports of the team, 0.1 to 3600.",
+            )
+            .unit("s"),
+            param(
+                "report_down",
+                T::Boolean,
+                "Whether an enemy the team reported going down is reported.",
+            ),
+            param(
                 "formation",
                 T::String,
                 "The shape the followers keep out of contact, as `team.add` takes it.",
             ),
         ],
         "{team: {id, name, leader, members, spacing_m, share_delay_s, share_loss, bound_s, \
-        formation, behaviours_given?}}",
+        report_moved_m?, report_every_s?, report_down?, formation, behaviours_given?}} (the \
+        numbers of the reports as the team has them, when they differ from the defaults)",
         json!({"team": "Section", "spacing_m": 4, "formation": "line"}),
     )
 }
@@ -241,8 +286,9 @@ fn inspect_spec() -> CommandSpec {
             "The team: its entity's id or name.",
         )],
         "{teams: [{id, name, leader, leading, members: [{id, name, present, down, taken_over, \
-         role, rank, half}], missing, spacing_m, share_delay_s, share_loss, bound_s, formation, \
-         playing, contact, overwatch, waiting_for}]}",
+         role, rank, half}], missing, spacing_m, share_delay_s, share_loss, bound_s, \
+         report_moved_m, report_every_s, report_down, formation, playing, contact, overwatch, \
+         waiting_for}]}",
         json!({"team": "Section"}),
     )
     .query()
@@ -435,6 +481,9 @@ struct Numbers {
     share_delay_s: Option<f64>,
     share_loss: Option<f64>,
     bound_s: Option<f64>,
+    report_moved_m: Option<f64>,
+    report_every_s: Option<f64>,
+    report_down: Option<bool>,
     formation: Option<Formation>,
 }
 
@@ -457,6 +506,21 @@ fn numbers(p: Params<'_>) -> Result<Numbers, CommandError> {
             BEHAVIOUR_TIME_MAX_S,
             " seconds",
         )?,
+        report_moved_m: number(
+            p,
+            "report_moved_m",
+            TEAM_REPORT_MOVED_MIN_M,
+            TEAM_REPORT_MOVED_MAX_M,
+            " metres",
+        )?,
+        report_every_s: number(
+            p,
+            "report_every_s",
+            TEAM_REPORT_EVERY_MIN_S,
+            BEHAVIOUR_TIME_MAX_S,
+            " seconds",
+        )?,
+        report_down: p.bool("report_down")?,
         formation: match p.str("formation")? {
             Some(f) => Some(formation_named(f).ok_or_else(|| {
                 bad(format!(
@@ -489,6 +553,15 @@ fn set_numbers(team: &mut Team, given: &Numbers) {
     }
     if let Some(v) = given.bound_s {
         team.bound_s = v;
+    }
+    if let Some(v) = given.report_moved_m {
+        team.report_moved_m = v;
+    }
+    if let Some(v) = given.report_every_s {
+        team.report_every_s = v;
+    }
+    if let Some(v) = given.report_down {
+        team.report_down = v;
     }
     if let Some(v) = given.formation {
         team.formation = v;
@@ -741,6 +814,9 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "share_delay_s": team.share_delay_s,
             "share_loss": team.share_loss,
             "bound_s": team.bound_s,
+            "report_moved_m": team.report_moved_m,
+            "report_every_s": team.report_every_s,
+            "report_down": team.report_down,
             "formation": team.formation.name(),
             "playing": sim.is_some(),
             "contact": overwatch.in_contact(),

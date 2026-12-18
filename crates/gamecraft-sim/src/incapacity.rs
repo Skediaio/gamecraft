@@ -23,7 +23,10 @@
 //! - **A hit on it** ([`hit`]). Its health is 0 and stays 0; a hit whose damage, in health
 //!   points, is above its `die_above_damage` finishes it at once (`cause: damage`), a lighter
 //!   one only moves its limbs, as before. It opens no new wound: the record of what it bled
-//!   stays, so there is something to dress, and goes on growing while it is down.
+//!   stays, so there is something to dress, and goes on growing while it is down. The blood
+//!   coming back to a limb that was long without it ([`crate::ischaemia`], *Reperfusion*) is
+//!   judged the same way, with its own cause: above `die_above_damage` it finishes the
+//!   character (`cause: reperfusion`), a lighter release loses it nothing more.
 //! - **With the block off** (every world before it) there is no record, nothing is written in
 //!   the state hash, a hit, a fall or a clock at 0 kills as it did, and a revive is refused.
 //! - **The tick it came back up in** ([`Sim::up_since_tick`]). A revive, or a command that
@@ -58,17 +61,35 @@ pub enum DeathCause {
     Clock,
     /// A hit on it while it was down hurt more than its `die_above_damage`.
     Damage,
+    /// The blood came back to a limb that was long without it, and took more of its health
+    /// than its `die_above_damage` ([`crate::ischaemia`], *Reperfusion*).
+    Reperfusion,
 }
 
 impl DeathCause {
     /// Every cause, in the order the docs name them.
-    pub const ALL: [DeathCause; 2] = [DeathCause::Clock, DeathCause::Damage];
+    pub const ALL: [DeathCause; 3] = [
+        DeathCause::Clock,
+        DeathCause::Damage,
+        DeathCause::Reperfusion,
+    ];
 
     /// The cause's name, as the events write it.
     pub fn name(self) -> &'static str {
         match self {
             DeathCause::Clock => "clock",
             DeathCause::Damage => "damage",
+            DeathCause::Reperfusion => "reperfusion",
+        }
+    }
+
+    /// The cause as the state hash writes it ([`Sim::hash_downs`]): the values the first two
+    /// always had, and a third for the last.
+    pub(crate) fn code(self) -> u64 {
+        match self {
+            DeathCause::Clock => 0,
+            DeathCause::Damage => 1,
+            DeathCause::Reperfusion => 2,
         }
     }
 }
@@ -166,11 +187,13 @@ pub(crate) fn goes_down(
 }
 
 /// A hit on the character `target` of `world` that is down, with `damage` health points after
-/// the armor, in the tick `tick`: a character that is down and alive is finished when the
-/// damage is above its `die_above_damage`, its death is kept in `downs`, what it bled and any
-/// clock kept for it go, and the `died` event names `shooter` and the `zone` (the one the
-/// round was in, else the one that downed it); a lighter hit does nothing to it, and one that
-/// is down without the block is dead already. The event, when it died.
+/// the armor, in the tick `tick`, dying of `cause`: a character that is down and alive is
+/// finished when the damage is above its `die_above_damage`, its death is kept in `downs`,
+/// what it bled and any clock kept for it go, and the `died` event names `shooter` and the
+/// `zone` (the one the round was in, else the one that downed it); a lighter hit does nothing
+/// to it, and one that is down without the block is dead already. The blood coming back to a
+/// limb ([`crate::ischaemia`]) is judged by the same rule with `DeathCause::Reperfusion`. The
+/// event, when it died.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hit_downed(
     world: &World,
@@ -182,6 +205,7 @@ pub(crate) fn hit_downed(
     shooter: EntityId,
     zone: Option<String>,
     tick: u64,
+    cause: DeathCause,
 ) -> Option<EventKind> {
     let block = world
         .entity(target)
@@ -191,7 +215,7 @@ pub(crate) fn hit_downed(
     if downed.is_dead() || !damage.is_finite() || damage <= block.die_above_damage() {
         return None;
     }
-    downed.death = Some((tick, DeathCause::Damage));
+    downed.death = Some((tick, cause));
     let zone = zone.or_else(|| downed.zone.clone());
     bleeds.remove(&target);
     pending.remove(&target);
@@ -199,7 +223,7 @@ pub(crate) fn hit_downed(
         who: shooter,
         target,
         zone,
-        cause: DeathCause::Damage,
+        cause,
     })
 }
 
@@ -229,6 +253,9 @@ impl Sim {
             Some((tick, cause)) => match cause {
                 DeathCause::Clock => format!(" (it died in tick {tick}: its clock ran out)"),
                 DeathCause::Damage => format!(" (it died in tick {tick}: a hit finished it)"),
+                DeathCause::Reperfusion => format!(
+                    " (it died in tick {tick}: the blood coming back to a limb finished it)"
+                ),
             },
             None if at_once && self.is_dead(id) => {
                 " (it died at once: its `health` has no `incapacitation` block that is on)"
@@ -501,7 +528,7 @@ impl Sim {
             match downed.death {
                 Some((tick, cause)) => {
                     hasher.write_u64(tick);
-                    hasher.write_u64(u64::from(cause == DeathCause::Damage));
+                    hasher.write_u64(cause.code());
                 }
                 None => {
                     hasher.write_u64(u64::MAX);

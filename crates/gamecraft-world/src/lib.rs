@@ -110,6 +110,7 @@ pub mod attachments;
 pub mod audio;
 mod bake;
 mod barrel;
+pub mod bed;
 pub mod body;
 pub mod cable;
 pub mod camera;
@@ -152,9 +153,12 @@ mod material;
 pub mod mixer;
 mod model;
 pub mod nav_link;
+pub mod network;
 mod placement;
 mod prefab;
 pub mod prism;
+/// The world as a host that streams cells keeps it: a copy holding only some entities.
+pub mod resident;
 pub mod ring_mount;
 pub mod river;
 pub mod road;
@@ -215,10 +219,11 @@ pub use audio::{
 };
 pub use bake::Baked;
 pub use barrel::velocity_at_barrel;
+pub use bed::Cutter;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
-    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateFacing,
-    PlateSides, Plates,
+    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Ischaemia, Limb, PLATE_SIDE_EPSILON, Plate, PlateBand,
+    PlateFacing, PlateSides, Plates, Reperfusion,
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
@@ -249,7 +254,10 @@ pub use effect::{
     is_preset_id, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
-pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
+pub use environment::{
+    DEFAULT_DRYING_RATE_PER_S, DEFAULT_WETTING_RATE_PER_S, Environment, MoonPosition,
+    STANDARD_TEMPERATURE_C, SunPosition,
+};
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;
@@ -310,9 +318,10 @@ pub use model::{
     NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use nav_link::{LinkKind, NavLink, PlacedLink};
+pub use network::{ABSENT_KEEP_MAX_S, ABSENT_RULES, Network};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use ring_mount::RingMount;
-pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverCourse, RiverPlace, flow_profile};
+pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverBed, RiverCourse, RiverPlace, flow_profile};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
     RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
@@ -338,7 +347,7 @@ pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
 pub use sway::Sway;
 pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};
-pub use team::{Formation, Team};
+pub use team::{Formation, ReportRule, Team};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;
@@ -356,7 +365,8 @@ pub use treatment::{
 pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
-    AntiRollBar, ArmourFaces, SEAT_ROLES, Seat, Steering, Vehicle, VehicleZone, Wheel, ZoneBox,
+    AntiRollBar, ArmourFaces, SEAT_CUSHION_MAX_M, SEAT_FIT_REACH_M, SEAT_HIPS_SHARE, SEAT_ROLES,
+    Seat, SeatFit, SeatPosture, Steering, Vehicle, VehicleZone, Wheel, ZoneBox, seated_eye_rise,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
