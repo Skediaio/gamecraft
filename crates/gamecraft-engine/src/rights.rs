@@ -41,7 +41,8 @@ impl Right {
 }
 
 /// The play commands only the host may send: they start, stop, step, rewind, save or load the
-/// simulation that every seat shares.
+/// simulation that every seat shares, or step through the history of the document the host
+/// edits.
 const HOST: &[&str] = &[
     "sim.start",
     "sim.stop",
@@ -49,6 +50,8 @@ const HOST: &[&str] = &[
     "sim.undo",
     "sim.save",
     "sim.load",
+    "edit.undo",
+    "edit.redo",
 ];
 
 /// What the parameter of an [`Right::Own`] command names, so the server knows which seat's

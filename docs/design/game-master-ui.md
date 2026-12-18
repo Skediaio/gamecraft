@@ -506,7 +506,8 @@ badges go with their entities, and the journal line says how many.
 The two chips at the bottom right say what would be taken back and how many can be: `Z take
 back · 3 moved`, `Y again · Crate placed`, dim when there is nothing (the depth of `Arrange`,
 `place.rs:288-291`). A click on a chip is its key: the mode's own reversing commands while the
-world plays, `edit.undo` and `edit.redo` while it does not (`take_back`, `place.rs:720-757`).
+world plays, `edit.undo` and `edit.redo` while it does not (`take_back`, `place.rs:727-778`:
+the engine's own commands since 2026-12-11, sent by id).
 
 ## 7. The steps
 

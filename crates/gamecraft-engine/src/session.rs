@@ -8,7 +8,7 @@
 //! O(log n) in the number of entities, not O(n). Adapted: handlers are `fn` pointers of
 //! three kinds (by [`Scope`]), and a session has two states, editing and playing.
 
-use crate::error::{CommandError, failed};
+use crate::error::{CommandError, bad, failed};
 use crate::journal::{
     CHECKPOINT_TICKS, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, hash_text,
 };
@@ -31,6 +31,35 @@ use std::sync::Arc;
 
 /// Most undo steps kept.
 pub const UNDO_LIMIT: usize = 100;
+
+/// One step of the history: the document as it was before a change, and the commands that
+/// made that change, in their order: one, or all of a transaction's (an atomic batch). What
+/// `edit.undo` and `edit.redo` answer with ([`History`]).
+#[derive(Clone)]
+struct UndoStep {
+    world: World,
+    by: Vec<Arc<str>>,
+}
+
+/// What `edit.undo` or `edit.redo` did ([`Session::take_back`], [`Session::do_again`]).
+pub(crate) struct History {
+    /// How many changes went: taken back, or done again.
+    pub steps: usize,
+    /// The commands that made them, in the order they went: one per change, or all of a
+    /// transaction's for its one step.
+    pub changes: Vec<String>,
+}
+
+/// The error of the history with the name of the session's own method in front, as
+/// [`Session::undo`] and [`Session::redo`] tell it (`undo: there is nothing to undo`); the
+/// commands' errors get their id in front from [`Session::run`].
+fn named(what: &str, error: CommandError) -> CommandError {
+    match error {
+        CommandError::Failed(m) => failed(format!("{what}: {m}")),
+        CommandError::BadParams(m) => bad(format!("{what}: {m}")),
+        other => other,
+    }
+}
 
 /// Most turns a turn-based world keeps for `sim.undo` (`docs/design/turns.md`): the
 /// simulation as it stood at the end of each of its last ticks. The state the run started
@@ -203,6 +232,7 @@ const MODULES: &[&[Registration]] = &[
     crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
+    crate::edit_cmds::SPECS,
     crate::combat_cmds::SPECS,
     crate::projectile_cmds::SPECS,
     crate::debug_cmds::SPECS,
@@ -342,8 +372,19 @@ pub struct Session {
     document: World,
     live: Option<Sim>,
     commands: BTreeMap<String, Command>,
-    undo: VecDeque<World>,
-    redo: Vec<World>,
+    undo: VecDeque<UndoStep>,
+    redo: Vec<UndoStep>,
+    /// The command whose handler runs, the innermost, and the number of its run: the change
+    /// of the document it makes is named by it in the history.
+    running: Option<(u64, Arc<str>)>,
+    /// How many commands ran, the outermost and the nested: the number of the one that runs.
+    runs: u64,
+    /// The commands that changed the document inside the running transaction, in their
+    /// order: what its one step is named by. A command is in it once, however often it set
+    /// the document.
+    transaction_by: Vec<Arc<str>>,
+    /// The run that put the last command in `transaction_by`.
+    noted_run: Option<u64>,
     revision: u64,
     view_revision: u64,
     resume_revision: u64,
@@ -459,6 +500,10 @@ impl Session {
             commands,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            running: None,
+            runs: 0,
+            transaction_by: Vec::new(),
+            noted_run: None,
             revision: 0,
             view_revision: 0,
             resume_revision: 0,
@@ -878,11 +923,16 @@ impl Session {
         let outer = self.depth == 0;
         let tick = self.live.as_ref().map(Sim::tick);
         self.depth = self.depth.saturating_add(1);
+        // The innermost command running names the change of the document it makes, for the
+        // history to tell what a step took back.
+        self.runs = self.runs.saturating_add(1);
+        let outside = self.running.replace((self.runs, Arc::from(command)));
         let outcome = match handler {
             Handler::World(f) => self.run_world(f, Params::new(map)),
             Handler::Query(f) => f(self, Params::new(map)),
             Handler::Play(f) => f(self, Params::new(map)),
         };
+        self.running = outside;
         self.depth = self.depth.saturating_sub(1);
         if outer
             && recorded
@@ -1000,19 +1050,53 @@ impl Session {
         let ground_changed = !self.document.same_ground(&world);
         let previous = std::mem::replace(&mut self.document, world);
         if !self.in_transaction {
-            self.push_undo(previous);
+            self.push_undo(UndoStep {
+                world: previous,
+                by: self.made_by(),
+            });
             self.redo.clear();
+        } else {
+            self.note_change();
         }
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(built, ground_changed);
     }
 
-    fn push_undo(&mut self, world: World) {
-        self.undo.push_back(world);
+    /// The commands a change of the document is named by in the history: the one whose
+    /// handler runs, or none.
+    fn made_by(&self) -> Vec<Arc<str>> {
+        self.running
+            .as_ref()
+            .map(|(_, command)| vec![Arc::clone(command)])
+            .unwrap_or_default()
+    }
+
+    /// A command changed the document inside the running transaction: the step the whole
+    /// transaction makes is named by it too, once however often that run set the document.
+    fn note_change(&mut self) {
+        if let Some((run, command)) = &self.running
+            && self.noted_run != Some(*run)
+        {
+            self.transaction_by.push(Arc::clone(command));
+            self.noted_run = Some(*run);
+        }
+    }
+
+    fn push_undo(&mut self, step: UndoStep) {
+        self.undo.push_back(step);
         while self.undo.len() > UNDO_LIMIT {
             self.undo.pop_front();
         }
+    }
+
+    /// Every world of the history, to change: the documents to take back and those to do
+    /// again.
+    fn history_worlds(&mut self) -> impl Iterator<Item = &mut World> {
+        self.undo
+            .iter_mut()
+            .chain(self.redo.iter_mut())
+            .map(|step| &mut step.world)
     }
 
     /// Rebuilds the document's height field when its ground changed (the terrain, or a road
@@ -1460,51 +1544,124 @@ impl Session {
         !self.redo.is_empty()
     }
 
-    fn check_history(&self, what: &str) -> Result<(), CommandError> {
+    /// How many changes [`Session::undo`] (the command `edit.undo`) can still take back.
+    pub fn undo_left(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// How many changes [`Session::redo`] (the command `edit.redo`) can still do again.
+    pub fn redo_left(&self) -> usize {
+        self.redo.len()
+    }
+
+    /// Whether the history may change the document now: not while a simulation runs (a
+    /// running world has no history) and not inside a transaction. The sentence has no name in
+    /// front: the session puts the command's id there, and [`named`] the method's.
+    pub(crate) fn check_history(&self) -> Result<(), CommandError> {
         if self.live.is_some() {
-            return Err(failed(format!(
-                "{what}: the document cannot change while a simulation runs, and a running \
-                 world has no history; stop it first with sim.stop"
-            )));
+            return Err(failed(
+                "the document cannot change while a simulation runs, and a running world has \
+                 no history; stop it first with sim.stop",
+            ));
         }
         if self.in_transaction {
-            return Err(failed(format!(
-                "{what}: not inside a transaction; the transaction is one step as a whole"
-            )));
+            return Err(failed(
+                "not inside a transaction; the transaction is one step as a whole",
+            ));
         }
         Ok(())
     }
 
     /// Takes back the last change of the document. Refused while playing (a running world has
-    /// no history) and inside a transaction; an error when there is nothing to undo.
+    /// no history) and inside a transaction; an error when there is nothing to undo. The
+    /// command `edit.undo` takes back any number of changes by id and answers what went
+    /// ([`Session::take_back`]).
     pub fn undo(&mut self) -> Result<(), CommandError> {
-        self.check_history("undo")?;
-        let Some(previous) = self.undo.pop_back() else {
-            return Err(failed("undo: there is nothing to undo"));
-        };
-        let ground_changed = !self.document.same_ground(&previous);
-        let current = std::mem::replace(&mut self.document, previous);
-        self.redo.push(current);
-        self.revision += 1;
-        self.view_revision += 1;
-        self.refresh_heights(None, ground_changed);
-        Ok(())
+        self.take_back(1).map(|_| ()).map_err(|e| named("undo", e))
     }
 
     /// Does again what [`Session::undo`] took back. Refused while playing and inside a
     /// transaction; an error when there is nothing to redo.
     pub fn redo(&mut self) -> Result<(), CommandError> {
-        self.check_history("redo")?;
-        let Some(next) = self.redo.pop() else {
-            return Err(failed("redo: there is nothing to redo"));
-        };
-        let ground_changed = !self.document.same_ground(&next);
-        let current = std::mem::replace(&mut self.document, next);
-        self.push_undo(current);
+        self.do_again(1).map(|_| ()).map_err(|e| named("redo", e))
+    }
+
+    /// Takes back the last `steps` changes of the document, the last one first: each step
+    /// becomes one to do again. Refused while playing and inside a transaction; an error when
+    /// there is nothing to undo, and when `steps` is more than the history holds (the sentence
+    /// names the nearest valid value). One command is one change of the document to a host:
+    /// both revisions grow by one, and the height field is built again when the ground of the
+    /// document changed.
+    pub(crate) fn take_back(&mut self, steps: usize) -> Result<History, CommandError> {
+        self.check_history()?;
+        let kept = self.undo.len();
+        if kept == 0 {
+            return Err(failed("there is nothing to undo"));
+        }
+        if steps > kept {
+            return Err(bad(format!(
+                "`steps` is {steps}; the history holds {kept} change{} to undo: the nearest \
+                 valid value is {kept}",
+                if kept == 1 { "" } else { "s" }
+            )));
+        }
+        let mut changes = Vec::new();
+        let mut ground_changed = false;
+        for _ in 0..steps {
+            // The check above says the history holds every step asked for.
+            let Some(step) = self.undo.pop_back() else {
+                break;
+            };
+            ground_changed |= !step.world.same_ground(&self.document);
+            let current = std::mem::replace(&mut self.document, step.world);
+            self.redo.push(UndoStep {
+                world: current,
+                by: step.by.clone(),
+            });
+            changes.extend(step.by.iter().map(|command| command.to_string()));
+        }
         self.revision += 1;
         self.view_revision += 1;
         self.refresh_heights(None, ground_changed);
-        Ok(())
+        Ok(History { steps, changes })
+    }
+
+    /// Does again the last `steps` changes [`Session::take_back`] took back, the first one
+    /// undone first: each becomes one to take back again. Refused while playing and inside a
+    /// transaction; an error when there is nothing to redo, and when `steps` is more than can
+    /// be done again.
+    pub(crate) fn do_again(&mut self, steps: usize) -> Result<History, CommandError> {
+        self.check_history()?;
+        let kept = self.redo.len();
+        if kept == 0 {
+            return Err(failed("there is nothing to redo"));
+        }
+        if steps > kept {
+            return Err(bad(format!(
+                "`steps` is {steps}; the history holds {kept} change{} to do again: the \
+                 nearest valid value is {kept}",
+                if kept == 1 { "" } else { "s" }
+            )));
+        }
+        let mut changes = Vec::new();
+        let mut ground_changed = false;
+        for _ in 0..steps {
+            // The check above says the history holds every step asked for.
+            let Some(step) = self.redo.pop() else {
+                break;
+            };
+            ground_changed |= !step.world.same_ground(&self.document);
+            let current = std::mem::replace(&mut self.document, step.world);
+            self.push_undo(UndoStep {
+                world: current,
+                by: step.by.clone(),
+            });
+            changes.extend(step.by.iter().map(|command| command.to_string()));
+        }
+        self.revision += 1;
+        self.view_revision += 1;
+        self.refresh_heights(None, ground_changed);
+        Ok(History { steps, changes })
     }
 
     /// Hands over the samples of the terrain's heightmap ([`gamecraft_world::Heightmap`]),
@@ -1552,7 +1709,7 @@ impl Session {
                 })?;
         }
         self.document = document;
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             // A world of the history that names another heightmap keeps its own, or none.
             let _ = world.set_heightmap(tiles.clone());
         }
@@ -1583,7 +1740,7 @@ impl Session {
     /// the next tick. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_bounds(&mut self, bounds: BTreeMap<String, ModelBounds>) {
         self.document.set_model_bounds(bounds.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_bounds(bounds.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1612,7 +1769,7 @@ impl Session {
     ) {
         self.document
             .set_model_parts(parts.clone(), materials.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_parts(parts.clone(), materials.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1679,7 +1836,7 @@ impl Session {
     /// marks what was derived from the solids again.
     fn hand_over(&mut self, give: impl Fn(&mut World)) {
         give(&mut self.document);
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             give(world);
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1697,7 +1854,7 @@ impl Session {
     /// and placed. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_sockets(&mut self, sockets: BTreeMap<String, BTreeMap<String, Socket>>) {
         self.document.set_model_sockets(sockets.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_sockets(sockets.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1715,7 +1872,7 @@ impl Session {
     /// neither revision changes and nothing is undone by it.
     pub fn set_model_holds(&mut self, held: gamecraft_world::HeldModels) {
         self.document.set_model_holds(held.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_holds(held.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1732,7 +1889,7 @@ impl Session {
     /// running world. Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_clips(&mut self, clips: gamecraft_world::ModelClips) {
         self.document.set_model_clips(clips.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_clips(clips.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1749,7 +1906,7 @@ impl Session {
     /// Derived data: neither revision changes and nothing is undone by it.
     pub fn set_model_nodes(&mut self, nodes: gamecraft_world::Nodes) {
         self.document.set_model_nodes(nodes.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_model_nodes(nodes.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1766,7 +1923,7 @@ impl Session {
     /// document: neither revision changes and nothing is undone by it.
     pub fn set_ammo_catalog(&mut self, catalog: Vec<gamecraft_world::Ammo>) {
         self.document.set_ammo_catalog(catalog.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_ammo_catalog(catalog.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1783,7 +1940,7 @@ impl Session {
     /// the document: neither revision changes and nothing is undone by it.
     pub fn set_marking_catalog(&mut self, catalog: Vec<gamecraft_world::MarkingKind>) {
         self.document.set_marking_catalog(catalog.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_marking_catalog(catalog.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1802,7 +1959,7 @@ impl Session {
     /// changes and nothing is undone by it.
     pub fn set_effect_presets(&mut self, presets: Vec<gamecraft_world::EffectPreset>) {
         self.document.set_effect_presets(presets.clone());
-        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for world in self.history_worlds() {
             world.set_effect_presets(presets.clone());
         }
         if let Some(sim) = self.live.as_mut() {
@@ -1879,9 +2036,12 @@ impl Session {
         let resume_revision = self.resume_revision;
         self.in_transaction = true;
         self.cleared_in_transaction = false;
+        self.transaction_by.clear();
+        self.noted_run = None;
         let outcome = f(self);
         self.in_transaction = false;
         let cleared = std::mem::take(&mut self.cleared_in_transaction);
+        let by = std::mem::take(&mut self.transaction_by);
         let stash = self.journal_stash.take();
         match outcome {
             Ok(value) => {
@@ -1889,7 +2049,10 @@ impl Session {
                     self.undo.clear();
                     self.redo.clear();
                 } else if self.document != document {
-                    self.push_undo(document);
+                    self.push_undo(UndoStep {
+                        world: document,
+                        by,
+                    });
                     self.redo.clear();
                 }
                 Ok(value)

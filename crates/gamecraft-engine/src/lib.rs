@@ -11,7 +11,8 @@
 //! - **Editing.** [`Session::document`] is the world being edited. A World command runs on a
 //!   copy of it; when it succeeds the copy is validated and becomes the document, and the
 //!   previous document is one undo step ([`Session::undo`], [`Session::redo`], at most
-//!   [`UNDO_LIMIT`] steps). [`Session::transaction`] makes several commands one step, or none.
+//!   [`UNDO_LIMIT`] steps), and `edit.undo` and `edit.redo` are the commands of it.
+//!   [`Session::transaction`] makes several commands one step, or none.
 //! - **Playing.** `sim.start` runs a [`gamecraft_sim::Sim`] on a copy of the document
 //!   ([`Session::live`]). World commands then act on the running world, with the same checks,
 //!   and leave the document untouched (AGENTS.md rule 6: the game master's hand); there is no
@@ -31,8 +32,8 @@
 //! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`, `plan_cmds.rs`,
 //! `inspect_cmds.rs`, `scenario_cmds.rs`, `timer_cmds.rs`, `aim_cmds.rs`, `gm_cmds.rs`,
 //! `terrain_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `marking_cmds.rs`, `water_cmds.rs`,
-//! `attachment_cmds.rs`,
-//! `nav_cmds.rs`, `body_cmds.rs`, `expr_cmds.rs`, .... A handler is a `fn` of its scope: a World handler
+//! `attachment_cmds.rs`, `nav_cmds.rs`, `body_cmds.rs`, `expr_cmds.rs`, `edit_cmds.rs`, ....
+//! A handler is a `fn` of its scope: a World handler
 //! edits a copy of the world (`fn(&mut Edit, Params)`), a Query handler reads the session
 //! (`fn(&Session, Params)`),
 //! a Play handler works on the play state (`fn(&mut Session, Params)`). Add the command to its
@@ -55,6 +56,7 @@ pub mod controls;
 mod debug_cmds;
 mod door_cmds;
 mod drivetrain_params;
+mod edit_cmds;
 mod effect_cmds;
 pub mod effects;
 mod engine_sound;
@@ -129,6 +131,7 @@ mod walk;
 mod water_cmds;
 mod world_cmds;
 
+pub use edit_cmds::MAX_EDIT_STEPS;
 pub use effects::{
     EFFECT_DEFAULT_BURST, IMPACT_DUST_COUNT, IMPACT_SPARKS_COUNT, IMPACT_SPLASH_COUNT,
     LANDING_SPLASH_COUNT, ORIGINS_KEEP_S, PARTICLES_PER_RUN, PARTICLES_TOTAL, RICOCHET_COUNT_MIN,

@@ -1694,6 +1694,74 @@ mod tests {
     }
 
     #[test]
+    fn z_and_y_and_the_chips_send_edit_undo_and_edit_redo_by_id_while_nothing_plays() {
+        let (mut gm, mut session) = directing();
+        // Nothing plays: the history is the document's own, and the keys are the engine's
+        // commands (`edit_cmds.rs`, 2026-12-11) as every other key's are, not the session's
+        // methods. One change of the document stands behind them.
+        session.run("sim.stop", &json!({})).unwrap();
+        let before = session.document().clone();
+        session
+            .run(
+                "prefab.spawn",
+                &json!({"prefab": "crate", "position": [8.0, 0.0, -4.0]}),
+            )
+            .unwrap();
+        let after = session.document().clone();
+        // The timer the world was given before the run is a step behind it already.
+        let behind = session.undo_left();
+        key(&mut gm, &mut session, Command::Redo);
+        assert!(
+            gm.journal_line().unwrap().text.contains("nothing to redo"),
+            "nothing can be done again yet"
+        );
+        let _ = gm.take_told();
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(*session.document(), before, "Z took the change back");
+        assert_eq!((session.undo_left(), session.redo_left()), (behind - 1, 1));
+        // The journal line is the command's, as it is for every command the mode sends.
+        let line = gm.journal_line().expect("the journal line").clone();
+        assert_eq!((line.command.as_str(), line.warning), ("edit.undo", false));
+        assert_eq!(line.text, "taken back");
+        assert_eq!(line.head(), "T0 · edit.undo · ");
+        assert!(
+            gm.take_told()
+                .join("\n")
+                .contains("Game master: edit.undo."),
+            "told"
+        );
+        // Y does it again by id.
+        key(&mut gm, &mut session, Command::Redo);
+        assert_eq!(*session.document(), after, "Y did the change again");
+        assert_eq!(
+            gm.journal_line().unwrap().command,
+            "edit.redo",
+            "the journal shows it"
+        );
+        // The chips are the keys: a click on the undo chip sends the same command.
+        let at = centre(&gm, &session, "chip:gm_undo");
+        click(&mut gm, &mut session, at);
+        assert_eq!(*session.document(), before);
+        assert_eq!(gm.journal_line().unwrap().command, "edit.undo");
+        let at = centre(&gm, &session, "chip:gm_redo");
+        click(&mut gm, &mut session, at);
+        assert_eq!(*session.document(), after);
+        // A refusal is the engine's own sentence, which names the command as every command's
+        // does (the session's method said `undo: there is nothing to undo`). The whole
+        // history goes first, the timer's step too.
+        let left = session.undo_left();
+        session.run("edit.undo", &json!({"steps": left})).unwrap();
+        assert!(!session.can_undo());
+        let _ = gm.take_told();
+        key(&mut gm, &mut session, Command::Undo);
+        let line = gm.journal_line().expect("the refusal is shown").clone();
+        assert!(line.warning, "{line:?}");
+        assert_eq!(line.command, "");
+        assert_eq!(line.text, "edit.undo: there is nothing to undo");
+        assert_eq!(gm.hud().journal, line.text);
+    }
+
+    #[test]
     fn the_take_back_chips_say_what_and_how_many_and_a_click_takes_it_back() {
         let (mut gm, mut session) = directing();
         // A crate is placed: the undo chip says what, the redo chip nothing (dim).

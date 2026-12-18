@@ -45,6 +45,21 @@ fn session_with_a_turn() -> Session {
     s
 }
 
+/// For `edit.undo` and `edit.redo`: the example world after one change of the document, a
+/// command's (so it is one undo step), which `edit.redo`'s example takes back first.
+fn session_with_a_step(undone: bool) -> Session {
+    let mut s = example();
+    s.run(
+        "entity.add",
+        &serde_json::json!({"name": "Tower", "position": [3.0, 0.0, -2.0]}),
+    )
+    .unwrap();
+    if undone {
+        s.run("edit.undo", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_with_timer(playing: bool) -> Session {
     let mut world = example().document().clone();
     world.timers.push(gamecraft_world::Timer {
@@ -691,6 +706,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         Session::new(world)
     } else if name == "sim.undo" {
         session_with_a_turn()
+    } else if name == "edit.undo" || name == "edit.redo" {
+        session_with_a_step(name == "edit.redo")
     } else if name.starts_with(NEEDS_LANE) {
         session_with_lane(false)
     } else if needs_timer {

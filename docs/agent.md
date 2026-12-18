@@ -86,8 +86,10 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
 5. **Look.** `doc_render_preview` draws the world (the whole of it, from a `camera` given by
    numbers or a camera of the world, or following an entity) and returns the picture. Look at it: what only a picture shows (a tree
    inside a rock, a character under the ground) is checked there.
-6. **Undo, save.** `edit.undo` and `edit.redo` step through the history; `file.save {"path":
-   "valley.gamecraft"}` writes the document when the server was given a write root.
+6. **Undo, save.** `edit.undo` and `edit.redo` step through the history of the document
+   (`{"steps": 3}` takes back three changes at once; the answer names the commands that made
+   them and says how many are left); `file.save {"path": "valley.gamecraft"}` writes the
+   document when the server was given a write root.
 
 ## Two states: editing and playing
 
