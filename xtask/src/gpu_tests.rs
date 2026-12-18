@@ -339,6 +339,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
+    ("gamecraft", "stderr_pipe"),
     ("gamecraft-cli", "bake"),
     ("gamecraft-cli", "bake_terrain"),
     ("gamecraft-cli", "bridge"),

@@ -65,15 +65,10 @@ fn mouse_input(button: MouseButton) -> Option<Input> {
     })
 }
 
-/// Tells a line to the person: stderr natively, the browser's console on the web.
+/// Tells a line to the person: standard error natively, the browser's console on the web, a
+/// write that fails let go ([`crate::diag::say`]).
 pub fn tell(line: &str) {
-    #[cfg(target_arch = "wasm32")]
-    crate::web::console(line);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "{line}");
-    }
+    crate::diag::say(format_args!("{line}"));
 }
 
 /// What the window asks of an adapter beyond its defaults: BC texture compression, and
