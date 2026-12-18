@@ -126,7 +126,8 @@ fn overview_spec() -> CommandSpec {
              is down and alive on its clock, or died of it: since when, who downed it, how long \
              it has, or when and of what it died, as `sim.state` lists them), its \
              behaviour's mode and state (patrol, guard, alert, engage, search, return) and \
-             target, the characters it sees (the simulation's own perception), whether an \
+             target, the order as the one who gave it calls it (`order`: a patrol of one point \
+             is a move), the characters it sees (the simulation's own perception), whether an \
              agent took it over, the route over the navigation mesh it was handed, when \
              there is one (`walk`: the route point it heads for, the corner it walks to, how \
              many the stretch has, and why it holds when the way is blocked), and its way \
@@ -166,7 +167,8 @@ fn overview_spec() -> CommandSpec {
             ),
         ],
         "{playing, tick (null while editing), time_s, hash, characters: [{id, name, team, \
-         position, health (current, null without), down, mode, state, target?, sees: [ids] \
+         position, health (current, null without), down, mode, order, queue?, group?, \
+         formation?, state, target?, sees: [ids] \
          (null while editing), taken_over, walk?: {to, corner, corners, stretches, blocked}, \
          steer?: {goal, corner, corners, blocked}}], \
          characters_omitted?, teams: [{team, alive, down}], objectives: [{id, title, status, hidden}], \
@@ -262,6 +264,12 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
         }
     }
     m.insert("mode".into(), json!(e.behaviour().map(|b| b.mode.name())));
+    // What the order is called by the one who gave it, the word the game master's panels say:
+    // a move is kept as a patrol of one point.
+    m.insert(
+        "order".into(),
+        json!(e.behaviour().map(|b| order_named(b.mode, b.route.len()))),
+    );
     // Standing until the simulation gives it a body: nothing that is not playing bends.
     m.insert(
         "stance".into(),
@@ -1190,10 +1198,16 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 
 /// What an order is called by the one who gave it: a patrol of one point is a move.
 pub(crate) fn order_word(order: &QueuedOrder) -> &'static str {
-    match order.mode {
+    order_named(order.mode, order.route.len())
+}
+
+/// [`order_word`] of an order known by its mode and how many points its route has: the one
+/// mapping, for the orders that wait and for the order a character follows.
+fn order_named(mode: BehaviourMode, route_len: usize) -> &'static str {
+    match mode {
         BehaviourMode::Idle => "hold",
         BehaviourMode::Guard => "guard",
-        BehaviourMode::Patrol if order.route.len() == 1 => "move",
+        BehaviourMode::Patrol if route_len == 1 => "move",
         BehaviourMode::Patrol => "patrol",
     }
 }

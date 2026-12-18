@@ -392,6 +392,12 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     draw(&mut game, &mut view);
     let waypoints = read_back(&device, &queue, &texture);
     save("gm-direct-waypoints.png", &waypoints);
+    let text = game.hud_text();
+    println!("--- the four selected ---\n{text}");
+    assert!(
+        text.matches("· order move ·").count() == 4 && !text.contains("order patrol"),
+        "every row says the order its soldiers follow, a move, as the inspector says it: {text}"
+    );
     for (name, point) in [("second", second), ("third", third), ("west", west)] {
         let changed = changed_near(&before, &waypoints, pixel(&game, point), 30);
         println!("pixels changed round the {name} waypoint: {changed}");
@@ -415,6 +421,10 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
     assert!(
         text.contains("Side: blue") && text.contains("Group: group-1"),
         "{text}"
+    );
+    assert!(
+        text.contains("Alpha 1 · team blue · hp 80 · order move · #group:group-1"),
+        "the row and the inspector say the same order: {text}"
     );
     draw(&mut game, &mut view);
     let inspector = read_back(&device, &queue, &texture);

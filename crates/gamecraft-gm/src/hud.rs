@@ -103,6 +103,8 @@ fn down_word(row: &Value) -> String {
 
 /// One line of the panel for a selected entity: its name, its side, its health and its
 /// order with the behaviour's state, from its `gm.overview` row when it has one; its tags.
+/// The order is said as the one who gave it calls it, the overview's `order` (the word the
+/// inspector says: a move is kept as a patrol of one point); a row without it says the mode.
 pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
     let mut parts = vec![named(entity)];
     let flag = |key: &str| {
@@ -125,7 +127,9 @@ pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
                 parts.push(down_word(row));
             }
             let mode = row.get("mode").and_then(Value::as_str).unwrap_or("none");
-            let mut order = format!("order {mode}");
+            let word = row.get("order").and_then(Value::as_str).unwrap_or(mode);
+            let mut order = format!("order {word}");
+            // The state that is the mode's own (a route walked, a post kept) is not repeated.
             if let Some(state) = row
                 .get("state")
                 .and_then(Value::as_str)
@@ -263,6 +267,61 @@ mod tests {
                 Some(&serde_json::json!({"team": "red", "health": 3.0, "mode": "idle"}))
             ),
             "entity 1 · team red · hp 3 · order idle"
+        );
+    }
+
+    #[test]
+    fn a_row_says_an_order_as_the_one_who_gave_it() {
+        let e = entity("West 0", &[], true);
+        // The engine keeps a move as a patrol of one point. The overview's `order` is the word
+        // the one who gave the order used, the word the inspector says; the state that is the
+        // mode's own is still not repeated after it.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "blue", "health": 100.0, "mode": "patrol", "order": "move",
+                    "state": "patrol",
+                }))
+            ),
+            "West 0 · team blue · hp 100 · order move"
+        );
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "blue", "health": 100.0, "mode": "patrol", "order": "patrol",
+                    "state": "idle",
+                }))
+            ),
+            "West 0 · team blue · hp 100 · order patrol, idle"
+        );
+        // Another state is said after the word, with its target.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({
+                    "team": "red", "health": 100.0, "mode": "patrol", "order": "move",
+                    "state": "alert", "target": 12,
+                }))
+            ),
+            "West 0 · team red · hp 100 · order move, alert (target 12)"
+        );
+        // A row without the word (an answer that has only the mode) says the mode.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({"team": "red", "mode": "patrol", "order": null}))
+            ),
+            "West 0 · team red · order patrol"
+        );
+        // Without a behaviour: no word, as there is no mode.
+        assert_eq!(
+            row(
+                &e,
+                Some(&serde_json::json!({"team": null, "mode": null, "order": null}))
+            ),
+            "West 0 · no team · order none"
         );
     }
 

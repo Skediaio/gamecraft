@@ -291,7 +291,8 @@ stops (`timer.start`, `timer.stop`). The panels are rows of data (a label, a val
 command for less, for more and for Enter), read again once a second and after every change.
 
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
-once a second) and stand in the panel: the window's title names the mode, the console (the
+once a second; the order is said as the one who gave it, `move` for a patrol of one point, the
+word the inspector uses) and stand in the panel: the window's title names the mode, the console (the
 browser's console, or stderr) prints the panel when the mode or the selection changes, and the
 page shows it in the corner of the canvas. A character that is down and alive is "down, bleeds
 out in N s" (or "down, stabilised" when nothing of its wounds bleeds); one that is dead is
