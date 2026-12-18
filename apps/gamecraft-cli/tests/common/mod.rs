@@ -96,14 +96,20 @@ pub struct Server {
 }
 
 impl Server {
+    /// Starts with its standard error thrown away.
     pub fn start(subcommand: &str, args: &[&str], dir: &Path) -> Server {
+        Server::spawn(subcommand, args, dir, Stdio::null())
+    }
+
+    /// Starts with its standard error as `stderr` ([`Server::start`] throws it away).
+    pub fn spawn(subcommand: &str, args: &[&str], dir: &Path, stderr: Stdio) -> Server {
         let mut child = Command::new(BIN)
             .arg(subcommand)
             .args(args)
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let stdin = child.stdin.take();
@@ -147,6 +153,17 @@ impl Server {
     pub fn finish(mut self) -> bool {
         drop(self.stdin.take());
         self.child.wait().is_ok_and(|s| s.success())
+    }
+
+    /// True while the process has not exited.
+    pub fn running(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_none())
+    }
+
+    /// Kills the process and waits for it.
+    pub fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
