@@ -277,7 +277,7 @@ between playing and directing:
 | I | the next panel: the inspector, the world panel, none. The up and down arrows choose a row, the left and right arrows change it, Enter acts on it |
 | a drag that starts on a selected entity | move the selection over the ground; rings show where it lands, and the release sends one `entity.set {id, at}` each |
 | R, Shift and R (nothing being placed) | turn the selection by 90 or by 15 degrees, each about its own place (`entity.set {rotation_y_deg}`) |
-| C | duplicate the selection: each entity is placed again beside itself (`prefab.spawn` with its components as `overrides` for an instance of a prefab, `entity.add` for any other) and the copies are selected |
+| Ctrl and D | duplicate the selection: each entity is placed again beside itself (`prefab.spawn` with its components as `overrides` for an instance of a prefab, `entity.add` for any other) and the copies are selected |
 | Z, Y | take the game master's last edit back, and do it again (below) |
 | Tab | the catalog of what can be placed, a panel at the left of the picture: the world's prefabs in groups (vehicles, characters, items, objects, lights, zones, other). Type to search id, name or tags (while it is open the keys are the search's: P and the function keys wait, Esc closes it); the arrows or the wheel choose and Enter takes one, or click its row |
 | the mouse (with a prefab taken) | its ghost follows the cursor on the ground: green where it can stand, red and crossed where the ground is too steep or something stands in the way. The wheel turns it by 15 degrees, R by 90 |

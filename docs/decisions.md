@@ -8,6 +8,28 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-18: In the game master's mode one key is one action: C groups, and the duplicate is Ctrl and D
+
+The sprint's two halves each bound C: `feat/gm-direct` its `gm_group` and `feat/gm-place` its
+`gm_duplicate`. The rule stands (`design/controls.md`, *Bindings*): two actions on one key
+both act at one press and nothing is overwritten, so one C would have made the selection a
+group and placed it again beside itself. Decided for the release line `local/batch15` by the
+batch's worker and marked UNSURE in its report (the other way round is one line):
+
+- **`gm_group` keeps C.** It merged first, its picture test and its reviewed stills press C to
+  group, and the plain tap stays the act that adds nothing to a running world.
+- **`gm_duplicate` is `ctrl+KeyD`**, the duplicate's chord in the usual editors. A binding with
+  its modifier wins over the plain `KeyD` of the camera's `move_right`, and the mode reads Ctrl
+  already (Ctrl and a right-click takes a waypoint off).
+- **A test keeps them apart:** `no_two_of_the_mode_s_actions_share_a_key` (`gamecraft-gm`,
+  `controls.rs`) fails on any two of the mode's actions on one key. The conflict with
+  `interact` on `KeyE`, below the mode, stays what it was.
+
+Not chosen: the other way round, the duplicate on C and the group elsewhere (it moves a
+reviewed picture test, and gives the steering's core the weaker key); a plain letter for the
+duplicate (C was the one that read as it, and the catalog's search takes the letters while it
+is open).
+
 ### 2026-12-16: The game master's panels are rows laid out by the mode and drawn by the renderer; its undo on a running world is the reversing command
 
 The window's game master had its list of prefabs only as text on the console and in the

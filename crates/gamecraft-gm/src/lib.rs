@@ -756,8 +756,8 @@ impl Gm {
         hud.lines.push(format!(
             "Right-click: move (over the navigation mesh where there is ground) · Shift and a \
              click or a box: add · H hold · T patrol · F formation (next: {}) · G take over · \
-             Delete removes · drag a selected one to move it · R turns · C duplicates · Z takes \
-             back · Y does again · Tab place · F10 play · Shift and a right-click, H or Enter: \
+             Delete removes · drag a selected one to move it · R turns · Ctrl and D duplicates · Z \
+             takes back · Y does again · Tab place · F10 play · Shift and a right-click, H or Enter: \
              the order waits behind the others · C group · I inspector, world panel. The default \
              keys; input.actions lists the bindings.",
             self.formation.next().said()

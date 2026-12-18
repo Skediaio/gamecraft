@@ -2625,7 +2625,7 @@ The pattern is written in `architecture.md` with the first extension.
     red and crossed where the ground is too steep or something stands in the way; a click
     there is refused with the reason. The wheel turns the ghost by 15 degrees, a click places
     it and Shift and a click places again. A selected entity is dragged over the ground,
-    turned (R), duplicated (C) and removed, on the running world, with `entity.set`,
+    turned (R), duplicated (Ctrl and D) and removed, on the running world, with `entity.set`,
     `prefab.spawn`, `entity.add` and `entity.remove_many`; Z and Y take the game master's
     own edits back and do them again, by the command that reverses each (a running world has
     no history of its own). Open: whether a prefab can stand is the window's check, not yet a

@@ -1050,7 +1050,7 @@ mod tests {
         key(&mut gm, &mut session, Command::Rotate);
         button(&mut gm, &mut session, Input::ShiftLeft, false);
         assert_eq!(pose(&session, first).1, 105.0);
-        // C places it again beside itself; the copy is selected.
+        // Ctrl and D places it again beside itself; the copy is selected.
         key(&mut gm, &mut session, Command::Duplicate);
         let both = crates(&session);
         assert_eq!(both.len(), 2);
