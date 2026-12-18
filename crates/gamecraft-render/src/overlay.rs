@@ -810,6 +810,56 @@ mod tests {
     }
 
     #[test]
+    fn what_a_badge_costs_is_counted_and_stays_under_its_bounds() {
+        // What a badge costs, counted as triangles of the interface's pass (AGENTS.md rule
+        // 18). The design sketched three quads and eight lines a badge; a plate whose outline
+        // is rounded with round joins costs more: 316 plain, 555 with everything, on the
+        // 18th of December 2026. Two hundred of them are a hundred thousand triangles in one
+        // batch, nothing next to the world's pass. The bounds keep a later edit from doubling
+        // it unknowingly; a line of text is counted apart, eight triangles a letter (220 for
+        // the 28 of "Bravo 2 · bravo · hold · down").
+        let frame_of = |named: bool, everything: bool| {
+            let mut frame = OverlayFrame {
+                caps_px: 11.2,
+                bar_px: 3.24,
+                ..OverlayFrame::default()
+            };
+            let mut b = badge(Subject::Character(7), [160.0, 120.0]);
+            if everything {
+                b.glyph = Glyph::Cross;
+                b.health = Some(0.0);
+                b.beak = Some([0.6, 0.8]);
+                b.selected = true;
+                b.hovered = true;
+            }
+            if named {
+                b.name = Some(NameLine {
+                    text: "Bravo 2 · bravo · hold · down".into(),
+                    top: 104.0,
+                    centre_x: 160.0,
+                });
+            }
+            frame.badges.push(b);
+            frame
+        };
+        let plain = painted(&frame_of(false, false)).triangles;
+        let full = painted(&frame_of(false, true)).triangles;
+        let named = painted(&frame_of(true, false)).triangles;
+        let letters = "Bravo 2 · bravo · hold · down".chars().count();
+        println!("a badge: {plain} triangles plain, {full} with everything, {named} with its name");
+        assert!(plain <= 330, "a plain badge: {plain}");
+        assert!(
+            full <= 570,
+            "selected, hovered, down, a bar and a beak: {full}"
+        );
+        assert!(
+            named - plain <= 8 * letters,
+            "a letter at most eight triangles (220 for 28 that day): {}",
+            named - plain
+        );
+    }
+
+    #[test]
     fn edges_that_touch_after_a_sum_do_not_share_a_point() {
         // A badge with a bar, laid just above another one from 150 m up (a picture of the
         // 18th of December 2026): the sum of its top, its height and the room round it came
