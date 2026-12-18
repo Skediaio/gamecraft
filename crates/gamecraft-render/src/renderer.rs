@@ -2863,6 +2863,9 @@ pub struct WorldRenderer {
     menu: Option<crate::menu::MenuFrame>,
     /// Panels beside the world, drawn over the HUD ([`WorldRenderer::set_panels`]).
     panels: Option<crate::panel::PanelFrame>,
+    /// What is drawn over the world at world anchors: the game master's badges and the
+    /// mode's lines ([`WorldRenderer::set_overlay`]).
+    overlay: Option<crate::overlay::OverlayFrame>,
     /// The palette and the text size of the interface ([`WorldRenderer::set_ui`]).
     theme: crate::theme::Theme,
     /// How the engine's own words of the screens become text, in the language in use
@@ -3858,6 +3861,7 @@ impl WorldRenderer {
             reticle_lines: Vec::new(),
             tested_lines: Vec::new(),
             top_lines: Vec::new(),
+            overlay: None,
             debug_draw: crate::debug_draw::DebugDraw::default(),
             crosshair: false,
             streaming: None,
@@ -4537,6 +4541,15 @@ impl WorldRenderer {
         self.panels = frame.filter(|f| !f.panels.is_empty());
     }
 
+    /// What is drawn over the world at world anchors over every live frame and picture from
+    /// now on, or `None` for none ([`crate::overlay`]): the game master's badges, placed in
+    /// pixels by the mode and painted with the interface's fonts over the HUD's widgets and
+    /// under the panels, and the mode's lines in the world or over it, drawn with the overlay
+    /// lines. A menu or the inventory screen, while open, is drawn instead of its badges.
+    pub fn set_overlay(&mut self, frame: Option<crate::overlay::OverlayFrame>) {
+        self.overlay = frame.filter(|f| !f.is_empty());
+    }
+
     /// How the interface looks and speaks beyond the packs, from now on: the colour palette
     /// and the text size (`theme`, the player's settings, `docs/design/locale.md`) and the
     /// language the engine's own words of the screens are read in (`texts`: the session's
@@ -4701,8 +4714,9 @@ impl WorldRenderer {
             return Some((built, problems));
         }
         let panels = self.panels.clone();
+        let overlay = self.overlay.clone();
         let frame = self.hud.clone().filter(crate::hud::has_widgets);
-        if frame.is_none() && panels.is_none() {
+        if frame.is_none() && panels.is_none() && overlay.is_none() {
             return None;
         }
         let found = match &frame {
@@ -4719,6 +4733,9 @@ impl WorldRenderer {
                     &mut |path| found.get(path).copied(),
                     &theme,
                 );
+            }
+            if let Some(overlay) = &overlay {
+                crate::overlay::paint(painter, overlay, &theme);
             }
             if let Some(panels) = &panels {
                 crate::panel::paint(painter, panels, &theme);
@@ -5342,19 +5359,36 @@ impl WorldRenderer {
         let arcs = self.hud.as_ref().map_or_else(Vec::new, |frame| {
             crate::hud::arc_segments(frame, &self.theme, size[1])
         });
+        // The game master's lines in the world go with the tested lines, and its lines over
+        // the world with those on top.
+        let overlay = self.overlay.clone();
+        let on_ground: Vec<_> = overlay
+            .iter()
+            .flat_map(|f| f.segments(&self.theme, false))
+            .collect();
+        let over: Vec<_> = overlay
+            .iter()
+            .flat_map(|f| f.segments(&self.theme, true))
+            .collect();
         let tested: Vec<_> = self
             .tracer_lines
             .iter()
             .chain(&self.reticle_lines)
             .copied()
             .chain(arcs.iter().flat_map(line_pair))
+            .chain(on_ground.iter().flat_map(line_pair))
             .chain(tested.iter().flat_map(line_pair))
             .collect();
         if tested != self.tested_lines {
             self.renderer.set_overlay_lines(&tested);
             self.tested_lines = tested;
         }
-        let top: Vec<_> = top.iter().chain(sights).flat_map(line_pair).collect();
+        let top: Vec<_> = top
+            .iter()
+            .chain(sights)
+            .chain(over.iter())
+            .flat_map(line_pair)
+            .collect();
         if top != self.top_lines {
             self.renderer.set_overlay_lines_on_top(&top);
             self.top_lines = top;
