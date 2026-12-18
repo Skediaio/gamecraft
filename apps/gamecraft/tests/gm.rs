@@ -665,9 +665,19 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     assert!(game.hud_text().contains("placing crate"));
     let at = pixel(&game, DVec3::new(8.0, 0.0, 3.0));
     game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
-    // The ghost: a ring of the prefab's reach, a post of its height and a heading.
+    // The ghost (card 5, 2026-12-18): the rectangle of the crate's footprint with its front
+    // third bold, and an arrowhead on the ground; no post, the height is in the card at the
+    // cursor. So: the front side as three lines, one line for each of the other three sides,
+    // and the arrowhead's five lines as three each, all flat on the ground.
     let markers = game.gm_markers(game.session().current_world());
-    assert_eq!(markers.len(), 24 + 2, "{markers:?}");
+    assert_eq!(markers.len(), 3 + 3 + 5 * 3, "{markers:?}");
+    let ground = markers[0].from[1];
+    assert!(
+        markers
+            .iter()
+            .all(|t| t.from[1] == ground && t.to[1] == ground),
+        "no post: every line of the ghost lies on the ground: {markers:?}"
+    );
     assert!(
         game.session()
             .current_world()

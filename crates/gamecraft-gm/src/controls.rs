@@ -64,6 +64,8 @@ pub mod actions {
     pub const GROUP: &str = "gm_group";
     /// The keys panel: every action of the mode and its key.
     pub const HELP: &str = "gm_help";
+    /// Show or hide the badges over the characters.
+    pub const BADGES: &str = "gm_badges";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -110,6 +112,8 @@ pub enum Command {
     Group,
     /// The keys panel, open or closed.
     Help,
+    /// The badges, shown or hidden.
+    Badges,
 }
 
 impl Command {
@@ -135,6 +139,7 @@ impl Command {
         Command::More,
         Command::Group,
         Command::Help,
+        Command::Badges,
     ];
 
     /// The id of the action that fires this command.
@@ -160,6 +165,7 @@ impl Command {
             Command::More => actions::MORE,
             Command::Group => actions::GROUP,
             Command::Help => actions::HELP,
+            Command::Badges => actions::BADGES,
         }
     }
 
@@ -194,6 +200,7 @@ impl Command {
 /// | `gm_less`, `gm_more` | `ArrowLeft`, `ArrowRight` |
 /// | `gm_group` | `KeyC` |
 /// | `gm_help` | nothing by default: the chips' last chip opens the keys panel |
+/// | `gm_badges` | nothing by default: the chips' `badges` chip hides and shows them |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the
@@ -206,7 +213,8 @@ impl Command {
 /// wins over the plain `KeyD` of the camera's `move_right`, so the camera does not slide for it.
 ///
 /// `gm_help` is not bound: the keys panel opens from the chips' last chip (`gm_help`,
-/// `docs/design/game-master-ui.md`, *On demand*), and a pack or a player binds the key.
+/// `docs/design/game-master-ui.md`, *On demand*), and a pack or a player binds the key. So is
+/// `gm_badges`: the badges are hidden and shown from the chips' `badges` chip.
 pub fn layer() -> Layer {
     let mut layer = Layer::new();
     layer.set(actions::TOGGLE, vec![Binding::press(Input::F10)]);
@@ -451,6 +459,25 @@ mod tests {
         install(&mut map, true);
         let _ = map.bind(actions::HELP, Binding::press(Input::F1), true);
         assert_eq!(KeyCaps::of(&map).get(actions::HELP), Some("F1".into()));
+    }
+
+    #[test]
+    fn the_badges_action_is_the_mode_s_and_unbound_by_default() {
+        // `gm_badges` is an engine action of the game master's group that the mode's layer
+        // leaves unbound (2026-12-11, gmbadges-review): the badges chip hides and shows the
+        // badges, and a pack or a player binds the key.
+        assert_eq!(Command::of(actions::BADGES), Some(Command::Badges));
+        assert_eq!(Command::Badges.id(), "gm_badges");
+        assert!(
+            gamecraft_engine::controls::action_of(actions::BADGES).is_some(),
+            "the engine lists the action"
+        );
+        assert!(layer().get(actions::BADGES).is_none(), "unbound by default");
+        assert!(KeyCaps::default().get(actions::BADGES).is_none());
+        let mut map = ActionMap::defaults();
+        install(&mut map, true);
+        let _ = map.bind(actions::BADGES, Binding::press(Input::F2), true);
+        assert_eq!(KeyCaps::of(&map).get(actions::BADGES), Some("F2".into()));
     }
 
     #[test]

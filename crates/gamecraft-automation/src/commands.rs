@@ -934,11 +934,23 @@ impl Host {
             }
             "edit.undo" if !self.session.can_undo() => Err("nothing to undo".into()),
             "edit.redo" if !self.session.can_redo() => Err("nothing to redo".into()),
-            "view.render" if self.pictures.is_none() => {
+            "view.render" | "prefab.picture" if self.pictures.is_none() => {
                 Err("this host has no renderer, and a picture needs one".into())
             }
-            "attachment.posed" if self.pictures.is_none() => {
-                Err("this host has no renderer, and posing a body needs one".into())
+            "view.render"
+                if self.pictures.as_ref().is_some_and(|pictures| !pictures.draws_worlds()) =>
+            {
+                Err("this host's pictures draw no world on request: a window shows its own                      frames (view.screenshot), and draws a prefab alone for its catalog                      (prefab.picture)"
+                    .into())
+            }
+            "attachment.posed"
+                if self.pictures.is_none()
+                    || self
+                        .pictures
+                        .as_ref()
+                        .is_some_and(|pictures| !pictures.draws_worlds()) =>
+            {
+                Err("this host has no renderer that poses a body, and posing needs one".into())
             }
             "net.state" | "net.role" | "net.kick" | "net.save" if self.net.is_none() => Err(
                 "this host takes part in no network session: it serves no world to clients and \
@@ -954,7 +966,7 @@ impl Host {
                  window (gamecraft-cli mcp --bridge) it is the window's"
                     .into(),
             ),
-            "view.streaming" if self.pictures.is_none() && self.frame.is_none() => Err(
+            "view.streaming" if !self.pictures_stream() && self.frame.is_none() => Err(
                 "this host has no renderer, and streaming cells needs one: the command line's \
                  pictures, or a window"
                     .into(),
@@ -1085,7 +1097,7 @@ impl Host {
         // cells' files*). A command that replaces what is open has no use for the rest.
         #[cfg(not(target_arch = "wasm32"))]
         match command {
-            "view.render" | "view.screenshot" | "view.streaming" => {}
+            "view.render" | "view.screenshot" | "view.streaming" | "prefab.picture" => {}
             // One that replaces what is open drops the rest when it succeeds; when it fails,
             // what was open stays as it was, rest included.
             "project.open" | "project.new" | "file.open" | "file.new" => {}
@@ -1123,6 +1135,15 @@ impl Host {
             return self
                 .run_host(command, &fields)
                 .map_err(|why| format!("{command}: {why}"));
+        }
+        // A picture of a prefab alone: the engine's command, whose shot the host's pictures
+        // draw (`Host::prefab_picture`), as they draw `view.render`.
+        if self
+            .session
+            .spec(command)
+            .is_some_and(|spec| spec.name == "prefab.picture")
+        {
+            return self.prefab_picture(command, params);
         }
         // A host that only asks a server sends the world's commands there (AGENTS.md rule 6).
         // The parameters are checked here as well: a bad one is refused at once, not a round
@@ -1751,6 +1772,84 @@ impl Host {
             .chain(sim.shots_pending())
             .flat_map(|shot| crate::host::ShotState::of(shot, |id| sim.launcher_of(id)))
             .collect()
+    }
+
+    /// `prefab.picture`: the engine describes the shot ([`gamecraft_engine::Session::prefab_shot`];
+    /// its parameters are checked here as every command's are) and the host's pictures draw
+    /// it ([`crate::Pictures::prefab`]), after the files of the models the shot shows are
+    /// handed over as for any picture. Without pictures that refusal is the one of
+    /// `view.render`. The answer is the engine's description with the picture.
+    fn prefab_picture(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        self.prefab_picture_of(command, params)
+            .map_err(|why| format!("{command}: {why}"))
+    }
+
+    /// [`Host::prefab_picture`] without the command id in front of the error.
+    fn prefab_picture_of(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        let Some(spec) = self.session.spec(command) else {
+            return Err(unknown_command(command, &self.command_docs()));
+        };
+        spec.check(params)
+            .map_err(|why| format!("bad parameters: {why}"))?;
+        let bad = |why: String| format!("bad parameters: {why}");
+        let fields =
+            Fields::new(command, "parameter", Some(params), &spec_keys(spec)).map_err(bad)?;
+        let prefab = fields.required_str("prefab").map_err(bad)?;
+        let size_px = picture_side(
+            &fields,
+            "size_px",
+            u64::from(gamecraft_engine::PREFAB_PICTURE_PX),
+        )
+        .map_err(bad)?;
+        let yaw_deg = fields
+            .number("yaw_deg")
+            .map_err(strip_owner)?
+            .unwrap_or(0.0);
+        let target = match fields.str("path").map_err(bad)? {
+            Some(path) => Some(self.picture_path(path)?),
+            None => None,
+        };
+        let shot = self
+            .session
+            .prefab_shot(prefab, size_px, yaw_deg)
+            .map_err(|why| match why {
+                gamecraft_engine::CommandError::BadParams(why) => {
+                    format!("bad parameters: {why}")
+                }
+                other => other.to_string(),
+            })?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.provide_assets();
+        let Some(pictures) = self.pictures.as_mut() else {
+            return Err("this host has no renderer, and a picture needs one".to_string());
+        };
+        let rendered = pictures
+            .prefab(&shot)
+            .map_err(|why| format!("the picture could not be drawn: {why}"))?;
+        let Value::Object(mut out) = shot.described() else {
+            return Err("internal error (a bug): the shot was not described as an object".into());
+        };
+        // What the renderer says of the picture, under the engine's own description.
+        if let Value::Object(info) = rendered.info {
+            for (key, value) in info {
+                out.entry(key).or_insert(value);
+            }
+        }
+        out.insert("drawn".into(), Value::Bool(true));
+        match &target {
+            Some(path) => {
+                write_picture(path, &rendered.png)?;
+                out.insert("path".into(), json!(path.display().to_string()));
+                out.insert("bytes".into(), json!(rendered.png.len()));
+            }
+            None => {
+                out.insert("mime".into(), json!("image/png"));
+                out.insert("base64".into(), json!(base64(&rendered.png)));
+            }
+        }
+        out.insert("width".into(), json!(shot.size_px));
+        out.insert("height".into(), json!(shot.size_px));
+        Ok(Value::Object(out))
     }
 
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
@@ -2383,13 +2482,28 @@ impl Host {
         Ok(Value::Object(out))
     }
 
+    /// Whether the host's pictures stream cells: a renderer that draws a world on request
+    /// ([`Pictures::draws_worlds`]). A window's pictures draw a prefab alone for its catalog
+    /// and no world, so `view.streaming` is then as for a host without pictures: it asks the
+    /// window's frame, and never them.
+    fn pictures_stream(&self) -> bool {
+        self.pictures
+            .as_ref()
+            .is_some_and(|pictures| pictures.draws_worlds())
+    }
+
     /// `view.streaming`: streams cells near the viewer, or says how they are, from the
-    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures sets its
-    /// renderer's streamer and answers from it; a window answers what its control asked the
-    /// window right before the line ran, as `view.screenshot` answers its kept frame.
+    /// renderer's streamer (`docs/design/streaming.md`). A host with pictures that draw a
+    /// world on request sets its renderer's streamer and answers from it; a window, whose
+    /// pictures draw none, answers what its control asked the window right before the line
+    /// ran, as `view.screenshot` answers its kept frame.
     fn view_streaming(&mut self, p: &Fields) -> Result<Value, String> {
         let ask = StreamingAsk::read_fields(p).map_err(strip_owner)?;
-        if let Some(pictures) = self.pictures.as_mut() {
+        if let Some(pictures) = self
+            .pictures
+            .as_mut()
+            .filter(|pictures| pictures.draws_worlds())
+        {
             let current = pictures.streaming().map(|report| report.settings);
             let settings = ask.resolve(current)?;
             if settings != current {

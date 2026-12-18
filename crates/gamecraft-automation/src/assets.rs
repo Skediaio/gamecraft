@@ -36,8 +36,8 @@ use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
 use gamecraft_world::held::Lens;
 use gamecraft_world::{
-    Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider, ModelHulls,
-    ModelMeshes, Socket, World, is_image_path, is_model_path,
+    Component, Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider,
+    ModelHulls, ModelMeshes, Socket, World, is_image_path, is_model_path,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -736,6 +736,92 @@ fn count_sound(out: &mut BTreeMap<String, Vec<EntityId>>, file: &str, id: Entity
     count(out, file.strip_prefix("assets/").unwrap_or(file), id);
 }
 
+/// Levels of prefabs inside prefabs whose assets are handed over.
+const PREFAB_ASSET_NESTING: usize = 4;
+
+/// What the components of a prefab (its own, a child's) show, into `out`.
+fn take(world: &World, components: &[Component], out: &mut BTreeSet<String>) {
+    for component in components {
+        match component {
+            Component::Model(m) => {
+                out.insert(m.asset.clone());
+                visit_assets(m, &mut |asset| {
+                    out.insert(asset.to_string());
+                });
+                for view in gamecraft_world::held_view::views_of(m) {
+                    for image in view.images() {
+                        out.insert(image.to_string());
+                    }
+                }
+            }
+            Component::Item(i) => {
+                if let Some(icon) = &i.icon {
+                    out.insert(icon.clone());
+                }
+            }
+            Component::Decal(d) => {
+                out.insert(d.image.clone());
+            }
+            Component::Sprite(s) => {
+                if let Some(sheet) = world.sheet(&s.sheet) {
+                    out.insert(sheet.image.clone());
+                }
+            }
+            Component::TileMap(t) => {
+                if let Some(sheet) = world.sheet(&t.sheet) {
+                    out.insert(sheet.image.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn assets_of_prefab(
+    world: &World,
+    id: &str,
+    depth: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    if depth > PREFAB_ASSET_NESTING || !seen.insert(id.to_string()) {
+        return;
+    }
+    let Some(definition) = world.prefab(id) else {
+        return;
+    };
+    take(world, &definition.components, out);
+    for child in &definition.children {
+        take(world, &child.components, out);
+        if let Some(inner) = child.prefab.as_deref() {
+            assets_of_prefab(world, inner, depth + 1, seen, out);
+        }
+    }
+}
+/// The assets one prefab shows, placed or not: a model, its attachments' and what it wears,
+/// the images of the held views its attachments declare, an item's icon, a decal's image and
+/// the image of a sprite's or a tile map's sheet; of its own components and its children's
+/// (their overrides too), four levels of prefabs inside prefabs deep. What
+/// a window hands a renderer of its own before it draws the prefab alone (`prefab.picture`).
+/// Empty for a prefab the world has not.
+pub fn prefab_assets_of(world: &World, prefab: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    assets_of_prefab(world, prefab, 0, &mut seen, &mut out);
+    out
+}
+
+/// The assets the world's prefabs show, placed or not ([`prefab_assets_of`] of every one). An
+/// instance shows them once it is placed; a picture of a prefab alone (`prefab.picture`) shows
+/// them before, so they are handed over like an entity's.
+pub(crate) fn prefab_assets(world: &World) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for definition in &world.prefabs {
+        assets_of_prefab(world, &definition.id, 0, &mut seen, &mut out);
+    }
+    out
+}
+
 /// The names of the sheets `e`'s sprite and tile map show.
 fn sheet_of(e: &Entity) -> impl Iterator<Item = &String> {
     e.sprite()
@@ -1286,6 +1372,9 @@ impl Host {
         // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
         // handed over once, like a model's files.
         let mut wanted = wanted;
+        // What the prefabs show, placed or not: a picture of one alone (`prefab.picture`,
+        // the catalog's tiles) shows it before anything is placed.
+        wanted.extend(prefab_assets(world));
         if let Some((project, _)) = self.project() {
             for sheet in project.maps().values() {
                 wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));

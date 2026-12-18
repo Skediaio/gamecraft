@@ -333,14 +333,30 @@ impl WorldLine {
     }
 }
 
+/// A small plate with a word or a number over a place in the world, at a pixel of the
+/// picture: the number of a waiting order over its waypoint, or the word of the order
+/// followed. Laid out by the mode, painted over the world, like a badge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    /// The words; short (a number, an order's word).
+    pub text: String,
+    /// Where the plate is centred, pixels.
+    pub at: [f32; 2],
+    /// The side's hue it is outlined in.
+    pub hue: Hue,
+}
+
 /// What is drawn over the world for a frame: the badges in the order they are painted (the
-/// last on top), the lines between them in pixels, and the mode's lines in the world.
+/// last on top), the lines between them in pixels, the mode's lines in the world, and the
+/// tags over places in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OverlayFrame {
     /// The badges, in the order they are painted.
     pub badges: Vec<Badge>,
-    /// The lines of the picture, in pixels: the groups' spokes.
+    /// The lines of the picture, in pixels: the groups' spokes, the order bar's leader.
     pub lines: Vec<PixelLine>,
+    /// The tags over places in the world: the numbers of the waiting orders.
+    pub tags: Vec<Tag>,
     /// The lines in the world, hidden by whatever stands before them.
     pub ground: Vec<WorldLine>,
     /// The lines over the world and everything.
@@ -381,6 +397,7 @@ impl OverlayFrame {
             && self.lines.is_empty()
             && self.ground.is_empty()
             && self.top.is_empty()
+            && self.tags.is_empty()
     }
 }
 
@@ -728,6 +745,47 @@ pub fn paint(painter: &egui::Painter, frame: &OverlayFrame, theme: &Theme) {
     for badge in &frame.badges {
         paint_badge(painter, badge, frame, theme);
     }
+    for tag in &frame.tags {
+        paint_tag(painter, tag, frame, theme);
+    }
+}
+
+/// Paints a tag: a dark plate outlined in its hue, its word in the middle, over the world.
+fn paint_tag(painter: &egui::Painter, tag: &Tag, frame: &OverlayFrame, theme: &Theme) {
+    if !(tag.at[0].is_finite() && tag.at[1].is_finite()) || tag.text.is_empty() {
+        return;
+    }
+    let caps = if frame.caps_px.is_finite() && frame.caps_px > 0.0 {
+        frame.caps_px
+    } else {
+        return;
+    };
+    let color = color32(theme.chrome(Chrome::Text, TEXT), 1.0);
+    let galley = galley_capped(painter, &tag.text, caps, color, MAX_NAME_CHARS);
+    let size = galley.size();
+    // The plate round the word: its padding is a share of the capitals.
+    let pad = caps * 0.45;
+    let plate = Area {
+        x: tag.at[0] - size.x * 0.5 - pad,
+        y: tag.at[1] - caps * 0.5 - pad,
+        w: size.x + pad * 2.0,
+        h: caps + pad * 2.0,
+    };
+    let [r, g, b] = tag.hue.color(theme.palette);
+    let hue = color32([r, g, b, 1.0], 1.0);
+    outline_shape(
+        painter,
+        Outline::Round,
+        plate,
+        0.0,
+        Some(color32(PLATE, 1.0)),
+        Some((hue, STROKE_PX.1)),
+    );
+    let at = pos2(
+        plate.centre()[0] - size.x * 0.5,
+        plate.centre()[1] - size.y * 0.5,
+    );
+    put_text(painter, at, &galley, color.a() as f32 / 255.0);
 }
 
 #[cfg(test)]

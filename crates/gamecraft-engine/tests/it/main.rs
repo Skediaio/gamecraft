@@ -79,6 +79,7 @@ mod parts_cmds;
 mod pause_menu;
 mod penetration;
 mod physics_queries;
+mod plan;
 mod plate_wear;
 mod play_cmds;
 mod prefab_children;

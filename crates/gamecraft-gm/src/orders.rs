@@ -112,6 +112,16 @@ pub fn hold_order(ids: &[EntityId], nav: bool) -> Value {
     params
 }
 
+/// The parameters of `gm.order` sending `ids` back to their posts, where they stand.
+pub fn guard_order(ids: &[EntityId], nav: bool) -> Value {
+    let mut params = json!({
+        "entity": references(ids),
+        "order": "guard",
+    });
+    finish(&mut params, Formation::None, nav);
+    params
+}
+
 /// Puts the formation and the path into an order's parameters.
 fn finish(params: &mut Value, formation: Formation, nav: bool) {
     let Some(object) = params.as_object_mut() else {
@@ -180,6 +190,11 @@ mod tests {
             json!({"entity": [3, 7], "order": "hold"})
         );
         assert_eq!(hold_order(&ids, true)["path"], json!("nav"));
+        assert_eq!(
+            guard_order(&ids, false),
+            json!({"entity": [3, 7], "order": "guard"})
+        );
+        assert_eq!(guard_order(&ids, true)["path"], json!("nav"));
         // Not a number rounds to 0, as a click on nothing would never give.
         assert_eq!(round_cm(f64::NAN), 0.0);
         assert_eq!(round_cm(1.005), 1.0);

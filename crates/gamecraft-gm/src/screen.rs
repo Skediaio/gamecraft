@@ -407,7 +407,9 @@ impl Gm {
 
     /// The screen's panels in a picture (or the window) of `size` pixels, with the pointer
     /// in the same pixels: the catalog's when it is shown, then the top strip, the bottom
-    /// band and the left panel. `None` while the camera is not up or the size is not one.
+    /// band and the left panel, and at the pointer the order bar while it is open and the
+    /// cursor card ([`cursor_card`]). `None` while the camera is not up or the size is not
+    /// one.
     pub fn panels(
         &self,
         world: &World,
@@ -424,7 +426,7 @@ impl Gm {
             return None;
         }
         let caps = caps(h, STRIP_CAPS, self.screen.scale);
-        let mut frame = self.catalog_panel(size, cursor).unwrap_or_default();
+        let mut frame = self.catalog_panel(size, cursor, texts).unwrap_or_default();
         // The catalog stands in for the left panel, and the bottom band starts to its right.
         let catalog_shown = !frame.panels.is_empty();
         let beside = frame
@@ -457,10 +459,23 @@ impl Gm {
                 &mut frame.panels,
             );
         }
-        // The rule holds whatever came: no panel enters the middle of the picture.
+        // The rule holds whatever came: no panel enters the middle of the picture. The order
+        // bar above the press and the cursor's card come after it, where the pointer is: they
+        // are the pointer's own and may stand in the middle.
         let clear = keep_clear(size);
         frame.panels.retain(|p| !meet(&p.area, &clear));
-        frame.pointer = cursor.map(|[x, y]| [x as f32, y as f32]);
+        if let Some(bar) = self.bar_layout(size, texts) {
+            frame.panels.push(bar.panel);
+        }
+        // One card follows the pointer ([`cursor_card`]): the ghost's while a prefab is being
+        // placed, else what the pointer rests on and the preview's refusals, never both.
+        if let Some(card) = self.cursor_card(world, size, pointer, caps, texts) {
+            frame.panels.push(card);
+        }
+        // While the keys move the bar's highlight, it is shown as the pointer over the chip.
+        frame.pointer = self
+            .bar_pointer_for_keys(texts)
+            .or_else(|| cursor.map(|[x, y]| [x as f32, y as f32]));
         Some(frame)
     }
 
@@ -489,6 +504,14 @@ impl Gm {
             (None, None) => t("gm.what.free_camera", &[]),
         };
         let left = format!("{} · {}", t("gm.title", &[]), what);
+        // How many characters in view carry no badge (the badges' cap was reached).
+        let left = match self.not_marked() {
+            0 => left,
+            count => format!(
+                "{left} · {}",
+                t("gm.not_marked", &[("count", json!(count))])
+            ),
+        };
         let weather = self.overview().get("weather").filter(|w| w.is_object());
         let number = |key: &str| {
             weather
@@ -716,6 +739,15 @@ impl Gm {
                 }
             }
         }
+        // The badges chip shows whether the badges are shown (chosen) and hides them.
+        // The badges chip hides and shows the badges; its row is dim while they are hidden
+        // (see `bottom_band`).
+        chips.push(Chip {
+            id: actions::BADGES.into(),
+            key: key(actions::BADGES),
+            verb: t("gm.gm_badges", &[]),
+            click: true,
+        });
         chips.push(Chip {
             id: actions::HELP.into(),
             key: key(actions::HELP),
@@ -785,7 +817,7 @@ impl Gm {
                 detail: String::new(),
                 kind: PanelRowKind::Chip {
                     key: chip.key,
-                    dim: false,
+                    dim: chip.id == actions::BADGES && !self.badges_shown(),
                     click: chip.click,
                 },
             });
@@ -1399,13 +1431,15 @@ mod tests {
     #[test]
     fn the_chips_are_what_can_be_done_now_and_only_that_with_the_host_s_keys() {
         let (mut gm, mut session) = directing();
-        // Nothing selected: place, play, and the keys chip last, unbound.
+        // Nothing selected: place, play, the badges chip, and the keys chip last, both
+        // unbound by default (a pack or the player binds them).
         assert_eq!(
             chip_ids(&gm, &session),
             [
                 "mouse.select",
                 "gm_place",
                 "game_master",
+                "gm_badges",
                 "gm_help",
                 "gm_redo",
                 "gm_undo",
@@ -1420,6 +1454,11 @@ mod tests {
             (String::new(), "false".into())
         );
         assert_eq!(chip_said(&gm, &session, "chip:gm_help").0, "keys");
+        assert_eq!(
+            chip(&gm, &session, "chip:gm_badges"),
+            (String::new(), "false".into())
+        );
+        assert_eq!(chip_said(&gm, &session, "chip:gm_badges").0, "badges");
         // The take-back chips are there, dim, with nothing to take back.
         assert_eq!(
             chip(&gm, &session, "chip:gm_undo"),
@@ -1441,6 +1480,7 @@ mod tests {
                 "gm_formation",
                 "gm_group",
                 "gm_take_over",
+                "gm_badges",
                 "gm_help",
                 "gm_redo",
                 "gm_undo",
@@ -1463,6 +1503,7 @@ mod tests {
                 "mouse.point",
                 "gm_confirm",
                 "mouse.cancel",
+                "gm_badges",
                 "gm_help",
                 "gm_redo",
                 "gm_undo"
@@ -1482,6 +1523,7 @@ mod tests {
             [
                 "gm_confirm",
                 "mouse.cancel",
+                "gm_badges",
                 "gm_help",
                 "gm_redo",
                 "gm_undo"
@@ -1499,13 +1541,14 @@ mod tests {
         );
         let ids = chip_ids(&gm, &session);
         assert_eq!(
-            ids[..6],
+            ids[..7],
             [
                 "mouse.place",
                 "mouse.keep",
                 "gm_rotate",
                 "mouse.turn",
                 "mouse.cancel",
+                "gm_badges",
                 "gm_help"
             ],
             "{ids:?}"

@@ -18,6 +18,12 @@ impl Mode {
     pub(super) fn new(_host: &Host) -> Mode {
         Mode
     }
+
+    /// No pictures: no catalog to give tiles.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pictures(&self) -> Option<Box<dyn gamecraft_automation::Pictures>> {
+        None
+    }
 }
 
 impl Game {
@@ -146,5 +152,30 @@ impl Game {
         _height: u32,
     ) -> Option<gamecraft_render::overlay::OverlayFrame> {
         None
+    }
+
+    /// No tile to draw.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_to_draw(&mut self) -> Option<gamecraft_engine::PrefabShot> {
+        None
+    }
+
+    /// Nothing kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_drawn(
+        &mut self,
+        _shot: &gamecraft_engine::PrefabShot,
+        _rgba: gamecraft_render::model::Rgba,
+    ) -> Option<std::rc::Rc<super::tiles::Tile>> {
+        None
+    }
+
+    /// Nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_failed(&mut self, _shot: &gamecraft_engine::PrefabShot) {}
+
+    /// None.
+    pub fn gm_tiles_drawn(&self) -> usize {
+        0
     }
 }

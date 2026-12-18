@@ -9,17 +9,31 @@
 //! it. Without the cargo feature `game-master` the same hooks do nothing (`no_gm.rs`).
 
 use super::Game;
+#[cfg(not(target_arch = "wasm32"))]
+use super::tiles::{Handle, TILE_PX, Tile, TilePictures};
 use crate::input::InputRecord;
 use gamecraft_automation::Host;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_automation::Pictures;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_engine::PrefabShot;
 use gamecraft_engine::controls::Input;
 use gamecraft_gm::{
     Command, Ctx, Effect, Event, Flight, Gm, KeyCaps, MODE, State, actions, install,
 };
 use gamecraft_math::DVec3;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_render::model::Rgba;
 use gamecraft_render::overlay::OverlayFrame;
 use gamecraft_render::panel::PanelFrame;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_render::panel::PanelRowKind;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{CameraLook, EntityId, World};
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::rc::Rc;
 
 /// A camera the mode reads nothing of: where a context is needed and the window's view is not
 /// (a frame, a mouse button). The mode puts its own camera up from the window's view only on
@@ -47,6 +61,11 @@ pub struct Mode {
     /// The revision of the controls the key caps were handed over at ([`KeyCaps`]): the chips
     /// show the keys as they are bound now.
     keys_at: Option<u64>,
+    /// The pictures of the catalog's tiles ([`super::tiles`]): asked for by the game, drawn
+    /// by the view, one a frame, kept by what the prefab is. A page draws no still: its tiles
+    /// keep their glyphs.
+    #[cfg(not(target_arch = "wasm32"))]
+    tiles: Rc<RefCell<TilePictures>>,
 }
 
 impl Mode {
@@ -58,7 +77,17 @@ impl Mode {
             own_facing: None,
             cursor: None,
             keys_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tiles: Rc::new(RefCell::new(TilePictures::default())),
         }
+    }
+
+    /// The window's pictures for its host, on a native window: the tiles' cache
+    /// ([`Handle`]), which draws a prefab alone and no world on request. `None` on the page:
+    /// a page draws no still (the catalog there keeps the glyphs of its tiles).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pictures(&self) -> Option<Box<dyn Pictures>> {
+        Some(Box::new(Handle(Rc::clone(&self.tiles))))
     }
 }
 
@@ -102,6 +131,10 @@ impl Game {
         let revision = self.host.controls().revision();
         if self.gm.keys_at != Some(revision) {
             self.gm.gm.set_key_labels(KeyCaps::of(self.host.controls()));
+            // The order bar springs at the controls' hold, as the layers give it.
+            self.gm
+                .gm
+                .set_hold_s(self.host.controls().hold_ms() / 1000.0);
             self.gm.keys_at = Some(revision);
         }
         let settings = self.host.session().settings();
@@ -455,9 +488,133 @@ impl Game {
             (w > 0.0 && h > 0.0).then(|| [x / w * size[0], y / h * size[1]])
         });
         let session = self.host.session();
-        self.gm
+        let frame = self
             .gm
-            .panels(session.current_world(), size, pointer, &session.texts())
+            .gm
+            .panels(session.current_world(), size, pointer, &session.texts());
+        // A tile whose picture is drawn names it; the rest keep their glyph.
+        #[cfg(not(target_arch = "wasm32"))]
+        let frame = self.gm_tile_images(frame);
+        frame
+    }
+
+    /// The panels with every tile naming the picture the window drew of its prefab, when it
+    /// did: by prefab id and content hash ([`super::tiles`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn gm_tile_images(&self, mut frame: Option<PanelFrame>) -> Option<PanelFrame> {
+        let session = self.host.session();
+        let world = session.current_world();
+        let tiles = self.gm.tiles.borrow();
+        if let Some(frame) = frame.as_mut() {
+            for row in frame.panels.iter_mut().flat_map(|p| p.rows.iter_mut()) {
+                if let PanelRowKind::Tile { image, .. } = &mut row.kind
+                    && image.is_empty()
+                    && let Some(id) = row.id.strip_prefix("prefab:")
+                {
+                    let content = gamecraft_engine::prefab_content(world, id);
+                    if let Some(tile) = tiles.tile(id, content, TILE_PX) {
+                        *image = tile.path.clone();
+                    }
+                }
+            }
+        }
+        frame
+    }
+
+    /// The next tile the view draws this frame ([`super::tiles`]): the catalog's tiles that
+    /// have no picture yet are asked for, and the oldest ask is given. `None` when every tile
+    /// shown is drawn (or the catalog is closed).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_to_draw(&mut self) -> Option<PrefabShot> {
+        if !self.gm.gm.state().is_camera() {
+            return None;
+        }
+        let mut missing: Vec<(String, u64)> = Vec::new();
+        {
+            let session = self.host.session();
+            let world = session.current_world();
+            let tiles = self.gm.tiles.borrow();
+            if let Some(frame) = self.gm.gm.catalog_panel(
+                self.gm_screen_size(),
+                self.gm_pointer(self.gm_screen_size()),
+                &session.texts(),
+            ) {
+                for row in frame.panels.iter().flat_map(|p| p.rows.iter()) {
+                    if let PanelRowKind::Tile { .. } = &row.kind
+                        && let Some(id) = row.id.strip_prefix("prefab:")
+                    {
+                        let content = gamecraft_engine::prefab_content(world, id);
+                        if tiles.tile(id, content, TILE_PX).is_none() {
+                            missing.push((id.to_string(), content));
+                        }
+                    }
+                }
+            }
+        }
+        let session = self.host.session();
+        let mut tiles = self.gm.tiles.borrow_mut();
+        for (id, _content) in missing {
+            if let Ok(shot) = session.prefab_shot(&id, TILE_PX, 0.0) {
+                tiles.ask(shot);
+            }
+        }
+        tiles.take_asked()
+    }
+
+    /// The size of the picture as last told to the mode, pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn gm_screen_size(&self) -> [f64; 2] {
+        self.gm.cursor.map_or([960.0, 540.0], |(_, [w, h])| {
+            [
+                if w > 0.0 { w } else { 960.0 },
+                if h > 0.0 { h } else { 540.0 },
+            ]
+        })
+    }
+
+    /// The cursor in the picture's pixels, as the panels are laid out with.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn gm_pointer(&self, size: [f64; 2]) -> Option<[f64; 2]> {
+        self.gm.cursor.and_then(|([x, y], [w, h])| {
+            (w > 0.0 && h > 0.0).then(|| [x / w * size[0], y / h * size[1]])
+        })
+    }
+
+    /// What the view drew of a tile's shot: kept by what the prefab is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_drawn(&mut self, shot: &PrefabShot, rgba: Rgba) -> Option<Rc<Tile>> {
+        if !self.gm.gm.state().is_camera() {
+            return None;
+        }
+        Some(self.gm.tiles.borrow_mut().keep(shot, rgba))
+    }
+
+    /// A tile the view could not draw.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_failed(&mut self, shot: &PrefabShot) {
+        self.gm.tiles.borrow_mut().failed(shot);
+    }
+
+    /// How many pictures of the catalog's tiles are drawn, for a test or a tool.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gm_tiles_drawn(&self) -> usize {
+        self.gm.tiles.borrow().drawn_count()
+    }
+
+    /// None: a page draws no still.
+    #[cfg(target_arch = "wasm32")]
+    pub fn gm_tiles_drawn(&self) -> usize {
+        0
+    }
+
+    /// The pixels of the tile whose picture is known as `path` ([`super::tiles::tile_path`]),
+    /// when it is drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gm_tile_pixels(&self, path: &str) -> Option<Rgba> {
+        let tiles = self.gm.tiles.borrow();
+        tiles
+            .drawn()
+            .find_map(|(_, tile)| (tile.path == path).then(|| tile.rgba.clone()))
     }
 
     /// Whether the game master directs now, the free camera up: the screen's panels then

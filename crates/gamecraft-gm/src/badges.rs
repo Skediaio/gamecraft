@@ -221,7 +221,7 @@ fn glyph_of(entity: &Entity, row: Option<&Value>) -> (Glyph, bool) {
 
 /// The key of the order a behaviour follows, the word the one who gave it calls it: a patrol
 /// of one point is a move.
-fn order_key(behaviour: &Behaviour) -> &'static str {
+pub(crate) fn order_key(behaviour: &Behaviour) -> &'static str {
     match behaviour.mode {
         BehaviourMode::Idle => "gm.order_hold",
         BehaviourMode::Guard => "gm.order_guard",
@@ -574,14 +574,59 @@ impl Gm {
         ui_scale: f32,
         texts: &dyn Translate,
     ) -> OverlayFrame {
-        self.lay_out(
+        let mut frame = if self.badges.shown {
+            self.lay_out(
+                shown,
+                &self.badges.in_view,
+                self.badges.unscanned,
+                size,
+                ui_scale,
+                texts,
+            )
+        } else {
+            OverlayFrame::default()
+        };
+        if !self.state.is_camera() {
+            return frame;
+        }
+        let Some([width, height]) = crate::clean_size(size[0], size[1]) else {
+            return frame;
+        };
+        // The preview, the bar's leader and the waypoints are drawn with the badges hidden
+        // too; their tags need the capitals the badges would have had.
+        if !(frame.caps_px.is_finite() && frame.caps_px > 0.0) {
+            frame.caps_px = crate::order_bar::caps_px(width, f64::from(ui_scale));
+        }
+        self.preview_marks(shown, &mut frame);
+        if let Some(leader) = self.bar_leader([width, height], texts) {
+            frame.lines.push(leader);
+        }
+        let chains = self.waypoint_chains();
+        crate::waypoints::chevrons(
+            chains,
+            &self.camera.camera(),
+            [width, height],
+            &mut frame.ground,
+        );
+        crate::waypoints::tags(
+            chains,
             shown,
-            &self.badges.in_view,
-            self.badges.unscanned,
-            size,
-            ui_scale,
+            &self.camera.camera(),
+            [width, height],
             texts,
-        )
+            &mut frame.tags,
+        );
+        frame
+    }
+
+    /// The `gm.overview` row of a character, as the badges got it.
+    pub(crate) fn badge_row_of(&self, id: EntityId) -> Option<&Value> {
+        self.badges.rows.get(&id)
+    }
+
+    /// The group of the badges with `name`.
+    pub(crate) fn badge_group_members(&self, name: &str) -> Option<&crate::waypoints::Group> {
+        self.badges.groups.iter().find(|g| g.name == name)
     }
 
     /// Each frame in the camera: once a second, and at the first frame after the picture's

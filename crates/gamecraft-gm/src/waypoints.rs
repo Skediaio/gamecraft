@@ -7,7 +7,9 @@
 use crate::attributes::{GROUP_TAG_PREFIX, tagged};
 use crate::orders::{references, round_cm};
 use crate::pick;
-use gamecraft_math::DVec3;
+use gamecraft_math::{DVec3, Portable};
+use gamecraft_project::locale::Translate;
+use gamecraft_render::overlay::{Hue, Ink, Tag, WorldLine};
 use gamecraft_render::{Camera, Tracer, TracerLook};
 use gamecraft_world::{BehaviourMode, Entity, EntityId, World};
 use serde_json::{Value, json};
@@ -35,6 +37,21 @@ const LIFT_M: f64 = 0.08;
 const FOLLOWED_RGB: [f64; 3] = [0.2, 0.9, 1.0];
 /// The colour of the orders that wait.
 const WAITING_RGB: [f64; 3] = [1.0, 0.8, 0.2];
+/// How far a stop's tag floats above its mark's top, metres, and its plate's least distance
+/// from the mark, pixels.
+const TAG_ABOVE_M: f64 = POST_M + 0.5;
+/// Half a chevron's arms, metres, and the angle they make with the leg.
+const CHEVRON_HALF_M: f64 = 0.45;
+const CHEVRON_ANGLE_RAD: f64 = 0.6;
+/// Most chevrons on one leg, and the leg's length on the screen between two of them, pixels
+/// (the design's forty).
+const MAX_CHEVRONS: usize = 12;
+const CHEVRON_EVERY_PX: f64 = 40.0;
+/// The chevrons' thickness, pixels.
+const CHEVRON_PX: f32 = 1.0;
+/// The hue of the order followed and of the orders that wait, through the palette.
+const FOLLOWED_HUE: Hue = Hue::Friend;
+const WAITING_HUE: Hue = Hue::Warning;
 
 /// The parameters of an order with `queue: true`: it waits behind the ones before it.
 pub fn queued(mut params: Value) -> Value {
@@ -241,6 +258,131 @@ pub fn lines(chains: &[Chain], out: &mut Vec<Tracer>) {
             }
             last = stop.at;
         }
+    }
+}
+
+/// The word of the order a chain follows (`move` for a route of one point, else `patrol`),
+/// from its first member's behaviour.
+pub fn followed_word(world: &World, chain: &Chain) -> &'static str {
+    let key = chain
+        .members
+        .first()
+        .and_then(|id| world.entity(*id))
+        .and_then(Entity::behaviour)
+        .map(crate::badges::order_key)
+        .unwrap_or("gm.order_hold");
+    key.strip_prefix("gm.order_").unwrap_or("hold")
+}
+
+/// The tags of `chains` in the picture of `camera`, a window of `size` pixels: over each
+/// waiting order's stops its number (1 for the first that waits), over the followed order's
+/// stops its word; the number's plate is outlined in the `warning` role and the word's in
+/// the player's side's hue. A stop out of the picture has no tag.
+pub fn tags(
+    chains: &[Chain],
+    world: &World,
+    camera: &Camera,
+    size: [f64; 2],
+    texts: &dyn Translate,
+    out: &mut Vec<Tag>,
+) {
+    for chain in chains {
+        for stop in &chain.stops {
+            let Some([x, y]) = pick::pixel(camera, stop.at + DVec3::Y * TAG_ABOVE_M, size) else {
+                continue;
+            };
+            let (text, hue) = if stop.order == 0 {
+                (
+                    texts.text(&format!("gm.order_{}", followed_word(world, chain)), &[]),
+                    FOLLOWED_HUE,
+                )
+            } else {
+                (stop.order.to_string(), WAITING_HUE)
+            };
+            out.push(Tag {
+                text,
+                at: [x as f32, y as f32],
+                hue,
+            });
+        }
+    }
+}
+
+/// The direction chevrons of `chains` on the ground, in the picture of `camera`, a window of
+/// `size` pixels: along each leg from a stop to the next, one every [`CHEVRON_EVERY_PX`]
+/// pixels of the leg as it is drawn (so at least one, and at most [`MAX_CHEVRONS`]), pointing
+/// the way the orders are walked, in the leg's hue; a patrol's closing leg too. A leg with an
+/// end out of the picture gets one in its middle.
+pub fn chevrons(chains: &[Chain], camera: &Camera, size: [f64; 2], out: &mut Vec<WorldLine>) {
+    for chain in chains {
+        let mut last = chain.from;
+        for stop in &chain.stops {
+            let ink = if stop.order == 0 {
+                Ink::Hue(FOLLOWED_HUE)
+            } else {
+                Ink::Hue(WAITING_HUE)
+            };
+            leg(last, stop.at, ink, camera, size, out);
+            // A patrol's loop closes: the last point points back to the first.
+            if let Some(first) = stop.closes.and_then(|i| chain.stops.get(i)) {
+                leg(stop.at, first.at, ink, camera, size, out);
+            }
+            last = stop.at;
+        }
+    }
+    fn leg(
+        from: DVec3,
+        to: DVec3,
+        ink: Ink,
+        camera: &Camera,
+        size: [f64; 2],
+        out: &mut Vec<WorldLine>,
+    ) {
+        let lift = DVec3::Y * LIFT_M;
+        let line = to - from;
+        let length = line.length();
+        if !(length.is_finite() && length > 0.01) {
+            return;
+        }
+        let way = line / length;
+        // The leg's length on the screen, from its ends; a leg of the world that is foreshortened
+        // gets fewer chevrons, as it is shorter to the eye.
+        let drawn = match (
+            pick::pixel(camera, from, size),
+            pick::pixel(camera, to, size),
+        ) {
+            (Some(a), Some(b)) => {
+                let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+                Some((dx * dx + dy * dy).sqrt())
+            }
+            _ => None,
+        };
+        let count = match drawn {
+            Some(px) if px.is_finite() => {
+                ((px / CHEVRON_EVERY_PX).floor() as usize).clamp(1, MAX_CHEVRONS)
+            }
+            _ => 1,
+        };
+        for k in 0..count {
+            let at = (k as f64 + 0.5) / count as f64;
+            chevron(from + line * at + lift, way, ink, out);
+        }
+    }
+}
+
+/// A chevron at `at` on the ground, pointing along `way` (unit, horizontal): two arms
+/// meeting at its tip.
+fn chevron(at: DVec3, way: DVec3, ink: Ink, out: &mut Vec<WorldLine>) {
+    let side = DVec3::new(-way.z, 0.0, way.x);
+    let (sin, cos) = CHEVRON_ANGLE_RAD.psin_cos();
+    for sign in [-1.0, 1.0] {
+        let arm = way * -cos * CHEVRON_HALF_M + side * (sign * sin * CHEVRON_HALF_M);
+        out.push(WorldLine {
+            from: (at + arm).to_array(),
+            to: at.to_array(),
+            ink,
+            width_px: CHEVRON_PX,
+        });
     }
 }
 

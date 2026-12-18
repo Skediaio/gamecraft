@@ -7,7 +7,7 @@
 //! catalogue; a renderer is handed the world, its height field and the view revision.
 
 use crate::fields::Fields;
-use gamecraft_engine::Session;
+use gamecraft_engine::{PrefabShot, Session};
 use gamecraft_project::streaming::{StreamCost, StreamingReport, StreamingSettings};
 use gamecraft_project::{MapNotes, MapSheet, Project};
 use gamecraft_world::{CameraMode, EntityId, FireMode, HeightField, World, WorldCamera};
@@ -1065,6 +1065,25 @@ pub trait Pictures {
         request: &RenderRequest,
     ) -> Result<Rendered, String>;
 
+    /// Whether these pictures draw a world from a request ([`Pictures::render`]): the command
+    /// line's do. A window's draw the frames of its own window and a prefab alone for its
+    /// catalog ([`Pictures::prefab`]), not a world on request, and say so here: `view.render`,
+    /// `attachment.posed` and `view.streaming` are then refused for that host as for one
+    /// without pictures. The default says yes.
+    fn draws_worlds(&self) -> bool {
+        true
+    }
+
+    /// Draws the prefab alone that `prefab.picture` describes ([`PrefabShot`], made by
+    /// `gamecraft_engine::Session::prefab_shot`): `size_px` pixels square, the world of the
+    /// shot from its camera, at the clock 0, as a picture of a world is drawn
+    /// ([`Pictures::render`] with nothing of a running simulation in the request). The default
+    /// is exactly that, so pictures that draw worlds on request need nothing more; a window's
+    /// pictures draw it their own way, with a renderer of their own.
+    fn prefab(&mut self, shot: &PrefabShot) -> Result<Rendered, String> {
+        self.render(&shot.world, None, shot.revision(), &prefab_request(shot))
+    }
+
     /// Poses `world` as a picture drawn with `request` now would (the same bodies, hands and
     /// clock; nothing is kept as a picture) and gives the frames [`PoseRequest`] asks for:
     /// a socket's as the animation and the weapon pose put it, beside which the host gives the
@@ -1157,6 +1176,58 @@ pub trait Pictures {
     /// it as `gamecraft_render::WorldRenderer::set_far_level_cache`. The default keeps nothing.
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
         let _ = (cache, writable);
+    }
+}
+
+/// The request a picture of a prefab alone is drawn with ([`Pictures::prefab`]): the shot's
+/// size and camera, the clock at 0, and nothing of a running world (no bodies, no effects, no
+/// interface).
+fn prefab_request(shot: &PrefabShot) -> RenderRequest {
+    RenderRequest {
+        width: shot.size_px,
+        height: shot.size_px,
+        camera: CameraRequest::LookAt {
+            position: shot.camera.position,
+            target: shot.camera.target,
+            fov_y_deg: shot.camera.fov_y_deg,
+        },
+        time_s: 0.0,
+        natural: None,
+        hidden: None,
+        aiming: false,
+        aim_zoom: 1.0,
+        reload: None,
+        down: None,
+        lying: 0.0,
+        focus: 0.0,
+        held_view: false,
+        map: None,
+        shadow_filter: None,
+        shadow_radius_m: None,
+        exposure: None,
+        reloads: Vec::new(),
+        downs: Vec::new(),
+        plays: Vec::new(),
+        bodies: Vec::new(),
+        wheels: Vec::new(),
+        mounts: Vec::new(),
+        ruts: None,
+        hands: Default::default(),
+        lamps: Default::default(),
+        lamp_look: None,
+        reveals: Vec::new(),
+        parts: Default::default(),
+        tracers: Vec::new(),
+        marks: Vec::new(),
+        shots: Vec::new(),
+        effects: Vec::new(),
+        wind: [0.0; 3],
+        tick: 0,
+        hud: None,
+        debug_shapes: Default::default(),
+        ui: None,
+        menu: None,
+        look: None,
     }
 }
 

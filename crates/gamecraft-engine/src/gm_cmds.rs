@@ -4,7 +4,9 @@
 //! or a squad at a time, on a running world as on the document. A squad ordered in a
 //! formation gets, each character, the places of its slot around the point, or around every
 //! point of the route. With `path: "nav"` an order walks the navigation mesh: the engine plans
-//! the way (`crate::walk`) and the answer says what became of it.
+//! the way (`crate::walk`) and the answer says what became of it. The parameters of an order
+//! are read once for the command ([`asked`]) and what it would give each character is computed
+//! once ([`planned`]): `query.plan` (`plan_cmds.rs`) answers the same without giving it.
 
 use crate::error::{CommandError, bad, failed};
 use crate::nav_cmds::{character_agent, standing_place};
@@ -19,7 +21,7 @@ use gamecraft_sim::perception::{
     DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
 };
 use gamecraft_sim::stance::look_yaw_deg;
-use gamecraft_sim::{BrainState, Sim, Walk, ray};
+use gamecraft_sim::{BrainState, Sim, Stretch, Walk, ray};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
     Behaviour, BehaviourMode, Component, Entity, EntityId, MAX_QUEUED_ORDERS, QueuedOrder,
@@ -851,7 +853,7 @@ pub(crate) fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityI
 }
 
 /// `route` as points [x, z].
-fn route_param(p: &Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
+pub(crate) fn route_param(p: &Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
     let Some(v) = p.value("route") else {
         return Ok(None);
     };
@@ -877,7 +879,7 @@ fn route_param(p: &Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
 
 /// The heading (degrees) of a formation at a point: the one given, or else the direction from
 /// `from` to the point when they are apart.
-fn heading(facing_deg: Option<f64>, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
+pub(crate) fn heading(facing_deg: Option<f64>, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
     if let Some(f) = facing_deg {
         return Some(f);
     }
@@ -908,7 +910,7 @@ fn slot_offset(shape: &str, i: usize, n: usize, s: f64) -> (f64, f64) {
 /// point is `facing_deg`, or the direction from the middle of the squad (as it stands now)
 /// to it, or else that of the route's last leg; at every next point it is the direction from
 /// the point before, so the squad walks its legs abreast.
-fn formation_routes(
+pub(crate) fn formation_routes(
     world: &World,
     targets: &[EntityId],
     route: &[[f64; 2]],
@@ -967,9 +969,96 @@ fn formation_routes(
     Ok(out)
 }
 
-fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+/// An order's parameters as `gm.order` reads them, checked once for the command and for
+/// `query.plan`, which answers what the command would do without doing it. The refusals are
+/// the command's own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Asked<'a> {
+    /// The order: `patrol`, `move`, `hold` or `guard`.
+    pub what: &'a str,
+    /// The patrol's points, when given.
+    pub route: Option<Vec<[f64; 2]>>,
+    /// The move's point, when given.
+    pub point: Option<[f64; 2]>,
+    /// The formation's name, when there is one.
+    pub formation: Option<&'a str>,
+    /// The formation's heading, degrees, when given.
+    pub facing_deg: Option<f64>,
+    /// The formation's spacing, metres.
+    pub spacing_m: f64,
+    /// The stance the characters keep, when given.
+    pub stance: Option<&'a str>,
+    /// Whether the order waits behind the ones the characters have.
+    pub queue: bool,
+    /// How they walk, when the order says.
+    pub style: Option<WalkStyle>,
+    /// The characters the order names, in the order given: the first leads a formation.
+    pub targets: Vec<EntityId>,
+}
+
+impl Asked<'_> {
+    /// The squad's route: a move's point, or a patrol's given route when in a formation
+    /// (one route for the whole squad, each to its own place of it).
+    pub(crate) fn squad_route(&self) -> Vec<[f64; 2]> {
+        match (self.what.as_bytes(), &self.route) {
+            (b"move", _) => self.point.into_iter().collect(),
+            (b"patrol", Some(r)) if self.formation.is_some() => r.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The route of each member of a squad that moves in a formation ([`formation_routes`]),
+    /// or `None` without a formation. Refused as the command is when a place falls outside
+    /// the world's coordinates.
+    pub(crate) fn member_routes(
+        &self,
+        world: &World,
+    ) -> Result<Option<Vec<Vec<[f64; 2]>>>, CommandError> {
+        let Some(shape) = self.formation else {
+            return Ok(None);
+        };
+        formation_routes(
+            world,
+            &self.targets,
+            &self.squad_route(),
+            shape,
+            self.spacing_m,
+            self.facing_deg,
+        )
+        .map(Some)
+    }
+
+    /// The heading of the squad's formation at its first point, degrees, or `None` without a
+    /// formation or without a route: what a preview orients itself by.
+    pub(crate) fn heading_deg(&self, world: &World) -> Option<f64> {
+        let shape = self.formation?;
+        if !matches!(shape, "line" | "wedge" | "column") {
+            return None;
+        }
+        let route = self.squad_route();
+        let first = route.first()?;
+        let n = self.targets.len();
+        if n == 0 {
+            return None;
+        }
+        let mut middle = [0.0; 2];
+        for id in &self.targets {
+            if let Some(e) = world.entity(*id) {
+                middle[0] += e.position[0] / n as f64;
+                middle[1] += e.position[2] / n as f64;
+            }
+        }
+        let last = route.last().copied().unwrap_or(*first);
+        heading(self.facing_deg, middle, *first).or_else(|| heading(None, last, *first))
+    }
+}
+
+/// Reads and checks the parameters of an order as `gm.order` takes them (`order`, `route`,
+/// `point`, `formation`, `spacing_m`, `facing_deg`, `stance`, `queue`, `path`) and names its
+/// characters ([`order_targets`]). Every refusal names the parameter.
+pub(crate) fn asked<'p>(world: &World, p: &Params<'p>) -> Result<Asked<'p>, CommandError> {
     let what = p.str("order")?.ok_or_else(|| bad("missing `order`"))?;
-    let route = route_param(&p)?;
+    let route = route_param(p)?;
     let point = p.point2("point")?;
     let formation = p.str("formation")?;
     let facing_deg = p.f64("facing_deg")?;
@@ -1025,49 +1114,67 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "the order move needs `point`, the ground point [x, z] to go to",
         ));
     }
-    let targets = order_targets(&edit.world, &p)?;
-    let squad_route: Vec<[f64; 2]> = match (what.as_bytes(), &route) {
-        (b"move", _) => point.into_iter().collect(),
-        (b"patrol", Some(r)) if formation.is_some() => r.clone(),
-        (b"patrol", None) if formation.is_some() => {
-            return Err(bad(
-                "a patrol in a formation needs `route`: one route for the whole squad",
-            ));
-        }
-        _ => Vec::new(),
-    };
-    let routes = formation
-        .map(|shape| {
-            formation_routes(
-                &edit.world,
-                &targets,
-                &squad_route,
-                shape,
-                spacing_m,
-                facing_deg,
-            )
-        })
-        .transpose()?;
-    let mut ordered = Vec::new();
-    let mut walked = false;
-    for (i, id) in targets.into_iter().enumerate() {
+    let targets = order_targets(world, p)?;
+    if what == "patrol" && formation.is_some() && route.is_none() {
+        return Err(bad(
+            "a patrol in a formation needs `route`: one route for the whole squad",
+        ));
+    }
+    Ok(Asked {
+        what,
+        route,
+        point,
+        formation,
+        facing_deg,
+        spacing_m,
+        stance,
+        queue,
+        style,
+        targets,
+    })
+}
+
+/// One character's order as `gm.order` would set it, before anything is set: its mode, its
+/// route, how it walks and the orders that wait behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Planned {
+    /// The character.
+    pub id: EntityId,
+    /// Its name.
+    pub name: String,
+    /// Its mode from then on.
+    pub mode: BehaviourMode,
+    /// Its route: its own place of the formation around every point, in a formation.
+    pub route: Vec<[f64; 2]>,
+    /// How it walks.
+    pub path: WalkStyle,
+    /// The orders waiting behind the one it follows, as the order leaves them.
+    pub queue: Vec<QueuedOrder>,
+}
+
+/// What an order would give each character it names, in the order given: [`asked`] read, its
+/// routes computed ([`Asked::member_routes`]), without setting a thing. Refused as the
+/// command is. [`order`] sets it; `query.plan` answers it.
+pub(crate) fn planned(world: &World, asked: &Asked<'_>) -> Result<Vec<Planned>, CommandError> {
+    let routes = asked.member_routes(world)?;
+    let mut out = Vec::with_capacity(asked.targets.len());
+    for (i, id) in asked.targets.iter().copied().enumerate() {
         let own = routes
             .as_ref()
             .map_or(Vec::new(), |rs| rs.get(i).cloned().unwrap_or_default());
-        let entity = edit
-            .world
-            .entity_mut(id)
+        let entity = world
+            .entity(id)
             .ok_or_else(|| failed(format!("no entity {id}")))?;
         let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
         let followed = QueuedOrder {
             mode: b.mode,
             route: b.route.clone(),
         };
-        match what {
+        match asked.what {
             "patrol" => {
-                if formation.is_some() {
+                if asked.formation.is_some() {
                     b.route = own;
-                } else if let Some(r) = &route {
+                } else if let Some(r) = &asked.route {
                     b.route.clone_from(r);
                 }
                 if b.route.is_empty() {
@@ -1077,33 +1184,34 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                     )));
                 }
                 b.mode = BehaviourMode::Patrol;
-                if let Some(style) = style {
+                if let Some(style) = asked.style {
                     b.path = style;
                 }
             }
             "move" => {
-                b.route = if formation.is_some() {
+                b.route = if asked.formation.is_some() {
                     own
                 } else {
-                    point.into_iter().collect()
+                    asked.point.into_iter().collect()
                 };
                 b.mode = BehaviourMode::Patrol;
-                if let Some(style) = style {
+                if let Some(style) = asked.style {
                     b.path = style;
                 }
             }
             "hold" => {
                 b.mode = BehaviourMode::Idle;
-                if let Some(style) = style {
+                if let Some(style) = asked.style {
                     b.path = style;
                 }
             }
             "guard" => {
                 b.mode = BehaviourMode::Guard;
-                if let Some(style) = style {
+                if let Some(style) = asked.style {
                     b.path = style;
                 }
             }
+            // `asked` lets the four orders through.
             other => {
                 return Err(bad(format!(
                     "`order` is \"{}\"; it must be one of {}",
@@ -1112,17 +1220,17 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 )));
             }
         }
-        if queue {
+        if asked.queue {
             // The order waits its turn: the behaviour keeps what it follows, unless that has
             // no end and nothing waits, when the new order is the next at once.
-            let asked = QueuedOrder {
+            let asked_order = QueuedOrder {
                 mode: b.mode,
                 route: std::mem::take(&mut b.route),
             };
             match b.queue.last() {
                 None if !followed.ends() => {
-                    b.mode = asked.mode;
-                    b.route = asked.route;
+                    b.mode = asked_order.mode;
+                    b.route = asked_order.route;
                 }
                 Some(last) if !last.ends() => {
                     return Err(bad(format!(
@@ -1144,17 +1252,45 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 _ => {
                     b.mode = followed.mode;
                     b.route = followed.route;
-                    b.queue.push(asked);
+                    b.queue.push(asked_order);
                 }
             }
         } else {
             b.queue.clear();
         }
+        out.push(Planned {
+            id,
+            name: entity.name.clone(),
+            mode: b.mode,
+            route: b.route,
+            path: b.path,
+            queue: b.queue,
+        });
+    }
+    Ok(out)
+}
+
+fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let asked = asked(&edit.world, &p)?;
+    let plans = planned(&edit.world, &asked)?;
+    let mut ordered = Vec::new();
+    let mut walked = false;
+    for plan in plans {
+        let id = plan.id;
+        let entity = edit
+            .world
+            .entity_mut(id)
+            .ok_or_else(|| failed(format!("no entity {id}")))?;
+        let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
+        b.mode = plan.mode;
+        b.route = plan.route;
+        b.path = plan.path;
+        b.queue = plan.queue;
         walked |= b.path == WalkStyle::Nav && b.mode == BehaviourMode::Patrol;
         let waiting = (!b.queue.is_empty()).then(|| queue_json(&b.queue));
         let mut summary = json!({
             "id": id.0,
-            "name": entity.name,
+            "name": plan.name,
             "mode": b.mode.name(),
             "route": b.route,
             "path": b.path.name(),
@@ -1163,7 +1299,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             object.insert("queue".into(), waiting);
         }
         entity.set_component(Component::Behaviour(b));
-        if let Some(stance) = stance {
+        if let Some(stance) = asked.stance {
             // The order is a tag: `stance:crouch`, `stance:prone`; `stand` takes it off.
             let had = entity.tags().to_vec();
             let mut tags = Tags {
@@ -1185,7 +1321,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         entity
             .validate()
-            .map_err(|e| bad(format!("entity {id} (\"{}\"): {e}", entity.name)))?;
+            .map_err(|e| bad(format!("entity {id} (\"{}\"): {e}", plan.name)))?;
         ordered.push(summary);
     }
     // The ways over the mesh are planned once the running world took the order: the answer
@@ -1256,21 +1392,39 @@ fn describe_walks(result: &mut Value, session: &mut Session) {
 }
 
 /// A handed route of corners as the answers print it.
-fn walk_json(walk: &Walk) -> Value {
-    let blocked = walk.stretches().iter().find_map(|s| s.blocked.as_deref());
+pub(crate) fn walk_json(walk: &Walk) -> Value {
+    stretches_json(walk.stretches())
+}
+
+/// A planned route of corners as the answers print it ([`walk_json`] of a walk made of them):
+/// whether every stretch has a way, how many stretches, corners and links, the length from
+/// the first corner to the last of each stretch, and why a stretch has no way.
+pub(crate) fn stretches_json(stretches: &[Stretch]) -> Value {
+    let blocked = stretches.iter().find_map(|s| s.blocked.as_deref());
+    let mut length_m = 0.0;
+    for stretch in stretches {
+        let mut previous: Option<[f64; 2]> = None;
+        for &[x, z] in &stretch.corners {
+            if let Some([px, pz]) = previous {
+                let (dx, dz) = (x - px, z - pz);
+                length_m += (dx * dx + dz * dz).sqrt();
+            }
+            previous = Some([x, z]);
+        }
+    }
     json!({
         "ok": blocked.is_none(),
-        "stretches": walk.stretches().len(),
-        "corners": walk.corner_count(),
-        "links": walk.link_count(),
-        "length_m": round_mm(walk.length_m()),
+        "stretches": stretches.len(),
+        "corners": stretches.iter().map(|s| s.corners.len()).sum::<usize>(),
+        "links": stretches.iter().map(|s| s.link_count()).sum::<usize>(),
+        "length_m": round_mm(length_m),
         "reason": blocked,
     })
 }
 
 /// Why a character that asks for the mesh got no way: no ground to plan over, or a character
 /// that is not an agent a mesh can be built for.
-fn no_walk_reason(session: &Session, entity: &Entity) -> Option<String> {
+pub(crate) fn no_walk_reason(session: &Session, entity: &Entity) -> Option<String> {
     if standing_place(entity).is_none() {
         return Some(
             "the character stands beyond a million metres from the origin, where no place is; \

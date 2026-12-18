@@ -2,7 +2,9 @@
 
 Designed 2026-12-18 on `docs/gm-visual`. Card 1, the frame (§7: the strips, the chips, the
 journal line, the take-back chips and the keys panel), and card 2, the badges (§2), are built on
-it (2026-12-18); cards 3 to 5 are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
+it (2026-12-18), card 3, the orders (§3), on 2026-12-11, and card 5, Placing (§5: the catalog as
+tiles with the pictures the window draws of `prefab.picture`, the ghost's bold front and
+arrowhead, the reason at the cursor), too (2026-12-18); card 4 is not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
 window sees and does while players play. It is written against the two halves that exist on
 branches, `feat/gm-direct` (49ce70f, steering, this worktree) and `feat/gm-place` (a0c9344,
 placing, read in `gamecraft-gmplace`), as the one screen they make together; a path of the
@@ -317,6 +319,46 @@ A stop is dragged, and taken off with Ctrl and a right-click, as today (`direct.
 `438-468`). Resting on it, the cursor card says `waypoint 2 · drag to move it · Ctrl and a
 right-click takes it off`.
 
+### What is built (2026-12-11)
+
+Card 3 is built in `crates/gamecraft-gm/src/order_bar.rs` (the bar, the preview, the cursor
+card), `waypoints.rs` (`tags`, `chevrons`) and `crates/gamecraft-engine/src/plan_cmds.rs`
+(`query.plan`), with these choices:
+
+- **The bar's time** is the controls' hold: the window hands `ActionMap::hold_ms` over
+  (`Gm::set_hold_s`, 200 ms in the engine's defaults, a pack's or the player's `hold_ms` in a
+  controls file); the mode's own `ORDER_BAR_S` is 0.18 s where no host says. The bar's keys are
+  the chips' (`H` hold, `T` patrol); move is the right button's own and guard has no key. Its
+  chips are laid out as a panel above the press with a leader to the point; a chosen chip is a
+  `PanelRowKind::Chosen`, in the `objective` role. Enter on a how, shape or gap chip sends the
+  chosen order in that way, as a release on it does. From `gmbadges-review.md`: `gm_badges` is an
+  action of the game master's group, unbound by default, and the chips' `badges` chip (dim while
+  the badges are hidden) is its key; the top strip's left segment ends in `+N not marked`.
+- **The preview** is asked through `query.plan` with `gm.order`'s own parameters (`entity`,
+  `order`, `point`, `formation`, `path`, `queue`, `spacing_m`): the same asks, the same refusals.
+  Its answer is `{order, queue, heading_deg, places: [{id, name, mode, at, route, path, walk, way,
+  eta_s}], ways_omitted}`: `at` is the character's slot, `walk` what `gm.order` would answer
+  (`{ok, stretches, ...}`, `{ok: false, reason}` or `{straight: true}`), `way` the corners on
+  the ground, `eta_s` the time at walking speed. Sixteen characters at most (`PREVIEW_MAX`; the
+  command plans thirty-two), one ask when the cursor rests, again when the point moved a metre
+  or the order changed, five times a second at most. The places are hollow discs in the dim ink
+  with the way as dashes; a refused place is crossed in the `warning` role, and the cursor card
+  (the one panel at the pointer, §5) names the character and the reason in the player's words
+  (2026-12-18, batch17): a key per refusal kind (`gm.refusal.*`: no way there, no ground
+  there, outside the world, it stands on no walkable ground; any other sentence keeps its first
+  clause), one line for all when every character is refused the same way (`2 characters: no
+  way there`), one per character otherwise, three at most and a count. The engine's sentence
+  is not changed: it stays what `query.plan` answers an agent.
+- **The cursor card** rests on a character's or a group's badge: name, side, health (`80 of
+  100`), the order and how many wait, the group, the stance, from the `gm.overview` row and the
+  world; over a waypoint, its number and how it is moved. It is the one card at the pointer,
+  the ghost's while a prefab is placed (§5).
+- **Waypoints**: a stop of an order that waits carries its number as a tag (`Tag`, a small plate
+  in the `warning` role) above its mark, the order followed its word in the player's side's hue;
+  the chevrons stand every forty pixels of each leg as it is drawn, at most twelve a leg, and
+  a patrol's closing leg has one too. Open of this section: a leg drawn along the corners of
+  the way, the legs that wait dashed and half as bright, and the blocked end of a leg.
+
 ## 4. The inspector and the world panel as controls
 
 The rows are data already: a label, a value and the commands for less, for more and to act (`Row`,
@@ -376,10 +418,11 @@ A refusal (a command's error) is the panel's **foot line** in the `warning` role
 
 The catalog keeps its groups, its search and its hit-tested rows
 (`feat/gm-place` `crates/gamecraft-gm/src/catalog.rs:122-267`), and its rows become **tiles**: a
-square picture of the prefab, its name under it, the count of its instances in a corner, four or
-five tiles across the 27 % panel, the search above, the groups as headings. With five prefabs the
-panel is as short as five tiles instead of a mostly empty column; with a hundred it scrolls. The
-arrows walk the tiles in reading order.
+square picture of the prefab, its name under it (centred, cut with an ellipsis before the tile's
+edge), the count of its instances in a corner, four or five tiles across the 27 % panel, the
+search above, the groups as headings. With five prefabs the panel is as short as five tiles
+instead of a mostly empty column; with a hundred it scrolls. The arrows walk the tiles in reading
+order.
 
 The picture is **rendered by the engine**: the prefab alone, standing at the origin of an empty
 world on a plain backdrop, seen from a fixed three-quarter view that frames its reach and height
@@ -432,6 +475,11 @@ steep, or an entity within the footprint. From the moment the ghost is red, befo
   style with its name, so the game master sees *what* stands in the way, not only its name.
 
 A click there is refused, as now. Open: pointing out the nearest place where it can stand.
+
+**One card follows the pointer** (2026-12-18, batch17): the ghost's while a prefab is being
+placed, otherwise what the pointer rests on and the refusals of the preview (§3), beside and
+below the pointer and turned back at the window's edges. Never both at once: the ghost has the
+pointer while one is under it.
 
 ## 6. Feedback
 
