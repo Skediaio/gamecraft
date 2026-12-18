@@ -399,22 +399,28 @@ of what the browser says the device has (256 MiB by default, `?memory=<MiB>` ove
 the radius in force is chosen at every view as the largest whose round of cells fits it, by
 what the host was told each cell holds, counted and never timed; the view's own cell alone
 comes in over the budget, and `view.streaming` sets `memory_bytes` for any host and reports
-the choice. Also 2026-12-16, the window: a world saved in cells records where its start view
-stands (`start` in `world.json`, written by `project.save`: the player's character, else the
-camera the world names), `project.open {at_start}` reads the cells round it first, and the
-window opens a project that way and says how many cell files it read first
-(`decisions.md`, *A world in cells records where it starts*). Reading off the frame
-(2026-12-16): the native window reads the files of the models a world shows on threads of its
-own and reads the models there too, a live frame takes what is in and neither reads nor
-waits, a hand-over arrives whole and in the order asked whichever read finished first, and a
-model read ahead is used only when the renderer holds the very files it saw, so the picture
-is the one a window that reads on its frames draws, byte for byte; a picture on demand and a
-window's first frame wait for the reader. Open: a frame of the window drawn from the part
-while the rest is read on a thread (its first frame still waits for the whole), the cells'
-own files and a model's images read off the frame, a page that fetches a project's cells,
-and the browser fetching while frames are drawn, a budget for the records of the cells that
-come in and what a player may read under residency, and the cells a camera's frustum meets
-(`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+the choice. Also 2026-12-16, the window: a world saved in cells records where its start view stands
+(`start` in `world.json`, written by `project.save`: the player's character, else the camera the
+world names), `project.open {at_start}` reads the cells round it first, and the window opens a
+project that way and says how many cell files it read first (`decisions.md`, *A world in cells
+records where it starts*). Reading off the frame (2026-12-16): the native window reads the files of
+the models a world shows on threads of its own and reads the models there too, a live frame takes
+what is in and neither reads nor waits, a hand-over arrives whole and in the order asked whichever
+read finished first, and a model read ahead is used only when the renderer holds the very files it
+saw, so the picture is the one a window that reads on its frames draws, byte for byte; a picture on
+demand and a window's first frame wait for the reader. Also 2026-12-16, the cells a camera's frustum
+meets: with `frustum_far_m` the streamer takes where the camera looks (the renderer says it at every
+frame and picture) and wants the cells of the round ahead of the camera before those behind it, then
+the cells the frustum meets beyond the radius up to that distance, within the same budgets in cells,
+bytes and memory; the round stays the floor, a cell the frustum meets stays until it is beyond the
+far distance and the band or out of a wedge 15 degrees wider, and `view.streaming` sets and reports
+it (`frustum`). Off by default; open in it: the footprint of a camera that looks steeply down, and
+the window turning it on by itself (`design/streaming.md`, *The cells a camera's frustum meets*).
+Open: a frame of the window drawn from the part while the rest is read on a thread (its first frame
+still waits for the whole), the cells' own files and a model's images read off the frame, a page
+that fetches a project's cells, and the browser fetching while frames are drawn, a budget for the
+records of the cells that come in and what a player may read under residency (`design/streaming.md`;
+`decisions.md`, *Streaming keeps the picture resident, never the
 simulation*, *A client keeps the records of its resident cells*, *A page chooses its
 streaming radius from a memory budget*, *A world in cells records where it starts*, *A
 window reads its models' files on threads of its own*).

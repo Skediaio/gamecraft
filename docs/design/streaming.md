@@ -8,7 +8,9 @@ leaves drops them, and a live frame's budget is in bytes. A project is opened fr
 files round the view since 2026-12-11 (*Opening from the cells' files*, below), and a
 network client's document is a view of its resident cells since 2026-12-11 (*A client's
 resident set*, below), and the page in a browser chooses its radius from a memory budget
-since 2026-12-11 (*The browser*, below). The rest of step 2 is *(planned)*; everything named
+since 2026-12-11 (*The browser*, below), and the cells a camera's frustum meets are wanted
+first and kept longer since 2026-12-16 (*The cells a camera's frustum meets*, below). The
+rest of step 2 is *(planned)*; everything named
 here that does not exist yet is marked.
 
 ## What it is, and what it is not
@@ -91,8 +93,9 @@ The view stands at a point on the ground (its x and z; the height is not looked 
   the ground stands over a point of its own: the cells kept are those round that point,
   whatever the camera looks at. A picture from far above (an overview, a drone's) needs a
   radius that reaches what it shows, or streaming off; a view on foot, from a vehicle or from
-  a third person's camera a few metres back never notices. Keeping the cells the camera's
-  frustum meets, up to its far plane, is a change for step 2.
+  a third person's camera a few metres back never notices. With `frustum_far_m` the cells
+  the camera's frustum meets are kept too, beyond the radius (*The cells a camera's frustum
+  meets*, below); the round stays the floor.
 
 | Constant | Value | Why |
 |---|---|---|
@@ -213,7 +216,10 @@ them), the radius in force (`radius_in_force_m`: the setting's, or the budget's 
 the view stands, the cells that are resident (`[[x, z], ...]`) and those that wait, what they
 hold on the host (`resident_bytes`), what the last build kept of the world and left out for
 the streamer's sake, and what the last change of the cells cost (`last_change`).
-`memory_bytes` is the budget of *The browser*, for any host; 0 is none. A parameter that is wrong is refused naming it, and nothing
+`memory_bytes` is the budget of *The browser*, for any host; 0 is none. `frustum_far_m` is
+the far distance of *The cells a camera's frustum meets*; 0 is the round alone, and
+`frustum` says `{far_m, heading, half_deg, resident_met, resident_beyond}`, `null` without
+it. A parameter that is wrong is refused naming it, and nothing
 changes. The document does not change and there is nothing to undo.
 
 A project opened with the cells round a view read first answers `near: {at, radius_m,
@@ -450,6 +456,65 @@ the driver made of it (a texture's mipmaps, alignment); the whole view's own upl
 models' files are not in it; and a page that joins a network session holds the cells of its
 seat (`Residency`), which know no budget.
 
+## The cells a camera's frustum meets (step 2, 2026-12-16)
+
+The round of the radius knows nothing of where the camera looks: it keeps as much behind the
+viewer as ahead. With `frustum_far_m` (off by default: `None`, and 0 at the command) the
+streamer also takes where the camera looks, as engines do, and within the same budgets:
+
+- **The look is the host's to say** (`Streamer::look`, a `ViewLook`: the forward direction
+  and the field of view across the picture). The renderer says it by itself at every frame
+  and picture, from the camera it draws with; an orthographic camera says none. It is in no
+  document and no hash.
+- **The frustum is taken on the ground as a wedge** (`gamecraft-project::frustum`): its point
+  at the view, its middle along the look's direction on the ground, as long as
+  `frustum_far_m` (the far distance the picture draws). It is as wide as the picture's middle
+  row: a camera pitched by `p` covers `atan(tan(fov / 2) / cos p)` to each side, wider than
+  half its field of view, and at most 74 degrees (`MAX_WEDGE_HALF_DEG`), so the wedge stays
+  convex. A camera that looks straight down or up (the look's part on the ground under 0.05
+  of its length, `MIN_LOOK_LEVEL`) has no direction on the ground: there is no wedge then,
+  and the round alone is kept. A cell *meets* the wedge when the nearest of its points
+  within the wedge is within the far distance; the cell's square is cut by the wedge's two
+  sides exactly, so a cell a side crosses is measured to the part within.
+- **Wanted first.** The order of entering is: the cells of the round the wedge meets, nearest
+  first; then the rest of the round (those beside and behind the camera), nearest first; then
+  the cells the wedge meets beyond the radius, nearest first; as near as each other by x,
+  then z. A frame's budgets in cells and bytes cut that list as they cut the round's.
+- **The round stays the floor.** No cell of the round waits for one beyond it: they are
+  earlier in the order at every update. Under a memory budget the radius is chosen as
+  before, from the round alone; the cells beyond it come in only while they keep the
+  resident bytes within the budget, and wait in `pending` otherwise. When the view moves and
+  the cells of the round that are missing would not fit, the cells that are resident for the
+  frustum's sake alone (beyond the radius and the band) leave, farthest first, until they
+  do.
+- **Kept longer.** A resident cell leaves only when it is beyond the round's band *and*
+  beyond the frustum's keep: farther than `frustum_far_m + band_m`, or out of a wedge 15
+  degrees wider to each side (`FRUSTUM_KEEP_DEG`). That is the hysteresis of a camera that
+  turns a little to and fro, as the band is of one that moves. A cell behind the camera has
+  only the round's band, as before.
+- **The cap on what an update looks at** counts the far distance: `frustum_far_m + band_m`
+  with the side of a cell must stay within `MAX_AREA_CELLS`, or the setting is refused
+  naming it.
+- **Reported.** `view.streaming` answers `frustum_far_m` and `frustum: {far_m, heading,
+  half_deg, resident_met, resident_beyond}`: the look's direction on the ground (`null`
+  while no look was said or it has none), half the wedge's angle, the resident cells the
+  frustum meets and those of them that are resident for its sake alone.
+
+| Constant | Value | Why |
+|---|---|---|
+| `DEFAULT_FRUSTUM_FAR_M` | 4000 m | twice the default radius; named in errors as the example |
+| `MIN_FRUSTUM_FAR_M`, `MAX_FRUSTUM_FAR_M` | 16, 20 000 m | the radius's limits |
+| `MAX_WEDGE_HALF_DEG` | 74 | with the 15 of the keep, under a quarter turn: the wedge is convex |
+| `FRUSTUM_KEEP_DEG` | 15 | a head's turn to and fro does not unload a cell |
+| `MIN_LOOK_LEVEL` | 0.05 | a pitch over about 87 degrees has no heading worth a wedge |
+
+Not done: the window and the page do not turn it on by themselves (`view.streaming
+{frustum_far_m}` does, on any host); the command line says the eye before a picture's sync
+but not the look, so a picture with a frustum builds its scene a second time for the cells
+ahead; a server's residency has no camera and refuses the setting; the wedge is the ground's,
+so a camera high above that looks steeply down still needs a radius that reaches what it
+shows.
+
 ## Reading off the frame (2026-12-16)
 
 A model that comes into a world that is being played (a cell a server sends, something a
@@ -509,6 +574,7 @@ with `near` are still read by the first command that needs the rest.
 - **A window opening at the world's start**: built 2026-12-16, above. Open in it: a frame
   drawn from the part while the rest is read on a thread, and a page that fetches a
   project's cells.
-- **Keeping the cells the camera's frustum meets**, up to its far plane, in the place of the
-  cells round the view point (the radius rule above): a picture from far above would then
-  need no radius that reaches what it shows.
+- **The cells the camera's frustum meets**: built 2026-12-16, above, beside the round and not
+  in its place. Open in it: the frustum's footprint for a camera that looks steeply down (a
+  picture from far above still needs a radius that reaches what it shows), and turning it on
+  by default in the window.

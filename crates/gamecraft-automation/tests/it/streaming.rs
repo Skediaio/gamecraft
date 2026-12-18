@@ -167,6 +167,14 @@ fn bad_parameters_name_the_field() {
         (json!({"budget_bytes": "8 MiB"}), "budget_bytes"),
         (json!({"budget_bytes": 1.5e20}), "budget_bytes"),
         (json!({"cell_m": 8}), "cell_m"),
+        (json!({"frustum_far_m": 5}), "frustum_far_m"),
+        (json!({"frustum_far_m": -100}), "frustum_far_m"),
+        (json!({"frustum_far_m": 50000}), "frustum_far_m"),
+        (json!({"frustum_far_m": "far"}), "frustum_far_m"),
+        (
+            json!({"frustum_far_m": 20000, "cell_m": 16, "radius_m": 100}),
+            "frustum_far_m",
+        ),
         (json!({"eye": [1, 2]}), "eye"),
         (json!({"eye": [1, "up", 3]}), "eye"),
         (json!({"on": "yes"}), "on"),
@@ -191,6 +199,40 @@ fn bad_parameters_name_the_field() {
         "view.streaming",
         json!({"budget_bytes": MAX_BUDGET_BYTES}),
     );
+}
+
+/// The cells a camera's frustum meets: the setting is kept and reported, and the answer says
+/// what the frustum adds. This host's renderer is a fake without a camera, so no look is
+/// said and the round alone is resident (the rule itself is tested where it lives,
+/// `gamecraft-project`); zero turns it off again.
+#[test]
+fn the_frustum_is_set_and_reported() {
+    let (mut h, _) = host_with_pictures(host());
+    let out = ok(
+        &mut h,
+        "view.streaming",
+        json!({"radius_m": 1000, "frustum_far_m": 4000, "eye": [100, 2, 100]}),
+    );
+    assert_eq!(out["on"], true, "a setting given turns streaming on");
+    assert_eq!(out["frustum_far_m"].as_f64(), Some(4000.0));
+    assert_eq!(
+        out["frustum"],
+        json!({"far_m": 4000.0, "heading": null, "half_deg": null,
+               "resident_met": 0, "resident_beyond": 0})
+    );
+    let mut resident = cells(&out["resident"]);
+    resident.sort_unstable();
+    assert_eq!(resident, within(1000.0, 512.0, 100.0, 100.0));
+    // A setting left out stays as it was.
+    let out = ok(&mut h, "view.streaming", json!({"band_m": 100}));
+    assert_eq!(out["frustum_far_m"].as_f64(), Some(4000.0));
+    // Zero is the round alone.
+    let out = ok(&mut h, "view.streaming", json!({"frustum_far_m": 0}));
+    assert_eq!(out["frustum_far_m"], Value::Null);
+    assert_eq!(out["frustum"], Value::Null);
+    // And while nothing is streamed there is no frustum to report.
+    let out = ok(&mut h, "view.streaming", json!({"on": false}));
+    assert_eq!(out["frustum"], Value::Null);
 }
 
 /// A memory budget chooses the radius in force at every view: the largest whose round of
