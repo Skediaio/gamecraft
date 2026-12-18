@@ -441,8 +441,12 @@ impl Gm {
         if !self.shift() {
             self.placing = None;
         } else {
-            // What was just placed stands in the footprint now.
-            self.ghost_follows_cursor(ctx);
+            // What was just placed stands in the footprint now, though the cursor did not
+            // move: the ghost is measured again where the click was.
+            let blocked = self.ghost_standing(ctx, at, radius_m);
+            if let Some(Placing::Ghost(ghost)) = &mut self.placing {
+                ghost.blocked = blocked;
+            }
         }
     }
 
@@ -935,6 +939,13 @@ mod tests {
         send(&mut gm, &mut session, Event::Wheel(true));
         button(&mut gm, &mut session, Input::ShiftLeft, true);
         click(&mut gm, &mut session, at);
+        // The crate just placed stands in the footprint the ghost rests on: red at once,
+        // though the cursor did not move (a click there is refused now).
+        assert!(
+            matches!(gm.ghost_blocked(), Some(Blocked::Occupied { .. })),
+            "what was just placed blocks the ghost that stays: {:?}",
+            gm.ghost_blocked()
+        );
         let second = over(&gm, DVec3::new(8.0, 0.0, 0.0));
         click(&mut gm, &mut session, second);
         assert_eq!(crates(&session).len(), 2);
