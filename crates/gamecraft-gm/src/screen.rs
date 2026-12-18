@@ -1845,12 +1845,17 @@ mod tests {
         };
         let shown = rows(&gm, &session);
         assert!(shown.len() >= 4, "{shown:?}");
-        // The rows are the inspector's own (its words are its own until card 4).
-        assert!(shown.iter().any(|(label, ..)| label == "Name"), "{shown:?}");
+        // The rows are the inspector's own: the entity with its id, the name as a field.
         assert!(
             shown
                 .iter()
-                .any(|(label, value, _)| label == "Name" && value.starts_with("Scout (entity")),
+                .any(|(label, value, _)| label == "Name" && value == "Scout"),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|(label, value, _)| label == "Entity" && value.contains("entity 1")),
             "{shown:?}"
         );
         assert!(shown.iter().any(|(label, ..)| label == "Side"), "{shown:?}");
