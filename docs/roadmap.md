@@ -2618,6 +2618,19 @@ The pattern is written in `architecture.md` with the first extension.
   navigation mesh), keys for hold, patrol and formation; a list of the pack's prefabs with a
   ghost under the mouse to place one; take over a character and play it; a small text HUD. Every
   action is the existing command, so the journal records and replays it.
+  - **Placing and arranging with the mouse** (built 2026-12-16 on `feat/gm-place`): the list
+    of prefabs is a catalog drawn in the picture, a panel of rows grouped by what a prefab is
+    (vehicles, characters, items, objects, lights, zones) with a search over id, name and
+    tags; a click on a row takes the prefab. Its ghost is green where it can stand and
+    red and crossed where the ground is too steep or something stands in the way; a click
+    there is refused with the reason. The wheel turns the ghost by 15 degrees, a click places
+    it and Shift and a click places again. A selected entity is dragged over the ground,
+    turned (R), duplicated (C) and removed, on the running world, with `entity.set`,
+    `prefab.spawn`, `entity.add` and `entity.remove_many`; Z and Y take the game master's
+    own edits back and do them again, by the command that reverses each (a running world has
+    no history of its own). Open: whether a prefab can stand is the window's check, not yet a
+    query an agent can ask; a removed entity comes back under a new id, a plain entity
+    without its children; a prefab has no picture in the catalog.
 - **Vehicles** (M4 step 8): their own crate, as above.
 - **Later**, from an extensions design: move the features that exist today into extensions in
   the same way: the `gm.*` commands, stance, ballistics and wounds, navigation AI.

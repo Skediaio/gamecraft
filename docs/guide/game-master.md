@@ -275,8 +275,13 @@ between playing and directing:
 | C | the selected characters become a group (`gm.group`, named `group-1`, `group-2`, ...); when they all are of one group already, they leave it. An order to characters whose group keeps a formation goes in that formation |
 | a click on a group's mark | from 40 m over the ground the camera sees every group as one mark at its middle, as large as the height asks; a click on it selects the group (Shift adds it) |
 | I | the next panel: the inspector, the world panel, none. The up and down arrows choose a row, the left and right arrows change it, Enter acts on it |
-| Tab | the list of the world's prefabs: type to search (while it is open the keys are the search's: P and the function keys wait, Esc closes it), the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
-| a click (with a ghost) | place it there, under the cursor where the camera is at the click (`prefab.spawn`); again and again; R turns it by 90 degrees; Tab or Esc stops |
+| a drag that starts on a selected entity | move the selection over the ground; rings show where it lands, and the release sends one `entity.set {id, at}` each |
+| R, Shift and R (nothing being placed) | turn the selection by 90 or by 15 degrees, each about its own place (`entity.set {rotation_y_deg}`) |
+| C | duplicate the selection: each entity is placed again beside itself (`prefab.spawn` with its components as `overrides` for an instance of a prefab, `entity.add` for any other) and the copies are selected |
+| Z, Y | take the game master's last edit back, and do it again (below) |
+| Tab | the catalog of what can be placed, a panel at the left of the picture: the world's prefabs in groups (vehicles, characters, items, objects, lights, zones, other). Type to search id, name or tags (while it is open the keys are the search's: P and the function keys wait, Esc closes it); the arrows or the wheel choose and Enter takes one, or click its row |
+| the mouse (with a prefab taken) | its ghost follows the cursor on the ground: green where it can stand, red and crossed where the ground is too steep or something stands in the way. The wheel turns it by 15 degrees, R by 90 |
+| a click, Shift and a click (with a ghost) | place it there (`prefab.spawn`) and stop; with Shift the ghost stays for the next one. Where it cannot stand nothing is placed and the panel says why. A click on another row of the catalog takes that prefab; Tab or Esc stops |
 | P, F1, F5, F6, F9, Esc | pause, switch view, quick save, restart, quick load, release |
 
 **The inspector** lists the selection as rows, and every change is a command: the name and the
@@ -290,14 +295,25 @@ with its status (`objective.set`: open, done, failed) and every timer, which Ent
 stops (`timer.start`, `timer.stop`). The panels are rows of data (a label, a value, the
 command for less, for more and for Enter), read again once a second and after every change.
 
+**Taking back.** A running world has no history (`edit.undo` is the document's and is refused
+while a simulation runs), so the mode keeps its own last 64 edits, placing, moving, turning,
+duplicating and removing, and Z reverses the last one with a command: what was placed is
+removed, what was moved or turned is set back where it stood, what was removed is placed again
+from its components. Y does it again. A removed entity comes back under a new id (a plain
+entity without the entities that belonged to it; an instance of a prefab with the prefab's
+children), and what an agent or the simulation changed in between is not taken back. Each
+step is a command, so the journal holds it. While nothing plays, Z and Y are `edit.undo` and
+`edit.redo`.
+
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
 once a second; the order is said as the one who gave it, `move` for a patrol of one point, the
 word the inspector uses) and stand in the panel: the window's title names the mode, the console (the
 browser's console, or stderr) prints the panel when the mode or the selection changes, and the
 page shows it in the corner of the canvas. A character that is down and alive is "down, bleeds
 out in N s" (or "down, stabilised" when nothing of its wounds bleeds); one that is dead is
-"dead". Since 2026-12-16 the window draws the panel in its picture
-too, as lines down the left while the free camera is up. Every move is the command of this guide, so the journal holds it and replays
+"dead". The catalog is drawn in the picture, and since 2026-12-16 the rest of the panel
+too, as lines down the left while the free camera is up. Every move is the command of this
+guide, so the journal holds it and replays
 it: what a person directs with the mouse and what an agent directs with `gm.order` are the same
 journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's
 `controls.json` or `input.bind` rebinds them (`docs/design/controls.md`, *A mode's layer*).

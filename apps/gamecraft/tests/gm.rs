@@ -626,6 +626,9 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     game.wheel(true);
     assert!(game.hud_text().contains("> crate (Crate)"));
     // Enter: the crate is chosen and its ghost follows the cursor; nothing is spawned yet.
+    // The catalog is a panel of the picture while the list is open.
+    let panel = game.gm_panels(960, 540).expect("the catalog's panel");
+    assert!(panel.row("prefab:crate").is_some() && panel.row("prefab:barrel").is_some());
     press(&mut game, Input::Enter);
     assert!(!game.game_master().unwrap().is_typing());
     assert!(game.hud_text().contains("placing crate"));
@@ -633,7 +636,7 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
     game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
     // The ghost: a ring of the prefab's reach, a post of its height and a heading.
     let markers = game.gm_markers(game.session().current_world());
-    assert_eq!(markers.len(), 16 + 2, "{markers:?}");
+    assert_eq!(markers.len(), 24 + 2, "{markers:?}");
     assert!(
         game.session()
             .current_world()
@@ -657,10 +660,10 @@ fn the_list_of_prefabs_narrows_and_a_ghost_is_spawned_where_it_is_clicked() {
             .position,
         [8.0, 0.0, 3.0]
     );
-    // The ghost stays for the next one; Tab or Esc stops it.
-    assert!(game.hud_text().contains("placing crate"));
-    press(&mut game, Input::Escape);
+    // A plain click ends the placing (Shift and a click keeps the ghost for the next one,
+    // since 2026-12-16; `gamecraft-gm`'s own tests place a row that way).
     assert!(!game.hud_text().contains("placing"));
+    assert!(game.gm_panels(960, 540).is_none());
     // Tab again lists what stands now.
     press(&mut game, Input::Tab);
     assert!(game.hud_text().contains("crate (Crate) x1"));

@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-16: The game master's panels are rows laid out by the mode and drawn by the renderer; its undo on a running world is the reversing command
+
+The window's game master had its list of prefabs only as text on the console and in the
+page's corner, and nothing it placed could be taken back while the game ran. Decided by the
+orchestrator's agent for `feat/gm-place`:
+
+- **A panel is data, not a menu.** `gamecraft_render::panel` draws a `PanelFrame`: panels of
+  placed rows (a heading, a line, a field, a row that takes a click). The mode lays the rows
+  out in shares of the picture's size without egui and hit-tests the same rectangles, so the
+  window's pixels and the picture's agree. A panel does not dim or cover the world, and the
+  HUD stays under it. Not chosen: the catalog as a menu of `menus/<id>.json` (a menu is
+  centred, covers the world one places in, and its view carries the settings and bindings).
+- **The catalog groups by what the components say.** A prefab's kind is the first of
+  vehicle, character, item, object, light and zone that its own components, its children's
+  or a nested prefab's make it; the search also reads its `tags`. No new field in a prefab.
+- **Whether a prefab can stand is measured by the window** (`gamecraft_gm::standing`): the
+  rise of the ground round its reach (at most 0.7 m per metre) and the entities a click could
+  meet within 0.8 of its reach, plants aside. The command stays `prefab.spawn`, which an
+  agent may still send anywhere. Open: the same check as a query (`query.overlap` and
+  `query.ground` answer its two halves today).
+- **A plain click places once; Shift and a click keeps the ghost.** Before, every click
+  placed and the ghost stayed until Tab or Esc.
+- **Undo on a running world is the mode's own.** `edit.undo` is the document's and is
+  refused while a simulation runs. The mode keeps its last 64 edits and reverses one with a
+  command: what it placed is removed, what it moved or turned is set back
+  (`entity.set {position, rotation_y_deg}`), what it removed is placed again from its
+  components (`prefab.spawn` with them as `overrides`, or `entity.add`). The entity comes
+  back under a new id, and the edits kept follow it. The journal holds every step, so a
+  replay ends on the same hash. While nothing plays the same keys send `edit.undo` and
+  `edit.redo`. Not chosen: a history of whole worlds in the running session (the size of a
+  world per step, and a rewind would take the players' moves back too).
+
 ### 2026-12-16: A window reads its models' files on threads of its own, a hand-over arrives whole and in its order, and a model read ahead is used only when the renderer holds the files it saw
 
 A window read the files of every model a world shows, and read the models from them, on the
