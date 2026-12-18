@@ -1,5 +1,8 @@
 //! What both protocols run: every command of the engine's [`Session`] plus the host's own
-//! (`file.*`, `edit.*`, `view.render`), one namespace with one listing, and batches.
+//! (`file.*`, `view.render`, the network's, the project's), one namespace with one listing,
+//! and batches. The history of the document (`edit.undo`, `edit.redo`) is the engine's own
+//! since 2026-12-11 (`gamecraft-engine/src/edit_cmds.rs`): the host lists whether it can run,
+//! as for every command, and never sends it to a server.
 //!
 //! Ported from the host-command and batch parts of VisionCraft's
 //! `crates/visioncraft-automation/src/commands.rs` (MIT). Adapted: the host's commands are
@@ -99,23 +102,6 @@ pub(crate) fn host_spec(
 /// The host's own commands, in the shape of the engine's specs.
 pub(crate) fn host_specs() -> Vec<CommandSpec> {
     let specs = vec![
-        host_spec(
-            "edit.undo",
-            "Undo",
-            "Takes back the last change of the document (one command, or one whole atomic \
-             batch). Refused while a simulation runs: a running world has no history.",
-            vec![],
-            "{can_undo, can_redo}",
-            json!({}),
-        ),
-        host_spec(
-            "edit.redo",
-            "Redo",
-            "Does the change last undone again. Refused while a simulation runs.",
-            vec![],
-            "{can_undo, can_redo}",
-            json!({}),
-        ),
         host_spec(
             "graph.state",
             "Graph State",
@@ -929,6 +915,7 @@ impl Host {
     fn enabled(&self, id: &str) -> Result<(), String> {
         let playing = self.session.is_playing();
         match id {
+            // The engine's commands (`edit_cmds.rs`): what they refuse, the listing says.
             "edit.undo" | "edit.redo" if playing => {
                 Err("a running world has no history; stop it with sim.stop first".into())
             }
@@ -1174,7 +1161,6 @@ impl Host {
 
     fn run_host(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         match command {
-            "edit.undo" | "edit.redo" => self.history(command),
             "input.actions" | "input.bind" | "input.unbind" | "input.reset" | "input.conflicts" => {
                 crate::controls::run(self, command, p)
             }
@@ -1338,28 +1324,6 @@ impl Host {
             ),
             other => Err(format!("`{other}` is not a host command (a bug)")),
         }
-    }
-
-    fn history(&mut self, id: &str) -> Result<Value, String> {
-        let undo = id == "edit.undo";
-        if self.session.is_playing() {
-            return Err(
-                "a running world has no history; stop the simulation with sim.stop first".into(),
-            );
-        }
-        let outcome = if undo {
-            if !self.session.can_undo() {
-                return Err("there is nothing to undo".into());
-            }
-            self.session.undo()
-        } else {
-            if !self.session.can_redo() {
-                return Err("there is nothing to redo".into());
-            }
-            self.session.redo()
-        };
-        outcome.map_err(|e| e.to_string())?;
-        Ok(json!({"can_undo": self.session.can_undo(), "can_redo": self.session.can_redo()}))
     }
 
     fn configured_camera(&self, settings: WorldCamera) -> Result<CameraRequest, String> {

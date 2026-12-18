@@ -1290,6 +1290,12 @@ pub trait Remote {
     fn request(&mut self, command: &str, params: &Value) -> Result<Value, String>;
 }
 
+/// Whether `command` steps through the history of the document: the engine's `edit.undo` and
+/// `edit.redo`, which no host sends to a server ([`Host::forwards`]).
+fn is_history(command: &str) -> bool {
+    matches!(command, "edit.undo" | "edit.redo")
+}
+
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
 /// the world, queried with one read-only `SELECT`. Its rows are kept from one open of a
 /// project to the next while they are what the project's files load as.
@@ -1664,14 +1670,17 @@ impl Host {
     }
 
     /// Whether `command` is sent to the server this host asks ([`Remote::forwards`]) instead
-    /// of run here: never a command of the host's own, nor one whose right is `local` (the
-    /// HUD, the menus, the music: the player's own, which stays on the client whatever the
-    /// remote says).
+    /// of run here: never a command of the host's own, never the history of the document
+    /// (`edit.undo`, `edit.redo`: the server does not hold this session's history, and while a
+    /// world plays the commands are refused here as there), nor one whose right is `local`
+    /// (the HUD, the menus, the music: the player's own, which stays on the client whatever
+    /// the remote says).
     pub fn forwards(&self, command: &str) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.forwards(command))
             && crate::commands::find_host_spec(command).is_none()
+            && !is_history(command)
             && self.session.spec(command).is_none_or(|spec| {
                 gamecraft_engine::right_of(command, spec.scope) != gamecraft_engine::Right::Local
             })
