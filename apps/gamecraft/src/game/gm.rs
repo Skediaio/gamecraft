@@ -3,7 +3,8 @@
 //! `game_master`) keeps the state, the picking, the orders and the text; the game feeds it
 //! what the window gets (keys through the controls' map, the mouse, frame time) and does what
 //! it answers ([`Effect`]: follow and drive a character it took over, give it back, resume the
-//! window's own camera), and the view draws what it asks ([`Game::gm_markers`]). Nothing of
+//! window's own camera), and the view draws what it asks ([`Game::gm_markers`], and the badges
+//! over the characters in view through [`Game::gm_overlay`]). Nothing of
 //! the mode is simulation state: every order is a command on the session, so the journal has
 //! it. Without the cargo feature `game-master` the same hooks do nothing (`no_gm.rs`).
 
@@ -13,6 +14,7 @@ use gamecraft_automation::Host;
 use gamecraft_engine::controls::Input;
 use gamecraft_gm::{Command, Ctx, Effect, Event, Flight, Gm, MODE, State, actions, install};
 use gamecraft_math::DVec3;
+use gamecraft_render::overlay::OverlayFrame;
 use gamecraft_render::panel::PanelFrame;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{CameraLook, EntityId, World};
@@ -100,6 +102,9 @@ impl Game {
         if self.gm_joined() || !self.gm.gm.state().is_on() {
             return;
         }
+        // The badges draw the side of the character the window plays as the player's.
+        let player = self.gm_driven().or_else(|| self.player());
+        self.gm.gm.set_player(player);
         let flight = Flight {
             dt_s: frame_s,
             // The camera reuses the walking keys: whoever moved the character flies it.
@@ -337,6 +342,11 @@ impl Game {
         Some(&self.gm.gm)
     }
 
+    /// The same, to change what the player chooses of it (whether the badges are shown).
+    pub fn game_master_mut(&mut self) -> Option<&mut Gm> {
+        Some(&mut self.gm.gm)
+    }
+
     /// Puts the free camera at `position`, looking at `target`, where the camera is up: for a
     /// test or a tool that wants it over the map instead of flying there. Nothing moves when
     /// the camera is not up.
@@ -525,5 +535,19 @@ impl Game {
     /// placed. `shown` is the world as the window shows it (the poses between two ticks).
     pub fn gm_markers(&self, shown: &World) -> Vec<Tracer> {
         self.gm.gm.markers(shown)
+    }
+
+    /// The mode's badges over the characters in view and their lines (the groups' boxes, the
+    /// outline of what the pointer rests on) on a picture of `width` x `height` pixels, with
+    /// the player's text size and language; `None` while the camera is down or nothing is to
+    /// draw. `shown` is the world as the window shows it, as for [`Game::gm_markers`].
+    pub fn gm_overlay(&self, shown: &World, width: u32, height: u32) -> Option<OverlayFrame> {
+        let session = self.host.session();
+        let size = [f64::from(width.max(1)), f64::from(height.max(1))];
+        let settings = session.settings();
+        let texts = session.texts();
+        let ui_scale = gamecraft_render::Theme::new(settings.palette, settings.ui_scale).ui_scale;
+        let frame = self.gm.gm.overlay(shown, size, ui_scale, &texts);
+        (!frame.is_empty()).then_some(frame)
     }
 }
