@@ -1,7 +1,8 @@
 # The game master's screen
 
-Designed 2026-12-18 on `docs/gm-visual`; nothing of it is built. It is the visual layer of the
-window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
+Designed 2026-12-18 on `docs/gm-visual`. Card 1, the frame (§7: the strips, the chips, the
+journal line, the take-back chips and the keys panel), is built on it (2026-12-18); cards 2 to 5
+are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
 window sees and does while players play. It is written against the two halves that exist on
 branches, `feat/gm-direct` (49ce70f, steering, this worktree) and `feat/gm-place` (a0c9344,
 placing, read in `gamecraft-gmplace`), as the one screen they make together; a path of the
@@ -103,7 +104,8 @@ chain.
 
 Nothing else is permanent. The chips are the paragraph of keys (`lib.rs:734-741`) cut to what
 applies: with nothing selected `Tab place · F10 play`; with a selection the row of the sketch;
-with a ghost `LMB place · Shift keep · R turn 90° · wheel 15° · Esc`. A chip's key is the host's
+with a ghost `LMB place · Shift keep · R turn 90° · wheel 15° · Esc`. (Copy beside is `Ctrl+D`
+since batch15 settled the key, §7; it is in the keys panel.) A chip's key is the host's
 own label for the action (`ActionMap::key_label`, `crates/gamecraft-engine/src/controls.rs:2850`),
 so a rebound key shows; its verb is a short word by key (`gm.<action>`). A chip is drawn as the
 HUD's `prompt` widget draws a key (`design/hud.md`, the kinds table).
@@ -326,7 +328,7 @@ and the control sends the row's command:
 
 - **Head**: `1 character`, or `4 entities, 2 groups` (today's first rows,
   `attributes.rs:219-233`); the name as a field; four buttons: *Play* (`G`), *Turn* (`R`),
-  *Copy beside* (the duplicate key, §7), *Remove* (`Delete`).
+  *Copy beside* (`Ctrl+D`), *Remove* (`Delete`).
 - **Character**: Health (a slider); Side; Order (segmented `Hold` `Guard`, and two buttons *Move
   to…* and *Patrol…* that start the tools); the **queue** as rows `1 move to (12, -48)`, each with
   a cross that sends `gm.waypoint {remove}`; Alertness; Stance; Group (a field to name a new
@@ -454,10 +456,10 @@ world plays, `edit.undo` and `edit.redo` while it does not (`take_back`, `place.
 
 Five cards, each a branch of its own with its stills, in an order where each is useful alone. They
 start from the two halves **merged**: both change `crates/gamecraft-gm/src/lib.rs`, `controls.rs`
-and `hud.rs`, and they disagree on one key: `C` is *group* on the first (`controls.rs:172-201`)
-and *copy beside* on the second (`feat/gm-place` `controls.rs:178`). Proposed: `C` stays group,
-the more frequent act while players play, and copy beside takes `B` (*beside*). UNSURE: the
-letter is the orchestrator's.
+and `hud.rs`, and they disagreed on one key: `C` was *group* on the first and *copy beside* on
+the second. Settled in batch15 (2026-12-18, `107f9d1`): `C` stays group, the more frequent act
+while players play, and copy beside is `Ctrl+D`, a chord as in every editor; the chips and the
+inspector's head say so.
 
 | # | Card | Owns | Builds | Proves |
 |---|---|---|---|---|

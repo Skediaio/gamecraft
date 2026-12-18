@@ -317,7 +317,9 @@ Shift queues, the waypoints of the selection drawn as one chain a group, dragged
 with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
 world panel as rows that change through commands, drawn in the picture. Open: a hold for a
 time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
-count of a magazine, the panels as a side panel of the menu system, a click on a row.
+count of a magazine, the panels as controls (the side panel exists since the placing half,
+grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
+layout), a click on a row.
 
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; nothing of
 it is built): the screen as data the mode lays out and the renderer paints, two strips, chips and
