@@ -292,8 +292,13 @@ the sides the world has; `entity.set_component` on its behaviour), its order (ho
 and changes them all. **The world panel** lists the time of day (a step is half an hour), the
 rain, the mist, the clouds and the wind (`environment.set`), how far one sees, every objective
 with its status (`objective.set`: open, done, failed) and every timer, which Enter starts or
-stops (`timer.start`, `timer.stop`). The panels are rows of data (a label, a value, the
-command for less, for more and for Enter), read again once a second and after every change.
+stops (`timer.start`, `timer.stop`). The panels are controls grown from rows of data (a
+label, a value, the command for less, for more and to act): sliders, segmented controls,
+buttons, text fields and a dial, read again once a second and after every change. The arrows
+move the focus ring and change the focused control, Enter presses a button or opens a field
+(Tab leaves the field and moves the ring on), and while a field is typed into every other key
+of the mode is silent. While the order bar is open its keys are the bar's, and while the
+catalog is shown the catalog's search takes the keys.
 
 **Taking back.** A running world has no history (`edit.undo` is the document's and is refused
 while a simulation runs), so the mode keeps its own last 64 edits, placing, moving, turning,
@@ -303,7 +308,10 @@ from its components. Y does it again. A removed entity comes back under a new id
 entity without the entities that belonged to it; an instance of a prefab with the prefab's
 children), and what an agent or the simulation changed in between is not taken back. Each
 step is a command, so the journal holds it. While nothing plays, Z and Y are `edit.undo` and
-`edit.redo`.
+`edit.redo`, sent by id; and once nothing of the mode's own is left while the world plays, they
+still are, and the engine refuses them (a running world has no history): the journal line then
+says in your language that a change of a control is not taken back while the world plays. No
+path calls the session's own undo: everything the window does is a command.
 
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
 once a second; the order is said as the one who gave it, `move` for a patrol of one point, the

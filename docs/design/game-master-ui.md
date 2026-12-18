@@ -409,8 +409,13 @@ Every control has its key. `I` cycles the panels as today (`direct.rs:273-278`);
 the focused one (a slider steps; a segmented control moves its lit segment and sends at once, as
 today, `direct.rs:285-316`), Enter presses a button or opens a field, Escape leaves the panel. A
 click focuses too, so the keys carry on from where the hand was. The focused control shows a
-white ring: again not colour alone. The world panel is read again once a second and at once after
-each change (`read_world`, `direct.rs:190-208`), as now.
+white ring: again not colour alone. Two rules of precedence between the cards (batch18,
+2026-12-11): while the order bar is open its keys are the bar's before the panels' (Enter and
+the arrows are both of theirs), and while the catalog is shown it stands in for the left panel
+and its search takes the keys, so Enter opens no field behind it and the arrows step no hidden
+row. While a field is typed into, every other key of the mode is silent, the bar's and the
+placing keys too. The world panel is read again once a second and at once after each change
+(`read_world`, `direct.rs:190-208`), as now.
 
 A refusal (a command's error) is the panel's **foot line** in the `warning` role, as a menu's
 (`design/ui.md`, *Menus as data*), and the journal line (§6).
@@ -512,7 +517,10 @@ back · 3 moved`, `Y again · Crate placed`, dim when there is nothing (the dept
 world plays, and `edit.undo` and `edit.redo` once nothing of the mode's own is left and while
 it does not play (`take_back`, `place.rs:727-778`: the engine's own commands since 2026-12-11,
 sent by id; no path calls the session's methods). While the world plays the engine refuses them,
-since a running world has no history.
+since a running world has no history, and the journal line says so in the player's words
+(`gm.take_back.playing`, 2026-12-11: a change of a control is not taken back while the world
+plays, only the mode's own placing, moving, turning and removing); the console keeps the
+engine's sentence.
 
 ## 7. The steps
 

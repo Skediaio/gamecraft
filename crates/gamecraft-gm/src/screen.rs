@@ -409,6 +409,19 @@ pub fn journal_sentence(command: &str, params: &Value, texts: &dyn Translate) ->
     }
 }
 
+/// A refusal the screen says in the player's words where it knows one, although the engine
+/// said it in its own: the history's commands (`edit.undo`, `edit.redo`) while the world
+/// plays, which has no history (a control's change stays with the run). The engine's sentence
+/// otherwise, as every command's refusal is.
+fn refusal_said(sentence: &str, playing: bool, texts: &dyn Translate) -> String {
+    let history = sentence.starts_with("edit.undo:") || sentence.starts_with("edit.redo:");
+    if playing && history {
+        texts.text("gm.take_back.playing", &[])
+    } else {
+        sentence.to_string()
+    }
+}
+
 impl Gm {
     /// The window hands over the key caps of the mode's actions as its controls bind them
     /// ([`KeyCaps::of`]) whenever the layers change: the chips show the keys a player
@@ -1258,10 +1271,11 @@ impl Gm {
             .get(told_before..)
             .and_then(|new| new.iter().rev().find(|line| line.starts_with("Error: ")))
         {
+            let sentence = error.get("Error: ".len()..).unwrap_or_default();
             self.screen.journal = Some(JournalLine {
                 tick: 0,
                 command: String::new(),
-                text: error.get("Error: ".len()..).unwrap_or_default().to_string(),
+                text: refusal_said(sentence, session.is_playing(), &texts),
                 warning: true,
                 at_s: self.clock_s,
             });
@@ -3285,5 +3299,93 @@ mod tests {
         click(&mut gm, &mut session, redo_chip);
         assert_eq!(name(&session), "Scout2");
         ran(&gm, "edit.redo");
+    }
+    #[test]
+    fn the_take_back_during_play_says_it_in_the_player_s_words() {
+        // A control's change while the world plays is a command of the run, and the engine's
+        // history refuses `edit.undo` and `edit.redo` while a simulation runs. The journal
+        // line says so in the language in use (a key of it), not with the engine's sentence;
+        // the console keeps the engine's.
+        let (mut gm, mut session) = directing();
+        assert!(session.is_playing());
+        select_scout(&mut gm, &mut session);
+        let scout = scout(&session);
+        let name = |session: &Session| session.current_world().entity(scout).unwrap().name.clone();
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("2".into()));
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(name(&session), "Scout2", "changed while the world plays");
+        let said = concat!(
+            "The world plays: a change of a control is not taken back now, only the game ",
+            "master's own placing, moving, turning and removing are."
+        );
+        key(&mut gm, &mut session, Command::Undo);
+        let line = gm.journal_line().expect("the refusal is shown").clone();
+        assert!(line.warning, "{line:?}");
+        assert_eq!(line.text, said, "the player's words, not the engine's");
+        assert_eq!(gm.hud().journal, line.text);
+        assert_eq!(name(&session), "Scout2", "nothing was taken back");
+        let told = gm.take_told().join("\n");
+        assert!(
+            told.contains("Error: edit.undo: "),
+            "the console has the engine's sentence: {told}"
+        );
+        assert!(told.contains("sim.stop"), "{told}");
+        // The chip is the key: a click says the same, in the language in use.
+        let undo_chip = centre(&gm, &session, "chip:gm_undo");
+        click(&mut gm, &mut session, undo_chip);
+        assert_eq!(gm.journal_line().unwrap().text, said);
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        key(&mut gm, &mut session, Command::Redo);
+        let dutch = "De wereld speelt: een wijziging aan een bediening wordt nu niet ongedaan \
+                     gemaakt, alleen plaatsen, verplaatsen, draaien en verwijderen wel.";
+        assert_eq!(gm.journal_line().unwrap().text, dutch);
+        // The sentence is a key of both languages, like every word of the screen.
+        let engine = gamecraft_project::locale::Catalog::engine();
+        for lang in ["en", "nl-BE"] {
+            assert!(
+                engine
+                    .table(lang)
+                    .unwrap()
+                    .contains_key("gm.take_back.playing"),
+                "{lang} has the key"
+            );
+        }
+    }
+    #[test]
+    fn a_refusal_is_said_in_the_player_s_words_only_where_the_screen_knows_it() {
+        // The history's commands while the world plays are the one refusal the screen says
+        // its own way; every other stays the engine's sentence, which says what to do.
+        use gamecraft_project::locale::Catalog;
+        let engine = Catalog::engine();
+        let en: &dyn Translate = &(&engine, "en".to_string());
+        let nl: &dyn Translate = &(&engine, "nl-BE".to_string());
+        let playing = "edit.undo: the document cannot change while a simulation runs, and a \
+                      running world has no history; stop it first with sim.stop";
+        let said = refusal_said(playing, true, en);
+        assert!(said.starts_with("The world plays:"), "{said}");
+        assert!(!said.contains("sim.stop"), "not the engine's: {said}");
+        assert!(refusal_said(playing, true, nl).starts_with("De wereld speelt:"));
+        assert!(
+            refusal_said("edit.redo: the document cannot change", true, nl)
+                .starts_with("De wereld speelt:")
+        );
+        // While nothing plays the engine's sentence stays: it names what to do.
+        for (sentence, lang) in [
+            ("edit.undo: there is nothing to undo", en),
+            ("edit.redo: there is nothing to redo", nl),
+        ] {
+            assert_eq!(refusal_said(sentence, false, lang), sentence);
+        }
+        // Any other refusal stays the engine's, in play too.
+        let other = "gm.order: no walkable ground under (-18, -3)";
+        assert_eq!(refusal_said(other, true, nl), other);
     }
 }

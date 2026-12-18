@@ -357,6 +357,7 @@
     "gm.status.open": "open",
     "gm.status.done": "done",
     "gm.status.failed": "failed",
-    "gm.journal.entity.set.name": "renamed `{name}`"
+    "gm.journal.entity.set.name": "renamed `{name}`",
+    "gm.take_back.playing": "The world plays: a change of a control is not taken back now, only the game master's own placing, moving, turning and removing are."
   }
 }
