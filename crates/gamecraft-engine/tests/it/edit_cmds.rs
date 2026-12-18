@@ -359,6 +359,11 @@ fn the_specs_say_what_the_commands_do() {
         let spec = s
             .spec(name)
             .unwrap_or_else(|| panic!("{name} is not a command"));
+        // The hunt walks `specs()` with hostile parameters for each of them.
+        assert!(
+            s.specs().iter().any(|spec| spec.name == name),
+            "{name} is not in the registry the panic hunt walks"
+        );
         assert_eq!(spec.label, label);
         assert_eq!(spec.scope, Scope::Play);
         assert!(!spec.undoable, "{name} is no undo step of its own");
