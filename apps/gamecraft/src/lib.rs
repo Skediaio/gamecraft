@@ -24,6 +24,8 @@
 //!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
 //! - [`stream_budget`] is the memory budget the page in a browser streams its cells within:
 //!   an eighth of what the browser says the device has, `?memory=<MiB>` over it.
+//! - [`diag`] says the window's diagnostics on standard error (`say!`), a write that fails let
+//!   go, and on the browser's console on the web.
 //!
 //! - [`audio`] plays what the listener hears as the picture shows it reaching the ear: a
 //!   pack's samples or the window's own, through Web Audio in the browser, a speaker behind
@@ -48,6 +50,7 @@ pub mod bundled;
 pub mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
+pub mod diag;
 pub mod game;
 pub mod gamepads;
 pub mod heightmap;
