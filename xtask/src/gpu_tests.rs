@@ -231,6 +231,10 @@ const GPU: &[Gpu] = &[
     // Five stills of 960x540 of the game master's screen (nothing selected, a selection, an
     // order's journal line, the keys panel, nl-BE): an estimate until its first gate in CI.
     gpu("gamecraft", "gm_frame_pictures", 20),
+    // Four stills of 960x540 of the game master's placing (the catalog with its tiles'
+    // pictures, a ghost turned a quarter, a refusal at the cursor, nl-BE) and as many small
+    // pictures of prefabs alone: an estimate until its first gate in CI.
+    gpu("gamecraft", "gm_placing_pictures", 40),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),

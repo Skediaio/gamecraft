@@ -75,6 +75,10 @@ mod menu;
 mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
+// The pictures of the game master's catalog: asked for by the game, drawn by the view (a
+// native window's: a page draws no still).
+#[cfg(not(target_arch = "wasm32"))]
+mod tiles;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -1007,6 +1011,12 @@ impl Game {
         // The game master's mode as the world's rule leaves it.
         let gm = gm::Mode::new(&host);
         let mut host = host;
+        // The window's pictures: a prefab alone for the catalog's tiles, and no world on
+        // request (its frames are the window's own).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pictures) = gm.pictures() {
+            host.set_pictures(pictures);
+        }
         // The window's network session is the host's: its commands and the server it asks.
         let net = net::Net::new();
         host.set_net(Some(Box::new(net.clone())));

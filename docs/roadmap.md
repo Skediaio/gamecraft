@@ -321,8 +321,9 @@ count of a magazine, the panels as controls (the side panel exists since the pla
 grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
 layout), a click on a row.
 
-Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; nothing of
-it is built): the screen as data the mode lays out and the renderer paints, two strips, chips and
+Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; built card
+by card: card 1, Frame, and card 5, Placing, on 2026-12-18, the rest open): the screen as data
+the mode lays out and the renderer paints, two strips, chips and
 a journal line at the edges, panels with controls at the left, the world clear in the middle;
 badges over every character that read from 25 m and from 150 m up (side, order state, health,
 group); an order bar at the cursor on a held right button, the formation and its ways previewed
@@ -330,7 +331,13 @@ before the click (`query.plan`, new); the inspector and the world panel as slide
 controls, buttons and a dial, each with its key; a catalog of tiles with a picture the engine
 renders (`prefab.picture`, new), a ghost whose heading reads from the side, and the reason a
 place is refused at the cursor. The panels are grown from `gamecraft_render::panel`, not from
-the menu system's layout. In five cards, in that file's *The steps*.
+the menu system's layout. In five cards, in that file's *The steps*. Card 5, Placing (2026-12-18):
+`prefab.picture` (the engine describes a prefab alone on a plate, a host with a renderer draws
+it, the window on a stills renderer of its own, one tile a frame, kept by prefab and content
+hash), the catalog as tiles with those pictures and the glyph of a kind until they are there,
+the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the height
+and the heading in a cursor card, and from the moment the ghost is red the reason at the cursor
+(`gm.place.blocked`) with the blocker's footprint ringed; stills in `gm_placing_pictures`.
 
 Scenarios, and the game master who steers them.
 

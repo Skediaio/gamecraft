@@ -77,6 +77,20 @@ type StreamKey = (Option<[f64; 3]>, f64, usize, u64, Option<StreamCost>);
 /// The renderer of a game's frames on one device.
 pub struct GameView {
     renderer: WorldRenderer,
+    /// The device and the queue the renderer draws with: the stills renderer of the game
+    /// master's catalog is made on them, at the first tile.
+    #[cfg(not(target_arch = "wasm32"))]
+    device: wgpu::Device,
+    #[cfg(not(target_arch = "wasm32"))]
+    queue: wgpu::Queue,
+    /// The renderer that draws a prefab alone for a tile of the catalog
+    /// ([`crate::game::tiles`]), at most one a frame: a scene of its own, so the live
+    /// frame's is never rebuilt for a tile.
+    #[cfg(not(target_arch = "wasm32"))]
+    stills: Option<WorldRenderer>,
+    /// The tiles whose pictures the live renderer was given, each once.
+    #[cfg(not(target_arch = "wasm32"))]
+    tiles_given: std::collections::BTreeSet<String>,
     /// The problems of the last sync, so new ones are told once.
     problems: Vec<String>,
     /// The last frame's scene (checked or built, and uploaded) and its draw, milliseconds.
@@ -110,12 +124,22 @@ impl GameView {
         shadow_filter: Option<ShadowFilter>,
         (width, height): (u32, u32),
     ) -> GameView {
+        #[cfg(not(target_arch = "wasm32"))]
+        let stills_on = (device.clone(), queue.clone());
         let mut renderer = WorldRenderer::new(device, queue);
         renderer.set_quality(quality);
         renderer.set_shadow_filter(shadow_filter);
         renderer.resize(width, height);
         GameView {
             renderer,
+            #[cfg(not(target_arch = "wasm32"))]
+            device: stills_on.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            queue: stills_on.1,
+            #[cfg(not(target_arch = "wasm32"))]
+            stills: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tiles_given: std::collections::BTreeSet::new(),
             problems: Vec::new(),
             timings: (0.0, 0.0),
             far_cache: None,
@@ -239,6 +263,66 @@ impl GameView {
     /// The frames' size changed (the window was resized).
     pub fn resize(&mut self, width: u32, height: u32) {
         self.renderer.resize(width, height);
+    }
+
+    /// Draws the next picture of the catalog's tiles, if one is asked for
+    /// ([`Game::gm_tile_to_draw`]): the prefab alone, as `prefab.picture` describes it, on the
+    /// stills renderer, with the files it shows as the live renderer had them handed over.
+    /// What it drew is the game's to keep ([`Game::gm_tile_drawn`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn draw_a_tile(&mut self, game: &mut Game) {
+        let Some(shot) = game.gm_tile_to_draw() else {
+            return;
+        };
+        let stills = self.stills.get_or_insert_with(|| {
+            WorldRenderer::new_for_stills(self.device.clone(), self.queue.clone())
+        });
+        for path in gamecraft_automation::prefab_assets_of(&shot.world, &shot.prefab) {
+            if let Some(bytes) = self.renderer.asset(&path) {
+                stills.provide_asset(&path, bytes.to_vec());
+            }
+        }
+        for problem in stills.sync(&shot.world, None) {
+            crate::app::tell(&problem);
+        }
+        let drawn = stills.render(&gamecraft_render::PictureRequest {
+            width: shot.size_px,
+            height: shot.size_px,
+            camera: gamecraft_render::Camera {
+                position: shot.camera.position,
+                target: shot.camera.target,
+                fov_y_deg: shot.camera.fov_y_deg,
+            },
+            time_s: 0.0,
+            shadow_filter: None,
+            exposure: None,
+        });
+        let side = usize::try_from(shot.size_px).unwrap_or(0);
+        match drawn {
+            Ok(picture)
+                if picture.width == shot.size_px
+                    && picture.height == shot.size_px
+                    && picture.rgba.len() == side * side * 4 =>
+            {
+                let rgba = gamecraft_render::model::Rgba {
+                    width: picture.width,
+                    height: picture.height,
+                    pixels: picture.rgba,
+                };
+                if let Some(tile) = game.gm_tile_drawn(&shot, rgba) {
+                    self.renderer.set_tile_image(&tile.path, &tile.rgba);
+                    self.tiles_given.insert(tile.path.clone());
+                }
+            }
+            Ok(_) => game.gm_tile_failed(&shot),
+            Err(why) => {
+                crate::app::tell(&format!(
+                    "The picture of `{}` for the catalog was not drawn: {why}",
+                    shot.prefab
+                ));
+                game.gm_tile_failed(&shot);
+            }
+        }
     }
 
     /// Records a frame of `game` into `target` (a view in its texture's own format); submit
@@ -511,8 +595,24 @@ impl GameView {
             .set_inventory(game.inventory_frame(width, height));
         // The menu, in the HUD's place while one is open (`game/menu.rs`).
         self.renderer.set_menu(game.menu_frame(width, height));
-        // The game master's screen over them all, at the edges of the picture.
-        self.renderer.set_panels(game.gm_panels(width, height));
+        // The game master's screen over them all, at the edges of the picture: a tile of its
+        // catalog that was still a glyph may get its picture this frame (one is drawn a
+        // frame, [`Self::draw_a_tile`]), and what was drawn is given to the renderer once.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.draw_a_tile(game);
+        let panels = game.gm_panels(width, height);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(panels) = &panels {
+            for path in panels.images() {
+                if !self.tiles_given.contains(&path)
+                    && let Some(tile) = game.gm_tile_pixels(&path)
+                {
+                    self.renderer.set_tile_image(&path, &tile);
+                    self.tiles_given.insert(path);
+                }
+            }
+        }
+        self.renderer.set_panels(panels);
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
