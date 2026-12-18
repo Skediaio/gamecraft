@@ -1102,7 +1102,7 @@ impl Gm {
     /// The catalog's panel in a window or a picture of `size` pixels, while the list is open
     /// or a ghost is under the cursor; `None` otherwise. `pointer` is the cursor in pixels of
     /// the same size (the rows light under it).
-    pub fn panel(&self, size: [f64; 2], pointer: Option<[f64; 2]>) -> Option<PanelFrame> {
+    pub fn catalog_panel(&self, size: [f64; 2], pointer: Option<[f64; 2]>) -> Option<PanelFrame> {
         if !self.state.is_camera() {
             return None;
         }
@@ -1127,7 +1127,7 @@ impl Gm {
     /// The catalog's panel in the window's own pixels, with the cursor: what a click is
     /// tested against.
     fn panel_here(&self) -> Option<PanelFrame> {
-        self.panel(self.size, self.pointer)
+        self.catalog_panel(self.size, self.pointer)
     }
 
     /// Whether the cursor is on the catalog's panel: a click there is the panel's.

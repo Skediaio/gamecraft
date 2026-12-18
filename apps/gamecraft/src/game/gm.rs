@@ -494,7 +494,7 @@ impl Game {
         let pointer = self.gm.cursor.and_then(|([x, y], [w, h])| {
             (w > 0.0 && h > 0.0).then(|| [x / w * size[0], y / h * size[1]])
         });
-        self.gm.gm.panel(size, pointer)
+        self.gm.gm.catalog_panel(size, pointer)
     }
 
     /// What the mode draws over the world, with the renderer's overlay lines: a ring round

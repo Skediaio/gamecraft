@@ -896,11 +896,11 @@ mod tests {
     fn a_row_of_the_catalog_is_clicked_and_the_prefab_placed_where_it_can_stand() {
         let (mut gm, mut session) = directing();
         assert!(
-            gm.panel(SIZE, None).is_none(),
+            gm.catalog_panel(SIZE, None).is_none(),
             "no catalog until it is asked"
         );
         key(&mut gm, &mut session, Command::Place);
-        let panel = gm.panel(SIZE, None).expect("the catalog is open");
+        let panel = gm.catalog_panel(SIZE, None).expect("the catalog is open");
         let ids: Vec<&str> = panel.panels[0].rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -922,7 +922,7 @@ mod tests {
         );
         assert!(!gm.is_typing());
         assert!(gm.hud().title.contains("placing crate"), "{:?}", gm.hud());
-        assert!(gm.panel(SIZE, None).is_some());
+        assert!(gm.catalog_panel(SIZE, None).is_some());
         assert!(commands(&session).is_empty(), "choosing places nothing");
         // Over the panel there is no ghost; over free ground a green one.
         assert!(gm.markers(session.current_world()).is_empty());
@@ -977,7 +977,7 @@ mod tests {
         let third = over(&gm, DVec3::new(8.0, 0.0, 4.0));
         click(&mut gm, &mut session, third);
         assert_eq!(crates(&session).len(), 3);
-        assert!(gm.panel(SIZE, None).is_none());
+        assert!(gm.catalog_panel(SIZE, None).is_none());
         assert!(!gm.hud().title.contains("placing"));
         // The journal holds the three commands an agent would have sent.
         let journal = commands(&session);
