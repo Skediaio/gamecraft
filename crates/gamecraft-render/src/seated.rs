@@ -463,14 +463,14 @@ impl Skeleton {
         } else {
             target
         };
-        let Some(solved) = two_bone(
-            shoulder,
-            elbow,
-            wrist,
-            target,
-            pole,
+        // The shoulder's and the elbow's own rotations: the elbow keeps its turn through
+        // the solve.
+        let (upper_turn, lower_turn) = (
             rotation_of(matrix(globals, upper)),
-        ) else {
+            rotation_of(matrix(globals, lower)),
+        );
+        let Some(solved) = two_bone(shoulder, elbow, wrist, target, pole, upper_turn, lower_turn)
+        else {
             return (wrist - target).length();
         };
         let hand_rot = rotation_of(matrix(globals, hand));

@@ -13,6 +13,11 @@
 //! - the ankle goes to the ground's height under it, keeping the clip's own lift over its
 //!   flat plane; the knee stays in the leg's plane (the pole is the clip's knee, the hips'
 //!   forward where the clip's leg is straight);
+//! - the knee keeps its own rotation through the solve: the shin is turned onto its target
+//!   with no roll about itself, so the shin, drawn from the
+//!   knee by the knee joint's rotation as the skin draws it, ends on the ankle however far the
+//!   clip bent the knee (until 2026-12-17 it took the hip's rotation, and a bent leg drew its
+//!   shin along its thigh);
 //! - the foot is turned from level to the ground's normal, by at most [`FOOT_TILT_MAX_DEG`],
 //!   on top of whatever roll the clip gives it (a heel strike keeps its roll, on the slope);
 //! - the pelvis comes down by the larger drop of the feet, so that the foot on the lowest
@@ -420,7 +425,12 @@ impl Skeleton {
                 continue;
             }
             moved = true;
-            let upper = rotation_of(matrix(&globals, h));
+            // The hip's and the knee's own rotations: the knee keeps its turn through the
+            // solve, however far the clip bent it (a crouch bends it far).
+            let (upper, lower) = (
+                rotation_of(matrix(&globals, h)),
+                rotation_of(matrix(&globals, k)),
+            );
             // The knee bends towards the clip's knee, in the plane of the clip's leg; a clip
             // whose leg is (nearly) straight says no side, and the hips' forward serves.
             let dir = (target - (hip + down)).normalize_or_zero();
@@ -429,23 +439,39 @@ impl Skeleton {
             if side.length() < POLE_MIN_SHARE * (knee - hip).length() {
                 pole = forward;
             }
-            let mut solved = two_bone(hip + down, knee + down, ankle + down, target, pole, upper)
-                .or_else(|| {
-                    two_bone(
-                        hip + down,
-                        knee + down,
-                        ankle + down,
-                        target,
-                        forward,
-                        upper,
-                    )
-                });
+            let mut solved = two_bone(
+                hip + down,
+                knee + down,
+                ankle + down,
+                target,
+                pole,
+                upper,
+                lower,
+            )
+            .or_else(|| {
+                two_bone(
+                    hip + down,
+                    knee + down,
+                    ankle + down,
+                    target,
+                    forward,
+                    upper,
+                    lower,
+                )
+            });
             // A knee bent through the plane the clip stands on bends to the other side of the
             // leg instead, where it is higher (as the stance pose plants one).
             if let Some(s) = solved.as_ref()
                 && s.knee.y < 0.0
-                && let Some(again) =
-                    two_bone(hip + down, knee + down, ankle + down, target, -pole, upper)
+                && let Some(again) = two_bone(
+                    hip + down,
+                    knee + down,
+                    ankle + down,
+                    target,
+                    -pole,
+                    upper,
+                    lower,
+                )
                 && again.knee.y > s.knee.y
             {
                 solved = Some(again);

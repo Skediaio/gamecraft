@@ -138,7 +138,10 @@ height), in this order:
    how far the body lies.
 6. **Plant.** Each leg is solved, by the law of cosines and with the knee towards the body's
    front, back to the ankle its clip planted, the sole as it was; a knee that would go through
-   the ground bends the other way.
+   the ground bends the other way. The knee keeps its own rotation through the solve (the
+   shin swings in the plane of the leg, with no roll about itself), so the shin, drawn from
+   the knee by the knee joint's rotation, ends on that ankle however far the clip bent the
+   knee.
 
 The model is scaled so that its stand height is the character's `height_m`. The scale and the
 shift are one matrix that multiplies the palette; the instance matrix stays what it is. The
@@ -390,7 +393,13 @@ inside a solid it meets, or a surface that faces down, is no ground.
    leg is nearly straight (`POLE_MIN_SHARE`) says no side, and the hips' forward serves. A
    knee that would go through the ground bends the other way. Thigh and shin keep their
    lengths: a leg is never stretched, and how far the ankle fell short of its ground is in the
-   report (`FootCorrection::miss_m`).
+   report (`FootCorrection::miss_m`). The knee keeps its own rotation through the solve: the
+   shin is turned onto the target with no roll about itself, so the shin, drawn from the knee
+   by the knee joint's rotation, ends on the ankle however far the clip bent the knee. (Fixed 2026-12-17, reported by the sandbox game: until then the knee
+   took the hip's rotation, which is right only for a straight leg; a crouch that bent a knee
+   127 degrees drew both shins along the thighs, their ends 0.47 m forward and 0.55 m up from
+   the ankles, and the boots stretched from the ground to the knees. The same solve plants the
+   legs of the stance pose, of a seat, and the arms of the weapon pose and of a seat.)
 
 **When.** Each foot takes the correction times a share: nothing in the air (`grounded`),
 scaled by how upright the body is (nothing prone, from the crouch up in full), and fading out
@@ -408,10 +417,17 @@ its bones over a ledge; a 20 degree slope across and along the facing turns each
 20 degrees and the pelvis comes down by the larger drop; the same inputs give the same bits and
 no simulation state changes; a prone or an airborne body keeps its clip; the box mannequin's
 walk and the mannequin's walk on the slope keep every planted foot within 1.5 cm of it, on
-its normal, with no sole below it. On the GPU (`the_mannequin_stands_on_a_slope_and_on_a_step`):
-the renderer draws the palette the maths gives to 2e-4, each shoe's sole is on the ground of
-the scene within 1.5 cm where before one floated and one sank, and the stills are the evidence
-(`out/foot-ik-evidence/`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
+its normal, with no sole below it. A crouched leg keeps its shin on its ankle through every
+solve: the shin, drawn from the knee by the knee joint's rotation, ends within 1 cm of the
+ankle for the box mannequin at the crouch key and between it and standing, on the slope, on a
+step and over a drop (`a_crouched_leg_keeps_its_shin_on_its_ankle`; the unit test of
+`pose::two_bone` does the same for a chain bent 120 degrees under a turned hip). On the GPU
+(`the_mannequin_stands_on_a_slope_and_on_a_step`) the renderer draws the palette the maths
+gives to 2e-4, each shoe's sole is on the ground of the scene within 1.5 cm where before one
+floated and one sank; the mannequin crouched on the slope, its knees bent 53 degrees, keeps
+both shins on their ankles after the ground is handed over
+(`the_crouched_mannequin_keeps_its_shins_on_its_ankles`); and the stills are the evidence
+(`out/foot-ik-evidence/`, the crouch in `crouch-slope-*.png`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
 than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
 
 ### Sitting (2026-12-08)

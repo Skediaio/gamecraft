@@ -1459,6 +1459,18 @@ leg solved by two bones and never stretched; the correction fades out for a foot
 in the air and prone, and is nothing on level ground, to the bit. The stills of the mannequin
 on a slope and on a step, before and after, are the evidence.
 
+**Fixed 2026-12-17: a bent knee keeps its own rotation through the two-bone solve** (a report
+of the sandbox game: in `crouch_idle`, a knee bent 127 degrees, both shins lay about 9 degrees
+off the thighs once the feet were put on ground, their ends 0.47 m forward and 0.55 m up from
+the ankles, and the boots stretched from the ground to the knees, for every character).
+`pose::two_bone` gave the lower joint the upper's rotation, which is right only for a leg that
+is straight in its pose; it now takes the knee's current rotation and keeps its turn, and every
+solve hands it over: the stance's planted legs, the feet on uneven ground, a seat's legs and
+arms, and the arms of the weapon pose. A unit test bends a chain 120 degrees under a turned
+hip; `tests/foot_ik.rs` checks that the shin, drawn from the knee by the knee joint's rotation,
+ends on the ankle for the box mannequin and for the mannequin crouched on the slope (the stills
+`out/foot-ik-evidence/crouch-slope-*.png`).
+
 **Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
 53; `design/held-weapon.md`, *The body in the first person*): the character the view looks
 through draws its own body without its head and neck, back faces culled, posed by the weapon

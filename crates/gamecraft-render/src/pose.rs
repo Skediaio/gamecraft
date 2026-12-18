@@ -880,11 +880,18 @@ pub struct TwoBone {
 }
 
 /// Bends a two-bone chain so that its end lands on `target`: the chain `root`–`knee`–`end`
-/// with the current rotation `upper` of its first joint, bent towards `pole` (a
+/// with the current rotations `upper` and `lower` of its two joints, bent towards `pole` (a
 /// direction: the knee goes to that side of the line from the root to the target). The law of
-/// cosines gives the knee; each bone is turned in the plane of the leg and the pole, and
-/// nothing is twisted. A target out of reach straightens the leg towards it; `None` for a
-/// bone or a target that has no length, or a pole along the leg.
+/// cosines gives the knee; the upper bone is turned in the plane of the leg and the pole to
+/// point at the knee's place, the lower bone is turned with it and then onto the target, and
+/// nothing is twisted: each rotation turns its joint's rest bone onto the solved one, and the
+/// knee is not rolled about its shin (with the leg's own turn taken out, it turned about an
+/// axis perpendicular to the shin). So a shin drawn from the knee by the knee's rotation, as
+/// the skin draws it, ends on the ankle however far the knee was bent before (a crouch bends
+/// it far). Until 2026-12-17 the lower joint took the upper's rotation, which is
+/// right only for a chain that is straight in its pose: a bent leg drew its shin along its
+/// thigh. A target out of reach straightens the leg towards it; `None` for a bone or a target
+/// that has no length, or a pole along the leg.
 pub fn two_bone(
     root: Vec3,
     knee: Vec3,
@@ -892,6 +899,7 @@ pub fn two_bone(
     target: Vec3,
     pole: Vec3,
     upper: Quat,
+    lower: Quat,
 ) -> Option<TwoBone> {
     let upper_vec = knee - root;
     let lower_vec = end - knee;
@@ -920,7 +928,8 @@ pub fn two_bone(
     let knee_pos = root + knee_dir * l1;
     let reached = root + dir * d;
     // The upper bone is turned to point at the knee's place; the lower, turned with it, to
-    // the target from there.
+    // the target from there. Each keeps its own joint's turn: the knee is not given the
+    // hip's.
     let q1 = turn_to(upper_vec / l1, knee_dir, bend)?;
     let upper_new = q1 * upper;
     let low0 = (q1 * lower_vec).normalize_or_zero();
@@ -928,7 +937,7 @@ pub fn two_bone(
     let q2 = turn_to(low0, low1, bend)?;
     Some(TwoBone {
         upper: upper_new,
-        lower: q2 * upper_new,
+        lower: q2 * q1 * lower,
         knee: knee_pos,
         reached,
     })
@@ -1330,14 +1339,14 @@ impl Skeleton {
     ) -> f32 {
         let [h, k, f] = leg;
         let (hip, knee, ankle) = (origin(globals, h), origin(globals, k), origin(globals, f));
-        let Some(mut solved) = two_bone(
-            hip + up,
-            knee + up,
-            ankle + up,
-            planted,
-            pole,
+        // The hip's and the knee's own rotations: the knee keeps its turn through the solve.
+        let (upper, lower) = (
             rotation_of(matrix(globals, h)),
-        ) else {
+            rotation_of(matrix(globals, k)),
+        );
+        let Some(mut solved) =
+            two_bone(hip + up, knee + up, ankle + up, planted, pole, upper, lower)
+        else {
             return (ankle + up - planted).length();
         };
         // A knee bent through the ground (a body between lying and crouching folds its legs)
@@ -1349,7 +1358,8 @@ impl Skeleton {
                 ankle + up,
                 planted,
                 -pole,
-                rotation_of(matrix(globals, h)),
+                upper,
+                lower,
             )
             && again.knee.y > solved.knee.y
         {
@@ -1614,7 +1624,7 @@ mod tests {
             Vec3::new(0.0, -2.0, 0.0),
         );
         let (i, target) = (Quat::IDENTITY, Vec3::new(0.0, -1.0, -1.0));
-        let s = two_bone(root, knee, end, target, Vec3::NEG_Z, i).expect("solved");
+        let s = two_bone(root, knee, end, target, Vec3::NEG_Z, i, i).expect("solved");
         near(s.knee, Vec3::new(0.0, 0.0, -1.0), "the knee forward");
         near(s.reached, target, "reached");
         near(
@@ -1624,13 +1634,21 @@ mod tests {
         );
         near(s.lower * Vec3::NEG_Y, Vec3::NEG_Y, "the shin hangs");
         // Already there: nothing turns.
-        let same = two_bone(root, knee, end, end, Vec3::NEG_Z, i).expect("solved");
+        let same = two_bone(root, knee, end, end, Vec3::NEG_Z, i, i).expect("solved");
         near(same.upper * Vec3::NEG_Y, Vec3::NEG_Y, "unchanged");
         near(same.lower * Vec3::NEG_Y, Vec3::NEG_Y, "unchanged");
         near(same.knee, knee, "unchanged");
         // Out of reach: straight towards the target, a hair short of the full length.
-        let far =
-            two_bone(root, knee, end, Vec3::new(0.0, -1.0, -3.0), Vec3::NEG_Z, i).expect("solved");
+        let far = two_bone(
+            root,
+            knee,
+            end,
+            Vec3::new(0.0, -1.0, -3.0),
+            Vec3::NEG_Z,
+            i,
+            i,
+        )
+        .expect("solved");
         let d = (far.reached - root).length();
         assert!((1.99..=2.0).contains(&d), "{d}");
         near(far.knee, root + (far.reached - root) / 2.0, "straight");
@@ -1644,6 +1662,7 @@ mod tests {
             Vec3::new(0.0, -0.2, 0.0),
             Vec3::NEG_Z,
             i,
+            i,
         )
         .expect("solved");
         near(short.reached, Vec3::new(0.0, -0.5, 0.0), "folded flat");
@@ -1654,24 +1673,125 @@ mod tests {
         );
         near(short.lower * Vec3::NEG_Y, Vec3::Y, "the shin folded back");
         // Nothing to solve.
-        let none = two_bone(root, root, end, end, Vec3::NEG_Z, i);
+        let none = two_bone(root, root, end, end, Vec3::NEG_Z, i, i);
         assert!(none.is_none(), "a bone without length");
         assert!(
-            two_bone(root, knee, end, root, Vec3::NEG_Z, i).is_none(),
+            two_bone(root, knee, end, root, Vec3::NEG_Z, i, i).is_none(),
             "a target at the root"
         );
         assert!(
-            two_bone(root, knee, end, Vec3::new(0.0, -1.0, 0.0), Vec3::NEG_Y, i).is_none(),
+            two_bone(
+                root,
+                knee,
+                end,
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::NEG_Y,
+                i,
+                i,
+            )
+            .is_none(),
             "a pole along the leg"
         );
         assert!(
-            two_bone(root, Vec3::NAN, end, end, Vec3::NEG_Z, i).is_none(),
+            two_bone(root, Vec3::NAN, end, end, Vec3::NEG_Z, i, i).is_none(),
             "not finite"
         );
         // The pole picks the side: behind the leg's line, the knee goes to that side of it.
-        let back = two_bone(root, knee, end, target, Vec3::Z, i).expect("solved");
+        let back = two_bone(root, knee, end, target, Vec3::Z, i, i).expect("solved");
         near(back.knee, Vec3::new(0.0, -1.0, 0.0), "the knee behind");
         near(back.reached, target, "reached from behind");
+    }
+
+    /// A chain that is bent before the solve keeps its knee's own turn. Each joint's rotation
+    /// turns its bone's rest direction onto the solved bone, so the shin, drawn from the knee
+    /// by the knee joint's rotation as the skin draws it, ends on the ankle however far the
+    /// knee was bent (a crouch bends it 90 to 127 degrees) and however the hip was turned; and
+    /// the knee is not rolled about its shin by the solve. Until 2026-12-17 the knee was given
+    /// the hip's rotation: right only for a chain straight in its pose.
+    #[test]
+    fn a_bent_chain_keeps_its_knee_s_own_turn() {
+        let (l1, l2) = (0.45_f32, 0.43);
+        // A hip turned and pitched, and a knee under it bent 120 degrees with a roll of its
+        // own; the bones along rest directions of their joint's frames.
+        let upper = Quat::from_rotation_y(0.6) * Quat::from_rotation_x(0.35);
+        let lower = upper * Quat::from_rotation_z(0.35) * Quat::from_rotation_x(2.1);
+        let rest_thigh = Vec3::NEG_Y;
+        let rest_shin = Vec3::new(0.03, -1.0, 0.04).normalize();
+        let root = Vec3::new(0.1, 0.9, 0.05);
+        let knee = root + (upper * rest_thigh) * l1;
+        let end = knee + (lower * rest_shin) * l2;
+        let (thigh, shin) = (knee - root, end - knee);
+        assert!(
+            90.0_f32.to_radians() < angle(thigh, shin) && angle(thigh, shin) < 2.3,
+            "the chain starts bent: {} degrees",
+            angle(thigh, shin).to_degrees()
+        );
+        let target = Vec3::new(0.12, 0.1, -0.2);
+        let s = two_bone(root, knee, end, target, Vec3::NEG_Z, upper, lower).expect("solved");
+        near(s.reached, target, "reached");
+        for q in [s.upper, s.lower] {
+            assert!((q.length() - 1.0).abs() < 1e-5, "{q:?}");
+        }
+        let half_deg = 0.5_f32.to_radians();
+        let (thigh, shin) = (s.knee - root, s.reached - s.knee);
+        let turned_thigh = s.upper * rest_thigh;
+        let turned_shin = s.lower * rest_shin;
+        assert!(
+            angle(turned_thigh, thigh) < half_deg,
+            "the thigh: {:?} against {:?}",
+            turned_thigh,
+            thigh
+        );
+        assert!(
+            angle(turned_shin, shin) < half_deg,
+            "the shin: {:?}, the knee to the ankle {:?}",
+            turned_shin,
+            shin
+        );
+        // Nothing is twisted: with the whole leg's turn taken out, the knee turned about an
+        // axis perpendicular to its shin (the shin swung onto the target; the knee was not
+        // rolled about the shin itself).
+        let rigid = Quat::from_rotation_arc((knee - root).normalize(), (s.knee - root).normalize());
+        let knee_turn = lower.inverse() * rigid.inverse() * s.lower;
+        assert!(
+            knee_turn.xyz().dot(rest_shin).abs() < 1e-4,
+            "the solve rolled the knee about its shin: {knee_turn:?}"
+        );
+        // The leg reached for its target: the knee is bent otherwise than it was.
+        let bent = angle(knee - root, end - knee);
+        assert!(
+            (angle(thigh, shin) - bent).abs() > 0.5,
+            "bent {} degrees before, {} after",
+            bent.to_degrees(),
+            angle(thigh, shin).to_degrees()
+        );
+        // What comes out is the knee's own turn, not only the bones' directions: the same
+        // chain with its knee rolled 20 degrees further about the shin has the same bones,
+        // solves to the same bones again, and its knee ends rolled by those 20 degrees.
+        let roll = Quat::from_axis_angle(rest_shin, 0.35);
+        let rolled = lower * roll;
+        let other_end = knee + (rolled * rest_shin) * l2;
+        near(other_end, end, "the same bones");
+        let other =
+            two_bone(root, knee, other_end, target, Vec3::NEG_Z, upper, rolled).expect("solved");
+        near(other.knee, s.knee, "the same knee");
+        near(other.reached, s.reached, "the same ankle");
+        assert!(
+            angle(other.lower * rest_shin, turned_shin) < half_deg,
+            "the same shin: {:?} against {:?}",
+            other.lower * rest_shin,
+            turned_shin
+        );
+        let between = s.lower.inverse() * other.lower;
+        assert!(
+            between.dot(roll).abs() > 1.0 - 1e-4,
+            "the knee's roll comes through: {between:?} against {roll:?}"
+        );
+    }
+
+    /// The angle between two directions, radians.
+    fn angle(a: Vec3, b: Vec3) -> f32 {
+        a.normalize().dot(b.normalize()).clamp(-1.0, 1.0).pacos()
     }
 
     /// Poses blend by the line and the arc: half way is half way, the ends are exact, a
