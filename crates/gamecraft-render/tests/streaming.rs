@@ -1239,13 +1239,7 @@ fn the_radius_in_force_is_one_cell_or_the_cap_as_the_budget_has_room() {
 /// With `frustum_far_m` the renderer says where its camera looks by itself, and a picture
 /// holds the cells its frustum meets beyond the radius, ahead of the camera and not behind
 /// it: more of the yard is drawn than the round alone holds, the cubes far ahead with it.
-///
-/// Ignored 2026-12-16: the cells and the picture are as the rule says (the stills show the
-/// cubes ahead to the far distance), but the picture's `stats.streaming.entities` reads 0
-/// with the frustum against 56 in the round, and why is not found yet. The assertion stays;
-/// the test runs again once the count is explained.
 #[test]
-#[ignore = "stats.streaming.entities reads 0 with the frustum on; not explained yet"]
 fn a_picture_holds_the_cells_its_cameras_frustum_meets() {
     let Some(mut renderer) = renderer() else {
         return;
@@ -1269,16 +1263,6 @@ fn a_picture_holds_the_cells_its_cameras_frustum_meets() {
         .unwrap();
     let ahead = take(&mut renderer, &world, &heights, camera, "frustum-ahead.png");
     let report = renderer.streaming().unwrap();
-    println!(
-        "DIAG report entities {} left {} resident {} pending {} stats {:?} round {:?} cost {:?}",
-        report.entities,
-        report.entities_left_out,
-        report.resident.len(),
-        report.pending.len(),
-        ahead.stats.streaming,
-        round.stats.streaming,
-        report.last_change
-    );
     let frustum = report.frustum.unwrap();
     let heading = frustum.heading.unwrap();
     assert!(
