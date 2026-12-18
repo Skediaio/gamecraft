@@ -228,6 +228,10 @@ const GPU: &[Gpu] = &[
     // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
     // replaces it with what it reports.
     gpu("gamecraft", "gm_badges_pictures", 90),
+    // Five stills of 960x540 of the game master's controls (the inspector with its ring, a
+    // slider held, a field typed into, the world panel with its dial, nl-BE): an estimate
+    // until its first gate in CI.
+    gpu("gamecraft", "gm_controls_pictures", 30),
     // Five pictures of 960x540 of the game master's steering (two groups, their waypoints, the
     // inspector and the world panel) in one test: 100 s on the build server's software adapter,
     // beside `gm_pictures`' 210 s for its 53 s. An estimate at that; its first gate in CI
