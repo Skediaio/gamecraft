@@ -175,6 +175,15 @@ server is reproduced there with the runner's userland and CPUs: in an `ubuntu:24
 (`--network=host`, a toolchain of its own, `taskset -c 0-3` on the test binary and its programs)
 that test failed 11 of 20 runs with the base and 0 of 20 with the fix (2026-12-18).
 
+The window says its diagnostics the same way (`apps/gamecraft/src/diag.rs`, `say!`; in the
+browser on the console): a window whose standard error was a pipe nobody reads died on its
+first line with exit 101, on an option it did not know or a world it could not open, and its
+usage and its version, on a standard output a shell stopped reading (`gamecraft --version |
+head -c 0`), panicked in `println!`. `apps/gamecraft/tests/stderr_pipe.rs` starts the program
+with a pipe whose reading end is dropped before the spawn (every write to it fails, on every
+machine): the diagnostic is let go and the program ends with 2; the usage and the version end
+with 1 and the error told (2026-12-18).
+
 ### The AppImage
 
 A release also ships one file that runs the window and the CLI without an install, the AppImage
