@@ -1953,6 +1953,15 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    action(
+        "gm_help",
+        "Game master: the keys panel, every action of the mode and its key",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
 ];
 
 /// The action of an id.
