@@ -2,7 +2,7 @@
 
 Designed 2026-12-18 on `docs/gm-visual`. Card 1, the frame (§7: the strips, the chips, the
 journal line, the take-back chips and the keys panel), and card 2, the badges (§2), are built on
-it (2026-12-18); cards 3 to 5 are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
+it (2026-12-18), and card 3, the orders (§3), on 2026-12-11; cards 4 and 5 are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
 window sees and does while players play. It is written against the two halves that exist on
 branches, `feat/gm-direct` (49ce70f, steering, this worktree) and `feat/gm-place` (a0c9344,
 placing, read in `gamecraft-gmplace`), as the one screen they make together; a path of the
@@ -316,6 +316,41 @@ a patrol's loop closed, the order followed and the orders that wait apart. Four 
 A stop is dragged, and taken off with Ctrl and a right-click, as today (`direct.rs:357-404`,
 `438-468`). Resting on it, the cursor card says `waypoint 2 · drag to move it · Ctrl and a
 right-click takes it off`.
+
+### What is built (2026-12-11)
+
+Card 3 is built in `crates/gamecraft-gm/src/order_bar.rs` (the bar, the preview, the cursor
+card), `waypoints.rs` (`tags`, `chevrons`) and `crates/gamecraft-engine/src/plan_cmds.rs`
+(`query.plan`), with these choices:
+
+- **The bar's time** is the controls' hold: the window hands `ActionMap::hold_ms` over
+  (`Gm::set_hold_s`, 200 ms in the engine's defaults, a pack's or the player's `hold_ms` in a
+  controls file); the mode's own `ORDER_BAR_S` is 0.18 s where no host says. The bar's keys are
+  the chips' (`H` hold, `T` patrol); move is the right button's own and guard has no key. Its
+  chips are laid out as a panel above the press with a leader to the point; a chosen chip is a
+  `PanelRowKind::Chosen`, in the `objective` role. Enter on a how, shape or gap chip sends the
+  chosen order in that way, as a release on it does. From `gmbadges-review.md`: `gm_badges` is an
+  action of the game master's group, unbound by default, and the chips' `badges` chip (dim while
+  the badges are hidden) is its key; the top strip's left segment ends in `+N not marked`.
+- **The preview** is asked through `query.plan` with `gm.order`'s own parameters (`entity`,
+  `order`, `point`, `formation`, `path`, `queue`, `spacing_m`): the same asks, the same refusals.
+  Its answer is `{order, queue, heading_deg, places: [{id, name, mode, at, route, path, walk, way,
+  eta_s}], ways_omitted}`: `at` is the character's slot, `walk` what `gm.order` would answer
+  (`{ok, stretches, ...}`, `{ok: false, reason}` or `{straight: true}`), `way` the corners on
+  the ground, `eta_s` the time at walking speed. Sixteen characters at most (`PREVIEW_MAX`; the
+  command plans thirty-two), one ask when the cursor rests, again when the point moved a metre
+  or the order changed, five times a second at most. The places are hollow discs in the dim ink
+  with the way as dashes; a refused place is crossed in the `warning` role, and the cursor card
+  (a panel at the pointer, `Gm::cursor_card`) names the character and the reason, three at
+  most and a count.
+- **The cursor card** rests on a character's or a group's badge: name, side, health (`80 of
+  100`), the order and how many wait, the group, the stance, from the `gm.overview` row and the
+  world; over a waypoint, its number and how it is moved.
+- **Waypoints**: a stop of an order that waits carries its number as a tag (`Tag`, a small plate
+  in the `warning` role) above its mark, the order followed its word in the player's side's hue;
+  the chevrons stand every forty pixels of each leg as it is drawn, at most twelve a leg, and
+  a patrol's closing leg has one too. Open of this section: a leg drawn along the corners of
+  the way, the legs that wait dashed and half as bright, and the blocked end of a leg.
 
 ## 4. The inspector and the world panel as controls
 

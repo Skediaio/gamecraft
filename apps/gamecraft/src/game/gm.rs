@@ -102,6 +102,10 @@ impl Game {
         let revision = self.host.controls().revision();
         if self.gm.keys_at != Some(revision) {
             self.gm.gm.set_key_labels(KeyCaps::of(self.host.controls()));
+            // The order bar springs at the controls' hold, as the layers give it.
+            self.gm
+                .gm
+                .set_hold_s(self.host.controls().hold_ms() / 1000.0);
             self.gm.keys_at = Some(revision);
         }
         let settings = self.host.session().settings();

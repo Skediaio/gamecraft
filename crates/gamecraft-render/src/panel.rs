@@ -62,6 +62,18 @@ pub enum PanelRowKind {
         /// Whether a click is the key's command.
         click: bool,
     },
+    /// A line in the `warning` role: why something was refused (the cursor card's refusals
+    /// of an order's preview). Words; a click does nothing.
+    Refused,
+    /// A chip lit as its row's choice (the order bar's: the order, how, the shape): drawn as
+    /// a chip in the `objective` role, its plate filled; a click is the key's command when
+    /// `click` is set.
+    Chosen {
+        /// The key as the host binds the action (`Ctrl+D`, `H`); empty for none.
+        key: String,
+        /// Whether a click is the key's command.
+        click: bool,
+    },
     /// The journal line: `head`, the tick and the command, in the dim colour, then `text`,
     /// what it was, in the colour of the words; `warning`: a refusal, in the `warning` role.
     /// The whole is drawn with `alpha` (0 to 1) as it fades.
@@ -141,11 +153,15 @@ impl PanelRow {
     /// Whether a click on the row is the row's.
     pub fn takes_click(&self) -> bool {
         match &self.kind {
-            PanelRowKind::Choice { .. } | PanelRowKind::Chip { click: true, .. } => true,
+            PanelRowKind::Choice { .. }
+            | PanelRowKind::Chip { click: true, .. }
+            | PanelRowKind::Chosen { click: true, .. } => true,
             PanelRowKind::Heading
             | PanelRowKind::Line
             | PanelRowKind::Field
             | PanelRowKind::Chip { .. }
+            | PanelRowKind::Chosen { .. }
+            | PanelRowKind::Refused
             | PanelRowKind::Journal { .. } => false,
         }
     }
@@ -189,6 +205,63 @@ pub fn text_w(text: &str, caps: f32) -> f32 {
 /// a square of the frame's height.
 pub fn key_w(key: &str, caps: f32) -> f32 {
     (text_w(key, caps) + KEY_PAD * 2.0 * caps).max(KEY_FRAME * caps)
+}
+
+/// Draws a chip's words: its key in its frame, its text and its detail, in `ink` for the
+/// text and the key, `dim` for the detail ([`PanelRowKind::Chip`], [`PanelRowKind::Chosen`]).
+#[allow(clippy::too_many_arguments)]
+fn draw_chip(
+    painter: &egui::Painter,
+    row: &PanelRow,
+    key: &str,
+    ink: egui::Color32,
+    text: egui::Color32,
+    dim: egui::Color32,
+    caps: f32,
+    pad: f32,
+    mid: f32,
+) {
+    let _ = text;
+    let x = row.area.x;
+    let mut left = x;
+    if !key.is_empty() {
+        let w = key_w(key, caps);
+        let key_box = egui::Rect::from_min_size(
+            egui::Pos2::new(x, mid - caps * KEY_FRAME * 0.5),
+            egui::Vec2::new(w, caps * KEY_FRAME),
+        );
+        painter.rect_stroke(
+            key_box,
+            0.0,
+            egui::Stroke::new(KEY_STROKE, ink),
+            egui::StrokeKind::Inside,
+        );
+        let g = crate::inventory::galley_capped(painter, key, caps, ink, usize::MAX);
+        let size = g.size();
+        painter.galley(
+            egui::Pos2::new(key_box.center().x - size.x * 0.5, mid - size.y * 0.5),
+            g,
+            ink,
+        );
+        left = x + w + KEY_GAP * caps;
+    }
+    let right = row.area.x + row.area.w - pad * CHIP_RIGHT_INSET;
+    let detail_w = text_right_cut(
+        painter,
+        &row.detail,
+        (right, mid),
+        caps * 0.8,
+        dim,
+        row.area.w * 0.6,
+    );
+    text_at(
+        painter,
+        &row.text,
+        (left, mid),
+        caps,
+        ink,
+        (right - left - detail_w - pad * CHIP_NOTE_GAP).max(0.0),
+    );
 }
 
 /// How wide a chip is: its key frame, the gap and its verb, its note at the right (a
@@ -262,6 +335,9 @@ pub fn paint(painter: &egui::Painter, frame: &PanelFrame, theme: &Theme) {
                     );
                     draw_line(painter, row, text, dim, caps);
                 }
+                PanelRowKind::Refused => {
+                    draw_line(painter, row, role(Role::Warning, 1.0), dim, caps);
+                }
                 PanelRowKind::Choice { chosen } => {
                     if *chosen {
                         painter.rect_filled(row.area.rect(), round, role(Role::Objective, 0.30));
@@ -275,52 +351,17 @@ pub fn paint(painter: &egui::Painter, frame: &PanelFrame, theme: &Theme) {
                     };
                     draw_line(painter, row, ink, dim, caps);
                 }
+                PanelRowKind::Chosen { key, .. } => {
+                    painter.rect_filled(row.area.rect(), round, role(Role::Objective, 0.30));
+                    let ink = role(Role::Objective, 1.0);
+                    draw_chip(painter, row, key, ink, text, dim, caps, pad, mid);
+                }
                 PanelRowKind::Chip { key, dim: out, .. } => {
                     if hovered && !*out && row.takes_click() {
                         painter.rect_filled(row.area.rect(), round, role(Role::Objective, 0.16));
                     }
                     let ink = if *out { dim } else { text };
-                    let x = row.area.x;
-                    let mut left = x;
-                    if !key.is_empty() {
-                        let w = key_w(key, caps);
-                        let key_box = egui::Rect::from_min_size(
-                            egui::Pos2::new(x, mid - caps * KEY_FRAME * 0.5),
-                            egui::Vec2::new(w, caps * KEY_FRAME),
-                        );
-                        painter.rect_stroke(
-                            key_box,
-                            0.0,
-                            egui::Stroke::new(KEY_STROKE, ink),
-                            egui::StrokeKind::Inside,
-                        );
-                        let g =
-                            crate::inventory::galley_capped(painter, key, caps, ink, usize::MAX);
-                        let size = g.size();
-                        painter.galley(
-                            egui::Pos2::new(key_box.center().x - size.x * 0.5, mid - size.y * 0.5),
-                            g,
-                            ink,
-                        );
-                        left = x + w + KEY_GAP * caps;
-                    }
-                    let right = row.area.x + row.area.w - pad * CHIP_RIGHT_INSET;
-                    let detail_w = text_right_cut(
-                        painter,
-                        &row.detail,
-                        (right, mid),
-                        caps * 0.8,
-                        dim,
-                        row.area.w * 0.6,
-                    );
-                    text_at(
-                        painter,
-                        &row.text,
-                        (left, mid),
-                        caps,
-                        ink,
-                        (right - left - detail_w - pad * CHIP_NOTE_GAP).max(0.0),
-                    );
+                    draw_chip(painter, row, key, ink, text, dim, caps, pad, mid);
                 }
                 PanelRowKind::Journal {
                     head,
