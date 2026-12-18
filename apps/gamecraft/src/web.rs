@@ -79,6 +79,11 @@ thread_local! {
     /// the page), when its packs give any.
     static BUNDLE_LANGS: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The interface of the bundled game, as its marker names it: the HUD profiles
+    /// (`hud/<id>.json` beside the page) with the one a window starts with, and the ids of
+    /// its menus (`menus/<id>.json`).
+    static BUNDLE_INTERFACE: std::cell::RefCell<(Option<gamecraft_project::hud::HudSpec>, Vec<String>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
 }
 
 /// The languages of the bundled game's interface, as its marker names them ([`load_world`]).
@@ -593,6 +598,49 @@ pub async fn load_bundle_fonts() -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The interface of the bundled game, as its marker names it: each `hud/<id>.json` and
+/// `menus/<id>.json` fetched from beside the world file and read into the catalogs for the
+/// session ([`crate::bundled::interface`]; `docs/design/hud.md`, *A bundle*). `None` when the
+/// bundle names none, or when a file cannot be fetched or read: that is told on the console
+/// and the page keeps the engine's own HUD and menus, whole, rather than half a game's.
+pub async fn load_bundle_interface() -> Option<(
+    gamecraft_project::hud::HudCatalog,
+    gamecraft_project::menu::Catalog,
+)> {
+    let (hud, menus) = BUNDLE_INTERFACE.with_borrow(Clone::clone);
+    if hud.is_none() && menus.is_empty() {
+        return None;
+    }
+    let base = crate::heightmap::world_folder(&world_url().unwrap_or_default());
+    let base = base.as_str();
+    let read = async {
+        let mut profiles = Vec::new();
+        for path in hud.iter().flat_map(|spec| spec.profiles.iter()) {
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            profiles.push((path.clone(), text));
+        }
+        let mut texts = Vec::new();
+        for id in &menus {
+            let path = gamecraft_project::menu::menu_path(id);
+            let bytes = fetch_bytes(&format!("{base}{path}")).await?;
+            let text = String::from_utf8(bytes).map_err(|why| format!("{path}: {why}"))?;
+            texts.push((id.clone(), text));
+        }
+        let default = hud.as_ref().and_then(|spec| spec.default.as_deref());
+        crate::bundled::interface(&profiles, default, &texts)
+    };
+    match read.await {
+        Ok(interface) => Some(interface),
+        Err(why) => {
+            console(&format!(
+                "The HUD and the menus of the bundled game are not loaded: {why}"
+            ));
+            None
+        }
+    }
+}
+
 /// The languages of the bundled game, as its marker names them ([`bundle_languages`]): each
 /// `lang/<tag>.json` fetched from beside the world file and read into one layer for the
 /// session ([`crate::bundled::language_tables`], over the engine's own, as the pack of a world
@@ -733,6 +781,9 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
                 BUNDLE_SOUNDS
                     .with_borrow_mut(|kept| *kept = bundled.game.sounds().map(str::to_owned));
                 BUNDLE_LANGS.with_borrow_mut(|kept| *kept = bundled.game.languages.clone());
+                BUNDLE_INTERFACE.with_borrow_mut(|kept| {
+                    *kept = (bundled.game.hud.clone(), bundled.game.menus.clone());
+                });
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

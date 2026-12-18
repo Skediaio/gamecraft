@@ -712,7 +712,9 @@ fn file_specs() -> Vec<CommandSpec> {
             "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
              has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
              | \"above\" | \"beside\", assets, languages (the tags of the language files the pack's \
-             chain gives, sorted), sounds (null, or what the packs' sounds hold: events, \
+             chain gives, sorted), hud ({profiles: the ids of the HUD profiles the chain gives, \
+             default}) and menus (the ids of the menus it gives; the session draws both, as a \
+             project's), sounds (null, or what the packs' sounds hold: events, \
              ambience, blast, crack, step, impact, files, packs)}; heightmap is null, or {tiles, error} when the \
              terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
              missing or bad tile",
@@ -2677,6 +2679,10 @@ impl Host {
         self.clear_pack_controls();
         self.session.set_ambience(Vec::new());
         self.session.set_locale_tables(&[]);
+        self.session
+            .set_hud_catalog(gamecraft_project::hud::HudCatalog::default());
+        self.session
+            .set_menus(gamecraft_project::menu::Catalog::engine());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -2741,7 +2747,7 @@ impl Host {
         // the session. Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir, sounds, locale) = match pack {
+        let (pack_json, assets, pack_dir, sounds, locale, hud, menus) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -2761,6 +2767,8 @@ impl Host {
                     sounds,
                     presets,
                     locale,
+                    hud,
+                    menus,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -2786,6 +2794,11 @@ impl Host {
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
                     "languages": languages,
+                    "hud": {
+                        "profiles": hud.profiles.iter().map(|e| e.profile.id.as_str()).collect::<Vec<_>>(),
+                        "default": hud.default,
+                    },
+                    "menus": menus.menus.iter().filter(|e| e.pack.is_some()).map(|e| e.menu.id.as_str()).collect::<Vec<_>>(),
                     "sounds": if sounds.is_empty() { Value::Null } else { sounds.info() },
                 });
                 if !warnings.is_empty()
@@ -2793,7 +2806,7 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir), sounds, locale)
+                (described, catalog, Some(dir), sounds, locale, hud, menus)
             }
             None => (
                 Value::Null,
@@ -2801,6 +2814,8 @@ impl Host {
                 None,
                 gamecraft_project::SoundCatalog::default(),
                 Vec::new(),
+                gamecraft_project::hud::HudCatalog::default(),
+                gamecraft_project::menu::Catalog::engine(),
             ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
@@ -2826,6 +2841,10 @@ impl Host {
         // a world file's messages by key and HUD speak them, as a project's do. A file without
         // a pack has the engine's own only.
         self.session.set_locale_tables(&locale);
+        // Its interface too (`docs/design/hud.md`, *A bundle*): the HUD profiles and the menus
+        // of the pack the file found, as a project's; a file without a pack has the engine's.
+        self.session.set_hud_catalog(hud);
+        self.session.set_menus(menus);
         // A world without a pack has no sounds; the catalog of one is empty, not failed.
         self.sounds = Some(sounds);
         self.provided.clear();

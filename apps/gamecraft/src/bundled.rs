@@ -7,7 +7,7 @@
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?,
-//! "sounds"?, "languages"?}`. `project` is a project folder, relative to the marker, opened with the world
+//! "sounds"?, "languages"?, "hud"?, "menus"?}`. `project` is a project folder, relative to the marker, opened with the world
 //! `world` names (else its first); `file` is a `.gamecraft` world file beside the marker, with
 //! its `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
 //! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
@@ -18,7 +18,11 @@
 //! the file (`lang/<tag>.json`: the project's languages, every pack's texts layered), which the
 //! page reads into the session ([`language_tables`]) as the pack of a world file gives them to
 //! a native host; left out when the project's packs give no language (`docs/design/locale.md`,
-//! *A bundle*).
+//! *A bundle*). `hud` names the HUD profiles an export wrote beside the file (`hud/<id>.json`)
+//! and the one a window starts with, as a `pack.json` names them, and `menus` the ids of the
+//! menus it wrote (`menus/<id>.json`): the project's, every pack's layered, which the page
+//! reads into the session ([`interface`]); left out when the packs give none
+//! (`docs/design/hud.md`, *A bundle*).
 
 use gamecraft_project::locale::{self, LangFile, Table};
 use gamecraft_world::format::Format;
@@ -49,6 +53,12 @@ const MAX_PATH_CHARS: usize = 400;
 /// Most languages a bundle's marker names: a pack gives at most 32 (`locale::MAX_LANGS`), and
 /// a project's layered languages are a handful; the list sizes what the page fetches.
 const MAX_BUNDLE_LANGS: usize = 128;
+/// Most menus a bundle's marker names: a pack gives at most 16 (`menu::MAX_MENUS`), and the
+/// packs of a project are layered by id; the list sizes what the page fetches.
+const MAX_BUNDLE_MENUS: usize = 128;
+/// The pack the files beside a bundle's world file stand for, as `hud.list` and `menu.list`
+/// name it (a native host that opens the file names the manifest's pack the same).
+pub const BUNDLE_PACK: &str = "export";
 
 /// The game a marker names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +86,14 @@ pub struct Game {
     /// the bundle is a project. A native host needs no marker for them: `file.open` reads the
     /// folder the world file finds.
     pub languages: Vec<String>,
+    /// The HUD profiles beside a world file (`hud/<id>.json`, as an export writes them: the
+    /// project's, layered by id) and the one a window starts with, as a `pack.json` names
+    /// them, for the page in a browser ([`interface`]); `None` when the packs give none or
+    /// the bundle is a project.
+    pub hud: Option<gamecraft_project::hud::HudSpec>,
+    /// The ids of the menus beside a world file (`menus/<id>.json`, the project's packs',
+    /// layered by id), sorted, for the page in a browser; empty when the packs give none.
+    pub menus: Vec<String>,
 }
 
 /// The fonts of a bundled game's interface, as its marker names them: the body's and the
@@ -120,7 +138,7 @@ impl Game {
         let unknown = |key: &str| -> String {
             format!(
                 "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
-                 or file, world, engine, fonts, sounds and languages (GameCraft {})",
+                 or file, world, engine, fonts, sounds, languages, hud and menus (GameCraft {})",
                 gamecraft_world::format::ENGINE_VERSION
             )
         };
@@ -134,6 +152,8 @@ impl Game {
             fonts: fonts_field(map, file)?,
             sounds: text_field(map, file, "sounds", false)?,
             languages: languages_field(map, file)?,
+            hud: hud_field(map, file)?,
+            menus: menus_field(map, file)?,
         };
         for key in map.keys() {
             if !matches!(
@@ -147,6 +167,8 @@ impl Game {
                     | "fonts"
                     | "sounds"
                     | "languages"
+                    | "hud"
+                    | "menus"
             ) {
                 return Err(unknown(key));
             }
@@ -213,6 +235,12 @@ impl Game {
                 "{file}: `languages` goes with a `file`, beside which lang/ holds them"
             ));
         }
+        if (game.hud.is_some() || !game.menus.is_empty()) && game.file.is_none() {
+            return Err(format!(
+                "{file}: `hud` and `menus` go with a `file`, beside which hud/ and menus/ hold \
+                 them; a project's packs keep their own"
+            ));
+        }
         Ok(game)
     }
 
@@ -261,8 +289,133 @@ impl Game {
                 ),
             );
         }
+        if let Some(hud) = &self.hud {
+            map.insert("hud".into(), hud.to_value());
+        }
+        if !self.menus.is_empty() {
+            map.insert(
+                "menus".into(),
+                Value::Array(
+                    self.menus
+                        .iter()
+                        .map(|id| Value::from(id.clone()))
+                        .collect(),
+                ),
+            );
+        }
         Value::Object(map)
     }
+}
+
+/// The marker's `hud`: absent or `null` is none; else what a `pack.json` writes as its `hud`
+/// (`{"profiles": ["hud/<id>.json"], "default": "<id>"}`), read by the same rules.
+fn hud_field(
+    map: &Map<String, Value>,
+    file: &str,
+) -> Result<Option<gamecraft_project::hud::HudSpec>, String> {
+    match map.get("hud") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => gamecraft_project::hud::HudSpec::from_value(value)
+            .map(Some)
+            .map_err(|why| format!("{file}: {why}")),
+    }
+}
+
+/// The marker's `menus`: absent, `null` or empty is none; else a list of menu ids (plain
+/// names, each once, at most [`MAX_BUNDLE_MENUS`]), sorted.
+fn menus_field(map: &Map<String, Value>, file: &str) -> Result<Vec<String>, String> {
+    let items = match map.get("menus") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(value) => {
+            return Err(format!(
+                "{file}: `menus` is {value}; it is a list of menu ids, or left out"
+            ));
+        }
+    };
+    if items.len() > MAX_BUNDLE_MENUS {
+        return Err(format!(
+            "{file}: `menus` lists {} menus; a bundle names at most {MAX_BUNDLE_MENUS}",
+            items.len()
+        ));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(id) = item
+            .as_str()
+            .filter(|id| gamecraft_project::is_plain_name(id))
+        else {
+            return Err(format!(
+                "{file}: `menus[{index}]` is {item}; it is a menu's id: 1 to 64 ASCII letters, \
+                 digits, `-` and `_`"
+            ));
+        };
+        if out.iter().any(|seen| seen == id) {
+            return Err(format!(
+                "{file}: `menus` lists {id:?} twice; a menu is one file"
+            ));
+        }
+        out.push(id.to_string());
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The interface of a bundled game, for the session
+/// (`gamecraft_engine::Session::set_hud_catalog` and `set_menus`): `profiles` are the paths
+/// the marker's `hud` names with the text of each file as it was fetched, `default` the id of
+/// the profile a window starts with, `menus` the marker's ids with the text of each
+/// `menus/<id>.json`. Each is read as a pack's file is, an error naming the file and what is
+/// wrong; the default must be a profile, a menu's id the one its file is named after, and
+/// every button must open a menu and a screen there is, as for a project. The profiles and
+/// the menus are the pack [`BUNDLE_PACK`]'s, the menus over the engine's own.
+pub fn interface(
+    profiles: &[(String, String)],
+    default: Option<&str>,
+    menus: &[(String, String)],
+) -> Result<
+    (
+        gamecraft_project::hud::HudCatalog,
+        gamecraft_project::menu::Catalog,
+    ),
+    String,
+> {
+    use std::sync::Arc;
+    let mut parsed: Vec<Arc<gamecraft_project::hud::Profile>> = Vec::new();
+    for (path, text) in profiles {
+        let profile =
+            gamecraft_project::hud::Profile::parse(text, path).map_err(|e| e.to_string())?;
+        if parsed.iter().any(|seen| seen.id == profile.id) {
+            return Err(format!(
+                "{path}: the profile id {:?} is already used by another file of the bundle",
+                profile.id
+            ));
+        }
+        parsed.push(Arc::new(profile));
+    }
+    let mut hud = gamecraft_project::hud::HudCatalog::default();
+    hud.add_pack(BUNDLE_PACK, &parsed, default);
+    hud.check_default(MARKER).map_err(|e| e.to_string())?;
+    let mut given: Vec<Arc<gamecraft_project::menu::Menu>> = Vec::new();
+    for (id, text) in menus {
+        let path = gamecraft_project::menu::menu_path(id);
+        let menu = gamecraft_project::menu::Menu::parse(text, &path).map_err(|e| e.to_string())?;
+        if menu.id != *id {
+            return Err(format!(
+                "{path}: the menu's id is `{}`, but its file is named after the menu `{id}`",
+                menu.id
+            ));
+        }
+        if given.iter().any(|seen| seen.id == menu.id) {
+            return Err(format!(
+                "{path} is named twice in the bundle's menus; a menu is one file"
+            ));
+        }
+        given.push(Arc::new(menu));
+    }
+    let catalog = gamecraft_project::menu::Catalog::of_packs(&[(BUNDLE_PACK, given.as_slice())]);
+    catalog.check_links().map_err(|e| e.to_string())?;
+    Ok((hud, catalog))
 }
 
 /// The marker's `languages`: absent, `null` or empty is none; else a list of language tags,
@@ -560,6 +713,8 @@ mod tests {
                 fonts: None,
                 sounds: None,
                 languages: Vec::new(),
+                hud: None,
+                menus: Vec::new(),
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -690,7 +845,7 @@ mod tests {
             ),
             (
                 r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "voice": 1}"#,
-                "fonts, sounds and languages",
+                "fonts, sounds, languages, hud and menus",
             ),
         ] {
             let e = Game::parse(bad, "game.gamecraft.json").unwrap_err();
@@ -926,5 +1081,162 @@ mod tests {
         // The program of this test is the test binary: no bundle beside it, or in the folder
         // above it.
         assert_eq!(beside_program().unwrap(), None);
+    }
+
+    /// Files by name (a path or an id) with their text.
+    type Files = Vec<(String, String)>;
+
+    /// The files of Hearthward's interface, as an export writes them beside its world file.
+    fn hearthward() -> (Files, Files) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hearthward/project");
+        let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap();
+        (
+            vec![(
+                "hud/hearthward.json".to_string(),
+                read("hud/hearthward.json"),
+            )],
+            ["lost", "start", "won"]
+                .iter()
+                .map(|id| (id.to_string(), read(&format!("menus/{id}.json"))))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_marker_names_the_hud_and_the_menus_beside_its_world_file_or_leaves_them_out() {
+        let plain = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft", "hud": null, "menus": []}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        assert_eq!((plain.hud.clone(), plain.menus.len()), (None, 0));
+        let written = plain.to_value();
+        assert!(written.get("hud").is_none() && written.get("menus").is_none());
+        let own = Game::parse(
+            r#"{"gamecraft_game": 1, "name": "G", "file": "w.gamecraft",
+                "hud": {"profiles": ["hud/hearthward.json"], "default": "hearthward"},
+                "menus": ["won", "lost", "start"]}"#,
+            "game.gamecraft.json",
+        )
+        .unwrap();
+        let hud = own.hud.clone().unwrap();
+        assert_eq!(hud.profiles, ["hud/hearthward.json"]);
+        assert_eq!(hud.default.as_deref(), Some("hearthward"));
+        assert_eq!(own.menus, ["lost", "start", "won"], "sorted");
+        let written = own.to_value();
+        assert_eq!(
+            written["hud"],
+            serde_json::json!({"profiles": ["hud/hearthward.json"], "default": "hearthward"})
+        );
+        assert_eq!(
+            Game::parse(&written.to_string(), "game.gamecraft.json").unwrap(),
+            own
+        );
+        for (bad, said) in [
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "hud": {"profiles": ["../x.json"]}}"#,
+                "hud.profiles[0]",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "hud": 3}"#,
+                "hud must be an object",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "menus": "won"}"#,
+                "`menus` is \"won\"",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "menus": ["a/b"]}"#,
+                "`menus[0]` is \"a/b\"",
+            ),
+            (
+                r#"{"name": "G", "file": "w.gamecraft", "menus": ["won", "won"]}"#,
+                "lists \"won\" twice",
+            ),
+            (
+                r#"{"name": "G", "project": "game", "menus": ["won"]}"#,
+                "go with a `file`",
+            ),
+        ] {
+            let bad = bad.replacen('{', "{\"gamecraft_game\": 1, ", 1);
+            let error = Game::parse(&bad, "game.gamecraft.json").unwrap_err();
+            assert!(error.contains(said), "{bad}: {error}");
+        }
+        let many: Vec<String> = (0..=MAX_BUNDLE_MENUS)
+            .map(|i| format!("\"m{i}\""))
+            .collect();
+        let error = Game::parse(
+            &format!(
+                "{{\"gamecraft_game\": 1, \"name\": \"G\", \"file\": \"w.gamecraft\", \"menus\": [{}]}}",
+                many.join(",")
+            ),
+            "game.gamecraft.json",
+        )
+        .unwrap_err();
+        assert!(error.contains("at most 128"), "{error}");
+    }
+
+    #[test]
+    fn the_files_beside_a_bundle_s_world_file_are_its_hud_and_its_menus() {
+        let (profiles, menus) = hearthward();
+        let (hud, catalog) = interface(&profiles, Some("hearthward"), &menus).unwrap();
+        assert_eq!(hud.default.as_deref(), Some("hearthward"));
+        assert_eq!(hud.profiles.len(), 1);
+        assert_eq!(hud.profiles[0].profile.id, "hearthward");
+        assert_eq!(hud.profiles[0].pack.as_deref(), Some(BUNDLE_PACK));
+        // The game's start menu stands in for the engine's, in its place; its end menus come
+        // after the engine's own.
+        for id in ["start", "won", "lost"] {
+            assert_eq!(
+                catalog.get(id).unwrap().pack.as_deref(),
+                Some(BUNDLE_PACK),
+                "{id}"
+            );
+        }
+        assert_eq!(catalog.get("pause").unwrap().pack, None, "the engine's own");
+        // Nothing named: the engine's own, as a new world's.
+        let (hud, catalog) = interface(&[], None, &[]).unwrap();
+        assert!(hud.profiles.is_empty() && hud.default.is_none());
+        assert_eq!(catalog, gamecraft_project::menu::Catalog::engine());
+        // What is wrong is said with the file: a default that is no profile, a file that is
+        // not a profile, a menu under another menu's name, a file given twice.
+        for (profiles, default, menus, said) in [
+            (
+                profiles.clone(),
+                Some("other"),
+                menus.clone(),
+                "hud.default",
+            ),
+            (
+                vec![("hud/x.json".to_string(), "{".to_string())],
+                None,
+                Vec::new(),
+                "hud/x.json",
+            ),
+            (
+                Vec::new(),
+                None,
+                vec![("lost".to_string(), menus[2].1.clone())],
+                "menus/lost.json",
+            ),
+            (
+                Vec::new(),
+                None,
+                vec![menus[0].clone(), menus[0].clone()],
+                "named twice",
+            ),
+            (
+                vec![
+                    profiles[0].clone(),
+                    ("hud/again.json".to_string(), profiles[0].1.clone()),
+                ],
+                None,
+                Vec::new(),
+                "already used",
+            ),
+        ] {
+            let error = interface(&profiles, default, &menus).unwrap_err();
+            assert!(error.contains(said), "{error}");
+        }
     }
 }

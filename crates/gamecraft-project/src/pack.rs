@@ -106,6 +106,9 @@ pub(crate) struct Pack {
     pub presets: EffectCatalog,
     /// The profile files the manifest names, parsed, in its order.
     pub hud: Vec<std::sync::Arc<Profile>>,
+    /// The text of each profile file, as it was read, in the order of `hud`: what an export
+    /// writes beside a world file ([`crate::Project::interface_files`]).
+    pub hud_texts: Vec<String>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
     /// The pack's language files (`lang/<bcp47>.json`, `docs/design/locale.md`), parsed: a
@@ -117,6 +120,8 @@ pub(crate) struct Pack {
     /// The menus the pack gives (`menus/<id>.json`, `docs/design/ui.md`), parsed, in the
     /// order of their ids; a later pack's menu of the same id replaces an earlier one's.
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
+    /// The text of each menu file, as it was read, in the order of `menus`.
+    pub menu_texts: Vec<String>,
     /// The fonts its manifest names for its interface, resolved to their files and checked;
     /// `None` when it names none (the engine's fonts).
     pub fonts: Option<Fonts>,
@@ -127,6 +132,88 @@ impl Pack {
     pub(crate) fn file(&self, path: &str) -> String {
         format!("{}/{path}", self.location)
     }
+}
+
+/// The HUD profiles the manifest of a pack names (`hud.profiles`), parsed, in its order, each
+/// with the text of its file: a file that is missing is an error naming the manifest, and so
+/// is a profile id two files of the pack use.
+pub(crate) fn hud_profiles(
+    manifest: &Manifest,
+    source: &PackSource,
+) -> Result<Vec<(std::sync::Arc<Profile>, String)>, ProjectError> {
+    let mut out: Vec<(std::sync::Arc<Profile>, String)> = Vec::new();
+    let Some(spec) = &manifest.hud else {
+        return Ok(out);
+    };
+    for path in &spec.profiles {
+        let file = format!("{}/{path}", source.location);
+        let text = source.files.get(path).ok_or_else(|| {
+            ProjectError::in_file(
+                &format!("{}/pack.json", source.location),
+                format!("hud.profiles: the file `{path}` is missing"),
+            )
+        })?;
+        let profile = Profile::parse(text, &file)?;
+        if out.iter().any(|(p, _)| p.id == profile.id) {
+            return Err(ProjectError::in_file(
+                &file,
+                format!(
+                    "the profile id {:?} is already used by another file of the pack",
+                    profile.id
+                ),
+            ));
+        }
+        out.push((std::sync::Arc::new(profile), text.clone()));
+    }
+    Ok(out)
+}
+
+/// The menu of the file `file` (`menus/<id>.json`), parsed: its id is the one its file is
+/// named after, and a pack that has `before` menus already gives at most
+/// [`crate::menu::MAX_MENUS`].
+pub(crate) fn menu_of(
+    text: &str,
+    file: &str,
+    id: &str,
+    before: usize,
+) -> Result<std::sync::Arc<crate::menu::Menu>, ProjectError> {
+    let menu = crate::menu::Menu::parse(text, file)?;
+    if menu.id != id {
+        return Err(ProjectError::in_file(
+            file,
+            format!(
+                "the menu's id is `{}`, but its file is named after the menu `{id}`; \
+                 a menu's file is `menus/<its id>.json`",
+                menu.id
+            ),
+        ));
+    }
+    if before >= crate::menu::MAX_MENUS {
+        return Err(ProjectError::in_file(
+            file,
+            format!("a pack gives at most {} menus", crate::menu::MAX_MENUS),
+        ));
+    }
+    Ok(std::sync::Arc::new(menu))
+}
+
+/// The menus of a pack's files (`menus/<id>.json`), parsed, in the order of their ids, each
+/// with the text of its file: what a world file's pack gives it without its worlds
+/// ([`crate::pack_layer`]).
+pub(crate) fn menus_of(
+    source: &PackSource,
+) -> Result<Vec<(std::sync::Arc<crate::menu::Menu>, String)>, ProjectError> {
+    let mut out = Vec::new();
+    for (path, text) in &source.files {
+        if !path.starts_with("menus/") {
+            continue;
+        }
+        if let FileKind::Menu(id) = classify(path, &source.location)? {
+            let file = format!("{}/{path}", source.location);
+            out.push((menu_of(text, &file, &id, out.len())?, text.clone()));
+        }
+    }
+    Ok(out)
 }
 
 /// The manifest of a pack's files.
@@ -206,10 +293,12 @@ pub(crate) fn parse_pack(
             None => EffectCatalog::default(),
         },
         hud: Vec::new(),
+        hud_texts: Vec::new(),
         inventory_ui: None,
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
         graphs: BTreeMap::new(),
         menus: Vec::new(),
+        menu_texts: Vec::new(),
         fonts,
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
@@ -218,27 +307,9 @@ pub(crate) fn parse_pack(
             text, &file,
         )?));
     }
-    if let Some(spec) = pack.manifest.hud.clone() {
-        for path in &spec.profiles {
-            let file = pack.file(path);
-            let text = source.files.get(path).ok_or_else(|| {
-                ProjectError::in_file(
-                    &pack.file("pack.json"),
-                    format!("hud.profiles: the file `{path}` is missing"),
-                )
-            })?;
-            let profile = Profile::parse(text, &file)?;
-            if pack.hud.iter().any(|p| p.id == profile.id) {
-                return Err(ProjectError::in_file(
-                    &file,
-                    format!(
-                        "the profile id {:?} is already used by another file of the pack",
-                        profile.id
-                    ),
-                ));
-            }
-            pack.hud.push(std::sync::Arc::new(profile));
-        }
+    for (profile, text) in hud_profiles(&pack.manifest, source)? {
+        pack.hud.push(profile);
+        pack.hud_texts.push(text);
     }
     for (path, text) in &source.files {
         let file = pack.file(path);
@@ -248,24 +319,9 @@ pub(crate) fn parse_pack(
         match classify(path, &source.location)? {
             FileKind::Manifest | FileKind::Other => {}
             FileKind::Menu(id) => {
-                let menu = crate::menu::Menu::parse(text, &file)?;
-                if menu.id != id {
-                    return Err(ProjectError::in_file(
-                        &file,
-                        format!(
-                            "the menu's id is `{}`, but its file is named after the menu `{id}`; \
-                             a menu's file is `menus/<its id>.json`",
-                            menu.id
-                        ),
-                    ));
-                }
-                if pack.menus.len() >= crate::menu::MAX_MENUS {
-                    return Err(ProjectError::in_file(
-                        &file,
-                        format!("a pack gives at most {} menus", crate::menu::MAX_MENUS),
-                    ));
-                }
-                pack.menus.push(std::sync::Arc::new(menu));
+                let menu = menu_of(text, &file, &id, pack.menus.len())?;
+                pack.menus.push(menu);
+                pack.menu_texts.push(text.clone());
             }
             FileKind::Graph(id) => {
                 if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)

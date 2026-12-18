@@ -774,6 +774,12 @@ impl ApplicationHandler for App {
                     if let Some(tables) = crate::web::load_bundle_languages().await {
                         game.session_mut().set_locale_tables(&[tables]);
                     }
+                    // Its HUD profiles and its menus, beside its world file too
+                    // (`design/hud.md`, *A bundle*): the page draws the game's own interface,
+                    // as a native window of the bundle does through `file.open`.
+                    if let Some((hud, menus)) = crate::web::load_bundle_interface().await {
+                        game.set_bundle_interface(hud, menus);
+                    }
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

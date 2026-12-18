@@ -662,6 +662,28 @@ fn pack_content(answers: &[Value]) -> Value {
     json!({"menus": menus, "profiles": profiles, "languages": languages})
 }
 
+/// The `menus` or the `profiles` of [`pack_content`] by id, each with whether a pack gives it
+/// (`id@pack`) or the engine (`id@engine`), sorted: what a project and its exported world
+/// file must agree on, whatever the packs are named.
+fn interface_ids(content: &Value, part: &str) -> Vec<String> {
+    let mut out: Vec<String> = content
+        .get(part)
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(|row| match row.rsplit_once('@') {
+                    Some((id, "engine")) => format!("{id}@engine"),
+                    Some((id, _)) => format!("{id}@pack"),
+                    None => row.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
 /// The languages of `locale.list`'s answer as `lang:keys`, sorted: what a project's packs and
 /// the engine give, or what an exported world file finds (the same value for both when the
 /// bundle carries the project's languages).
@@ -831,9 +853,21 @@ fn export(
                     ));
                 }
             }
+            // The interface of every pack, layered, as `hud/<id>.json` and `menus/<id>.json`
+            // beside the world file (`docs/design/hud.md`, *A bundle*): the marker names them
+            // for the page, which reads them into the session.
+            let interface = bundle::interface_of(&exported)?;
+            for file in interface.files() {
+                if tree.get(&file).is_none() {
+                    return Err(format!(
+                        "project.export wrote no file of the interface; `{file}` is not in the \
+                         bundle"
+                    ));
+                }
+            }
             tree.insert(
                 marker_path.clone(),
-                bundle::marker_of_file(&game, &world_file, sounds, &languages),
+                bundle::marker_of_file(&game, &world_file, sounds, &languages, &interface),
             )?;
             tree.insert(
                 "index.html",
@@ -1237,11 +1271,13 @@ fn check(
         }
         Target::Web => {
             let file = bundled.join(text_of("file")?);
-            // The world file as the window's page opens it, then what it gives: its languages,
-            // for the check below (the page's menus and HUD are the engine's own).
+            // The world file as a host opens it, then what it gives: its languages, its menus
+            // and its HUD profiles, for the checks below.
             let asked: Vec<(&str, Value)> = vec![
                 ("file.open", json!({"path": file.display().to_string()})),
                 ("locale.list", json!({})),
+                ("menu.list", json!({})),
+                ("hud.list", json!({})),
             ];
             let answers = cli.ask(bundled, engine_out, &asked)?;
             let again = answers.first().cloned().unwrap_or(Value::Null);
@@ -1265,17 +1301,18 @@ fn check(
                      were not copied"
                 ));
             }
-            // Without a manifest of sounds the `assets/` folder stands for a pack, found
-            // beside the file; with one, the file finds that pack above it, in its own
-            // folder.
+            // Without a manifest (of the sounds, or of the HUD profiles) the `assets/` folder
+            // stands for a pack, found beside the file; with one, the file finds that pack
+            // above it, in its own folder.
             let sounds = document.get("sounds").and_then(Value::as_str);
+            let manifest = sounds.is_some() || document.get("hud").is_some();
             let found = again
                 .get("pack")
                 .and_then(|p| p.get("found"))
                 .and_then(Value::as_str);
             let beside = matches!(
-                (sounds, found),
-                (None, Some("beside")) | (Some(_), Some("above"))
+                (manifest, found),
+                (false, Some("beside")) | (true, Some("above"))
             );
             if !beside {
                 return Err(format!(
@@ -1310,6 +1347,24 @@ fn check(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            // Its interface is the project's: the menus and the HUD profiles a host lists for
+            // the file are those it lists for the project, by id, the engine's own apart from
+            // the packs' (in the bundle the packs' are one pack's, `export`).
+            let bundled_content = pack_content(&[
+                answers.get(2).cloned().unwrap_or(Value::Null),
+                answers.get(3).cloned().unwrap_or(Value::Null),
+            ]);
+            for part in ["menus", "profiles"] {
+                let of_project = interface_ids(&source.content, part);
+                let of_bundle = interface_ids(&bundled_content, part);
+                if of_project != of_bundle {
+                    return Err(format!(
+                        "the exported world file does not give the project's {part}: the project \
+                         has {of_project:?} and the file {of_bundle:?}; a file of a pack's interface \
+                         was not written beside the world file (docs/design/hud.md, A bundle)",
+                    ));
+                }
+            }
             if bundled_languages != project_languages {
                 return Err(format!(
                     "the exported world file does not give the project's languages: the project \

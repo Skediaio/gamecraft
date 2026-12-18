@@ -234,7 +234,11 @@ command names (`entity.add {layer}`), or to the world's default layer.
   `design/locale.md`, *A bundle*): one `lang/<tag>.json` a language with the packs' texts
   layered, which `file.open` reads through the folder that stands for a pack, so the exported
   file speaks them; the answer's `languages` is `{dir, files, written}` or null when the packs
-  give no language. Opened as a world file
+  give no language. The HUD profiles and the menus of every pack go beside the file as well
+  (2026-12-16, `design/hud.md`, *A bundle*): `hud/<id>.json` and `menus/<id>.json`, layered by
+  id, and the manifest beside the file names the profiles and the default, so it is written
+  when the packs give a profile even if they name no sound; the answer's `interface` is
+  `{manifest, profiles, default, menus, written}` or null when the packs give neither. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose

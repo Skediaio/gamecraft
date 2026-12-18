@@ -260,10 +260,11 @@ pub fn bindgen(cargo: &str) -> Result<PathBuf, String> {
 }
 
 /// What `project.export {with_assets: true}` wrote beside the world file (`assets.written`,
-/// `heightmap.written` and `languages.written` of its answer), for the report.
+/// `heightmap.written`, `languages.written` and `interface.written` of its answer), for the
+/// report.
 pub fn exported_files(answer: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    for part in ["assets", "heightmap", "languages"] {
+    for part in ["assets", "heightmap", "languages", "interface"] {
         if let Some(written) = answer
             .get(part)
             .and_then(|part| part.get("written"))

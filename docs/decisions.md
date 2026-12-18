@@ -104,6 +104,35 @@ Decided by the owner:
   documentation only (where a status check is required, a run that never starts keeps the merge
   waiting).
 
+### 2026-12-16: An exported game carries its HUD profiles and its menus beside its world file, named by the manifest there, and a world file draws those of the pack it finds
+
+The page of a web bundle drew the engine's built-in HUD and menus: Hearthward's hand-offs
+counter and its end menus were in the project and not in the bundle (found 2026-12-11). The
+choices:
+
+- **Files beside the world file, not in the world document.** As for the languages: the
+  interface is the window's, outside the world and its hash (`design/hud.md`), so the document
+  stays as it is and `hud/<id>.json` and `menus/<id>.json` are written beside it, layered by id,
+  with the text each file has in its pack (no writer of profiles or menus is needed, and a
+  file in the bundle is the file its author wrote).
+- **The manifest beside the file names the profiles and the default.** A `pack.json` is the
+  one place that says which profile a window starts with, and the export already writes one
+  for the sounds (the pack `export`). It is now written when the packs give a profile too. A
+  consequence: such an exported file finds its pack `above` (the manifest in its own folder),
+  where a project without sounds and without profiles is still found `beside` by its
+  `assets/` marker. The export's check and one test of `file.open` say so.
+- **Every world file takes its pack's interface,** not only an exported one: `file.open` hands
+  the session the profiles and the menus of the pack it finds, as it hands it the languages. A
+  world file inside a pack now opens with that pack's HUD and menus, and a broken profile or
+  menu of that pack is an error of `file.open` (`pack: null` opens without).
+- **The marker names them for the page** (`hud`, in the form of a `pack.json`'s, and `menus`),
+  since a page cannot list a folder. When one file fails, the page keeps the engine's interface
+  whole: half a game's menus could have a button that opens a menu that is not there.
+
+Not done here: the layout of the inventory screen (`ui/inventory.json`) and the state machine
+graphs of a pack are not carried by a web bundle; an image a menu names is not copied (a
+profile's is).
+
 ### 2026-12-11: An exported game carries its languages beside its world file, as it carries its sounds, and a world file speaks those of the pack it finds
 
 The open item of the same day (below, closed): a page of Hearthward's exported bundle showed

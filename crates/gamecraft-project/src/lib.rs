@@ -160,8 +160,8 @@ pub use paths::{
     is_plain_name, is_prefab_file_id,
 };
 pub use project::{
-    DEFAULT_LAYER, EntitySource, Opening, PackInfo, PacksLayered, Project, ProjectAsset,
-    Provenance, SavePlan, Saving, manifests, pack_assets, pack_layer,
+    DEFAULT_LAYER, EntitySource, InterfaceFiles, Opening, PackInfo, PacksLayered, Project,
+    ProjectAsset, Provenance, SavePlan, Saving, manifests, pack_assets, pack_layer,
 };
 pub use reticle::Reticle;
 pub use settings::{

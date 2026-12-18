@@ -36,6 +36,38 @@ A later pack replaces a profile of the same id. A pack without profiles gets `bu
 `hud.set` refuses another one and names the allowed ones. The profile in use is the choice if
 allowed, else the default if allowed, else the first allowed, else `builtin`.
 
+## A bundle
+
+An exported game carries its interface, its HUD profiles and its menus (`design/ui.md`), as it
+carries its languages (`design/locale.md`, *A bundle*; 2026-12-16):
+
+- **Linux and Windows** mirror the project's packs, each with the profile files its manifest
+  names and its `menus/` folder, and the window opens the project.
+- **The Web** is one world file. `project.export {with_assets: true}` writes the project's
+  interface beside it: each profile as `hud/<id>.json` and each menu as `menus/<id>.json`,
+  layered by id (a later pack's profile or menu is the one written), with the text the file has
+  in its pack; the engine's own menus and the built-in profile are left out because every host
+  has them. The manifest beside the file (`pack.json`, the pack `export`, which also names the
+  sounds) lists the profiles and the one a window starts with as its `hud`; the images a
+  profile names are copied into `assets/` with their records. The answer's `interface` is
+  `{manifest, profiles, default, menus, written}`. The bundle's marker names them for the page
+  (`hud`, as a `pack.json` writes it, and `menus`, the ids): the page fetches each file beside
+  the world file and hands the session one catalog of profiles and one of menus, the pack's
+  over the engine's own, before its first frame; a start menu that is open is opened again, so
+  the game's own `start` is the one shown. When a file cannot be fetched or read, that is told
+  on the console and the page keeps the engine's HUD and menus whole.
+- **A world file finds its interface through its pack** (`file.open`: the window, `run`,
+  `render`, `play`): the pack given, the host's own or the one above the file gives its
+  profiles and its menus as a project's packs do, and so does the manifest an export wrote
+  beside the file (a folder with menus and no manifest, found `beside`, gives its menus).
+  `file.open`'s `pack.hud` and `pack.menus` name them; `hud.list` and `menu.list` of an
+  exported world file list what the project's do, under the pack `export`. A profile or a menu
+  that cannot be read is an error naming the file, as it is for a project; `pack: null` and a
+  new world have the engine's own.
+
+The export is checked: the menus and the profiles the exported world file lists are compared
+with the project's by id, as its languages are.
+
 ## A profile file
 
 ```json
