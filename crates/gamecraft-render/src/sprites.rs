@@ -477,6 +477,15 @@ impl SpriteTextures {
         self.uploaded.remove(path);
     }
 
+    /// Keeps the pixels of an image that is no pack's file (a picture the window drew: a
+    /// tile of the game master's catalog, [`crate::panel::PanelRowKind::Tile`]) under
+    /// `path`, as a file's decoded image is kept: asked for by that path from now on, and
+    /// uploaded again.
+    pub(crate) fn keep(&mut self, path: &str, pixels: Rgba) {
+        self.forget(path);
+        self.images.insert(path.to_string(), Ok(pixels));
+    }
+
     /// The bind group a sprite showing `path` draws with, uploading the image the first time
     /// (it must have been decoded, by [`Self::size_of`]); `None` when there is none to show.
     fn bind_group(

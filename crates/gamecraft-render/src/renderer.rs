@@ -4613,6 +4613,21 @@ impl WorldRenderer {
         self.sprite_textures.size_of(image, &self.asset_files)
     }
 
+    /// The bytes of an asset file handed over ([`WorldRenderer::provide_asset`]), by its
+    /// resolved path, or `None` when none were: what a window hands a renderer of its own
+    /// before it draws with them.
+    pub fn asset(&self, path: &str) -> Option<&[u8]> {
+        self.asset_files.get(path).map(Vec::as_slice)
+    }
+
+    /// Keeps the pixels of an image that is no pack's file under `path`: a tile's picture the
+    /// window drew itself ([`crate::panel::PanelRowKind::Tile`]). The panels may name it from
+    /// now on; it is drawn until it is kept again under the same path.
+    pub fn set_tile_image(&mut self, path: &str, pixels: &crate::model::Rgba) {
+        self.sprite_textures.keep(path, pixels.clone());
+        self.ui.forget(path);
+    }
+
     /// The quads of the held view and then of the map on a picture of `width` x `height`
     /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
     /// drawn.
@@ -4709,6 +4724,11 @@ impl WorldRenderer {
             Some(frame) => self.ui_images(crate::hud::images(frame)),
             None => Default::default(),
         };
+        // The pictures of the catalog's tiles, as textures of the interface.
+        let tile_images = match &panels {
+            Some(panels) => self.ui_images(panels.images()),
+            None => Default::default(),
+        };
         let mut problems = Vec::new();
         let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
             if let Some(frame) = &frame {
@@ -4721,7 +4741,9 @@ impl WorldRenderer {
                 );
             }
             if let Some(panels) = &panels {
-                crate::panel::paint(painter, panels, &theme);
+                crate::panel::paint(painter, panels, &theme, &|path| {
+                    tile_images.get(path).map(|(texture, _)| *texture)
+                });
             }
         });
         Some((built, problems))
