@@ -1074,7 +1074,6 @@ fn dashed(from: DVec3, to: DVec3, ink: Ink, out: &mut Vec<WorldLine>) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
-    use crate::cursor_card::MAX_CARD_CHARS;
     use crate::{Command, Event, Flight, Input, State, pixel};
     use gamecraft_engine::Session;
     use gamecraft_project::locale::Catalog;
@@ -1627,13 +1626,12 @@ mod tests {
             .filter(|l| l.ink == Ink::Hue(Hue::Warning))
             .count();
         assert!(warning >= 16 + 2, "a ring and the cross: {warning}");
-        // The cursor card names the character and the reason, in the warning role.
+        // The cursor card names the character and the reason in the player's words, in the
+        // warning role: not with the engine's sentence.
         let frame = panels(&gm, &session);
         let refused = row(&frame, "card:refused");
         assert_eq!(refused.kind, PanelRowKind::Warning);
-        assert!(refused.text.starts_with("Scout: "), "{}", refused.text);
-        assert!(refused.text.contains("connected"), "{}", refused.text);
-        assert!(refused.text.chars().count() <= MAX_CARD_CHARS);
+        assert_eq!(refused.text, "Scout: no way there");
         // The card stands at the pointer, inside the picture.
         let area = frame
             .panels
@@ -1643,9 +1641,90 @@ mod tests {
             .unwrap();
         assert!(area.x >= 0.0 && area.y >= 0.0);
         assert!(f64::from(area.x + area.w) <= SIZE[0] && f64::from(area.y + area.h) <= SIZE[1]);
-        // What the order would say, the card says: the engine refuses it the same way.
+        // What the order would say, an agent gets: the engine refuses it in its own words.
         let answer = gm.preview().unwrap();
         assert_eq!(answer["places"][0]["walk"]["ok"], false);
+        let reason = slot.refused.as_deref().unwrap();
+        assert!(reason.contains("not connected"), "{reason}");
+        assert_eq!(answer["places"][0]["walk"]["reason"], json!(reason));
+    }
+
+    #[test]
+    fn the_refusal_card_speaks_the_player_s_language() {
+        // Both characters are selected and the point is walled in: each is refused the same
+        // way, and the card says it once, for all of them, in the words of the language.
+        let (mut gm, mut session) = up(world(true));
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        send(&mut gm, &mut session, Event::Button(Input::ShiftLeft, true));
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(5.0, 0.9, 0.0),
+        );
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::ShiftLeft, false),
+        );
+        assert_eq!(gm.selection().as_slice(), [EntityId(1), EntityId(2)]);
+        cursor_at(&mut gm, &mut session, POINT);
+        frame(&mut gm, &mut session, PREVIEW_REST_S * 2.0);
+        let engine: Vec<&str> = gm
+            .preview_slots()
+            .iter()
+            .filter_map(|s| s.refused.as_deref())
+            .collect();
+        assert_eq!(engine.len(), 2, "{engine:?}");
+        assert!(
+            engine.iter().all(|r| r.contains("not connected")),
+            "{engine:?}"
+        );
+        let shown = panels(&gm, &session);
+        let lines: Vec<&PanelRow> = shown
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .filter(|r| r.id == "card:refused")
+            .collect();
+        assert_eq!(lines.len(), 1, "one line for all: {lines:?}");
+        assert_eq!(lines[0].text, "2 characters: no way there");
+        assert!(shown.row("card:more").is_none());
+        // In Flemish Dutch the same.
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        let shown = panels(&gm, &session);
+        assert_eq!(
+            row(&shown, "card:refused").text,
+            "2 personages: geen weg ernaartoe"
+        );
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "en", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        // One character: the line names it.
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        assert_eq!(gm.selection().as_slice(), [EntityId(1)]);
+        cursor_at(&mut gm, &mut session, POINT);
+        frame(&mut gm, &mut session, PREVIEW_REST_S * 2.0);
+        let shown = panels(&gm, &session);
+        assert_eq!(row(&shown, "card:refused").text, "Scout: no way there");
     }
 
     #[test]

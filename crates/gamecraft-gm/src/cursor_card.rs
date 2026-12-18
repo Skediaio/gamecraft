@@ -7,10 +7,14 @@
 //! refusals of the preview, in the `warning` role. Never both: the ghost has the pointer while
 //! one is under it, and the preview is not asked meanwhile.
 //!
-//! Every line but the engine's own sentences is a key of the language in use.
+//! Every word is a key of the language in use. A refusal is said by its kind ([`Refusal`]):
+//! one line for all the characters when they are refused the same way, one per character when
+//! they are not. The engine's own sentence is not changed: it stays what `query.plan` answers
+//! an agent.
 
 use crate::order_bar::Slot;
 use crate::{Gm, MIN_CAPS_PX, Placing};
+use gamecraft_math::DVec3;
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
 use gamecraft_render::overlay::Subject;
@@ -18,7 +22,7 @@ use gamecraft_render::panel::{self, Panel, PanelRow, PanelRowKind};
 use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Value, json};
 
-/// Most refusals the cursor card names; the rest is a count.
+/// Most refusals the cursor card names when they differ; the rest is a count.
 pub const MAX_NAMED_REFUSALS: usize = 3;
 /// Most characters of a line of the cursor card; a longer one is cut with an ellipsis.
 pub const MAX_CARD_CHARS: usize = 64;
@@ -33,6 +37,71 @@ const CARD_MIN_W: f64 = 16.0;
 const CARD_OFF: f64 = 2.0;
 const CARD_MAX_SHARE: f64 = 0.45;
 
+/// Why the engine refused a character its place, as the player hears it: the kind of the
+/// sentence `query.plan` answered, which stays what an agent gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// No way leads there from where the character stands: a wall, deep water, a drop or a
+    /// steep slope separates them, or the way is too long for one search.
+    NoWay,
+    /// Nothing walkable lies near the place.
+    NoGround,
+    /// The place lies beyond the world's ground.
+    Outside,
+    /// The character stands where nothing is walkable.
+    NoGroundUnder,
+    /// Any other sentence, cut to its first clause.
+    Other(String),
+}
+
+impl Refusal {
+    /// The kind of the engine's `reason` for a place, told by how the sentence begins (the
+    /// navigation's own words); `beyond` says the place lies outside the world's ground. A
+    /// sentence it does not know is [`Refusal::Other`].
+    pub(crate) fn of(reason: &str, beyond: bool) -> Refusal {
+        let reason = reason.trim();
+        let no_ground = reason.starts_with("there is nothing walkable within");
+        let under = no_ground && reason.contains("of `from`");
+        if no_ground && beyond && !under {
+            return Refusal::Outside;
+        }
+        const NO_WAY: [&str; 5] = [
+            "`from` and `to` are not connected",
+            "the search looked at",
+            "the search entered",
+            "the path was lost",
+            "no way was planned",
+        ];
+        if NO_WAY.iter().any(|start| reason.starts_with(start)) {
+            Refusal::NoWay
+        } else if under {
+            Refusal::NoGroundUnder
+        } else if no_ground {
+            Refusal::NoGround
+        } else {
+            Refusal::Other(short(reason))
+        }
+    }
+
+    /// The refusal in the language in use (`gm.refusal.*`); the engine's clause as it is.
+    fn said_in(&self, texts: &dyn Translate) -> String {
+        match self {
+            Refusal::NoWay => texts.text("gm.refusal.no_way", &[]),
+            Refusal::NoGround => texts.text("gm.refusal.no_ground", &[]),
+            Refusal::Outside => texts.text("gm.refusal.outside", &[]),
+            Refusal::NoGroundUnder => texts.text("gm.refusal.no_ground_under", &[]),
+            Refusal::Other(clause) => clause.clone(),
+        }
+    }
+}
+
+/// The engine's sentence up to its first clause (before a colon or a semicolon), at most
+/// [`MAX_CARD_CHARS`] characters.
+fn short(reason: &str) -> String {
+    let clause = reason.split([':', ';']).next().unwrap_or_default().trim();
+    cut(clause, MAX_CARD_CHARS)
+}
+
 /// `text` cut to at most `most` characters, an ellipsis where it was cut.
 fn cut(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
@@ -41,6 +110,21 @@ fn cut(text: &str, most: usize) -> String {
     let mut out: String = text.chars().take(most.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Whether the place lies outside the terrain's square (around the origin, `size_m` wide):
+/// nothing walkable is built beyond it.
+fn beyond_ground(world: &World, at: DVec3) -> bool {
+    world.terrain.as_ref().is_some_and(|terrain| {
+        let half = terrain.size_m * 0.5;
+        at.x.abs() > half || at.z.abs() > half
+    })
+}
+
+/// Why the place of the preview was refused, in the language in use.
+fn refusal_said(world: &World, slot: &Slot, texts: &dyn Translate) -> String {
+    let reason = slot.refused.as_deref().unwrap_or_default();
+    Refusal::of(reason, beyond_ground(world, slot.at)).said_in(texts)
 }
 
 /// The card before it is placed: a title and its rows.
@@ -220,7 +304,7 @@ impl Gm {
             self.ghost_card(&mut card, texts)?;
         } else {
             self.rested_card(world, pointer, &mut card, texts);
-            self.refused_card(&mut card, texts);
+            self.refused_card(world, &mut card, texts);
         }
         if card.title.is_empty() && card.rows.is_empty() {
             return None;
@@ -308,29 +392,58 @@ impl Gm {
         }
     }
 
-    /// The refusals of the preview, in the `warning` role: the character and the engine's
-    /// sentence (at most [`MAX_NAMED_REFUSALS`], then a count). The sentence can be long: the
-    /// card keeps to a line's worth.
-    fn refused_card(&self, card: &mut Card, texts: &dyn Translate) {
+    /// The refusals of the preview, in the `warning` role, each in the player's language by
+    /// its kind: one line for every character when they are refused the same way, one per
+    /// character when they are not (at most [`MAX_NAMED_REFUSALS`], then a count).
+    fn refused_card(&self, world: &World, card: &mut Card, texts: &dyn Translate) {
         let Some(preview) = &self.preview else {
             return;
         };
         let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
-        let refused: Vec<&Slot> = preview
-            .slots
+        let mut refused: Vec<(&Slot, String)> = Vec::new();
+        for slot in &preview.slots {
+            if slot.refused.is_some() {
+                refused.push((slot, refusal_said(world, slot, texts)));
+            }
+        }
+        let Some((first, said)) = refused
+            .first()
+            .map(|(slot, reason)| (*slot, reason.as_str()))
+        else {
+            return;
+        };
+        let same = refused
             .iter()
-            .filter(|s| s.refused.is_some())
-            .collect();
-        for slot in refused.iter().take(MAX_NAMED_REFUSALS) {
-            let said = t(
-                "gm.card.refused",
-                &[
-                    ("name", json!(slot.name)),
-                    ("reason", json!(slot.refused.clone().unwrap_or_default())),
-                ],
+            .zip(refused.iter().skip(1))
+            .all(|((_, a), (_, b))| a == b);
+        if same {
+            if refused.len() == 1 {
+                card.warning(
+                    "card:refused",
+                    t(
+                        "gm.card.refused",
+                        &[("name", json!(first.name)), ("reason", json!(said))],
+                    ),
+                );
+            } else {
+                card.warning(
+                    "card:refused",
+                    t(
+                        "gm.card.refused_all",
+                        &[("count", json!(refused.len())), ("reason", json!(said))],
+                    ),
+                );
+            }
+            return;
+        }
+        for (slot, reason) in refused.iter().take(MAX_NAMED_REFUSALS) {
+            card.warning(
+                "card:refused",
+                t(
+                    "gm.card.refused",
+                    &[("name", json!(slot.name)), ("reason", json!(reason))],
+                ),
             );
-            // The engine's sentence can be long: the card keeps to a line's worth.
-            card.warning("card:refused", cut(&said, MAX_CARD_CHARS));
         }
         let more = refused.len().saturating_sub(MAX_NAMED_REFUSALS);
         if more > 0 {
@@ -347,6 +460,151 @@ impl Gm {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
+    use gamecraft_project::locale::{Catalog, CatalogTexts};
+
+    /// The engine's own strings in `lang`.
+    fn texts(lang: &str) -> CatalogTexts {
+        CatalogTexts {
+            catalog: Catalog::engine(),
+            lang: lang.to_string(),
+        }
+    }
+
+    /// A slot refused with `reason`, at the origin.
+    fn refused(reason: &str) -> Slot {
+        Slot {
+            id: EntityId(0),
+            name: String::new(),
+            at: DVec3::ZERO,
+            way: Vec::new(),
+            refused: Some(reason.to_string()),
+            eta_s: None,
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_told_by_its_kind_in_the_language_in_use() {
+        // The navigation's own sentences, each by its kind.
+        let cases: [(&str, bool, Refusal); 8] = [
+            (
+                "`from` and `to` are not connected for this agent: the search looked at 64 \
+                 polygons in 3 tiles and came no nearer to `to` than 4.0 m. A wall separates \
+                 them, or the tiles between are not walkable for this agent",
+                false,
+                Refusal::NoWay,
+            ),
+            (
+                "the search looked at 4000 polygons without reaching `to`: it is far away or \
+                 behind a long detour; ask for a path in legs",
+                false,
+                Refusal::NoWay,
+            ),
+            ("the path was lost on its way back", true, Refusal::NoWay),
+            (
+                "no way was planned for it; gm.overview says more",
+                false,
+                Refusal::NoWay,
+            ),
+            (
+                "there is nothing walkable within 2 m of `to` for this agent: move it nearer",
+                false,
+                Refusal::NoGround,
+            ),
+            (
+                // The same sentence for a place beyond the terrain: the world ends there.
+                "there is nothing walkable within 2 m of `to` for this agent: move it nearer",
+                true,
+                Refusal::Outside,
+            ),
+            (
+                "there is nothing walkable within 2 m of `from` for this agent: move it",
+                true,
+                Refusal::NoGroundUnder,
+            ),
+            (
+                "something new the engine says: with a detail; and more",
+                false,
+                Refusal::Other("something new the engine says".into()),
+            ),
+        ];
+        for (reason, beyond, kind) in cases {
+            assert_eq!(Refusal::of(reason, beyond), kind, "{reason}");
+        }
+        // Each kind is a key of both of the engine's languages. A world without terrain has
+        // nothing beyond it.
+        let empty = World::new("Empty", 1);
+        assert!(!beyond_ground(&empty, DVec3::new(1e6, 0.0, 1e6)));
+        let said = |lang: &str, reason: &str| refusal_said(&empty, &refused(reason), &texts(lang));
+        assert_eq!(
+            said("en", "`from` and `to` are not connected"),
+            "no way there"
+        );
+        assert_eq!(
+            said("nl-BE", "`from` and `to` are not connected"),
+            "geen weg ernaartoe"
+        );
+        assert_eq!(
+            said("en", "there is nothing walkable within 2 m of `to`"),
+            "no ground there"
+        );
+        assert_eq!(
+            said("nl-BE", "there is nothing walkable within 2 m of `to`"),
+            "geen begaanbare grond daar"
+        );
+        assert_eq!(
+            said("en", "there is nothing walkable within 2 m of `from`"),
+            "it stands on no walkable ground"
+        );
+        assert_eq!(
+            said("nl-BE", "there is nothing walkable within 2 m of `from`"),
+            "het staat op geen begaanbare grond"
+        );
+        // Outside the world: the terrain's square decides.
+        let mut world = World::new("Ground", 1);
+        world.terrain = Some(gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        assert!(!beyond_ground(&world, DVec3::new(31.0, 0.0, -32.0)));
+        assert!(beyond_ground(&world, DVec3::new(32.1, 0.0, 0.0)));
+        let mut off = refused("there is nothing walkable within 2 m of `to`");
+        assert_eq!(
+            refusal_said(&world, &off, &texts("en")),
+            "no ground there",
+            "inside the terrain"
+        );
+        off.at = DVec3::new(40.0, 0.0, 0.0);
+        assert_eq!(
+            refusal_said(&world, &off, &texts("en")),
+            "outside the world"
+        );
+        assert_eq!(
+            refusal_said(&world, &off, &texts("nl-BE")),
+            "buiten de wereld"
+        );
+        // The line for all, in both languages.
+        for (lang, line) in [
+            ("en", "2 characters: no way there"),
+            ("nl-BE", "2 personages: geen weg ernaartoe"),
+        ] {
+            let reason = texts(lang).text("gm.refusal.no_way", &[]);
+            assert_eq!(
+                texts(lang).text(
+                    "gm.card.refused_all",
+                    &[("count", json!(2)), ("reason", json!(reason))]
+                ),
+                line
+            );
+        }
+        // A long unknown sentence is cut to a line's worth.
+        let long = "x".repeat(100);
+        assert_eq!(
+            Refusal::of(&long, false),
+            Refusal::Other(format!("{}…", "x".repeat(MAX_CARD_CHARS - 1)))
+        );
+    }
 
     /// A card of `rows` rows under `title` (empty: no title band).
     fn card_of(title: &str, rows: usize) -> Card {

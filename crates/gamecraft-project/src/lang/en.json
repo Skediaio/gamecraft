@@ -308,6 +308,11 @@
     "gm.place.blocked": "Cannot stand here: {reason}",
     "gm.blocked.steep": "the ground is too steep here (it rises {rise} m within the footprint)",
     "gm.blocked.occupied": "`{name}` stands in the way",
-    "gm.blocked.unnamed": "entity {id} stands in the way"
+    "gm.blocked.unnamed": "entity {id} stands in the way",
+    "gm.refusal.no_way": "no way there",
+    "gm.refusal.no_ground": "no ground there",
+    "gm.refusal.outside": "outside the world",
+    "gm.refusal.no_ground_under": "it stands on no walkable ground",
+    "gm.card.refused_all": "{count} characters: {reason}"
   }
 }

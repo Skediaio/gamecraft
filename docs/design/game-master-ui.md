@@ -343,8 +343,12 @@ card), `waypoints.rs` (`tags`, `chevrons`) and `crates/gamecraft-engine/src/plan
   command plans thirty-two), one ask when the cursor rests, again when the point moved a metre
   or the order changed, five times a second at most. The places are hollow discs in the dim ink
   with the way as dashes; a refused place is crossed in the `warning` role, and the cursor card
-  (a panel at the pointer, `Gm::cursor_card`) names the character and the reason, three at
-  most and a count.
+  (the one panel at the pointer, §5) names the character and the reason in the player's words
+  (2026-12-18, batch17): a key per refusal kind (`gm.refusal.*`: no way there, no ground
+  there, outside the world, it stands on no walkable ground; any other sentence keeps its first
+  clause), one line for all when every character is refused the same way (`2 characters: no
+  way there`), one per character otherwise, three at most and a count. The engine's sentence
+  is not changed: it stays what `query.plan` answers an agent.
 - **The cursor card** rests on a character's or a group's badge: name, side, health (`80 of
   100`), the order and how many wait, the group, the stance, from the `gm.overview` row and the
   world; over a waypoint, its number and how it is moved. It is the one card at the pointer,

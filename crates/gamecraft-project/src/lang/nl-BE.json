@@ -308,6 +308,11 @@
     "gm.place.blocked": "Kan hier niet staan: {reason}",
     "gm.blocked.steep": "de grond is hier te steil (ze stijgt {rise} m binnen de voetafdruk)",
     "gm.blocked.occupied": "`{name}` staat in de weg",
-    "gm.blocked.unnamed": "entiteit {id} staat in de weg"
+    "gm.blocked.unnamed": "entiteit {id} staat in de weg",
+    "gm.refusal.no_way": "geen weg ernaartoe",
+    "gm.refusal.no_ground": "geen begaanbare grond daar",
+    "gm.refusal.outside": "buiten de wereld",
+    "gm.refusal.no_ground_under": "het staat op geen begaanbare grond",
+    "gm.card.refused_all": "{count} personages: {reason}"
   }
 }
