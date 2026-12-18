@@ -51,7 +51,11 @@ impl Game {
     pub(super) fn gm_release_mouse(&mut self) {}
 
     /// No panel.
-    pub fn gm_hud_frame(&self) -> Option<gamecraft_render::hud::HudFrame> {
+    pub fn gm_hud_frame(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> Option<gamecraft_render::hud::HudFrame> {
         None
     }
 

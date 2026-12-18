@@ -312,8 +312,8 @@ browser's console, or stderr) prints the panel when the mode or the selection ch
 page shows it in the corner of the canvas. A character that is down and alive is "down, bleeds
 out in N s" (or "down, stabilised" when nothing of its wounds bleeds); one that is dead is
 "dead". The catalog is drawn in the picture, and since 2026-12-16 the rest of the panel
-too, as lines down the left while the free camera is up. Every move is the command of this
-guide, so the journal holds it and replays
+too, as lines down the left while the free camera is up, to the right of the catalog while
+it is shown. Every move is the command of this guide, so the journal holds it and replays
 it: what a person directs with the mouse and what an agent directs with `gm.order` are the same
 journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's
 `controls.json` or `input.bind` rebinds them (`docs/design/controls.md`, *A mode's layer*).

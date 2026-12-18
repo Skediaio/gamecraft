@@ -498,8 +498,9 @@ impl GameView {
         game.apply_ui(&mut self.renderer);
         game.apply_fonts(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
-        // While the game master's camera is up, its panel stands in the HUD's place.
-        let hud = match game.gm_hud_frame() {
+        // While the game master's camera is up, its panel stands in the HUD's place (to the
+        // right of the catalog while that is shown).
+        let hud = match game.gm_hud_frame(width, height) {
             Some(panel) => Some(panel),
             None => game.hud_frame(),
         };

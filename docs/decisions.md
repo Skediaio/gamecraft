@@ -8,6 +8,26 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-18: The game master's lines of text stand to the right of the catalog while it is shown
+
+Both halves of the sprint put their panel at the left of the picture: the steering its lines
+of text, a HUD frame of the window's own in the place of the player's HUD, and the placing its
+catalog, a panel of rows. Each alone was as meant; merged, the lines ran through the catalog's
+rows and neither could be read. Decided for the release line `local/batch15` by the batch's
+worker and marked UNSURE in its report (where a finished interface puts them is the visual
+layer's):
+
+- **The lines move; the catalog stays.** The catalog is laid out in shares of the picture and
+  hit-tested on the same rectangles (a click chooses a row), so it stays where it is. The
+  lines are drawn by the HUD and nothing clicks them: while a catalog is shown (the list open,
+  or a ghost under the cursor) they start one `PANEL_LEFT` to the right of its right edge, and
+  at the left otherwise (`Game::gm_text_left`, `apps/gamecraft/src/game/gm.rs`).
+- **Proved** by the window's test `the_panel_of_words_stands_to_the_right_of_the_catalog`
+  (`apps/gamecraft/tests/gm.rs`) and by the stills of `gm_pictures`.
+
+Not chosen: hiding the lines while the catalog is open (the help and the selection would be
+gone exactly while a person places); moving the catalog (its layout and its hit-tests are one).
+
 ### 2026-12-18: In the game master's mode one key is one action: C groups, and the duplicate is Ctrl and D
 
 The sprint's two halves each bound C: `feat/gm-direct` its `gm_group` and `feat/gm-place` its

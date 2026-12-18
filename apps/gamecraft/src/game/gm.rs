@@ -431,8 +431,10 @@ impl Game {
     /// The mode's panel as a HUD of the window's own: its title, the selection, the open
     /// panel's rows and the keys, as lines of text down the left of the picture, in the place
     /// of the player's HUD while the game master's camera is up (the character is parked).
-    /// `None` while the mode shows nothing.
-    pub fn gm_hud_frame(&self) -> Option<gamecraft_render::hud::HudFrame> {
+    /// `width` x `height` is the picture: while the catalog stands at the left too
+    /// ([`Game::gm_panels`]), the lines start to the right of it. `None` while the mode shows
+    /// nothing.
+    pub fn gm_hud_frame(&self, width: u32, height: u32) -> Option<gamecraft_render::hud::HudFrame> {
         use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget, Words};
         if !self.gm.gm.state().is_camera() {
             return None;
@@ -441,6 +443,7 @@ impl Game {
         if lines.is_empty() {
             return None;
         }
+        let left = self.gm_text_left(width, height);
         let mut widgets = Vec::with_capacity(lines.len());
         let mut shown = Vec::with_capacity(lines.len());
         for (index, line) in lines.into_iter().enumerate() {
@@ -454,7 +457,7 @@ impl Game {
                     backing: Some([0.0, 0.0, 0.0, 0.6]),
                 },
                 anchor: Anchor::TopLeft,
-                offset: [PANEL_LEFT, PANEL_TOP + PANEL_LINE_STEP * index as f64],
+                offset: [left, PANEL_TOP + PANEL_LINE_STEP * index as f64],
                 size: PANEL_TEXT_SIZE,
                 bind: None,
                 when: None,
@@ -485,6 +488,26 @@ impl Game {
             }),
             shown,
         })
+    }
+
+    /// Where the lines of text start, a share of the picture's height: at the left, or one
+    /// [`PANEL_LEFT`] to the right of the catalog's panel while it is shown. A HUD's offsets
+    /// are shares of the frame's height, on both axes (`gamecraft_project::hud`).
+    fn gm_text_left(&self, width: u32, height: u32) -> f64 {
+        let height = f64::from(height.max(1));
+        self.gm
+            .gm
+            .catalog_panel([f64::from(width.max(1)), height], None)
+            .and_then(|catalog| {
+                catalog
+                    .panels
+                    .iter()
+                    .map(|panel| f64::from(panel.area.x + panel.area.w))
+                    .reduce(f64::max)
+            })
+            .map_or(PANEL_LEFT, |right| {
+                (right / height + PANEL_LEFT).max(PANEL_LEFT)
+            })
     }
 
     /// The mode's panels (the catalog of what can be placed) on a picture of `width` x
