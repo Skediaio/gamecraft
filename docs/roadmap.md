@@ -324,9 +324,11 @@ grown from `gamecraft_render::panel`: what it borrows from the menus is their ru
 layout), a click on a row.
 
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
-cards, 1, the frame, and 2, the badges, are built, 2026-12-18: the strips, the chips, the journal
-line and the left panels as rows, and the badges over the characters in view that stay out of the
-screen's rectangles; cards 3 to 5 are not): the screen as data the mode lays out and the renderer
+cards, 1, the frame, 2, the badges and 4, the controls, are built, 2026-12-18: the strips, the
+chips, the journal line and the left panels as rows, the badges over the characters in view that
+stay out of the screen's rectangles, and the inspector and the world panel as controls with a
+focus ring (a slider dragged sends one command when let go, a field typed into silences the mode's
+keys, the keys panel scrolls); cards 3 and 5 are built apart): the screen as data the mode lays out and the renderer
 paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
 world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
 order state, health, group); an order bar at the cursor on a held right button, the formation and
