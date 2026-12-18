@@ -3200,4 +3200,90 @@ mod tests {
             "the panel's key is the panel's again"
         );
     }
+
+    #[test]
+    fn every_take_back_sends_edit_undo_and_edit_redo_by_id_while_nothing_plays() {
+        // While nothing plays every take-back is the engine's own command, sent by id: Z and
+        // Y, the chips, after card 5's placing, card 3's order and card 4's change of a
+        // control. The journal line is the command's own (`edit.undo`, `edit.redo`: the mode
+        // sets it only of a command it ran), the document goes back and forward with it, and
+        // no path calls the session's methods.
+        let (mut gm, mut session) = directing();
+        session.run("sim.stop", &json!({})).unwrap();
+        assert!(!session.is_playing());
+        select_scout(&mut gm, &mut session);
+        // The journal line says the command the mode ran, and it was no refusal.
+        let ran = |gm: &Gm, command: &str| {
+            let line = gm.journal_line().expect("the journal line");
+            assert_eq!(
+                (line.command.as_str(), line.warning),
+                (command, false),
+                "{line:?}"
+            );
+        };
+        let crates = |session: &Session| {
+            session
+                .current_world()
+                .entities()
+                .filter(|e| e.name.starts_with("Crate"))
+                .count()
+        };
+        let scout = scout(&session);
+        let name = |session: &Session| session.current_world().entity(scout).unwrap().name.clone();
+        // Card 5: a crate placed from the catalog is taken back and placed again by id.
+        key(&mut gm, &mut session, Command::Place);
+        let tile = centre(&gm, &session, "prefab:crate");
+        click(&mut gm, &mut session, tile);
+        assert!(gm.hud().title.contains("placing crate"));
+        click_world(
+            &mut gm,
+            &mut session,
+            gamecraft_math::DVec3::new(4.0, 0.0, -3.0),
+        );
+        assert_eq!(crates(&session), 1, "placed: {:?}", gm.take_told());
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(crates(&session), 0, "taken back by id");
+        ran(&gm, "edit.undo");
+        key(&mut gm, &mut session, Command::Redo);
+        assert_eq!(crates(&session), 1);
+        ran(&gm, "edit.redo");
+        key(&mut gm, &mut session, Command::Undo);
+        ran(&gm, "edit.undo");
+        assert_eq!(crates(&session), 0);
+        // Card 3: an order given with its key is a step of the document while nothing plays,
+        // taken back and given again by id.
+        let steps = session.undo_left();
+        key(&mut gm, &mut session, Command::Hold);
+        assert_eq!(session.undo_left(), steps + 1, "the order is a step");
+        key(&mut gm, &mut session, Command::Undo);
+        ran(&gm, "edit.undo");
+        assert_eq!(session.undo_left(), steps, "taken back by id");
+        key(&mut gm, &mut session, Command::Redo);
+        ran(&gm, "edit.redo");
+        assert_eq!(session.undo_left(), steps + 1, "done again by id");
+        key(&mut gm, &mut session, Command::Undo);
+        ran(&gm, "edit.undo");
+        // Card 4: a control's change, the name field.
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("2".into()));
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(name(&session), "Scout2");
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(name(&session), "Scout", "taken back by id");
+        ran(&gm, "edit.undo");
+        key(&mut gm, &mut session, Command::Redo);
+        assert_eq!(name(&session), "Scout2");
+        ran(&gm, "edit.redo");
+        // The chips are the keys: a click on each sends the command.
+        let undo_chip = centre(&gm, &session, "chip:gm_undo");
+        click(&mut gm, &mut session, undo_chip);
+        assert_eq!(name(&session), "Scout");
+        ran(&gm, "edit.undo");
+        let redo_chip = centre(&gm, &session, "chip:gm_redo");
+        click(&mut gm, &mut session, redo_chip);
+        assert_eq!(name(&session), "Scout2");
+        ran(&gm, "edit.redo");
+    }
 }
