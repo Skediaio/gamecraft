@@ -791,6 +791,7 @@ impl WorldRenderer {
             &mut self.model_textures,
             &mut self.reserved_meshes,
             &mut assets,
+            &mut self.models_ahead,
         );
         let build = self.rebuilds.saturating_add(1);
         let mut notes = Vec::new();

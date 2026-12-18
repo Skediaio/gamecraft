@@ -222,6 +222,20 @@ impl GameView {
         }
     }
 
+    /// Hands the models a reader read ahead of the frames to the renderer
+    /// ([`Game::take_models_ahead`]), after their files.
+    pub fn provide_models_ahead(&mut self, models: Vec<gamecraft_render::ModelAhead>) {
+        for model in models {
+            self.renderer.provide_model_ahead(model);
+        }
+    }
+
+    /// How the renderer came by the models it built: (reads taken from a read made ahead,
+    /// reads a frame made itself) (`gamecraft_render::WorldRenderer::model_reads`).
+    pub fn model_reads(&self) -> (u64, u64) {
+        self.renderer.model_reads()
+    }
+
     /// The frames' size changed (the window was resized).
     pub fn resize(&mut self, width: u32, height: u32) {
         self.renderer.resize(width, height);

@@ -3156,6 +3156,51 @@ fn pack_with_a_world_file(tag: &str) -> std::path::PathBuf {
     tmp
 }
 
+/// Reading off the frame (`docs/design/streaming.md`): in a walk no frame reads a file of the
+/// project, also when a model the world did not show comes in on the way, and what the view
+/// was given once everything arrived is what a hand-over that reads on the spot gives, file
+/// for file and in its order.
+#[test]
+fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does() {
+    let tmp = pack_with_a_world_file("read-off-frame");
+    let file = tmp.join("demo/loose.gamecraft");
+    let fence = json!({"id": 1, "method": "engine.execute", "params": {
+        "command": "entity.add",
+        "params": {"name": "Fence", "position": [4, 0, 0],
+                   "components": [{"type": "model", "asset": "models/fence.glb"}]}}})
+    .to_string();
+    let added = |game: &mut Game| {
+        let reply: Value = serde_json::from_str(&game.control(&fence).unwrap()).unwrap();
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+    };
+    // The oracle: every file read on the spot, as a picture's hand-over does.
+    let mut whole = Game::from_world_file(&file, None, &play()).unwrap();
+    let mut expected = whole.take_assets();
+    added(&mut whole);
+    expected.extend(whole.take_assets());
+    let paths: Vec<&str> = expected.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["models/crate.glb", "models/fence.glb"]);
+    // The walk: sixty frames, the fence added at the thirtieth.
+    let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+    let mut given = Vec::new();
+    for frame in 0..60 {
+        if frame == 30 {
+            added(&mut game);
+        }
+        game.frame(1.0 / 60.0);
+        given.extend(game.poll_assets());
+    }
+    // What had not arrived yet is waited for, as a picture waits.
+    given.extend(game.take_assets());
+    assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    assert!(given == expected, "the same files, bytes and order");
+    // And the models were read ahead of the frames, with their files.
+    let ahead = game.take_models_ahead();
+    let read: Vec<&str> = ahead.iter().map(|m| m.path()).collect();
+    assert_eq!(read, ["models/crate.glb", "models/fence.glb"]);
+    assert!(game.take_assets().is_empty(), "handed over once");
+}
+
 #[test]
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");

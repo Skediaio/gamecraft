@@ -292,9 +292,6 @@ What follows from this:
   byte-identical to one opened whole; the town of `open_oracle.rs` opened round a view plays at
   the same pinned state hash.
 
-Not done here: reading the rest on a thread while frames are drawn, and opening without
-replacing the document. The design keeps them possible: the part is only ever looked at.
-
 ## A window opens at the world's start (2026-12-16)
 
 A window opens a project where its world starts and reads outwards from there, as most
@@ -328,12 +325,15 @@ round it). Decided 2026-12-16 (`decisions.md`, *A world in cells records where i
 
 Not done here, and why: the window's first frame is still drawn after the rest is read,
 because its game is built from the whole document before the first frame; drawing from the
-part while the rest is read is the thread item below. The page in a browser opens a world
-file an export wrote (one file, no cells), so there is nothing for it to read first: a page
-that fetches a project's cell files is not built. Tests: `open_cells.rs` of
-`gamecraft-automation` (the open at the start, the picture of the part, the rest, the view
-walking out; the save that records the start and the one after a move) and the window's
-`a_project_in_cells_opens_from_the_cells_round_its_start`.
+part while the rest is read on a thread is the thread item below, and of it the models'
+files are read off the frame since 2026-12-16 (*Reading off the frame*), while the cells' own
+files are still read by the command that needs them. Opening without replacing the document
+comes with it. The design keeps them possible: the part is only ever looked at. The page in
+a browser opens a world file an export wrote (one file, no cells), so there is nothing for it
+to read first: a page that fetches a project's cell files is not built. Tests:
+`open_cells.rs` of `gamecraft-automation` (the open at the start, the picture of the part,
+the rest, the view walking out; the save that records the start and the one after a move)
+and the window's `a_project_in_cells_opens_from_the_cells_round_its_start`.
 
 ## A client's resident set (step 2, 2026-12-11)
 
@@ -449,6 +449,57 @@ Not done here: what a cell holds on the GPU is counted as what was uploaded for 
 the driver made of it (a texture's mipmaps, alignment); the whole view's own uploads and the
 models' files are not in it; and a page that joins a network session holds the cells of its
 seat (`Residency`), which know no budget.
+
+## Reading off the frame (2026-12-16)
+
+A model that comes into a world that is being played (a cell a server sends, something a
+game master places, a command) needs its files read and the model read from them. The native
+window did both on the frame that first showed it. Now its frames do neither.
+
+- **The host lists, the window's threads read.** `Host::wanted_assets` is the hand-over as a
+  list: each file by where it lies (`AssetWant`), in the order of the hand-over, with the
+  asset it belongs to; nothing is read. `Host::hand_over_assets` is that list read on the
+  spot, as before, and is what the command line's pictures use. The window
+  (`apps/gamecraft/src/asset_reader.rs`) asks its reader for the list, one job per asset, and
+  the reader's threads (`READER_THREADS` = 2, the window's own, joined when the game ends)
+  read the files. Nothing below the window has a thread (rule 9).
+- **A fixed order, whatever finishes first.** The jobs of one hand-over are a batch. Their
+  results are given out together, once the last of them is in, and batch after batch in the
+  order asked (`InOrder`): a result that is in before an earlier one waits for it. So the
+  renderer goes through the states a window that reads on the spot goes through, only later,
+  and never sees a model without the files that came with it. What is drawn is a function of
+  how many hand-overs have arrived, never of which read won.
+- **A live frame neither reads nor waits** (`Game::poll_assets`). A model whose file is not
+  in yet is not drawn yet, and is at a later frame. **A picture on demand waits**
+  (`Game::take_assets`, which `view.screenshot` of the window calls), so it never depends on
+  how far the reading is; and so does a window's first frame, which opens on the whole
+  picture as it did.
+- **The model is read on the thread too.** `gamecraft_render::read_model_ahead` reads a
+  model from files, plain data in and out, and remembers every file it asked for and what it
+  saw of it (the bytes, or no file). The window hands that to the renderer after the files
+  (`WorldRenderer::provide_model_ahead`). The build that uploads the model takes the read in
+  the place of its own **only when every one of those files is, in what the renderer holds
+  then, exactly what the read saw**; otherwise it reads the model itself. It is the same
+  function over the same bytes, so the picture is the same with it and without. A read is
+  spent by the upload; at most `MAX_MODELS_AHEAD` (256) wait.
+- **Should the threads be gone** (none could be started, or one died), the thread that asks
+  reads: slower, never wrong or stuck. `Game::frames_that_read_files` counts the frames that
+  had to.
+- **Counted, not timed** (rule 18): in a walk in which a model comes in, no frame reads a
+  file (`frames_that_read_files` is 0) and no build reads a model
+  (`WorldRenderer::model_reads`: reads taken from a read ahead, reads a build made); what
+  the view was given once everything arrived is what a read on the spot gives, file for
+  file and in its order, for any order the reads finish in (a shuffled completion order,
+  and threads made to finish last-asked first); the window's last frame is byte for byte
+  the frame of a window that waits for every file and reads every model itself; a read
+  ahead made from other bytes, or before its file was there, is not used
+  (`apps/gamecraft`: `asset_reader`, `tests`, `offscreen`; `gamecraft-render`: `models`).
+
+Not done here: a model's images are decoded by the build that uploads it, and a model with
+nodes left out or with parts apart is read by its build (the thread does not know them); the
+browser fetches every file before its first frame, as before, so no frame of a page reads a
+file but nothing arrives while it draws either; and the cells' own files of a project opened
+with `near` are still read by the first command that needs the rest.
 
 ## Step 2 *(planned)*
 

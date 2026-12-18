@@ -3168,6 +3168,8 @@ pub struct WorldRenderer {
     surfaces: BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     /// Model uploads so far: one per asset (and again after its files change).
     model_uploads: u64,
+    /// The models a host read ahead of the frames ([`WorldRenderer::provide_model_ahead`]).
+    models_ahead: ModelsAhead,
     /// The room the last build asked the renderer for before it uploaded the models' meshes
     /// ([`missing_room`], [`WorldRenderer::reserved_meshes`]): `None` when that build uploaded
     /// none (a count of work for tests).
@@ -3337,6 +3339,7 @@ fn normalised_turn(q: DQuat) -> DQuat {
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
 /// from (a new version of one of them tries again, as for a model that was drawn).
+#[derive(Clone)]
 struct FailedModel {
     why: String,
     files: Vec<String>,
@@ -3888,6 +3891,7 @@ impl WorldRenderer {
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             model_uploads: 0,
+            models_ahead: ModelsAhead::default(),
             reserved_meshes: None,
             model_textures: TextureCache::default(),
             followed: None,
@@ -5600,6 +5604,29 @@ impl WorldRenderer {
         self.sprite_textures.forget(path);
         self.ui.forget(path);
         self.map_symbol_headers.remove(path);
+    }
+
+    /// Hands over a model that was read ahead of the frames ([`read_model_ahead`]): the build
+    /// that uploads the model takes it in the place of its own read, when the files the
+    /// renderer holds then are exactly those the read saw; otherwise the build reads the model
+    /// itself. Nothing is built or uploaded here, and a picture is the same with it and
+    /// without. The files themselves are handed over as ever
+    /// ([`WorldRenderer::provide_asset`]): before or after, in any order. At most
+    /// `MAX_MODELS_AHEAD` wait at a time; one more is dropped.
+    pub fn provide_model_ahead(&mut self, ahead: ModelAhead) {
+        if self.models_ahead.models.len() >= MAX_MODELS_AHEAD
+            && !self.models_ahead.models.contains_key(&ahead.path)
+        {
+            return;
+        }
+        self.models_ahead.models.insert(ahead.path.clone(), ahead);
+    }
+
+    /// How the builds came by the models they needed, so far: (the reads taken from a read
+    /// made ahead, the reads a build made itself). A count of work: a model is read once for
+    /// the room it takes and once for its upload, and once per set of nodes left out.
+    pub fn model_reads(&self) -> (u64, u64) {
+        (self.models_ahead.taken.get(), self.models_ahead.made.get())
     }
 
     /// How many models were read and uploaded so far: one per asset, however many entities
@@ -9322,6 +9349,7 @@ impl WorldRenderer {
             &mut self.model_textures,
             &mut self.reserved_meshes,
             &mut 0,
+            &mut self.models_ahead,
         );
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -10142,6 +10170,7 @@ fn missing_room(
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
     separable: &BTreeMap<String, Vec<String>>,
+    ahead: &ModelsAhead,
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     for (asset, sets) in wanted {
@@ -10154,7 +10183,7 @@ fn missing_room(
         // What a variant of the model draws with: the keys of its prims' materials.
         let keys: BTreeSet<(usize, u8)> = match model {
             Some(model) => model.prim_materials.keys().copied().collect(),
-            None => match read_model(asset, files, &[], parts) {
+            None => match ahead.read(asset, files, &[], parts) {
                 Ok((data, _)) => {
                     room.add(model_room(&data));
                     model_keys(&data)
@@ -10194,6 +10223,7 @@ fn upload_missing(
     textures: &mut TextureCache,
     reserved: &mut Option<MeshRoom>,
     bytes: &mut u64,
+    ahead: &mut ModelsAhead,
 ) -> Vec<String> {
     // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
     let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
@@ -10235,7 +10265,7 @@ fn upload_missing(
     let mut problems = Vec::new();
     // Room for every mesh the uploads below take, asked for once before the first of them.
     *reserved = None;
-    let room = missing_room(&wanted, resident, files, &separable);
+    let room = missing_room(&wanted, resident, files, &separable, ahead);
     if !room.is_empty() {
         r.reserve_meshes(room.vertices, room.indices);
         *reserved = Some(room);
@@ -10243,7 +10273,9 @@ fn upload_missing(
     for (asset, sets) in wanted {
         if !resident.contains_key(&asset) {
             let parts = separable.get(&asset).map_or(&[][..], Vec::as_slice);
-            let made = upload_model(r, &asset, files, textures, parts);
+            let made = upload_model(r, &asset, files, textures, parts, ahead);
+            // The read made ahead is spent: the model is on the GPU, or said why not.
+            ahead.models.remove(&asset);
             if let Ok(model) = &made {
                 *uploads += 1;
                 *bytes = bytes.saturating_add(model.bytes);
@@ -11501,8 +11533,20 @@ fn read_model(
     hidden: &[String],
     parts: &[String],
 ) -> Result<(model::ModelData, Vec<String>), FailedModel> {
+    read_model_from(path, &|key: &str| files.get(key), hidden, parts)
+}
+
+/// [`read_model`] over any way to look a file up by its path: every file the read asks for
+/// goes through `file`, found or not, so that a read made ahead can say what it saw
+/// ([`read_model_ahead`]).
+fn read_model_from<'a>(
+    path: &str,
+    file: &dyn Fn(&str) -> Option<&'a Vec<u8>>,
+    hidden: &[String],
+    parts: &[String],
+) -> Result<(model::ModelData, Vec<String>), FailedModel> {
     let not_handed = |why: String, files: Vec<String>| Err(FailedModel { why, files });
-    let bytes = match files.get(path) {
+    let bytes = match file(path) {
         Some(bytes) => bytes,
         None => {
             return not_handed(
@@ -11519,7 +11563,7 @@ fn read_model(
     let missing = std::cell::RefCell::new(None::<String>);
     // The joint map beside the model, when the host handed one over (`rig_check`).
     let map_path = format!("{path}{}", gamecraft_project::rig_check::JOINT_MAP_SUFFIX);
-    let joint_map = files.get(&map_path);
+    let joint_map = file(&map_path);
     if joint_map.is_some() {
         used.borrow_mut().push(map_path);
     }
@@ -11527,7 +11571,7 @@ fn read_model(
     // recipes name are read through the `resource` below, so they are files the model was
     // read from too.
     let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
-    let clip_list = files.get(&list_path);
+    let clip_list = file(&list_path);
     if clip_list.is_some() {
         used.borrow_mut().push(list_path);
     }
@@ -11543,7 +11587,7 @@ fn read_model(
                 }
             };
             used.borrow_mut().push(key.clone());
-            let found = files.get(&key).cloned();
+            let found = file(&key).cloned();
             if found.is_none() && missing.borrow().is_none() {
                 *missing.borrow_mut() = Some(format!(
                     "its file `{key}` was not handed to the renderer (the host reads the files a \
@@ -11562,7 +11606,7 @@ fn read_model(
         // it reads the model again. Not handed is no error here: the parse says it.
         &|id: &str| {
             let key = gamecraft_project::graphs::graph_path(id);
-            let found = files.get(&key).cloned();
+            let found = file(&key).cloned();
             if found.is_some() {
                 used.borrow_mut().push(key);
             }
@@ -11574,6 +11618,102 @@ fn read_model(
         Err(e) => return not_handed(missing.into_inner().unwrap_or(e), used.into_inner()),
     };
     Ok((data, used.into_inner()))
+}
+
+/// A model read before a frame needs it, by whoever had the time (a window's reader thread):
+/// what [`read_model_ahead`] made of the files it was shown, and what it saw of each file it
+/// asked for. The renderer takes it in the place of its own read only while every one of
+/// those files is, in what the renderer holds, exactly what the read saw (the bytes, or no
+/// file); otherwise it reads the model itself, as it always did. So a model read ahead is
+/// drawn as the model read on the frame is, bit for bit, or not used.
+#[derive(Clone)]
+pub struct ModelAhead {
+    path: String,
+    /// Every file the read asked for, by its path: its bytes as they were, `None` for one
+    /// that was not there.
+    seen: BTreeMap<String, Option<Vec<u8>>>,
+    read: Result<(model::ModelData, Vec<String>), FailedModel>,
+}
+
+impl ModelAhead {
+    /// The asset path of the model that was read.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether `files` holds every file the read asked for as the read saw it.
+    fn holds(&self, files: &BTreeMap<String, Vec<u8>>) -> bool {
+        self.seen
+            .iter()
+            .all(|(key, seen)| files.get(key) == seen.as_ref())
+    }
+}
+
+/// Reads the model `path` from `files` (asset files by their paths inside a pack's `assets/`
+/// folder, as [`WorldRenderer::provide_asset`] takes them), whole and with no node apart,
+/// for [`WorldRenderer::provide_model_ahead`]. Plain data in, plain data out: it touches no
+/// GPU and no renderer, so a host may call it on a thread of its own while frames are drawn
+/// (`docs/design/streaming.md`, *Reading off the frame*).
+pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelAhead {
+    let seen = std::cell::RefCell::new(BTreeMap::new());
+    let read = read_model_from(
+        path,
+        &|key: &str| {
+            let found = files.get(key);
+            seen.borrow_mut()
+                .entry(key.to_string())
+                .or_insert_with(|| found.cloned());
+            found
+        },
+        &[],
+        &[],
+    );
+    ModelAhead {
+        path: path.to_string(),
+        seen: seen.into_inner(),
+        read,
+    }
+}
+
+/// Most models read ahead that wait for the build that shows them; one more is dropped, and
+/// read by the frame that needs it.
+const MAX_MODELS_AHEAD: usize = 256;
+
+/// The models read ahead ([`ModelAhead`]) that no build took yet, and how the models were
+/// read so far.
+#[derive(Default)]
+struct ModelsAhead {
+    models: BTreeMap<String, ModelAhead>,
+    /// Reads a build took from a read ahead.
+    taken: std::cell::Cell<u64>,
+    /// Reads a build made itself, of a model whose file was there.
+    made: std::cell::Cell<u64>,
+}
+
+impl ModelsAhead {
+    /// [`read_model`], from the read made ahead when there is one that saw `files` as they
+    /// are and read the model whole and with no node apart.
+    fn read(
+        &self,
+        path: &str,
+        files: &BTreeMap<String, Vec<u8>>,
+        hidden: &[String],
+        parts: &[String],
+    ) -> Result<(model::ModelData, Vec<String>), FailedModel> {
+        if hidden.is_empty()
+            && parts.is_empty()
+            && let Some(ahead) = self.models.get(path)
+            && ahead.holds(files)
+        {
+            self.taken.set(self.taken.get().saturating_add(1));
+            return ahead.read.clone();
+        }
+        // A model whose file is not there is not read: there is nothing to count.
+        if files.contains_key(path) {
+            self.made.set(self.made.get().saturating_add(1));
+        }
+        read_model(path, files, hidden, parts)
+    }
 }
 
 /// What moves in a model that was read and uploaded: per animated node with triangles of its
@@ -11689,8 +11829,9 @@ fn upload_model(
     files: &BTreeMap<String, Vec<u8>>,
     textures: &mut TextureCache,
     parts: &[String],
+    ahead: &ModelsAhead,
 ) -> Result<ResidentModel, FailedModel> {
-    let (data, used) = read_model(path, files, &[], parts)?;
+    let (data, used) = ahead.read(path, files, &[], parts)?;
     let mut out = ResidentModel {
         asset: path.to_string(),
         bytes: 0,
@@ -15529,11 +15670,23 @@ mod tests {
         // The fence as it is, the two-node model as it is and with its post left out; a model
         // that was not handed over takes nothing, as its upload fails.
         assert_eq!(
-            missing_room(&wanted, &none, &files, &BTreeMap::new()),
+            missing_room(
+                &wanted,
+                &none,
+                &files,
+                &BTreeMap::new(),
+                &ModelsAhead::default()
+            ),
             expected
         );
         assert_eq!(
-            missing_room(&BTreeMap::new(), &none, &files, &BTreeMap::new()),
+            missing_room(
+                &BTreeMap::new(),
+                &none,
+                &files,
+                &BTreeMap::new(),
+                &ModelsAhead::default()
+            ),
             MeshRoom::default()
         );
         // A model that could not be uploaded before is not tried again: the fence's room goes.
@@ -15550,7 +15703,13 @@ mod tests {
         without_fence.add(model_room(&whole));
         without_fence.add(variant_room(&rail, &model_keys(&whole)));
         assert_eq!(
-            missing_room(&wanted, &failed, &files, &BTreeMap::new()),
+            missing_room(
+                &wanted,
+                &failed,
+                &files,
+                &BTreeMap::new(),
+                &ModelsAhead::default()
+            ),
             without_fence
         );
     }

@@ -393,13 +393,21 @@ the choice. Also 2026-12-16, the window: a world saved in cells records where it
 stands (`start` in `world.json`, written by `project.save`: the player's character, else the
 camera the world names), `project.open {at_start}` reads the cells round it first, and the
 window opens a project that way and says how many cell files it read first
-(`decisions.md`, *A world in cells records where it starts*). Open: a frame of the window
-drawn from the part while the rest is read on a thread (its first frame still waits for the
-whole), a page that fetches a project's cells, a budget for the records of the cells
-that come in and what a player may read under residency, and the cells a camera's frustum
-meets (`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
+(`decisions.md`, *A world in cells records where it starts*). Reading off the frame
+(2026-12-16): the native window reads the files of the models a world shows on threads of its
+own and reads the models there too, a live frame takes what is in and neither reads nor
+waits, a hand-over arrives whole and in the order asked whichever read finished first, and a
+model read ahead is used only when the renderer holds the very files it saw, so the picture
+is the one a window that reads on its frames draws, byte for byte; a picture on demand and a
+window's first frame wait for the reader. Open: a frame of the window drawn from the part
+while the rest is read on a thread (its first frame still waits for the whole), the cells'
+own files and a model's images read off the frame, a page that fetches a project's cells,
+and the browser fetching while frames are drawn, a budget for the records of the cells that
+come in and what a player may read under residency, and the cells a camera's frustum meets
+(`design/streaming.md`; `decisions.md`, *Streaming keeps the picture resident, never the
 simulation*, *A client keeps the records of its resident cells*, *A page chooses its
-streaming radius from a memory budget*).
+streaming radius from a memory budget*, *A world in cells records where it starts*, *A
+window reads its models' files on threads of its own*).
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Effects (2026-12-06, `design/effects.md`): particles
