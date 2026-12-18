@@ -183,11 +183,39 @@ pub(crate) fn plan(
     if !asks(Some(behaviour)) {
         return None;
     }
+    plan_route(
+        src,
+        who,
+        entity,
+        &behaviour.route,
+        waypoint,
+        heights,
+        keep_first,
+    )
+}
+
+/// [`plan`] for a route the character does not have (yet): the stretches of the way from
+/// where `entity` stands to route point `waypoint` of `route`, then round its points, as its
+/// walk would be were `route` its behaviour's and it asked for the mesh. `None` when there
+/// is nothing to plan over (no ground, no valid agent, an empty route): the character would
+/// walk in a straight line. Plans and hands nothing to the simulation (`query.plan` asks it;
+/// the tiles it builds are the cache's).
+pub(crate) fn plan_route(
+    src: &mut Source<'_>,
+    who: EntityId,
+    entity: &Entity,
+    route: &[[f64; 2]],
+    waypoint: usize,
+    heights: Option<&gamecraft_world::HeightField>,
+    keep_first: bool,
+) -> Option<Vec<Stretch>> {
     heights?;
     let key = character_agent(entity).ok().and_then(|a| a.key().ok())?;
     let here = standing_place(entity)?;
-    let route = &behaviour.route;
     let n = route.len();
+    if n == 0 {
+        return None;
+    }
     let first = waypoint.min(n - 1);
     src.key = Some(key);
     let mut total = 0usize;
