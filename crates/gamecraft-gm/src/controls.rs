@@ -11,7 +11,8 @@
 //! The free camera's flight is not bound here: it reuses `move_forward`, `move_right` and
 //! `run`, so whoever moved the character's keys moves the camera's.
 
-use gamecraft_engine::controls::{ActionMap, Binding, Input, Layer, Modifier, Modifiers};
+use gamecraft_engine::controls::{ActionMap, Binding, Device, Input, Layer, Modifier, Modifiers};
+use std::collections::BTreeMap;
 
 /// The id of the mode in the host's action map ([`ActionMap::set_mode`]): the same word as
 /// the world's rule (`view.game_master`).
@@ -61,6 +62,8 @@ pub mod actions {
     pub const MORE: &str = "gm_more";
     /// The selected characters become a group, or leave theirs.
     pub const GROUP: &str = "gm_group";
+    /// The keys panel: every action of the mode and its key.
+    pub const HELP: &str = "gm_help";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -105,6 +108,8 @@ pub enum Command {
     More,
     /// Group the selection, or take it out of its group.
     Group,
+    /// The keys panel, open or closed.
+    Help,
 }
 
 impl Command {
@@ -129,6 +134,7 @@ impl Command {
         Command::Less,
         Command::More,
         Command::Group,
+        Command::Help,
     ];
 
     /// The id of the action that fires this command.
@@ -153,6 +159,7 @@ impl Command {
             Command::Less => actions::LESS,
             Command::More => actions::MORE,
             Command::Group => actions::GROUP,
+            Command::Help => actions::HELP,
         }
     }
 
@@ -186,6 +193,7 @@ impl Command {
 /// | `gm_panel` | `KeyI` |
 /// | `gm_less`, `gm_more` | `ArrowLeft`, `ArrowRight` |
 /// | `gm_group` | `KeyC` |
+/// | `gm_help` | nothing by default: the chips' last chip opens the keys panel |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the
@@ -196,6 +204,9 @@ impl Command {
 /// and two of the mode's actions on one key would both act at one press (the test
 /// `no_two_of_the_mode_s_actions_share_a_key` keeps them apart). A binding with its modifier
 /// wins over the plain `KeyD` of the camera's `move_right`, so the camera does not slide for it.
+///
+/// `gm_help` is not bound: the keys panel opens from the chips' last chip (`gm_help`,
+/// `docs/design/game-master-ui.md`, *On demand*), and a pack or a player binds the key.
 pub fn layer() -> Layer {
     let mut layer = Layer::new();
     layer.set(actions::TOGGLE, vec![Binding::press(Input::F10)]);
@@ -237,6 +248,80 @@ pub fn layer() -> Layer {
 /// it turns it off. The window calls this at its start and whenever the rule changes.
 pub fn install(map: &mut ActionMap, on: bool) {
     map.set_mode(MODE, on.then(layer));
+}
+
+/// The key cap of a binding, as a chip shows it: the modifiers as the engine names them, each
+/// with a capital (`Ctrl`, `Shift`, `Alt`), and the input's label (`KeyD` reads `D`):
+/// `Ctrl+D`, `H`, `F10`. ([`ActionMap::key_label`] gives the input alone, which for a chord
+/// is the key of another action: plain `D` flies the camera.)
+pub fn cap(binding: &Binding) -> String {
+    let mut text = String::new();
+    for (held, name) in [
+        (binding.modifiers.ctrl, "Ctrl"),
+        (binding.modifiers.shift, "Shift"),
+        (binding.modifiers.alt, "Alt"),
+    ] {
+        if held {
+            if !text.is_empty() {
+                text.push('+');
+            }
+            text.push_str(name);
+        }
+    }
+    if !text.is_empty() {
+        text.push('+');
+    }
+    text.push_str(&binding.input.label());
+    text
+}
+
+/// The first binding of `bindings` on a keyboard, else on a mouse, else on a pad, as
+/// [`ActionMap::key_label`] picks one.
+fn first_cap(bindings: &[Binding]) -> Option<String> {
+    [Device::Keyboard, Device::Mouse, Device::Pad]
+        .iter()
+        .find_map(|device| bindings.iter().find(|b| b.input.device() == *device))
+        .map(cap)
+}
+
+/// The key caps of the mode's actions as the host binds them: what the chips and the keys
+/// panel show. The window hands them over whenever the controls' layers change
+/// ([`KeyCaps::of`]); a host that gave none has the mode's own layer ([`layer`]), so a chip
+/// reads `Ctrl+D` for the duplicate as the mode binds it. An action nothing is bound to has
+/// no cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyCaps {
+    /// The caps a host told, by action; empty: the mode's own layer stands in.
+    told: BTreeMap<&'static str, Option<String>>,
+}
+
+impl KeyCaps {
+    /// Every action of the mode as `map` binds it: `None` where nothing is bound.
+    pub fn of(map: &ActionMap) -> KeyCaps {
+        let told = Command::ALL
+            .iter()
+            .filter_map(|command| {
+                map.bindings(command.id())
+                    .map(|(bindings, _)| (command.id(), first_cap(bindings)))
+            })
+            .chain([actions::UP, actions::DOWN].into_iter().filter_map(|id| {
+                map.bindings(id)
+                    .map(|(bindings, _)| (id, first_cap(bindings)))
+            }))
+            .collect();
+        KeyCaps { told }
+    }
+
+    /// The cap of `action`: the host's where it told one, else the mode's own layer's first
+    /// binding; `None` where nothing is bound, or for an action that is not the mode's.
+    pub fn get(&self, action: &str) -> Option<String> {
+        if let Some(told) = self.told.get(action) {
+            return told.clone();
+        }
+        let own = Command::of(action).is_some() || [actions::UP, actions::DOWN].contains(&action);
+        own.then(|| first_cap(layer().get(action).unwrap_or(&[])))
+            .flatten()
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +434,47 @@ mod tests {
                 conflict.actions
             );
         }
+    }
+
+    #[test]
+    fn the_keys_action_is_the_mode_s_and_unbound_by_default() {
+        // `gm_help` is an engine action of the game master's group that the mode's layer
+        // leaves unbound: the chips' last chip opens the keys panel, and a pack or a player
+        // binds the key. It never shares a key with another of the mode's actions.
+        assert_eq!(Command::of(actions::HELP), Some(Command::Help));
+        assert_eq!(Command::Help.id(), "gm_help");
+        let layer = layer();
+        assert!(layer.get(actions::HELP).is_none(), "unbound by default");
+        assert!(KeyCaps::default().get(actions::HELP).is_none());
+        // A host that binds it: the cap is its key.
+        let mut map = ActionMap::defaults();
+        install(&mut map, true);
+        let _ = map.bind(actions::HELP, Binding::press(Input::F1), true);
+        assert_eq!(KeyCaps::of(&map).get(actions::HELP), Some("F1".into()));
+    }
+
+    #[test]
+    fn a_key_cap_names_the_modifiers_and_the_key_as_a_chip_shows_them() {
+        // The duplicate is a chord: its cap says so, where the engine's own `key_label` gives
+        // the key alone (plain D is the camera's).
+        let mut map = ActionMap::defaults();
+        install(&mut map, true);
+        assert_eq!(map.key_label(actions::DUPLICATE).as_deref(), Some("D"));
+        let caps = KeyCaps::of(&map);
+        assert_eq!(caps.get(actions::DUPLICATE), Some("Ctrl+D".into()));
+        assert_eq!(caps.get(actions::HOLD), Some("H".into()));
+        assert_eq!(caps.get(actions::TOGGLE), Some("F10".into()));
+        assert_eq!(caps.get(actions::UP), Some("E".into()));
+        assert_eq!(caps.get(actions::HELP), None, "unbound: no cap");
+        assert_eq!(caps.get("fire"), None, "not the mode's action");
+        // A rebound key shows: the user's layer wins.
+        let chord = Binding::with(Input::KeyJ, Modifiers::only(Modifier::Shift));
+        let _ = map.bind(actions::HOLD, chord, true);
+        assert_eq!(KeyCaps::of(&map).get(actions::HOLD), Some("Shift+J".into()));
+        // Without a host the mode's own layer stands in.
+        let own = KeyCaps::default();
+        assert_eq!(own.get(actions::DUPLICATE), Some("Ctrl+D".into()));
+        assert_eq!(own.get(actions::GROUP), Some("C".into()));
     }
 
     #[test]

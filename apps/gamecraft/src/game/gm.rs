@@ -11,7 +11,9 @@ use super::Game;
 use crate::input::InputRecord;
 use gamecraft_automation::Host;
 use gamecraft_engine::controls::Input;
-use gamecraft_gm::{Command, Ctx, Effect, Event, Flight, Gm, MODE, State, actions, install};
+use gamecraft_gm::{
+    Command, Ctx, Effect, Event, Flight, Gm, KeyCaps, MODE, State, actions, install,
+};
 use gamecraft_math::DVec3;
 use gamecraft_render::panel::PanelFrame;
 use gamecraft_render::{Camera, Tracer};
@@ -20,17 +22,6 @@ use gamecraft_world::{CameraLook, EntityId, World};
 /// A camera the mode reads nothing of: where a context is needed and the window's view is not
 /// (a frame, a mouse button). The mode puts its own camera up from the window's view only on
 /// a command ([`Game::gm_fired`]).
-/// Most characters of a line of the panel in the picture (the HUD's own cap is 64).
-const PANEL_LINE_CHARS: usize = 46;
-/// Most lines of the panel in the picture.
-const PANEL_MAX_LINES: usize = 34;
-/// Where the panel starts, and how far its lines are apart, shares of the frame's height.
-const PANEL_LEFT: f64 = 0.012;
-const PANEL_TOP: f64 = 0.02;
-const PANEL_LINE_STEP: f64 = 0.027;
-/// The height of the panel's capitals, a share of the frame's height.
-const PANEL_TEXT_SIZE: f64 = 0.015;
-
 const NO_VIEW: Camera = Camera {
     position: [0.0; 3],
     target: [0.0, 0.0, -1.0],
@@ -51,6 +42,9 @@ pub struct Mode {
     /// The cursor and the window's size as last told, in the window's own pixels: the panels
     /// light the row under it.
     cursor: Option<([f64; 2], [f64; 2])>,
+    /// The revision of the controls the key caps were handed over at ([`KeyCaps`]): the chips
+    /// show the keys as they are bound now.
+    keys_at: Option<u64>,
 }
 
 impl Mode {
@@ -61,6 +55,7 @@ impl Mode {
             driven: None,
             own_facing: None,
             cursor: None,
+            keys_at: None,
         }
     }
 }
@@ -100,6 +95,16 @@ impl Game {
         if self.gm_joined() || !self.gm.gm.state().is_on() {
             return;
         }
+        // What the screen shows of the host: the keys as they are bound now (the chips and
+        // the keys panel), the player's text size, and whether the window is paused.
+        let revision = self.host.controls().revision();
+        if self.gm.keys_at != Some(revision) {
+            self.gm.gm.set_key_labels(KeyCaps::of(self.host.controls()));
+            self.gm.keys_at = Some(revision);
+        }
+        let settings = self.host.session().settings();
+        self.gm.gm.set_text_scale(settings.ui_scale);
+        self.gm.gm.set_paused(self.paused);
         let flight = Flight {
             dt_s: frame_s,
             // The camera reuses the walking keys: whoever moved the character flies it.
@@ -421,103 +426,34 @@ impl Game {
         self.map_dragging() || self.gm.gm.is_looking()
     }
 
-    /// The text of the mode's panel (its title first) for the page's corner, empty when the
-    /// mode shows nothing. A native window carries the title in its title bar and tells the
-    /// rest on its console when it changes; the picture has it too ([`Game::gm_hud_frame`]).
+    /// The text of the mode's screen for the page's corner, empty when the mode shows
+    /// nothing: the title, the strips, the panels' lines and the journal line. A native
+    /// window carries the title in its title bar and tells the rest on its console when it
+    /// changes; the picture has the screen itself ([`Game::gm_panels`]).
     pub fn hud_text(&self) -> String {
         self.gm.gm.hud().text()
     }
 
-    /// The mode's panel as a HUD of the window's own: its title, the selection, the open
-    /// panel's rows and the keys, as lines of text down the left of the picture, in the place
-    /// of the player's HUD while the game master's camera is up (the character is parked).
-    /// `width` x `height` is the picture: while the catalog stands at the left too
-    /// ([`Game::gm_panels`]), the lines start to the right of it. `None` while the mode shows
-    /// nothing.
-    pub fn gm_hud_frame(&self, width: u32, height: u32) -> Option<gamecraft_render::hud::HudFrame> {
-        use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget, Words};
-        if !self.gm.gm.state().is_camera() {
-            return None;
-        }
-        let lines = self.gm.gm.hud().wrapped(PANEL_LINE_CHARS, PANEL_MAX_LINES);
-        if lines.is_empty() {
-            return None;
-        }
-        let left = self.gm_text_left(width, height);
-        let mut widgets = Vec::with_capacity(lines.len());
-        let mut shown = Vec::with_capacity(lines.len());
-        for (index, line) in lines.into_iter().enumerate() {
-            widgets.push(Widget {
-                kind: Kind::Text {
-                    format: None,
-                    bands: Vec::new(),
-                    color: [1.0; 4],
-                    // The window's own words, not a pack's: white under every palette.
-                    role: None,
-                    backing: Some([0.0, 0.0, 0.0, 0.6]),
-                },
-                anchor: Anchor::TopLeft,
-                offset: [left, PANEL_TOP + PANEL_LINE_STEP * index as f64],
-                size: PANEL_TEXT_SIZE,
-                bind: None,
-                when: None,
-                views: Vec::new(),
-            });
-            shown.push(Shown {
-                index,
-                kind: "text",
-                bind: None,
-                value: serde_json::Value::Null,
-                text: Some(line),
-                text_key: None,
-                image: None,
-                strength: None,
-                key: None,
-                points: Vec::new(),
-                lines: Vec::new(),
-                drawn: true,
-            });
-        }
-        Some(gamecraft_render::hud::HudFrame {
-            profile: std::sync::Arc::new(Profile {
-                id: "game-master".into(),
-                // The window's own words, as the panel's.
-                name: Words::Literal("Game master".into()),
-                inventory_rounds: false,
-                widgets,
-            }),
-            shown,
-        })
-    }
-
-    /// Where the lines of text start, a share of the picture's height: at the left, or one
-    /// [`PANEL_LEFT`] to the right of the catalog's panel while it is shown. A HUD's offsets
-    /// are shares of the frame's height, on both axes (`gamecraft_project::hud`).
-    fn gm_text_left(&self, width: u32, height: u32) -> f64 {
-        let height = f64::from(height.max(1));
-        self.gm
-            .gm
-            .catalog_panel([f64::from(width.max(1)), height], None)
-            .and_then(|catalog| {
-                catalog
-                    .panels
-                    .iter()
-                    .map(|panel| f64::from(panel.area.x + panel.area.w))
-                    .reduce(f64::max)
-            })
-            .map_or(PANEL_LEFT, |right| {
-                (right / height + PANEL_LEFT).max(PANEL_LEFT)
-            })
-    }
-
-    /// The mode's panels (the catalog of what can be placed) on a picture of `width` x
-    /// `height` pixels, with the cursor in the picture's pixels; `None` while it shows none.
+    /// The mode's screen on a picture of `width` x `height` pixels, with the cursor in the
+    /// picture's pixels ([`gamecraft_gm::Gm::panels`]): the top strip, the chips, the journal
+    /// line, the take-back chips, the left panel and, while it is shown, the catalog, every
+    /// word in the language in use. `None` while the free camera is not up: then the picture
+    /// has no panel and the player's own HUD stands in the screen's place.
     pub fn gm_panels(&self, width: u32, height: u32) -> Option<PanelFrame> {
         let size = [f64::from(width.max(1)), f64::from(height.max(1))];
         let pointer = self.gm.cursor.and_then(|([x, y], [w, h])| {
             (w > 0.0 && h > 0.0).then(|| [x / w * size[0], y / h * size[1]])
         });
-        self.gm.gm.catalog_panel(size, pointer)
+        let session = self.host.session();
+        self.gm
+            .gm
+            .panels(session.current_world(), size, pointer, &session.texts())
+    }
+
+    /// Whether the game master directs now, the free camera up: the screen's panels then
+    /// stand in the player's HUD's place in the picture.
+    pub fn gm_directing(&self) -> bool {
+        self.gm.gm.state().is_camera()
     }
 
     /// What the mode draws over the world, with the renderer's overlay lines: a ring round

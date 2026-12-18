@@ -17,6 +17,8 @@
 //! - [`orders`], [`spawn`]: the parameters of the commands the clicks send.
 //! - [`controls`]: the mode's actions and the layer that binds them while the mode is on.
 //! - [`hud`]: the text of the mode for the window's title, the console and the page's corner.
+//! - [`screen`]: the game master's screen, the strips, the chips, the journal line and the
+//!   left panels, laid out as data the renderer paints (`docs/design/game-master-ui.md`).
 //!
 //! All of it is display and interaction: nothing here is in a state hash.
 
@@ -29,6 +31,7 @@ mod hud;
 mod orders;
 mod pick;
 mod place;
+mod screen;
 mod select;
 mod spawn;
 mod waypoints;
@@ -37,12 +40,13 @@ mod world_panel;
 pub use attributes::{Act, Row};
 pub use camera::FreeCamera;
 pub use catalog::Kind;
-pub use controls::{Command, MODE, actions, install, layer};
+pub use controls::{Command, KeyCaps, MODE, actions, install, layer};
 pub use direct::Panel;
 pub use hud::Hud;
 pub use orders::Formation;
 pub use pick::{Picked, Ray, Volume, ground, in_box, pick, pixel, ray};
 pub use place::{Arrange, Blocked, Edit, Pose, TURN_FINE_DEG, standing};
+pub use screen::{JOURNAL_S, JournalLine, KEEP_CLEAR, MIN_CAPS_PX, journal_sentence, keep_clear};
 pub use select::{MAX_SELECTED, Selection};
 pub use spawn::Prefab;
 pub use waypoints::{Chain, Group, Stop};
@@ -264,6 +268,8 @@ pub struct Gm {
     direct: direct::Direct,
     /// Arranging: the drag of the selection, and the mode's own edits to take back.
     arrange: Arrange,
+    /// The screen: its key caps, its journal line, the keys panel ([`screen`]).
+    screen: screen::Screen,
 }
 
 /// A pixel position as the mode takes it: both finite, else `None`.
@@ -339,6 +345,7 @@ impl Gm {
             told_hud: None,
             direct: direct::Direct::default(),
             arrange: Arrange::default(),
+            screen: screen::Screen::default(),
         }
     }
 
@@ -437,12 +444,17 @@ impl Gm {
         self.told_hud = None;
         self.direct.restart();
         self.arrange.clear();
+        self.screen.journal = None;
+        self.screen.hash = None;
     }
 
     /// Handles one event; returns what it asks of the window. Never panics: a command that
     /// fails is told.
     pub fn handle(&mut self, event: Event, ctx: &mut Ctx<'_>) -> Vec<Effect> {
         let mut effects = Vec::new();
+        // What the journal and the console held, for the journal line ([`Gm::screen_after`]).
+        let entries_before = ctx.session.journal().map_or(0, |j| j.entries.len());
+        let told_before = self.told.len();
         match event {
             Event::Frame(flight) => self.frame(flight, ctx, &mut effects),
             Event::Command(command) => {
@@ -467,6 +479,7 @@ impl Gm {
                 self.after_change(ctx.session.current_world());
             }
         }
+        self.screen_after(ctx.session, entries_before, told_before);
         effects
     }
 
@@ -673,6 +686,10 @@ impl Gm {
             }
             State::Camera => {}
         }
+        // The strips and the journal line are the screen's, in the language in use
+        // ([`screen`]); they stay while the rest is rebuilt.
+        hud.strip = self.hud.strip.clone();
+        hud.journal = self.hud.journal.clone();
         let selected = self.selection.len();
         let what = match &self.placing {
             Some(Placing::Ghost(ghost)) => match self.prefabs.get(ghost.prefab) {
@@ -786,6 +803,10 @@ impl Gm {
         if !typing && self.direct_command(command, ctx) {
             return;
         }
+        if command == Command::Help && !typing {
+            self.help_key();
+            return;
+        }
         match command {
             Command::Toggle | Command::TakeOver => {}
             Command::Hold if !typing => self.hold(ctx),
@@ -839,7 +860,8 @@ impl Gm {
             | Command::Panel
             | Command::Less
             | Command::More
-            | Command::Group => {}
+            | Command::Group
+            | Command::Help => {}
         }
     }
 
@@ -1124,41 +1146,55 @@ impl Gm {
         )
     }
 
-    /// The catalog's panel in the window's own pixels, with the cursor: what a click is
-    /// tested against.
-    fn panel_here(&self) -> Option<PanelFrame> {
-        self.catalog_panel(self.size, self.pointer)
+    /// The screen's panels in the window's own pixels, with the cursor: what a click is
+    /// tested against ([`Gm::panels`]): the catalog's when it is shown, and the strips, the
+    /// chips and the left panel.
+    fn panel_here(&self, ctx: &Ctx<'_>) -> Option<PanelFrame> {
+        self.panels(
+            ctx.session.current_world(),
+            self.size,
+            self.pointer,
+            &ctx.session.texts(),
+        )
     }
 
-    /// Whether the cursor is on the catalog's panel: a click there is the panel's.
-    pub fn pointer_on_panel(&self) -> bool {
-        match (self.panel_here(), self.pointer) {
+    /// Whether the cursor is on one of the screen's panels: a click there is the panel's.
+    pub fn pointer_on_panel(&self, ctx: &Ctx<'_>) -> bool {
+        match (self.panel_here(ctx), self.pointer) {
             (Some(panel), Some([x, y])) => panel.covers([x as f32, y as f32]),
             _ => false,
         }
     }
 
-    /// A click on the panel: the row under the cursor is chosen.
-    fn panel_click(&mut self, ctx: &mut Ctx<'_>) {
-        let (Some(panel), Some([x, y])) = (self.panel_here(), self.pointer) else {
-            return;
-        };
-        let Some(id) = panel
-            .hit([x as f32, y as f32])
-            .and_then(catalog::prefab_of)
-            .map(str::to_string)
+    /// A click on one of the screen's panels: a row of the catalog takes that prefab, a
+    /// chip sends its key's command, a segment of the top strip opens a panel, a row of the
+    /// inspector is chosen ([`Gm::screen_click`]).
+    fn panel_click(&mut self, ctx: &mut Ctx<'_>, effects: &mut Vec<Effect>) {
+        let Some((row, at)) = self
+            .panel_here(ctx)
+            .zip(self.pointer)
+            .and_then(|(panel, [x, y])| {
+                panel
+                    .hit([x as f32, y as f32])
+                    .map(|row| (row.clone(), [x, y]))
+            })
         else {
             return;
         };
-        let Some(index) = self.prefabs.iter().position(|p| p.id == id) else {
+        let _ = at;
+        if let Some(id) = catalog::prefab_of(&row).map(str::to_string) {
+            let Some(index) = self.prefabs.iter().position(|p| p.id == id) else {
+                return;
+            };
+            let listing = match &self.placing {
+                Some(Placing::Listing(listing)) => listing.clone(),
+                Some(Placing::Ghost(ghost)) => ghost.listing.clone(),
+                None => return,
+            };
+            self.choose(ctx, index, listing);
+        } else if !self.screen_click(ctx, &row, effects) {
             return;
-        };
-        let listing = match &self.placing {
-            Some(Placing::Listing(listing)) => listing.clone(),
-            Some(Placing::Ghost(ghost)) => ghost.listing.clone(),
-            None => return,
-        };
-        self.choose(ctx, index, listing);
+        }
         self.after_change(ctx.session.current_world());
     }
 
@@ -1245,7 +1281,7 @@ impl Gm {
         input: Input,
         pressed: bool,
         ctx: &mut Ctx<'_>,
-        _effects: &mut Vec<Effect>,
+        effects: &mut Vec<Effect>,
     ) {
         match input {
             Input::ShiftLeft => self.shift_left = pressed,
@@ -1255,7 +1291,7 @@ impl Gm {
                 if pressed {
                     self.left_down(ctx);
                 } else {
-                    self.left_up(ctx);
+                    self.left_up(ctx, effects);
                 }
             }
             Input::MouseRight if self.state.is_camera() => {
@@ -1280,9 +1316,9 @@ impl Gm {
         let Some(at) = self.pointer else {
             return;
         };
-        // A press on the catalog is the catalog's; while the search is typed into, a press
-        // beside it is nobody's.
-        self.arrange.panel_press = self.pointer_on_panel();
+        // A press on one of the screen's panels is the panel's; while the search is typed
+        // into, a press beside it is nobody's.
+        self.arrange.panel_press = self.pointer_on_panel(ctx);
         if self.arrange.panel_press || self.is_typing() {
             self.drag = None;
             return;
@@ -1309,9 +1345,9 @@ impl Gm {
 
     /// The left button went up: a click selects (or adds with Shift, or places a point of a
     /// patrol, or spawns the ghost), a box selects several.
-    fn left_up(&mut self, ctx: &mut Ctx<'_>) {
+    fn left_up(&mut self, ctx: &mut Ctx<'_>, effects: &mut Vec<Effect>) {
         if std::mem::take(&mut self.arrange.panel_press) {
-            self.panel_click(ctx);
+            self.panel_click(ctx, effects);
             return;
         }
         // A double-click zooms when its second press ends; nothing is selected by it.
@@ -1496,10 +1532,11 @@ impl Gm {
         if !matches!(self.placing, Some(Placing::Ghost(_))) {
             return;
         }
-        // Over the catalog the cursor points at a row, not at the ground behind it.
+        // Over one of the screen's panels the cursor points at a row, not at the ground
+        // behind it.
         let under = self
             .ground_under_cursor(ctx)
-            .filter(|_| !self.pointer_on_panel());
+            .filter(|_| !self.pointer_on_panel(ctx));
         let (was, radius_m) = match &self.placing {
             Some(Placing::Ghost(ghost)) => (
                 ghost.at,

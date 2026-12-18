@@ -50,15 +50,6 @@ impl Game {
     /// Nothing.
     pub(super) fn gm_release_mouse(&mut self) {}
 
-    /// No panel.
-    pub fn gm_hud_frame(
-        &self,
-        _width: u32,
-        _height: u32,
-    ) -> Option<gamecraft_render::hud::HudFrame> {
-        None
-    }
-
     /// No free camera.
     pub(super) fn gm_camera(&self) -> Option<Camera> {
         None
@@ -121,6 +112,11 @@ impl Game {
     /// No text.
     pub fn hud_text(&self) -> String {
         String::new()
+    }
+
+    /// Never: no mode, no screen.
+    pub fn gm_directing(&self) -> bool {
+        false
     }
 
     /// The mode's panels: none without the mode.

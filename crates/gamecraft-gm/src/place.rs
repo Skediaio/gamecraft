@@ -289,6 +289,16 @@ impl Arrange {
         (self.undo.len(), self.redo.len())
     }
 
+    /// The edit the undo key would take back, the last made.
+    pub fn last_undo(&self) -> Option<&Edit> {
+        self.undo.last()
+    }
+
+    /// The edit the redo key would do again, the last taken back.
+    pub fn last_redo(&self) -> Option<&Edit> {
+        self.redo.last()
+    }
+
     /// Whether the selection is being dragged.
     pub fn is_moving(&self) -> bool {
         self.moving.is_some()
@@ -715,14 +725,29 @@ impl Gm {
     }
 
     /// The undo key (`redo` false) or the redo key: while a simulation runs, the mode's own
-    /// last edit is reversed with commands; while none runs, it is the session's `edit.undo`
-    /// or `edit.redo`.
+    /// last edit is reversed with commands; while none runs, it is the document's own
+    /// history, `edit.undo` or `edit.redo` as a host runs them (the session's method: the
+    /// engine has no command of that name, so `run` refused it until 2026-12-19).
     pub(crate) fn take_back(&mut self, ctx: &mut Ctx<'_>, redo: bool) {
         let word = if redo { "redo" } else { "undo" };
         if !ctx.session.is_playing() {
             let command = if redo { "edit.redo" } else { "edit.undo" };
-            match ctx.session.run(command, &json!({})) {
-                Ok(_) => self.tell(format!("Game master: {command}.")),
+            let taken = if redo {
+                ctx.session.redo()
+            } else {
+                ctx.session.undo()
+            };
+            match taken {
+                Ok(()) => {
+                    self.tell(format!("Game master: {command}."));
+                    self.screen.journal = Some(crate::screen::JournalLine {
+                        tick: 0,
+                        command: command.into(),
+                        text: crate::journal_sentence(command, &Value::Null, &ctx.session.texts()),
+                        warning: false,
+                        at_s: self.clock_s,
+                    });
+                }
                 Err(e) => self.tell(format!("Error: {e}")),
             }
             self.selection.retain_existing(ctx.session.current_world());
