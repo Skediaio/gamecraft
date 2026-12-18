@@ -2017,6 +2017,66 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_chips_say_their_word_in_the_language_in_use() {
+        // The formation's words in the bar's shape row and in the band's formation chip: in
+        // Flemish Dutch a Dutch word ("lijn"), not the misspelt loan ("linie").
+        let (mut gm, mut session, _) = bar_open(false);
+        let shapes = |gm: &Gm, session: &Session| -> Vec<(String, String)> {
+            let texts = session.texts();
+            gm.order_bar(&texts)
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.row == Row::Shape)
+                .map(|c| (c.id.clone(), c.verb.clone()))
+                .collect()
+        };
+        let words = |pairs: [&str; 8]| -> Vec<(String, String)> {
+            pairs
+                .chunks(2)
+                .map(|pair| (pair[0].to_string(), pair[1].to_string()))
+                .collect()
+        };
+        assert_eq!(
+            shapes(&gm, &session),
+            words([
+                "none", "none", "line", "line", "wedge", "wedge", "column", "column"
+            ])
+        );
+        let _ = session.run(
+            "ui.setting",
+            &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+        );
+        assert_eq!(
+            shapes(&gm, &session),
+            words([
+                "none", "geen", "line", "lijn", "wedge", "wig", "column", "kolom"
+            ])
+        );
+        // The band's formation chip, once the formation is a line.
+        key(&mut gm, &mut session, Command::Formation);
+        assert_eq!(gm.formation(), Formation::Line);
+        assert_eq!(
+            row(&panels(&gm, &session), "chip:gm_formation").text,
+            "lijn"
+        );
+        // Every key of the game master's words is in both of the engine's languages.
+        let engine = Catalog::engine();
+        let en = engine.table("en").unwrap();
+        let nl = engine.table("nl-BE").unwrap();
+        let ours = |key: &str| key.starts_with("gm.") || key.starts_with("action.gm");
+        let missing: Vec<&String> = en
+            .keys()
+            .filter(|k| ours(k) && !nl.contains_key(*k))
+            .collect();
+        assert!(missing.is_empty(), "nl-BE lacks {missing:?}");
+        let missing: Vec<&String> = nl
+            .keys()
+            .filter(|k| ours(k) && !en.contains_key(*k))
+            .collect();
+        assert!(missing.is_empty(), "en lacks {missing:?}");
+    }
+
+    #[test]
     fn the_discs_and_dashes_are_bounded_and_never_nan() {
         // A dash of a leg with no length draws nothing; a long leg draws at most so many.
         let mut out = Vec::new();
