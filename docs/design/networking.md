@@ -602,7 +602,11 @@ cannot foresee: the server puts the character two metres aside, as a game master
   input; the game loop owns the engine's session and the network session and is handed bytes
   through a channel. Standard input still takes the JSON-lines protocol between two ticks, and
   what a command changed goes to the clients in journal order. `net.state` answers the session's
-  report. A port alone binds `127.0.0.1`; the address is printed on stderr.
+  report. A port alone binds `127.0.0.1`; the address is printed on stderr. What the server
+  prints there is a diagnostic nobody has to read: since 2026-12-18 a write to it that fails is
+  let go, and a server whose standard error is a pipe nobody reads keeps serving (`eprintln!`
+  panicked on the broken pipe, which made the socket tests flaky on a slow runner: one had
+  read the address line and dropped the pipe).
 - **`gamecraft-cli join ws://HOST:PORT/ --file WORLD`**: a headless client that plays for a
   number of ticks (walking with `--walk YAW`) and prints its `net.state` and the world it shows.
 - **The fingerprint** of a project is FNV-1a over its document's JSON, the engine's name is
@@ -616,7 +620,7 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
 | Test | Oracle |
 |---|---|
 | `gamecraft-net` `ws` | SHA-1 and base64 give FIPS 180-4's and RFC 4648's values and the accept key RFC 6455's example; frames of every length class come back whole, read in pieces; what is refused is an error, and 2000 random byte strings are frames or errors, never a panic |
-| `apps/gamecraft-cli/tests/net_play.rs` | a server on a port of this machine and two `join` clients: both are seated, each sees the other where it walked (north and south, more than 2 m) and itself; a crate an agent adds on the server's standard input while they play reaches both; a client of another world is refused; a plain HTTP request is answered 400 |
+| `apps/gamecraft-cli/tests/net_play.rs` | a server on a port of this machine and two `join` clients: both are seated, each sees the other where it walked (north and south, more than 2 m) and itself; a crate an agent adds on the server's standard input while they play reaches both; a client of another world is refused; a plain HTTP request is answered 400; a server whose standard error is a pipe nobody reads keeps serving and seats a client (its address is asked with `net.state`, 2026-12-18) |
 
 ## As built: step 6, rights and game masters (2026-12-09)
 
