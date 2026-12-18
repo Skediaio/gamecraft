@@ -17,6 +17,9 @@
 //! hovered one, the selected in their order, then the rest by distance from the camera and
 //! by id. A badge that would overlap one placed before it moves up in a step over that one,
 //! with a stem down to the head, at most a few times ([`MAX_STEPS`]); then it is not drawn.
+//! The screen's own rectangles ([`Gm::panels`]: the strips and the open panel) are in the
+//! way before any badge is: the renderer paints them over the badges, and a press on one is
+//! the panel's.
 
 use crate::attributes::GROUP_TAG_PREFIX;
 use crate::pick::{self, Volume};
@@ -319,7 +322,9 @@ struct Candidate {
 
 /// Places badges one by one in the order they come, in the frame's geometry.
 struct Placer {
-    /// The badges placed, each with the room it keeps: what the next one must not overlap.
+    /// What the next badge must not overlap: the screen's rectangles (the strips and the
+    /// open panel, [`Gm::panels`], with the room a click has round a badge), then each badge
+    /// placed, with the room it keeps.
     placed: Vec<Area>,
     /// How many characters' badges were placed: the cap is on them.
     count: usize,
@@ -551,7 +556,9 @@ impl Gm {
     /// The badges and their lines over `shown` in a picture of `size` pixels, with the
     /// player's text size (`ui_scale`, 0.75 to 2) and the words in the language `texts`
     /// resolves: from the characters in view at the last scan and the rows of the last ask,
-    /// as the mode hit-tests them. Nothing while the camera is down or the badges are hidden.
+    /// as the mode hit-tests them, out of the screen's rectangles as the mode lays them out
+    /// for the same picture ([`Gm::panels`]). Nothing while the camera is down or the badges
+    /// are hidden.
     pub fn overlay(
         &self,
         shown: &World,
@@ -897,7 +904,20 @@ impl Gm {
         });
 
         let mut placer = Placer {
-            placed: Vec::new(),
+            // The screen's rectangles are in the way before any badge is: the strips and the
+            // open panel ([`Gm::panels`]) are painted over the badges and a press on one is
+            // the panel's, so a badge steps out of them as out of a badge, the room a click
+            // has included, and one that finds no room above them is counted.
+            placed: self
+                .panels(world, size, None, texts)
+                .map(|screen| {
+                    screen
+                        .panels
+                        .iter()
+                        .map(|p| grown(p.area, CLICK_PX))
+                        .collect()
+                })
+                .unwrap_or_default(),
             count: 0,
             not_marked: unscanned,
             width,
@@ -1078,6 +1098,7 @@ mod tests {
     use gamecraft_engine::Session;
     use gamecraft_project::locale::Catalog;
     use gamecraft_render::Camera;
+    use gamecraft_render::overlay::EDGE_PX;
     use gamecraft_world::{
         Character, Component, EntityDraft, Health, QueuedOrder, Tags, Terrain, TerrainSource,
     };
@@ -1576,8 +1597,9 @@ mod tests {
         let rings = frame.ground.iter().filter(|l| l.ink == Ink::White).count();
         assert_eq!(rings, 16, "the ring of what a click picks, on the ground");
         assert_eq!(frame.lines.len(), 2, "the group's spokes near");
-        // An empty click clears, as before.
-        cursor(&mut gm, &mut session, [5.0, 530.0]);
+        // An empty click clears, as before: on the ground under the top strip (a press on a
+        // strip or on the band is the screen's, card 1).
+        cursor(&mut gm, &mut session, [5.0, 40.0]);
         click(&mut gm, &mut session);
         assert!(gm.selection().is_empty());
     }
@@ -1753,5 +1775,173 @@ mod tests {
         gm.set_player(None);
         let frame = gm.overlay(world, SIZE, 1.0, &texts);
         assert_eq!(badge(&frame, &session, "Alpha 2").hue, Hue::Friend);
+    }
+
+    /// The screen's rectangles as the mode lays them out now ([`Gm::panels`]): the top
+    /// strip, the bottom band, the catalog's and the left panel's.
+    fn screen(gm: &Gm, session: &Session) -> Vec<Area> {
+        let texts = session.texts();
+        gm.panels(session.current_world(), SIZE, None, &texts)
+            .unwrap()
+            .panels
+            .iter()
+            .map(|p| p.area)
+            .collect()
+    }
+
+    /// Where a character's head (its badge's anchor) is in the picture.
+    fn head(gm: &Gm, session: &Session, id: EntityId) -> Option<[f32; 2]> {
+        let world = session.current_world();
+        let entity = world.entity(id)?;
+        let mut plants = BTreeMap::new();
+        let anchor = anchor_of(world, entity, &mut plants)?;
+        let at = pick::pixel(&gm.camera()?, anchor, SIZE)?;
+        Some([at[0] as f32, at[1] as f32])
+    }
+
+    #[test]
+    fn no_badge_enters_the_screen_s_strips_or_panels() {
+        // The screen of card 1 ([`Gm::panels`]: the top strip, the bottom band, the catalog
+        // and the left panel) is painted over the badges, and a press on one of its
+        // rectangles is the panel's ([`Gm::pointer_on_panel`]). So a badge never enters one:
+        // it steps over it as over a badge, with its stem to its head, and one that finds no
+        // room above it is counted, never drawn under the screen. Swept: from 25 m up, the
+        // camera looks at the four at every pitch from straight down to nearly over their
+        // heads, which brings them from above the middle to under the bottom band; from
+        // 150 m up, looking down beside them, which brings them up to the top strip; with
+        // nothing, the inspector, the world panel and the keys panel open. A fifth
+        // character stands where the left panel hides it.
+        let mut w = world();
+        w.add_entity(character("Left", [-14.0, 0.0, 2.0], "red", &[]))
+            .unwrap();
+        let (mut gm, mut session) = up(w, 25.0);
+        let four: Vec<EntityId> = ["Alpha 1", "Alpha 2", "Bravo 1", "Bravo 2"]
+            .iter()
+            .map(|name| id_of(&session, name))
+            .collect();
+        let left = id_of(&session, "Left");
+        gm.selection.set(four.clone());
+        tick(&mut gm, &mut session, 0.5);
+        let command = |gm: &mut Gm, session: &mut Session, command: Command| {
+            let mut ctx = Ctx {
+                session,
+                view: view(),
+            };
+            let _ = gm.handle(Event::Command(command), &mut ctx);
+        };
+        let look = |gm: &mut Gm, session: &mut Session, from: DVec3, at: DVec3| {
+            gm.look_from(from, at);
+            tick(gm, session, 1.1);
+        };
+        // What the sweep met, so the test is known to have seen each case: a head under the
+        // bottom band, one just under or under the top strip, one under the left panel; and
+        // a badge stepped out of the band, over its head.
+        let (mut under_band, mut under_strip, mut under_panel, mut stepped) =
+            (0usize, 0usize, 0usize, 0usize);
+        let mut views = 0usize;
+        let mut badges = 0usize;
+        for opened in ["nothing", "inspector", "world", "keys"] {
+            match opened {
+                "inspector" | "world" => command(&mut gm, &mut session, Command::Panel),
+                "keys" => command(&mut gm, &mut session, Command::Help),
+                _ => {}
+            }
+            assert_eq!(
+                (gm.panel(), gm.help_open()),
+                match opened {
+                    "inspector" => (crate::Panel::Inspector, false),
+                    "world" => (crate::Panel::World, false),
+                    "keys" => (crate::Panel::Closed, true),
+                    _ => (crate::Panel::Closed, false),
+                },
+                "{opened}"
+            );
+            let mut poses: Vec<(DVec3, DVec3)> = Vec::new();
+            for step in 0..=60 {
+                poses.push((
+                    DVec3::new(0.0, 25.0, 8.0),
+                    DVec3::new(0.0, 0.0, 7.0 - f64::from(step) * 107.0 / 60.0),
+                ));
+            }
+            for step in 0..=50 {
+                let beside = 70.0 + f64::from(step) * 0.5;
+                poses.push((
+                    DVec3::new(0.0, 150.0, beside),
+                    DVec3::new(0.01, 0.0, beside),
+                ));
+            }
+            for (from, at) in poses {
+                look(&mut gm, &mut session, from, at);
+                views += 1;
+                let areas = screen(&gm, &session);
+                let band = areas
+                    .iter()
+                    .copied()
+                    .find(|a| a.y + a.h >= SIZE[1] as f32 - 1.0)
+                    .unwrap();
+                let strip = areas.iter().copied().find(|a| a.y <= 0.0).unwrap();
+                let side = areas
+                    .iter()
+                    .copied()
+                    .filter(|a| *a != band && *a != strip)
+                    .collect::<Vec<_>>();
+                let frame = overlay(&gm, &session);
+                badges += frame.badges.len();
+                // The rule, whatever the view: no badge (its plate, what hangs under it and
+                // the room a click has) shares a pixel with the screen.
+                for b in &frame.badges {
+                    for a in &areas {
+                        assert!(
+                            !overlaps(&b.hit, a),
+                            "{opened}, from {from:?} at {at:?}: {b:?} enters {a:?}"
+                        );
+                    }
+                }
+                for &id in four.iter().chain([&left]) {
+                    let Some(at) = head(&gm, &session, id) else {
+                        continue;
+                    };
+                    if band.contains(at) {
+                        under_band += 1;
+                        // Out of the band, over its own head: the stem shows whose it is.
+                        match frame.badge(&Subject::Character(id.0)) {
+                            Some(b) => {
+                                assert!(
+                                    b.area.y + b.area.h <= band.y + EDGE_PX,
+                                    "{opened}, from {from:?} at {at:?}: {b:?} under the band {band:?}"
+                                );
+                                assert!(b.head[1] >= band.y, "{b:?}");
+                                stepped += 1;
+                            }
+                            None => assert!(frame.not_marked >= 1, "counted, not cut"),
+                        }
+                    }
+                    if at[1] < strip.y + strip.h + 40.0 {
+                        under_strip += 1;
+                    }
+                    if side.iter().any(|a| a.contains(at)) {
+                        under_panel += 1;
+                        // Under the left panel there is no room above it but over the top
+                        // strip, which is out of the picture: counted, not drawn under it.
+                        assert!(
+                            frame.badge(&Subject::Character(id.0)).is_none(),
+                            "{opened}, from {from:?} at {at:?}: drawn under {:?}",
+                            side
+                        );
+                        assert!(frame.not_marked >= 1, "counted, not cut");
+                    }
+                }
+            }
+        }
+        assert!(
+            views == 4 * 112 && badges > 0,
+            "{views} views, {badges} badges"
+        );
+        assert!(
+            under_band > 0 && stepped > 0,
+            "under the band: {under_band}, stepped: {stepped}"
+        );
+        assert!(under_strip > 0, "under the top strip: {under_strip}");
+        assert!(under_panel > 0, "under the left panel: {under_panel}");
     }
 }

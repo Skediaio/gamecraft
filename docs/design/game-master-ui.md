@@ -201,6 +201,12 @@ by distance from the camera and by id), so two windows of one state draw the sam
 be placed after the cap is not drawn and is counted: the top strip says `+37 not marked`, never
 a silent cut. At most 200 are drawn, the most `gm.overview` lists.
 
+The screen's own rectangles (§1: the two strips, the catalog and the open panel) are in the way
+before any badge is, since the two were merged (2026-12-18): the renderer paints them over the
+badges and a press on one is the panel's, so a badge steps out of them as out of another badge,
+with its stem to its head, and one that finds no room above them (a character behind the left
+panel, or under the top strip) is counted as not marked like one past the cap.
+
 ### Hover and selection
 
 - **Hover** on a character: its badge takes a white outline and its name line; the outline of
