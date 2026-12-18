@@ -93,6 +93,7 @@ const LOCAL: &[&str] = &[
     "audio.player.set",
     "record.set",
     "record.remove",
+    "prefab.picture",
 ];
 
 /// The play commands that only read (an inspection, a query of the physics): anyone may send
