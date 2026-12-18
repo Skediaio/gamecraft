@@ -96,6 +96,7 @@ pub mod plants;
 mod plate_cmds;
 mod play_cmds;
 mod prefab_cmds;
+mod prefab_picture_cmds;
 mod projectile_cmds;
 mod record_cmds;
 mod report_cmds;
@@ -143,6 +144,9 @@ pub use marks::{
     MAX_AHEAD_M, MarkRing, Placed, PlacedMark, Shown, anchored,
 };
 pub use parts_cmds::{LooseState, PartState, PartsState, parts_state};
+pub use prefab_picture_cmds::{
+    PrefabShot, SIZE_DEFAULT_PX as PREFAB_PICTURE_PX, ShotCamera, prefab_content,
+};
 pub use rights::{Acts, Right, own_param, own_target, right_of};
 pub use session::{Session, TURN_HISTORY_LIMIT, UNDO_LIMIT};
 pub use spec::{CommandSpec, ParamSpec, ParamType, Scope, param, spec};

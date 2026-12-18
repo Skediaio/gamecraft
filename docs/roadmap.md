@@ -330,8 +330,10 @@ screen's rectangles; 3, the orders, is built, 2026-12-11: `query.plan` answers w
 would do without doing it, the order bar springs from a held right button, the preview draws the
 places and the ways with a refused place in the warning role and its reason at the cursor,
 waypoints carry numbers and chevrons, the cursor card names a character under its badge, and the
-`gm_badges` action and its chip hide the badges while the strip counts those not marked; cards 4
-and 5 are not): the screen as data the mode lays out and the renderer
+`gm_badges` action and its chip hide the badges while the strip counts those not marked; 5,
+Placing, is built, 2026-12-18: `prefab.picture`, the catalog as tiles with the pictures the
+window draws of them, the ghost's bold front third and arrowhead, and the reason a place is
+refused at the cursor; card 4 is not): the screen as data the mode lays out and the renderer
 paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
 world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
 order state, health, group); an order bar at the cursor on a held right button, the formation and
@@ -339,7 +341,13 @@ its ways previewed before the click (`query.plan`, new); the inspector and the w
 sliders, segmented controls, buttons and a dial, each with its key; a catalog of tiles with a
 picture the engine renders (`prefab.picture`, new), a ghost whose heading reads from the side, and
 the reason a place is refused at the cursor. The panels are grown from `gamecraft_render::panel`,
-not from the menu system's layout. In five cards, in that file's *The steps*.
+not from the menu system's layout. In five cards, in that file's *The steps*. Card 5, Placing
+(2026-12-18): `prefab.picture` (the engine describes a prefab alone on a plate, a host with a
+renderer draws it, the window on a stills renderer of its own, one tile a frame, kept by prefab
+and content hash), the catalog as tiles with those pictures and the glyph of a kind until they
+are there, the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the
+height and the heading in a cursor card, and from the moment the ghost is red the reason at the
+cursor (`gm.place.blocked`) with the blocker's footprint ringed; stills in `gm_placing_pictures`.
 
 Scenarios, and the game master who steers them.
 

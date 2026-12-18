@@ -289,6 +289,25 @@
     "gm.card.more": "+{count} meer",
     "gm.stance.stand": "staand",
     "gm.stance.crouch": "hurkend",
-    "gm.stance.prone": "liggend"
+    "gm.stance.prone": "liggend",
+    "gm.catalog.title": "Plaatsen",
+    "gm.catalog.search": "Zoeken: {query}_",
+    "gm.catalog.click": "Klik op de grond: plaatsen",
+    "gm.catalog.none": "Niets komt overeen met de zoekopdracht",
+    "gm.catalog.shown": "{shown} van {total}",
+    "gm.catalog.count": "x{count}",
+    "gm.kind.vehicles": "Voertuigen",
+    "gm.kind.characters": "Personages",
+    "gm.kind.items": "Items",
+    "gm.kind.objects": "Voorwerpen",
+    "gm.kind.lights": "Lichten",
+    "gm.kind.zones": "Zones",
+    "gm.kind.other": "Andere",
+    "gm.place.height": "{height} m",
+    "gm.place.heading": "{deg}°",
+    "gm.place.blocked": "Kan hier niet staan: {reason}",
+    "gm.blocked.steep": "de grond is hier te steil (ze stijgt {rise} m binnen de voetafdruk)",
+    "gm.blocked.occupied": "`{name}` staat in de weg",
+    "gm.blocked.unnamed": "entiteit {id} staat in de weg"
   }
 }

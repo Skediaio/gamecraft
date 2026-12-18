@@ -270,9 +270,14 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     game.input(Input::Enter, false);
     assert!(game.hud_text().contains("placing"), "{}", game.hud_text());
     game.cursor(at[0] + 1.0, at[1], SIZE[0], SIZE[1]);
-    assert_eq!(
-        game.gm_markers(game.session().current_world()).len(),
-        2 * 16 + 24 + 2
+    // Two rings of a selection (16 lines each) and the ghost of the first prefab, since
+    // 2026-12-18 with a bold front and an arrowhead instead of a post: a ring with them
+    // (16 + 8 * 3 + 5 * 3 lines) when a click picks a capsule, or the rectangle of a box
+    // (3 + 3 + 5 * 3).
+    let markers = game.gm_markers(game.session().current_world()).len();
+    assert!(
+        markers == 2 * 16 + 16 + 8 * 3 + 5 * 3 || markers == 2 * 16 + 3 + 3 + 5 * 3,
+        "{markers} lines: two rings and a ghost"
     );
     draw(&mut game, &mut view);
     let ghost = read_back(&device, &queue, &texture);

@@ -2,7 +2,9 @@
 
 Designed 2026-12-18 on `docs/gm-visual`. Card 1, the frame (§7: the strips, the chips, the
 journal line, the take-back chips and the keys panel), and card 2, the badges (§2), are built on
-it (2026-12-18), and card 3, the orders (§3), on 2026-12-11; cards 4 and 5 are not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
+it (2026-12-18), card 3, the orders (§3), on 2026-12-11, and card 5, Placing (§5: the catalog as
+tiles with the pictures the window draws of `prefab.picture`, the ghost's bold front and
+arrowhead, the reason at the cursor), too (2026-12-18); card 4 is not. It is the visual layer of the window's game master (`guide/game-master.md`, *The window's game master*): what a person at the
 window sees and does while players play. It is written against the two halves that exist on
 branches, `feat/gm-direct` (49ce70f, steering, this worktree) and `feat/gm-place` (a0c9344,
 placing, read in `gamecraft-gmplace`), as the one screen they make together; a path of the
@@ -345,7 +347,8 @@ card), `waypoints.rs` (`tags`, `chevrons`) and `crates/gamecraft-engine/src/plan
   most and a count.
 - **The cursor card** rests on a character's or a group's badge: name, side, health (`80 of
   100`), the order and how many wait, the group, the stance, from the `gm.overview` row and the
-  world; over a waypoint, its number and how it is moved.
+  world; over a waypoint, its number and how it is moved. It is the one card at the pointer,
+  the ghost's while a prefab is placed (§5).
 - **Waypoints**: a stop of an order that waits carries its number as a tag (`Tag`, a small plate
   in the `warning` role) above its mark, the order followed its word in the player's side's hue;
   the chevrons stand every forty pixels of each leg as it is drawn, at most twelve a leg, and
@@ -467,6 +470,11 @@ steep, or an entity within the footprint. From the moment the ghost is red, befo
   style with its name, so the game master sees *what* stands in the way, not only its name.
 
 A click there is refused, as now. Open: pointing out the nearest place where it can stand.
+
+**One card follows the pointer** (2026-12-18, batch17): the ghost's while a prefab is being
+placed, otherwise what the pointer rests on and the refusals of the preview (§3), beside and
+below the pointer and turned back at the window's edges. Never both at once: the ghost has the
+pointer while one is under it.
 
 ## 6. Feedback
 

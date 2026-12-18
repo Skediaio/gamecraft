@@ -641,3 +641,65 @@ fn an_export_with_its_assets_draws_from_the_folder_beside_it() {
     );
     assert!(e.contains("`with_assets`"), "{e}");
 }
+
+#[test]
+fn a_prefabs_models_are_handed_over_before_anything_is_placed_from_it() {
+    let dir = TempDir::new("world-file-prefab");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let h = saved_in(&dir, "demo/loose.gamecraft");
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    ok(&mut h, "file.open", json!({"path": "demo/loose.gamecraft"}));
+    // A prefab nobody places, with a model the world does not show yet.
+    ok(
+        &mut h,
+        "prefab.add",
+        json!({"id": "fence", "name": "Fence", "components": [
+            {"type": "model", "asset": "models/fence.glb"}]}),
+    );
+    let picture = ok(&mut h, "prefab.picture", json!({"prefab": "fence"}));
+    assert_eq!(picture["drawn"], true, "{picture}");
+    // Its file was handed over for the picture, once, and nothing is the matter with it.
+    let fences: Vec<String> = given
+        .borrow()
+        .iter()
+        .filter(|path| path.contains("fence"))
+        .cloned()
+        .collect();
+    assert_eq!(fences, vec!["models/fence.glb".to_string()]);
+    assert!(
+        problems_mentioning(&picture, "fence").is_empty(),
+        "{picture}"
+    );
+    ok(&mut h, "prefab.picture", json!({"prefab": "fence"}));
+    let fences: Vec<String> = given
+        .borrow()
+        .iter()
+        .filter(|path| path.contains("fence"))
+        .cloned()
+        .collect();
+    assert_eq!(fences.len(), 1, "handed over once");
+    // With `path` the PNG is written inside the write root, as `view.render` writes one.
+    let written = ok(
+        &mut h,
+        "prefab.picture",
+        json!({"prefab": "fence", "path": "fence.png"}),
+    );
+    let path = written["path"].as_str().unwrap();
+    assert!(path.ends_with("fence.png"), "{written}");
+    assert_eq!(written["bytes"], common::PNG_1X1.len());
+    assert!(written.get("base64").is_none(), "{written}");
+    let bytes = fs::read(dir.path().join("fence.png")).unwrap();
+    assert_eq!(bytes, common::PNG_1X1);
+    let e = err(
+        &mut h,
+        "prefab.picture",
+        json!({"prefab": "fence", "path": "../outside.png"}),
+    );
+    assert!(
+        e.starts_with("prefab.picture: ") && e.contains("path"),
+        "{e}"
+    );
+}

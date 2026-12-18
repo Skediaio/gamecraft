@@ -240,6 +240,10 @@ const GPU: &[Gpu] = &[
     // refusal with its cursor card, numbered waypoints, the bar in nl-BE): an estimate until
     // its first gate in CI.
     gpu("gamecraft", "gm_orders_pictures", 60),
+    // Four stills of 960x540 of the game master's placing (the catalog with its tiles'
+    // pictures, a ghost turned a quarter, a refusal at the cursor, nl-BE) and as many small
+    // pictures of prefabs alone: an estimate until its first gate in CI.
+    gpu("gamecraft", "gm_placing_pictures", 40),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),

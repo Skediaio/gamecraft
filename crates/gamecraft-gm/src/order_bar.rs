@@ -13,7 +13,8 @@
 //! `query.plan` for the order the selection would get (the bar's choices, else a move in the
 //! formation of the moment, waiting with Shift) and draws the answer: a hollow disc at each
 //! character's place, a dashed way from the character to it over the mesh, and a refused
-//! place crossed in the `warning` role with its reason in the cursor card ([`Gm::cursor_card`]).
+//! place crossed in the `warning` role with its reason in the cursor card
+//! ([`crate::cursor_card`]).
 //! One ask when the cursor comes to rest, asked again when the point under it moved a metre
 //! or the order changed, at most [`PREVIEW_ASKS_PER_S`] times a second, for at most
 //! [`PREVIEW_MAX`] characters ([`Gm::preview_asks`]; AGENTS.md rule 18). Every line is a
@@ -26,9 +27,9 @@ use crate::{CLICK_SLOP_PX, Ctx, Gm};
 use gamecraft_math::{DVec3, Portable};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
-use gamecraft_render::overlay::{Hue, Ink, OverlayFrame, PixelLine, Subject, WorldLine};
+use gamecraft_render::overlay::{Hue, Ink, OverlayFrame, PixelLine, WorldLine};
 use gamecraft_render::panel::{self, Panel, PanelRow, PanelRowKind};
-use gamecraft_world::{Entity, EntityId, World};
+use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
 
 /// How long the right button is held still before the order bar springs, seconds, when the
@@ -44,10 +45,6 @@ pub const PREVIEW_MOVE_M: f64 = 1.0;
 /// Most characters the preview asks a way for: the design's sixteen (the command plans
 /// thirty-two).
 pub const PREVIEW_MAX: usize = 16;
-/// Most refusals the cursor card names; the rest is a count.
-pub const MAX_NAMED_REFUSALS: usize = 3;
-/// Most characters of a line of the cursor card; a longer one is cut with an ellipsis.
-pub const MAX_CARD_CHARS: usize = 64;
 
 /// The bar's and the card's capitals as a share of the picture's height (the strips'), never
 /// under [`MIN_CAPS_PX`] pixels; a row and a title band in capitals; the padding round a
@@ -61,9 +58,6 @@ const PAD: f64 = 0.7;
 const GAP: f64 = 0.5;
 const LEADER: f64 = 1.6;
 const LABEL_W: f64 = 10.0;
-/// The card's least width, in capitals, and how far it stands from the pointer.
-const CARD_MIN_W: f64 = 16.0;
-const CARD_OFF: f64 = 2.0;
 /// The slot's disc on the ground, metres (a refused one is drawn half as wide again, that it
 /// reads from far), and how far the preview's lines are lifted; the way's dashes and their
 /// gaps, metres.
@@ -291,16 +285,6 @@ fn chip_width(key: &str, verb: &str, caps: f64) -> f64 {
 fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
     (dx * dx + dy * dy).sqrt()
-}
-
-/// `text` cut to at most `most` characters, an ellipsis where it was cut.
-fn cut(text: &str, most: usize) -> String {
-    if text.chars().count() <= most {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(most.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 /// `params` with the formation's `spacing_m` when it has a formation (the command refuses
@@ -1042,234 +1026,6 @@ impl Gm {
             width_px: LINE_PX,
         })
     }
-
-    /// The cursor's card: what the pointer rests on (a character's or a group's badge, a
-    /// waypoint) and why a place of the preview is refused, in the `warning` role. `None`
-    /// when the pointer is over nothing it speaks of.
-    pub(crate) fn cursor_card(
-        &self,
-        world: &World,
-        pointer: [f64; 2],
-        texts: &dyn Translate,
-    ) -> Option<Panel> {
-        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
-        let unplaced = |id: String, text: String, detail: String, kind: PanelRowKind| PanelRow {
-            id,
-            area: Area::default(),
-            text,
-            detail,
-            kind,
-        };
-        let line = |id: &str, label: String, value: String| {
-            unplaced(format!("card:{id}"), label, value, PanelRowKind::Line)
-        };
-        let mut rows: Vec<PanelRow> = Vec::new();
-        let mut title = String::new();
-        match self.hovered() {
-            Some(Subject::Character(id)) => {
-                let entity = world.entity(EntityId(*id))?;
-                title = entity.name.clone();
-                rows.extend(character_rows(
-                    entity,
-                    self.badge_row_of(EntityId(*id)),
-                    texts,
-                    &line,
-                ));
-            }
-            Some(Subject::Group(name)) => {
-                let count = self
-                    .badge_group_members(name)
-                    .map_or(0, |g| g.members.len());
-                title = name.clone();
-                rows.push(line(
-                    "members",
-                    t("gm.card.members_label", &[]),
-                    t("gm.card.members", &[("count", json!(count))]),
-                ));
-            }
-            None => {
-                // A waypoint under the pointer: what it is and how it is moved.
-                let stop = waypoints::under(
-                    self.waypoint_chains(),
-                    &self.camera.camera(),
-                    self.size,
-                    pointer,
-                )
-                .map(|(_, stop)| stop);
-                if let Some(stop) = stop {
-                    title = t("gm.card.waypoint", &[("n", json!(stop.order))]);
-                    rows.push(line("drag", t("gm.card.waypoint_drag", &[]), String::new()));
-                    rows.push(line(
-                        "remove",
-                        t("gm.card.waypoint_remove", &[]),
-                        String::new(),
-                    ));
-                }
-            }
-        }
-        // The refusals of the preview, in the warning role.
-        if let Some(preview) = &self.preview {
-            let refused: Vec<&Slot> = preview
-                .slots
-                .iter()
-                .filter(|s| s.refused.is_some())
-                .collect();
-            for slot in refused.iter().take(MAX_NAMED_REFUSALS) {
-                let said = t(
-                    "gm.card.refused",
-                    &[
-                        ("name", json!(slot.name)),
-                        ("reason", json!(slot.refused.clone().unwrap_or_default())),
-                    ],
-                );
-                // The engine's sentence can be long: the card keeps to a line's worth.
-                rows.push(unplaced(
-                    "card:refused".into(),
-                    cut(&said, MAX_CARD_CHARS),
-                    String::new(),
-                    PanelRowKind::Refused,
-                ));
-            }
-            let more = refused.len().saturating_sub(MAX_NAMED_REFUSALS);
-            if more > 0 {
-                rows.push(line(
-                    "more",
-                    String::new(),
-                    t("gm.card.more", &[("count", json!(more))]),
-                ));
-            }
-        }
-        if title.is_empty() && rows.is_empty() {
-            return None;
-        }
-        // At the pointer, beside and below it, turned back inside the picture.
-        let [w, h] = self.size;
-        let caps = caps(h, self.screen.scale);
-        let row_h = caps * ROW;
-        let pad = caps * PAD;
-        let title_band = if title.is_empty() {
-            0.0
-        } else {
-            caps * TITLE_BAND
-        };
-        // The painter cuts a row's detail at two fifths of its width, so the card is wide
-        // enough for the detail two and a half times over, and it pads every row itself.
-        let widest = rows
-            .iter()
-            .map(|r| {
-                f64::from(panel::text_w(&r.text, caps as f32))
-                    + 2.5 * f64::from(panel::text_w(&r.detail, caps as f32 * 0.8))
-                    + pad * 4.2
-            })
-            .fold(0.0f64, f64::max);
-        let width = widest.max(caps * CARD_MIN_W).min(w);
-        let height = title_band + row_h * rows.len() as f64 + pad;
-        let x = if pointer[0] + caps * CARD_OFF + width <= w {
-            pointer[0] + caps * CARD_OFF
-        } else {
-            (pointer[0] - caps * CARD_OFF - width).max(0.0)
-        };
-        let y = if pointer[1] + caps * CARD_OFF + height <= h {
-            pointer[1] + caps * CARD_OFF
-        } else {
-            (pointer[1] - caps * CARD_OFF - height).max(0.0)
-        };
-        for (k, row) in rows.iter_mut().enumerate() {
-            row.area = Area {
-                x: (x + pad) as f32,
-                y: (y + title_band + row_h * k as f64) as f32,
-                w: (width - pad * 2.0) as f32,
-                h: (row_h * 0.92) as f32,
-            };
-        }
-        Some(Panel {
-            area: Area {
-                x: x as f32,
-                y: y as f32,
-                w: width as f32,
-                h: height as f32,
-            },
-            title,
-            caps: caps as f32,
-            rows,
-        })
-    }
-}
-
-/// The rows of a character's card: side, health, order and queue, group, stance, from the
-/// world and from its `gm.overview` row.
-fn character_rows<F>(
-    entity: &Entity,
-    row: Option<&Value>,
-    texts: &dyn Translate,
-    line: &F,
-) -> Vec<PanelRow>
-where
-    F: Fn(&str, String, String) -> PanelRow,
-{
-    let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
-    let none = || t("gm.card.none", &[]);
-    // The side: the row's team, else the behaviour's.
-    let team = row
-        .and_then(|r| r.get("team"))
-        .and_then(Value::as_str)
-        .or_else(|| entity.behaviour().map(|b| b.team.as_str()))
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| t("gm.card.no_side", &[]));
-    let mut rows = vec![
-        line("side", t("gm.card.side", &[]), team),
-        line(
-            "health",
-            t("gm.card.health", &[]),
-            match entity.health() {
-                Some(h) if h.max.is_finite() && h.max > 0.0 && h.current.is_finite() => t(
-                    "gm.card.health_value",
-                    &[
-                        ("current", json!(h.current.max(0.0).round())),
-                        ("max", json!(h.max.round())),
-                    ],
-                ),
-                _ => none(),
-            },
-        ),
-    ];
-    // The order as the one who gave it calls it, from the world (live, not the badges' row
-    // of the last ask), and how many wait behind it.
-    let word_key = entity
-        .behaviour()
-        .map(crate::badges::order_key)
-        .unwrap_or("gm.order_hold");
-    rows.push(line("order", t("gm.card.order", &[]), t(word_key, &[])));
-    let waiting = entity.behaviour().map_or(0, |b| b.queue.len());
-    rows.push(line(
-        "queue",
-        t("gm.card.queue", &[]),
-        if waiting > 0 {
-            t("gm.waiting", &[("count", json!(waiting))])
-        } else {
-            none()
-        },
-    ));
-    let group = row
-        .and_then(|r| r.get("group"))
-        .and_then(Value::as_str)
-        .or_else(|| crate::attributes::tagged(entity, crate::attributes::GROUP_TAG_PREFIX))
-        .filter(|g| !g.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(none);
-    rows.push(line("group", t("gm.card.group", &[]), group));
-    let stance = row
-        .and_then(|r| r.get("stance"))
-        .and_then(Value::as_str)
-        .unwrap_or("stand");
-    let stance_key = match stance {
-        "crouch" => "gm.stance.crouch",
-        "prone" => "gm.stance.prone",
-        _ => "gm.stance.stand",
-    };
-    rows.push(line("stance", t("gm.card.stance", &[]), t(stance_key, &[])));
-    rows
 }
 
 /// A ring of overlay lines around `centre`.
@@ -1318,10 +1074,12 @@ fn dashed(from: DVec3, to: DVec3, ink: Ink, out: &mut Vec<WorldLine>) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
+    use crate::cursor_card::MAX_CARD_CHARS;
     use crate::{Command, Event, Flight, Input, State, pixel};
     use gamecraft_engine::Session;
     use gamecraft_project::locale::Catalog;
     use gamecraft_render::Camera;
+    use gamecraft_render::overlay::Subject;
     use gamecraft_world::{
         Behaviour, Character, Component, EntityDraft, Health, Shape, ShapeKind, Tags, Terrain,
         TerrainSource,
@@ -1872,7 +1630,7 @@ mod tests {
         // The cursor card names the character and the reason, in the warning role.
         let frame = panels(&gm, &session);
         let refused = row(&frame, "card:refused");
-        assert_eq!(refused.kind, PanelRowKind::Refused);
+        assert_eq!(refused.kind, PanelRowKind::Warning);
         assert!(refused.text.starts_with("Scout: "), "{}", refused.text);
         assert!(refused.text.contains("connected"), "{}", refused.text);
         assert!(refused.text.chars().count() <= MAX_CARD_CHARS);

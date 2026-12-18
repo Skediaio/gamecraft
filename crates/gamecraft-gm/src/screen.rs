@@ -407,7 +407,9 @@ impl Gm {
 
     /// The screen's panels in a picture (or the window) of `size` pixels, with the pointer
     /// in the same pixels: the catalog's when it is shown, then the top strip, the bottom
-    /// band and the left panel. `None` while the camera is not up or the size is not one.
+    /// band and the left panel, and at the pointer the order bar while it is open and the
+    /// cursor card ([`cursor_card`]). `None` while the camera is not up or the size is not
+    /// one.
     pub fn panels(
         &self,
         world: &World,
@@ -424,7 +426,7 @@ impl Gm {
             return None;
         }
         let caps = caps(h, STRIP_CAPS, self.screen.scale);
-        let mut frame = self.catalog_panel(size, cursor).unwrap_or_default();
+        let mut frame = self.catalog_panel(size, cursor, texts).unwrap_or_default();
         // The catalog stands in for the left panel, and the bottom band starts to its right.
         let catalog_shown = !frame.panels.is_empty();
         let beside = frame
@@ -457,17 +459,17 @@ impl Gm {
                 &mut frame.panels,
             );
         }
-        // The rule holds whatever came: no panel enters the middle of the picture.
+        // The rule holds whatever came: no panel enters the middle of the picture. The order
+        // bar above the press and the cursor's card come after it, where the pointer is: they
+        // are the pointer's own and may stand in the middle.
         let clear = keep_clear(size);
         frame.panels.retain(|p| !meet(&p.area, &clear));
-        // The order bar above the press and the cursor's card at the pointer are the pointer's
-        // own: they may stand in the middle, where the pointer is.
         if let Some(bar) = self.bar_layout(size, texts) {
             frame.panels.push(bar.panel);
         }
-        if let Some(at) = pointer
-            && let Some(card) = self.cursor_card(world, at, texts)
-        {
+        // One card follows the pointer ([`cursor_card`]): the ghost's while a prefab is being
+        // placed, else what the pointer rests on and the preview's refusals, never both.
+        if let Some(card) = self.cursor_card(world, size, pointer, caps, texts) {
             frame.panels.push(card);
         }
         // While the keys move the bar's highlight, it is shown as the pointer over the chip.

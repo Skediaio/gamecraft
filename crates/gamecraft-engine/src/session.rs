@@ -226,6 +226,7 @@ const MODULES: &[&[Registration]] = &[
     crate::timer_cmds::SPECS,
     crate::anim_cmds::SPECS,
     crate::prefab_cmds::SPECS,
+    crate::prefab_picture_cmds::SPECS,
     crate::journal_cmds::SPECS,
     crate::save_cmds::SPECS,
     crate::locale_cmds::SPECS,
