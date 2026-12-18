@@ -13,6 +13,7 @@
 //! drawn stays in what was laid out and a click, a test and a picture agree.
 
 use crate::controls::{Command, KeyCaps, actions};
+use crate::panels::{Editing, Press};
 use crate::place::Edit;
 use crate::{Ctx, Gm, PANEL_REFRESH_S};
 use gamecraft_project::locale::Translate;
@@ -52,7 +53,9 @@ const CHIP_GAP: f64 = 0.5;
 /// catalog's are.
 const LEFT_X: f64 = 0.012;
 const PANEL_MAX_H: f64 = 0.86;
-const PANEL_ROW: f64 = 2.0;
+/// A line of a control row: [`panel::CONTROL_LINE`] capitals (a row is as many lines as its
+/// control needs).
+const CONTROL_LINE: f64 = panel::CONTROL_LINE as f64;
 /// The keys panel's rows: the strip's capitals and a denser row, so the mode's twenty-odd
 /// actions fit at 540 lines.
 const KEY_ROW: f64 = 1.6;
@@ -127,6 +130,44 @@ pub(crate) struct Screen {
     /// The first eight signs of the state hash, read once a second.
     pub(crate) hash: Option<String>,
     pub(crate) hash_at_s: Option<f64>,
+    /// The first row of the left panel that is shown, when its rows do not all fit.
+    pub(crate) scroll: usize,
+    /// The panel and the keys panel as they were last laid out: another one starts at its
+    /// first row and lets a field go.
+    pub(crate) panel_seen: Option<(crate::Panel, bool)>,
+    /// What the left button holds on a control, from its press to its release.
+    pub(crate) press: Option<Press>,
+    /// The field being typed into.
+    pub(crate) editing: Option<Editing>,
+}
+
+/// The left panel before it is placed: its title, its rows (their ids, not their places), the
+/// typed rows they show, the height of each row's slot, and its measures.
+pub(crate) struct Unplaced {
+    pub(crate) title: String,
+    pub(crate) rows: Vec<PanelRow>,
+    pub(crate) typed: Vec<crate::attributes::Row>,
+    pub(crate) heights: Vec<f64>,
+    pub(crate) caps: f64,
+    pub(crate) pad: f64,
+    pub(crate) x: f64,
+    pub(crate) width: f64,
+    pub(crate) inner: f32,
+}
+
+/// How many rows fit from `from` within `max_h` (one at least), and how tall they are
+/// together.
+pub(crate) fn fit(heights: &[f64], from: usize, max_h: f64) -> (usize, f64) {
+    let mut height = 0.0;
+    let mut count = 0;
+    for h in heights.iter().skip(from) {
+        if count > 0 && height + h > max_h {
+            break;
+        }
+        height += h;
+        count += 1;
+    }
+    (count, height)
 }
 
 /// A chip before it is placed: a key cap, a verb, what a click sends.
@@ -432,8 +473,7 @@ impl Gm {
             .iter()
             .map(|p| f64::from(p.area.x + p.area.w))
             .fold(0.0, f64::max);
-        let strip_h = (caps * STRIP_ROW).min(h * KEEP_CLEAR[1] * 0.5);
-        let band_h = (caps * (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0)).min(h * KEEP_CLEAR[1]);
+        let (strip_h, band_h) = self.bands(h);
         self.top_strip(w, strip_h, caps, texts, &mut frame.panels);
         self.bottom_band(
             world,
@@ -448,14 +488,7 @@ impl Gm {
             &mut frame.panels,
         );
         if !catalog_shown {
-            self.left_panel(
-                world,
-                [w, h],
-                strip_h + caps * 0.6,
-                h - band_h - caps * 0.6,
-                texts,
-                &mut frame.panels,
-            );
+            self.left_panel(world, [w, h], texts, &mut frame.panels);
         }
         // The rule holds whatever came: no panel enters the middle of the picture.
         let clear = keep_clear(size);
@@ -845,8 +878,45 @@ impl Gm {
         });
     }
 
+    /// The heights of the top strip and the bottom band for a picture of height `h`.
+    fn bands(&self, h: f64) -> (f64, f64) {
+        let caps = caps(h, STRIP_CAPS, self.screen.scale);
+        (
+            (caps * STRIP_ROW).min(h * KEEP_CLEAR[1] * 0.5),
+            (caps * (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0)).min(h * KEEP_CLEAR[1]),
+        )
+    }
+
+    /// The measures of the left panel in a picture of height `h`: its capitals, the height of
+    /// one line of a row, the padding at its sides, and the height its rows may take in all.
+    fn left_measures(&self, h: f64) -> (f64, f64, f64, f64) {
+        let keys = self.screen.help;
+        let strip_caps = caps(h, STRIP_CAPS, self.screen.scale);
+        let caps = caps(
+            h,
+            if keys { STRIP_CAPS } else { PANEL_CAPS },
+            self.screen.scale,
+        );
+        let (strip_h, band_h) = self.bands(h);
+        let top = strip_h + strip_caps * 0.6;
+        let bottom = h - band_h - strip_caps * 0.6;
+        let room = (bottom - top).min(h * PANEL_MAX_H) - caps * TITLE_BAND - caps * ROW_PAD;
+        (
+            caps,
+            caps * if keys { KEY_ROW } else { CONTROL_LINE },
+            caps * ROW_PAD,
+            room,
+        )
+    }
+
+    /// How tall the rows of the left panel may be, all together, in a picture of height `h`.
+    pub(crate) fn left_room(&self, h: f64) -> f64 {
+        self.left_measures(h).3
+    }
+
     /// The title and the rows of the left panel, unplaced: the keys panel's, or the open
-    /// panel's rows as they are (a label and its value; the chosen row marked).
+    /// panel's rows as controls (a label and its value; the chosen row wearing the ring), as
+    /// they are at rest: a slider's knob where its value is, a field's text as it stands.
     fn left_rows(&self, world: &World, texts: &dyn Translate) -> Option<(String, Vec<PanelRow>)> {
         let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
         let unplaced = |id: String, text: String, detail: String, kind: PanelRowKind| PanelRow {
@@ -886,8 +956,8 @@ impl Gm {
             crate::Panel::Inspector => t("gm.panel.inspector", &[]),
             crate::Panel::World => t("gm.panel.world", &[]),
         };
-        let rows = self.panel_rows(world);
-        if rows.is_empty() {
+        let typed = self.panel_controls(world, texts);
+        if typed.is_empty() {
             if self.panel() != crate::Panel::Inspector {
                 return None;
             }
@@ -902,95 +972,224 @@ impl Gm {
             ));
         }
         let chosen = self.chosen_row();
-        Some((
-            title,
-            rows.iter()
-                .enumerate()
-                .map(|(i, row)| {
-                    unplaced(
-                        format!("row:{i}"),
-                        row.label.clone(),
-                        row.value.clone(),
-                        PanelRowKind::Choice {
-                            chosen: i == chosen,
-                        },
-                    )
-                })
-                .collect(),
-        ))
+        let rows = typed
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let control = self.drawn(i, row);
+                // A field being typed into shows the text as it stands.
+                let value = match &self.screen.editing {
+                    Some(editing) if editing.row == i => editing.text.clone(),
+                    _ => row.value.clone(),
+                };
+                unplaced(
+                    format!("row:{i}"),
+                    row.label.clone(),
+                    value,
+                    PanelRowKind::Control {
+                        focused: i == chosen,
+                        control,
+                    },
+                )
+            })
+            .collect();
+        Some((title, rows))
     }
 
-    /// The left panel between `top` and `bottom`, as tall as its rows, at most
-    /// [`PANEL_MAX_H`]: the rows that fit, and how many more there are.
-    fn left_panel(
+    /// How a typed row is drawn at rest: its control, with a slider's knob where its value
+    /// is, a dial's arrow where it points, a field's text as it is typed into when it is the
+    /// one open.
+    fn drawn(&self, at: usize, row: &crate::attributes::Row) -> panel::Control {
+        use crate::attributes::Control as Typed;
+        match row.control.as_ref() {
+            None | Some(Typed::Readout) => panel::Control::Readout,
+            Some(Typed::Slider(number)) => panel::Control::Slider {
+                share: number.share(number.now),
+                drag: false,
+            },
+            Some(Typed::Segmented { choices, lit }) => panel::Control::Segmented {
+                segments: choices.iter().map(|choice| choice.word.clone()).collect(),
+                lit: *lit,
+            },
+            Some(Typed::Step(_)) => panel::Control::Step,
+            Some(Typed::Button { .. }) => panel::Control::Button,
+            Some(Typed::Field { .. }) => panel::Control::Field {
+                caret: match &self.screen.editing {
+                    Some(editing) if editing.row == at => Some(editing.caret),
+                    _ => None,
+                },
+            },
+            Some(Typed::Dial { turn, speed }) => panel::Control::Dial {
+                deg: turn.now as f32,
+                drag: false,
+                share: speed.share(speed.now),
+                sliding: false,
+            },
+        }
+    }
+
+    /// How many lines a control row takes: as many as its control needs for its label and
+    /// the widest its value can be said, so a drag that changes the value never re-lays the
+    /// panel.
+    fn lines_of(
+        &self,
+        row: &PanelRow,
+        typed: Option<&crate::attributes::Row>,
+        control: &panel::Control,
+        width: f32,
+        caps: f32,
+        texts: &dyn Translate,
+    ) -> usize {
+        use crate::attributes::Control as Typed;
+        let widest = |number: &crate::attributes::Number| {
+            let said: Vec<String> = [number.lo, number.now, number.hi]
+                .iter()
+                .map(|value| number.said(*value, texts))
+                .collect();
+            said.iter()
+                .max_by(|a, b| {
+                    panel::text_w(a, caps)
+                        .partial_cmp(&panel::text_w(b, caps))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .cloned()
+                .unwrap_or_default()
+        };
+        let detail = match (typed.and_then(|row| row.control.as_ref()), control) {
+            (Some(Typed::Slider(number)), panel::Control::Slider { .. }) => widest(number),
+            (Some(Typed::Dial { speed, .. }), panel::Control::Dial { .. }) => widest(speed),
+            _ => row.detail.clone(),
+        };
+        panel::control_lines(width, caps, &row.text, &detail, control).max(1)
+    }
+
+    /// The left panel for a picture of `size`, unplaced: its title, its rows (their ids,
+    /// not their places), the typed rows they show, and the height of each row's slot. The
+    /// rows are as many lines as their controls need ([`panel::control_lines`]).
+    pub(crate) fn left_unplaced(
         &self,
         world: &World,
-        [w, h]: [f64; 2],
-        top: f64,
-        bottom: f64,
+        size: [f64; 2],
         texts: &dyn Translate,
-        panels: &mut Vec<panel::Panel>,
-    ) {
-        let Some((title, lines)) = self.left_rows(world, texts) else {
-            return;
-        };
-        let keys = self.screen.help;
-        let caps = caps(
-            h,
-            if keys { STRIP_CAPS } else { PANEL_CAPS },
-            self.screen.scale,
-        );
-        let row_h = caps * if keys { KEY_ROW } else { PANEL_ROW };
-        let pad = caps * ROW_PAD;
-        let max_h = (bottom - top).min(h * PANEL_MAX_H);
-        let fit = ((max_h - caps * TITLE_BAND - pad) / row_h).floor();
-        if !fit.is_finite() || fit < 1.0 {
-            return;
-        }
-        let fit = fit as usize;
-        let (shown, more) = if lines.len() > fit {
-            (fit.saturating_sub(1), lines.len() - fit + 1)
+    ) -> Option<Unplaced> {
+        let [w, h] = size;
+        let (title, rows) = self.left_rows(world, texts)?;
+        let typed = if self.screen.help {
+            Vec::new()
         } else {
-            (lines.len(), 0)
+            self.panel_controls(world, texts)
         };
+        let (caps, line_h, pad, _) = self.left_measures(h);
         let x = w * LEFT_X;
         // It ends a breath before the middle of the picture, never on its line (a sum that
         // rounds could step over it).
         let width = (w * KEEP_CLEAR[0] - x - caps * 0.8).max(caps);
-        let row_area = |k: usize| Area {
-            x: (x + pad) as f32,
-            y: (top + caps * TITLE_BAND + row_h * k as f64) as f32,
-            w: (width - pad * 2.0) as f32,
-            h: (row_h * 0.92) as f32,
-        };
-        let mut rows: Vec<PanelRow> = lines
-            .into_iter()
-            .take(shown)
+        let inner = (width - pad * 2.0) as f32;
+        let heights: Vec<f64> = rows
+            .iter()
             .enumerate()
-            .map(|(k, mut row)| {
-                row.area = row_area(k);
-                row
+            .map(|(i, row)| {
+                let lines = match (&row.kind, typed.get(i)) {
+                    (PanelRowKind::Control { control, .. }, typed) => {
+                        self.lines_of(row, typed, control, inner, caps as f32, texts)
+                    }
+                    _ => 1,
+                };
+                line_h * lines as f64
             })
             .collect();
-        if more > 0 {
-            rows.push(PanelRow {
-                id: "row:more".into(),
-                area: row_area(shown),
-                text: texts.text("menu.more_lines", &[("count", json!(more))]),
-                detail: String::new(),
-                kind: PanelRowKind::Line,
-            });
+        Some(Unplaced {
+            title,
+            rows,
+            typed,
+            heights,
+            caps,
+            pad,
+            x,
+            width,
+            inner,
+        })
+    }
+
+    /// The left panel between the top strip and the bottom band, as tall as the rows that
+    /// fit from the first one shown ([`Gm::keep_in_view` scrolls it]): a panel whose rows
+    /// do not all fit is scrolled, never cut with a count of the hidden.
+    fn left_panel(
+        &self,
+        world: &World,
+        size: [f64; 2],
+        texts: &dyn Translate,
+        panels: &mut Vec<panel::Panel>,
+    ) {
+        let [_, h] = size;
+        let strip_caps = caps(h, STRIP_CAPS, self.screen.scale);
+        let top = self.bands(h).0 + strip_caps * 0.6;
+        let room = self.left_room(h);
+        let Some(unplaced) = self.left_unplaced(world, size, texts) else {
+            return;
+        };
+        if !(room.is_finite() && room > 0.0) {
+            return;
         }
-        let height = caps * TITLE_BAND + row_h * rows.len() as f64 + pad;
+        let n = unplaced.rows.len();
+        let scroll = self.screen.scroll.min(n.saturating_sub(1));
+        let (shown, rows_h) = fit(&unplaced.heights, scroll, room);
+        let title_h = unplaced.caps * TITLE_BAND;
+        // A breath between two rows.
+        let gap = unplaced.caps * 0.08;
+        let mut y = top + title_h;
+        let mut rows: Vec<PanelRow> = Vec::with_capacity(shown);
+        for (i, row) in unplaced.rows.iter().enumerate().skip(scroll).take(shown) {
+            let Some(height) = unplaced.heights.get(i) else {
+                continue;
+            };
+            rows.push(PanelRow {
+                id: row.id.clone(),
+                area: Area {
+                    x: (unplaced.x + unplaced.pad) as f32,
+                    y: y as f32,
+                    w: unplaced.inner,
+                    h: (height - gap) as f32,
+                },
+                text: row.text.clone(),
+                detail: row.detail.clone(),
+                kind: row.kind.clone(),
+            });
+            y += height;
+        }
+        // A control the pointer holds shows the value where the pointer is.
+        let held = self.screen.press.and_then(|press| {
+            let index = press.row();
+            let row = rows.iter().find(|row| row.id == format!("row:{index}"))?;
+            let typed = unplaced.typed.get(index)?;
+            let at = self.pointer?;
+            self.held(
+                row,
+                typed.control.as_ref(),
+                unplaced.caps as f32,
+                texts,
+                [at[0] as f32, at[1] as f32],
+            )
+            .map(|shown| (row.id.clone(), shown))
+        });
+        if let Some((id, (detail, control))) = held
+            && let Some(row) = rows.iter_mut().find(|row| row.id == id)
+        {
+            row.detail = detail;
+            row.kind = PanelRowKind::Control {
+                focused: true,
+                control,
+            };
+        }
         panels.push(panel::Panel {
             area: Area {
-                x: x as f32,
+                x: unplaced.x as f32,
                 y: top as f32,
-                w: width as f32,
-                h: height as f32,
+                w: unplaced.width as f32,
+                h: (title_h + rows_h + unplaced.pad) as f32,
             },
-            title,
-            caps: caps as f32,
+            title: unplaced.title,
+            caps: unplaced.caps as f32,
             rows,
         });
     }
@@ -1049,6 +1248,13 @@ impl Gm {
         if self.panel() != crate::Panel::Closed {
             self.screen.help = false;
         }
+        // A field is typed into only while the camera is up; the left panel's scroll
+        // follows its ring.
+        if !self.state.is_camera() {
+            self.screen.editing = None;
+            self.screen.press = None;
+        }
+        self.keep_in_view(session.current_world(), &texts);
         // The strips and the journal line go with the rest of the text, while the camera is
         // up; playing or off, the text is the player's own and says nothing of the mode.
         if !self.state.is_camera() {
@@ -1828,7 +2034,7 @@ mod tests {
         assert!(layout.row("row:none").is_some());
         key(&mut gm, &mut session, Command::Panel);
         key(&mut gm, &mut session, Command::Panel);
-        // A character selected: its attributes as label and value, the chosen row marked.
+        // A character selected: its attributes as controls, the chosen row marked.
         select_scout(&mut gm, &mut session);
         key(&mut gm, &mut session, Command::Panel);
         let rows = |gm: &Gm, session: &Session| -> Vec<(String, String, bool)> {
@@ -1838,7 +2044,7 @@ mod tests {
                 .flat_map(|p| p.rows.iter())
                 .filter(|r| r.id.starts_with("row:"))
                 .map(|r| {
-                    let chosen = matches!(&r.kind, PanelRowKind::Choice { chosen: true });
+                    let chosen = matches!(&r.kind, PanelRowKind::Control { focused: true, .. });
                     (r.text.clone(), r.detail.clone(), chosen)
                 })
                 .collect()
@@ -1887,9 +2093,9 @@ mod tests {
             .iter()
             .enumerate()
             .filter_map(|(i, r)| match &r.kind {
-                PanelRowKind::Choice { chosen: true } => Some(i),
-                PanelRowKind::Choice { chosen: false } => None,
-                other => panic!("a plain row: {other:?}"),
+                PanelRowKind::Control { focused: true, .. } => Some(i),
+                PanelRowKind::Control { focused: false, .. } => None,
+                other => panic!("a control row: {other:?}"),
             })
             .collect();
         assert_eq!(chosen, [0]);
@@ -2026,5 +2232,803 @@ mod tests {
         {
             assert!(!row.text.contains('.'), "a key leaked: {:?}", row.text);
         }
+    }
+
+    // ---- the controls (card 4) ----
+
+    /// The id of the left panel's row whose label is `label`.
+    fn id_of(gm: &Gm, session: &Session, label: &str) -> String {
+        screen(gm, session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .find(|r| r.id.starts_with("row:") && r.text == label)
+            .map(|r| r.id.clone())
+            .unwrap_or_else(|| panic!("no row {label}"))
+    }
+
+    /// The caps of the left panel of `title`.
+    fn caps_of(gm: &Gm, session: &Session, title: &str) -> f32 {
+        screen(gm, session)
+            .panels
+            .iter()
+            .find(|p| p.title == title)
+            .unwrap_or_else(|| panic!("the {title} panel"))
+            .caps
+    }
+
+    /// The journal entries of `command` since `before`.
+    fn sent(session: &Session, before: usize, command: &str) -> Vec<Value> {
+        session
+            .journal()
+            .unwrap()
+            .entries
+            .iter()
+            .skip(before)
+            .filter(|e| e.command == command)
+            .map(|e| e.params.clone())
+            .collect()
+    }
+
+    fn entries(session: &Session) -> usize {
+        session.journal().map_or(0, |j| j.entries.len())
+    }
+
+    /// The journal's entries since `before` that change something, as `command params` (the
+    /// mode's own asks pass).
+    fn changes(session: &Session, before: usize) -> Vec<String> {
+        session
+            .journal()
+            .map(|j| {
+                j.entries
+                    .iter()
+                    .skip(before)
+                    .filter(|e| !matches!(e.command.as_str(), "gm.overview" | "prefab.list"))
+                    .map(|e| format!("{} {}", e.command, e.params))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn control_of(gm: &Gm, session: &Session, id: &str) -> (String, String, panel::Control, bool) {
+        let frame = screen(gm, session);
+        let row = frame
+            .row(id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{id}: {:?}",
+                    frame
+                        .panels
+                        .iter()
+                        .map(|p| {
+                            (
+                                p.title.clone(),
+                                p.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                )
+            })
+            .clone();
+        match row.kind {
+            PanelRowKind::Control { focused, control } => (row.text, row.detail, control, focused),
+            other => panic!("{id} is not a control: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_inspector_and_the_world_panel_are_drawn_as_controls_in_the_language_in_use() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        // The entity said; the name a field; the side a segment per side (no side alone
+        // here), the one in use lit; the first row wears the ring.
+        let (label, said, control, focused) = control_of(&gm, &session, "row:0");
+        assert_eq!(
+            (label.as_str(), said.as_str()),
+            ("Entity", "Scout · entity 1")
+        );
+        assert_eq!(control, panel::Control::Readout);
+        assert!(focused, "the ring is on the first row");
+        let (label, text, control, focused) = control_of(&gm, &session, "row:1");
+        assert_eq!((label.as_str(), text.as_str()), ("Name", "Scout"));
+        assert_eq!(control, panel::Control::Field { caret: None });
+        assert!(!focused);
+        let (_, _, control, _) = control_of(&gm, &session, "row:2");
+        assert_eq!(
+            control,
+            panel::Control::Segmented {
+                segments: vec!["no side".into()],
+                lit: Some(0),
+            }
+        );
+        // The ring follows the keys; a slider's knob is where its value is, the wind a dial.
+        key(&mut gm, &mut session, Command::ListDown);
+        assert!(
+            control_of(&gm, &session, "row:1").3,
+            "the ring is on the name"
+        );
+        assert!(!control_of(&gm, &session, "row:0").3);
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        let (_, said, control, _) = control_of(&gm, &session, "row:0");
+        assert_eq!(said, "14:00");
+        assert_eq!(
+            control,
+            panel::Control::Slider {
+                share: 14.0 / 24.0,
+                drag: false
+            }
+        );
+        let (_, said, control, _) = control_of(&gm, &session, "row:1");
+        assert_eq!(said, "0 %");
+        assert_eq!(
+            control,
+            panel::Control::Slider {
+                share: 0.0,
+                drag: false
+            }
+        );
+        let (_, _, control, _) = control_of(&gm, &session, "row:4");
+        let speed = session.current_world().environment.wind_speed_mps;
+        let share = (speed / 40.0) as f32;
+        let deg = session.current_world().environment.wind_direction_deg as f32;
+        assert_eq!(
+            control,
+            panel::Control::Dial {
+                deg,
+                drag: false,
+                share,
+                sliding: false
+            }
+        );
+        let (label, _, control, _) =
+            control_of(&gm, &session, &id_of(&gm, &session, "Timer `bell`"));
+        assert_eq!(label, "Timer `bell`");
+        assert_eq!(control, panel::Control::Button);
+        // Every row is as many lines as its control needs, and stays in its panel.
+        let layout = screen(&gm, &session);
+        let world = layout.panels.iter().find(|p| p.title == "world").unwrap();
+        let caps = world.caps;
+        for row in &world.rows {
+            let (_, _, control, _) = control_of(&gm, &session, &row.id);
+            let lines = panel::lines_in(&row.area, caps);
+            let shown = panel::control_lines(row.area.w, caps, &row.text, &row.detail, &control);
+            let _ = shown;
+            assert!(
+                (row.area.h - caps * (2.0 * lines as f32 - 0.08)).abs() < 0.01,
+                "a row is its lines: {:?}",
+                row
+            );
+            assert!(
+                row.area.y >= world.area.y
+                    && row.area.y + row.area.h <= world.area.y + world.area.h + 0.01,
+                "{:?}",
+                row
+            );
+        }
+        // In Dutch, every word of the controls is Dutch.
+        session
+            .run("ui.setting", &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}))
+            .unwrap();
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        let (label, _, _, _) = control_of(&gm, &session, "row:1");
+        assert_eq!(label, "Regen");
+        let (_, said, _, _) = control_of(&gm, &session, "row:4");
+        assert_eq!(said, format!("{speed:.0} m/s"));
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        let (label, _, control, _) = control_of(&gm, &session, "row:2");
+        assert_eq!(label, "Kant");
+        assert_eq!(
+            control,
+            panel::Control::Segmented {
+                segments: vec!["geen kant".into()],
+                lit: Some(0)
+            }
+        );
+    }
+
+    #[test]
+    fn a_slider_sends_one_command_when_it_is_let_go_and_take_back_takes_it_back() {
+        let (mut gm, mut session) = directing();
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        assert_eq!(session.current_world().environment.rain, 0.0);
+        let row = screen(&gm, &session).row("row:1").unwrap().clone();
+        assert_eq!(row.detail, "0 %");
+        let caps = caps_of(&gm, &session, "world");
+        let track = |row: &PanelRow| panel::track(&row.area, caps, &row.text, &row.detail);
+        let on = |track: &Area, share: f32| {
+            [
+                f64::from(track.x + track.w * share),
+                f64::from(track.y + track.h * 0.5),
+            ]
+        };
+        let before = entries(&session);
+        // Pressed in the middle: the knob follows the pointer, nothing is sent yet.
+        cursor(&mut gm, &mut session, on(&track(&row), 0.5));
+        button(&mut gm, &mut session, Input::MouseLeft, true);
+        assert_eq!(
+            control_of(&gm, &session, "row:1").2,
+            panel::Control::Slider {
+                share: 0.5,
+                drag: true
+            }
+        );
+        assert_eq!(control_of(&gm, &session, "row:1").1, "50 %");
+        cursor(&mut gm, &mut session, on(&track(&row), 0.75));
+        assert_eq!(control_of(&gm, &session, "row:1").1, "75 %");
+        assert_eq!(
+            changes(&session, before),
+            Vec::<String>::new(),
+            "nothing is sent while it is held"
+        );
+        assert_eq!(session.current_world().environment.rain, 0.0);
+        // Let go: one command, the value where it was let go.
+        button(&mut gm, &mut session, Input::MouseLeft, false);
+        assert_eq!(session.current_world().environment.rain, 0.75);
+        assert_eq!(
+            sent(&session, before, "environment.set"),
+            vec![json!({"rain": 0.75})]
+        );
+        assert_eq!(
+            control_of(&gm, &session, "row:1").2,
+            panel::Control::Slider {
+                share: 0.75,
+                drag: false
+            }
+        );
+        // Let go where it was (the track as it is laid out now): nothing.
+        let before = entries(&session);
+        let row = screen(&gm, &session).row("row:1").unwrap().clone();
+        assert_eq!(row.detail, "75 %");
+        click(&mut gm, &mut session, on(&track(&row), 0.75));
+        assert_eq!(changes(&session, before), Vec::<String>::new());
+        // In play a running world has no history, and stopping it returns to the document as
+        // play began: editing, a drag is one command the take back takes back, and the keys
+        // step it.
+        session.run("sim.stop", &json!({})).unwrap();
+        // The panel reads the world again within a second.
+        frame(&mut gm, &mut session, 1.1);
+        assert_eq!(session.current_world().environment.rain, 0.0);
+        let row = screen(&gm, &session).row("row:1").unwrap().clone();
+        assert_eq!(row.detail, "0 %");
+        click(&mut gm, &mut session, on(&track(&row), 0.25));
+        assert_eq!(session.current_world().environment.rain, 0.25);
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(session.current_world().environment.rain, 0.0);
+        frame(&mut gm, &mut session, 1.1);
+        key(&mut gm, &mut session, Command::More);
+        assert_eq!(session.current_world().environment.rain, 0.1);
+    }
+
+    #[test]
+    fn the_wind_dial_turns_by_a_drag_and_its_speed_slides_beside_it() {
+        let (mut gm, mut session) = directing();
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        let row = screen(&gm, &session).row("row:4").unwrap().area;
+        let caps = caps_of(&gm, &session, "world");
+        let (_, dial) = panel::dial_parts(&row, caps);
+        let [cx, cy] = dial.centre();
+        let r = dial.w * 0.5;
+        let before = entries(&session);
+        let speed = (session.current_world().environment.wind_speed_mps / 40.0) as f32;
+        // East is 90 degrees: a press there turns the arrow while it is held.
+        cursor(
+            &mut gm,
+            &mut session,
+            [f64::from(cx + r * 0.8), f64::from(cy)],
+        );
+        button(&mut gm, &mut session, Input::MouseLeft, true);
+        assert_eq!(
+            control_of(&gm, &session, "row:4").2,
+            panel::Control::Dial {
+                deg: 90.0,
+                drag: true,
+                share: speed,
+                sliding: false
+            }
+        );
+        assert_eq!(changes(&session, before), Vec::<String>::new());
+        // Dragged to south: 180 degrees, sent once when let go.
+        cursor(
+            &mut gm,
+            &mut session,
+            [f64::from(cx), f64::from(cy + r * 0.8)],
+        );
+        assert_eq!(control_of(&gm, &session, "row:4").1, "180°");
+        button(&mut gm, &mut session, Input::MouseLeft, false);
+        assert_eq!(
+            session.current_world().environment.wind_direction_deg,
+            180.0
+        );
+        assert_eq!(
+            sent(&session, before, "environment.set"),
+            vec![json!({"wind_direction_deg": 180.0})]
+        );
+        // The speed beside it: a press on its track sets it.
+        let row = screen(&gm, &session).row("row:4").unwrap().area;
+        let (track, _) = panel::dial_parts(&row, caps);
+        let before = entries(&session);
+        cursor(
+            &mut gm,
+            &mut session,
+            [
+                f64::from(track.x + track.w * 0.5),
+                f64::from(track.y + track.h * 0.5),
+            ],
+        );
+        button(&mut gm, &mut session, Input::MouseLeft, true);
+        assert_eq!(
+            control_of(&gm, &session, "row:4").2,
+            panel::Control::Dial {
+                deg: 180.0,
+                drag: false,
+                share: 0.5,
+                sliding: true
+            }
+        );
+        button(&mut gm, &mut session, Input::MouseLeft, false);
+        assert_eq!(session.current_world().environment.wind_speed_mps, 20.0);
+        assert_eq!(
+            sent(&session, before, "environment.set"),
+            vec![json!({"wind_speed_mps": 20.0})]
+        );
+        // The keys (the row was chosen by the click): the arrows turn the dial, Shift finely.
+        key(&mut gm, &mut session, Command::More);
+        assert_eq!(
+            session.current_world().environment.wind_direction_deg,
+            190.0,
+            "rows: {:?} told: {:?}",
+            gm.panel_rows(session.current_world()),
+            gm.take_told()
+        );
+        button(&mut gm, &mut session, Input::ShiftLeft, true);
+        key(&mut gm, &mut session, Command::More);
+        button(&mut gm, &mut session, Input::ShiftLeft, false);
+        assert_eq!(
+            session.current_world().environment.wind_direction_deg,
+            191.0
+        );
+        // Round the rose: north of 360 is north (the panel reads the world again within a
+        // second).
+        session
+            .run("environment.set", &json!({"wind_direction_deg": 355.0}))
+            .unwrap();
+        frame(&mut gm, &mut session, 1.1);
+        key(&mut gm, &mut session, Command::More);
+        assert_eq!(session.current_world().environment.wind_direction_deg, 5.0);
+    }
+
+    #[test]
+    fn a_click_on_a_segment_or_a_button_sends_its_command() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        let row = screen(&gm, &session).row("row:3").unwrap().area;
+        let caps = caps_of(&gm, &session, "inspector");
+        let order = vec!["hold".to_string(), "guard".to_string()];
+        let segments = panel::segments(&row, caps, &order);
+        assert_eq!(segments.len(), 2);
+        let before = entries(&session);
+        let [x, y] = segments[1].centre();
+        click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
+        assert_eq!(
+            sent(&session, before, "gm.order"),
+            vec![json!({"entity": [1], "order": "guard"})]
+        );
+        assert_eq!(
+            control_of(&gm, &session, "row:3").2,
+            panel::Control::Segmented {
+                segments: order,
+                lit: Some(1)
+            }
+        );
+        assert!(
+            control_of(&gm, &session, "row:3").3,
+            "the click chose the row"
+        );
+        // The segment in use again: the same order, sent again (a command a click sends).
+        let [x, y] = segments[1].centre();
+        click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
+        assert_eq!(sent(&session, before, "gm.order").len(), 2);
+        // A readout takes no click but takes the ring.
+        let before = entries(&session);
+        let at = centre(&gm, &session, "row:0");
+        click(&mut gm, &mut session, at);
+        assert_eq!(changes(&session, before), Vec::<String>::new());
+        assert!(control_of(&gm, &session, "row:0").3);
+        // A timer's button starts it (the world panel comes after the inspector).
+        key(&mut gm, &mut session, Command::Panel);
+        frame(&mut gm, &mut session, 0.1);
+        assert_eq!(
+            control_of(&gm, &session, &id_of(&gm, &session, "Timer `bell`")).1,
+            "waits (40 s)"
+        );
+        let before = entries(&session);
+        let at = centre(&gm, &session, &id_of(&gm, &session, "Timer `bell`"));
+        click(&mut gm, &mut session, at);
+        assert_eq!(
+            sent(&session, before, "timer.start"),
+            vec![json!({"id": "bell"})]
+        );
+        assert_eq!(
+            control_of(&gm, &session, &id_of(&gm, &session, "Timer `bell`")).1,
+            "running, 40 s left"
+        );
+    }
+
+    #[test]
+    fn a_field_is_typed_into_and_the_mode_s_keys_are_silent_until_enter() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(gm.is_typing());
+        assert_eq!(
+            control_of(&gm, &session, "row:1"),
+            (
+                "Name".into(),
+                "Scout".into(),
+                panel::Control::Field { caret: Some(5) },
+                true
+            )
+        );
+        let before = entries(&session);
+        // Typed into: a letter that is a key of the mode does nothing but type.
+        send(&mut gm, &mut session, Event::Text("2".into()));
+        key(&mut gm, &mut session, Command::Hold);
+        key(&mut gm, &mut session, Command::Group);
+        key(&mut gm, &mut session, Command::Panel);
+        assert!(gm.panel() == crate::Panel::Inspector, "the panel stays");
+        assert_eq!(
+            changes(&session, before),
+            Vec::<String>::new(),
+            "no command while typing"
+        );
+        assert_eq!(control_of(&gm, &session, "row:1").1, "Scout2");
+        // The flight is silent too.
+        let camera = gm.camera().unwrap().position;
+        send(
+            &mut gm,
+            &mut session,
+            Event::Frame(Flight {
+                dt_s: 1.0,
+                forward: 1.0,
+                right: 1.0,
+                up: 1.0,
+                fast: true,
+            }),
+        );
+        assert_eq!(gm.camera().unwrap().position, camera);
+        // Erase and the arrows move the caret; what is typed goes where it is.
+        key(&mut gm, &mut session, Command::Erase);
+        assert_eq!(control_of(&gm, &session, "row:1").1, "Scout");
+        key(&mut gm, &mut session, Command::Less);
+        key(&mut gm, &mut session, Command::Less);
+        assert_eq!(
+            control_of(&gm, &session, "row:1").2,
+            panel::Control::Field { caret: Some(3) }
+        );
+        send(&mut gm, &mut session, Event::Text("u".into()));
+        assert_eq!(control_of(&gm, &session, "row:1").1, "Scouut");
+        key(&mut gm, &mut session, Command::Erase);
+        assert_eq!(control_of(&gm, &session, "row:1").1, "Scout");
+        key(&mut gm, &mut session, Command::More);
+        key(&mut gm, &mut session, Command::More);
+        assert_eq!(
+            control_of(&gm, &session, "row:1").2,
+            panel::Control::Field { caret: Some(5) }
+        );
+        send(&mut gm, &mut session, Event::Text("!".into()));
+        key(&mut gm, &mut session, Command::Delete);
+        assert_eq!(
+            control_of(&gm, &session, "row:1").1,
+            "Scout!",
+            "nothing after the end to delete"
+        );
+        for _ in 0..6 {
+            key(&mut gm, &mut session, Command::Less);
+        }
+        send(&mut gm, &mut session, Event::Text("X".into()));
+        assert_eq!(control_of(&gm, &session, "row:1").1, "XScout!");
+        // Enter sends the name: one command, journaled; the field closes.
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(!gm.is_typing());
+        assert_eq!(
+            sent(&session, before, "entity.set"),
+            vec![json!({"id": 1, "name": "XScout!"})]
+        );
+        assert_eq!(
+            session
+                .current_world()
+                .entity(gamecraft_world::EntityId(1))
+                .unwrap()
+                .name,
+            "XScout!"
+        );
+        assert_eq!(control_of(&gm, &session, "row:1").1, "XScout!");
+        // Esc leaves a field as it was.
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("zz".into()));
+        assert!(gm.is_typing());
+        gm.cancel(session.current_world());
+        assert!(!gm.is_typing());
+        assert_eq!(control_of(&gm, &session, "row:1").1, "XScout!");
+        // Enter on the same text sends nothing.
+        let before = entries(&session);
+        key(&mut gm, &mut session, Command::Confirm);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(
+            changes(&session, before),
+            Vec::<String>::new(),
+            "the same text sends nothing"
+        );
+        // In play a running world has no history, and stopping it returns to the document as
+        // play began: editing, the take back takes a rename back.
+        session.run("sim.stop", &json!({})).unwrap();
+        let name = |session: &Session| {
+            session
+                .current_world()
+                .entity(gamecraft_world::EntityId(1))
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(name(&session), "Scout");
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("?".into()));
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(name(&session), "Scout?");
+        key(&mut gm, &mut session, Command::Undo);
+        assert_eq!(name(&session), "Scout");
+        // A long text is cut at a bound, and the end of it stays in view.
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("x".repeat(200)));
+        let (_, text, _, _) = control_of(&gm, &session, "row:1");
+        assert_eq!(text.chars().count(), 64);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(
+            session
+                .current_world()
+                .entity(gamecraft_world::EntityId(1))
+                .unwrap()
+                .name
+                .chars()
+                .count(),
+            64
+        );
+    }
+
+    #[test]
+    fn the_keys_panel_scrolls_and_no_panel_says_how_many_rows_it_hides() {
+        let (mut gm, mut session) = directing();
+        // A big text: not every action of the keys panel fits.
+        gm.set_text_scale(2.0);
+        key(&mut gm, &mut session, Command::Help);
+        let first = |gm: &Gm, session: &Session| -> String {
+            screen(gm, session)
+                .panels
+                .iter()
+                .find(|p| p.title == "keys")
+                .unwrap()
+                .rows[0]
+                .id
+                .clone()
+        };
+        let at = first(&gm, &session);
+        // The arrows scroll the keys panel.
+        key(&mut gm, &mut session, Command::ListDown);
+        assert_ne!(first(&gm, &session), at);
+        key(&mut gm, &mut session, Command::ListUp);
+        assert_eq!(first(&gm, &session), at);
+        // The wheel scrolls; the last page is full.
+        let keys = |gm: &Gm, session: &Session| -> Vec<String> {
+            screen(gm, session)
+                .panels
+                .iter()
+                .find(|p| p.title == "keys")
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        let all = gamecraft_engine::controls::ACTIONS
+            .iter()
+            .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
+            .count();
+        let page = keys(&gm, &session);
+        assert!(page.len() < all, "{} of {all}", page.len());
+        let panel = screen(&gm, &session)
+            .panels
+            .into_iter()
+            .find(|p| p.title == "keys")
+            .unwrap();
+        let [x, y] = [
+            f64::from(panel.area.x + panel.area.w * 0.5),
+            f64::from(panel.area.y + panel.area.h * 0.5),
+        ];
+        let before = keys(&gm, &session);
+        cursor(&mut gm, &mut session, [x, y]);
+        send(&mut gm, &mut session, Event::Wheel(false));
+        assert_ne!(keys(&gm, &session), before);
+        for _ in 0..all {
+            send(&mut gm, &mut session, Event::Wheel(false));
+        }
+        let last = keys(&gm, &session);
+        assert!(
+            last.last().unwrap().starts_with("key:gm_"),
+            "the last action is shown"
+        );
+        assert_eq!(last.len(), page.len(), "the last page is full");
+        // The inspector: the ring stays in view, and nothing says how many rows are hidden.
+        gm.set_text_scale(1.0);
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        gm.set_text_scale(2.0);
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..12 {
+            key(&mut gm, &mut session, Command::ListDown);
+            let layout = screen(&gm, &session);
+            let ids: Vec<String> = layout
+                .panels
+                .iter()
+                .flat_map(|p| p.rows.iter())
+                .map(|r| r.id.clone())
+                .collect();
+            let ring: Vec<String> = layout
+                .panels
+                .iter()
+                .flat_map(|p| p.rows.iter())
+                .filter_map(|r| match &r.kind {
+                    PanelRowKind::Control { focused: true, .. } => Some(r.id.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ring.len(), 1, "the ring is on a shown row: {ids:?}");
+            if seen.last() != Some(&ring[0]) {
+                seen.push(ring[0].clone());
+            }
+            assert!(!ids.iter().any(|id| id == "row:more"), "{ids:?}");
+            for p in &layout.panels {
+                assert!(
+                    f64::from(p.area.y + p.area.h) <= SIZE[1] + 0.01,
+                    "{:?}",
+                    p.area
+                );
+            }
+        }
+        assert!(seen.len() >= 3, "{seen:?}");
+    }
+    #[test]
+    fn the_keys_panel_scrolls_to_its_last_row_in_a_small_window() {
+        let (mut gm, mut session) = directing();
+        // A small window, 640 x 360, with the text as it comes.
+        let size = [640.0, 360.0];
+        send(
+            &mut gm,
+            &mut session,
+            Event::Cursor {
+                x: 320.0,
+                y: 180.0,
+                width: size[0],
+                height: size[1],
+            },
+        );
+        key(&mut gm, &mut session, Command::Help);
+        let page = |gm: &Gm, session: &Session| -> Vec<String> {
+            gm.panels(session.current_world(), size, None, &session.texts())
+                .expect("the camera is up")
+                .panels
+                .into_iter()
+                .find(|p| p.title == "keys")
+                .expect("the keys panel")
+                .rows
+                .iter()
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        let layout = |gm: &Gm, session: &Session| -> PanelFrame {
+            gm.panels(session.current_world(), size, None, &session.texts())
+                .expect("the camera is up")
+        };
+        let all = gamecraft_engine::controls::ACTIONS
+            .iter()
+            .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
+            .count();
+        let first = page(&gm, &session);
+        assert!(first.len() < all, "{} of {all}", first.len());
+        for p in layout(&gm, &session).panels {
+            assert!(
+                p.area.y >= 0.0 && p.area.y + p.area.h <= size[1] as f32 + 0.01,
+                "{:?}",
+                p.area
+            );
+        }
+        // The wheel scrolls to the end: the last action is shown, the last page is full, and
+        // nothing says how many rows are hidden.
+        let [x, y] = {
+            let panel = layout(&gm, &session)
+                .panels
+                .into_iter()
+                .find(|p| p.title == "keys")
+                .unwrap();
+            [
+                f64::from(panel.area.x + panel.area.w * 0.5),
+                f64::from(panel.area.y + panel.area.h * 0.5),
+            ]
+        };
+        send(
+            &mut gm,
+            &mut session,
+            Event::Cursor {
+                x,
+                y,
+                width: size[0],
+                height: size[1],
+            },
+        );
+        for _ in 0..all {
+            send(&mut gm, &mut session, Event::Wheel(false));
+        }
+        let last = page(&gm, &session);
+        assert!(
+            last.last().is_some_and(|id| id.starts_with("key:gm_")),
+            "{last:?}"
+        );
+        assert_eq!(last.len(), first.len(), "the last page is full: {last:?}");
+        assert!(!last.iter().any(|id| id == "row:more"), "{last:?}");
+        // The arrows scroll it too.
+        key(&mut gm, &mut session, Command::ListUp);
+        assert_ne!(page(&gm, &session), last);
+    }
+
+    #[test]
+    fn tab_commits_a_field_and_moves_the_ring_on() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        assert!(
+            control_of(&gm, &session, "row:1").3,
+            "the ring is on the name"
+        );
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(gm.is_typing());
+        send(&mut gm, &mut session, Event::Text("X".into()));
+        let before = session.journal().unwrap().entries.len();
+        key(&mut gm, &mut session, Command::Place);
+        // Tab is the order of the panel: it commits the field and the ring goes on to the
+        // next control.
+        assert!(!gm.is_typing());
+        let sent = changes(&session, before);
+        assert_eq!(
+            sent,
+            vec!["entity.set {\"id\":1,\"name\":\"ScoutX\"}".to_string()]
+        );
+        let ring = |gm: &Gm, session: &Session| -> Vec<String> {
+            screen(gm, session)
+                .panels
+                .iter()
+                .flat_map(|p| p.rows.iter())
+                .filter_map(|r| match &r.kind {
+                    PanelRowKind::Control { focused: true, .. } => Some(r.id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            ring(&gm, &session),
+            vec!["row:2".to_string()],
+            "the ring is on the side"
+        );
     }
 }

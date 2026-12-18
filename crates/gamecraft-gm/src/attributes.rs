@@ -65,9 +65,35 @@ pub enum Setter {
     /// The group of the characters: `gm.group { entity: who, group: name }`; the empty name
     /// takes them out of the one they are of.
     Group(Vec<EntityId>),
+    /// A field of one of the entity's components, as the component's spec describes it:
+    /// `entity.set_component` with the component as it is and the field set (a number by
+    /// [`Setter::number`], a text by [`Setter::text`]).
+    Component {
+        id: EntityId,
+        component: Value,
+        field: String,
+    },
 }
 
 impl Setter {
+    /// `entity.set_component` with `component`'s field `field` set to `value`.
+    pub(crate) fn component_field(
+        id: EntityId,
+        component: &Value,
+        field: &str,
+        value: Value,
+    ) -> Option<Act> {
+        let Value::Object(fields) = component else {
+            return None;
+        };
+        let mut next = fields.clone();
+        next.insert(field.to_string(), value);
+        Act::new(
+            "entity.set_component",
+            json!({"id": id.0, "component": Value::Object(next)}),
+        )
+    }
+
     /// The command that sets the number `value` (as the command takes it, to a centimetre's
     /// precision), when it is a change of `now`; `None` for a setter of a text.
     pub fn number(&self, value: f64, now: f64) -> Option<Act> {
@@ -89,6 +115,11 @@ impl Setter {
                 next.current = value.clamp(0.0, health.max);
                 component_act(*id, &Component::Health(next))
             }
+            Setter::Component {
+                id,
+                component,
+                field,
+            } => Setter::component_field(*id, component, field, json!(value)),
             Setter::Name(_) | Setter::Group(_) => None,
         }
     }
@@ -108,6 +139,11 @@ impl Setter {
                 "gm.group",
                 json!({"entity": references(who), "group": value}),
             ),
+            Setter::Component {
+                id,
+                component,
+                field,
+            } => Setter::component_field(*id, component, field, json!(value)),
             Setter::Weather(_) | Setter::Health { .. } => None,
         }
     }
@@ -126,6 +162,8 @@ pub enum Said {
     Degrees,
     /// As a health: `95 of 100`.
     Health,
+    /// As a plain number with its unit ([`Number::unit`]): `0.5`, `12 kg`.
+    Plain,
 }
 
 /// A number a slider sets: the time of day, the rain, the wind's speed, a character's health.
@@ -145,6 +183,8 @@ pub struct Number {
     pub said: Said,
     /// What it sends.
     pub setter: Setter,
+    /// The unit said after a plain number (`kg`), or nothing.
+    pub unit: String,
 }
 
 impl Number {
@@ -172,8 +212,15 @@ impl Number {
             wrap,
             said,
             setter,
+            unit: String::new(),
         };
         number.with_now(now)
+    }
+
+    /// The same number, said with a unit after it.
+    pub fn with_unit(mut self, unit: &str) -> Number {
+        self.unit = unit.trim().to_string();
+        self
     }
 
     /// The same number, `now` kept to its range.
@@ -258,6 +305,20 @@ impl Number {
                     ("max", json!(format!("{:.0}", self.hi.max(0.0)))),
                 ],
             ),
+            Said::Plain => {
+                let unit = if self.unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", self.unit)
+                };
+                texts.text(
+                    "gm.value.plain",
+                    &[
+                        ("value", json!(format!("{}", round_cm(value)))),
+                        ("unit", json!(unit)),
+                    ],
+                )
+            }
         }
     }
 }
@@ -285,6 +346,9 @@ pub enum Control {
         choices: Vec<Choice>,
         lit: Option<usize>,
     },
+    /// A number with no known bounds, stepped by its `−` and `+` boxes and by the arrows;
+    /// `−` sends the row's `less`, `+` its `more`.
+    Step(Number),
     /// A button; a click sends its command.
     Button { act: Act },
     /// A text field; a typed text is sent when the field is left with Enter.
@@ -463,6 +527,225 @@ fn component_act(id: EntityId, component: &Component) -> Option<Act> {
     )
 }
 
+/// A field of a component type, as `component.list` describes it: its name (the key the
+/// commands take), its type as the spec writes it (`number`, `integer`, `boolean`, `string`,
+/// `text`, or words between `|`), and its unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub ty: String,
+    pub unit: Option<String>,
+}
+
+/// The fields of every component type, by type, from `component.list`.
+pub type Specs = std::collections::BTreeMap<String, Vec<Field>>;
+
+/// The fields of every component type out of what `component.list` answered.
+pub fn specs_of(list: &Value) -> Specs {
+    let mut specs = Specs::new();
+    for kind in list
+        .get("components")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(ty) = kind.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let fields = kind
+            .get("fields")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| {
+                Some(Field {
+                    name: f.get("name")?.as_str()?.to_string(),
+                    ty: f.get("type")?.as_str()?.to_string(),
+                    unit: f.get("unit").and_then(Value::as_str).map(str::to_string),
+                })
+            })
+            .collect();
+        specs.insert(ty.to_string(), fields);
+    }
+    specs
+}
+
+/// The fields of the components the inspector's own rows already are.
+const COVERED: [(&str, &[&str]); 3] = [
+    ("health", &["current"]),
+    ("behaviour", &["mode", "team", "alertness"]),
+    ("launcher", &["magazine"]),
+];
+
+/// Whether a component's number can be less than nought: an angle, or a field whose name
+/// says it is an offset, a least, a bias or an error; the others (a time, a size, a speed,
+/// a count, a share) stop at nought.
+fn field_can_be_negative(name: &str, unit: Option<&str>) -> bool {
+    matches!(unit, Some("deg" | "dps"))
+        || ["offset", "min_", "_min", "bias", "error", "drift", "zero"]
+            .iter()
+            .any(|hint| name.contains(hint))
+}
+
+/// How much one step of a component's number moves it: a whole count for an integer; for a
+/// number, by its unit (a length or a speed half a unit, a time or an angle one, a mass
+/// one), else a tenth.
+fn field_step(ty: &str, unit: Option<&str>) -> f64 {
+    if ty == "integer" {
+        return 1.0;
+    }
+    match unit {
+        Some("m" | "mps" | "m/s") => 0.5,
+        Some("s" | "deg" | "kg" | "%" | "dps") => 1.0,
+        _ => 0.1,
+    }
+}
+
+/// How a spec writes a choice: its words, when the type is words between `|` and nothing
+/// else (`safe | semi | burst`).
+fn words_of(ty: &str) -> Option<Vec<&str>> {
+    let words: Vec<&str> = ty.split('|').map(str::trim).collect();
+    (words.len() >= 2
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))
+    .then_some(words)
+}
+
+/// The rows of `one`'s components' fields, each by its spec's type: a number or an integer
+/// as a step, a boolean and a choice as segments, a string as a field; a field the
+/// inspector's own rows already are, a field that is not there (null), and every other
+/// shape (a list, a block) are left out. A line with the component's type comes before its
+/// fields.
+pub(crate) fn component_rows(one: &Entity, specs: &Specs, texts: &dyn Translate) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for component in &one.components {
+        let Ok(Value::Object(fields)) = serde_json::to_value(component) else {
+            continue;
+        };
+        let Some(ty) = fields.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let covered = COVERED
+            .iter()
+            .find(|(k, _)| *k == ty)
+            .map(|(_, f)| *f)
+            .unwrap_or_default();
+        let Some(spec) = specs.get(ty) else {
+            continue;
+        };
+        let mut mine = Vec::new();
+        for field in spec {
+            if covered.contains(&field.name.as_str()) {
+                continue;
+            }
+            let Some(now) = fields.get(&field.name) else {
+                continue;
+            };
+            if now.is_null() {
+                continue;
+            }
+            let ty = field.ty.strip_suffix("|null").unwrap_or(&field.ty);
+            let setter = Setter::Component {
+                id: one.id,
+                component: Value::Object(fields.clone()),
+                field: field.name.clone(),
+            };
+            let unit = field.unit.as_deref().unwrap_or("");
+            let row = match (ty, now) {
+                ("number" | "integer", Value::Number(_)) => {
+                    let now = now.as_f64().unwrap_or(0.0);
+                    let bound = 1.0e12;
+                    let lo = if field_can_be_negative(&field.name, field.unit.as_deref()) {
+                        -bound
+                    } else {
+                        0.0
+                    };
+                    let number = Number::new(
+                        now,
+                        lo,
+                        bound,
+                        field_step(ty, field.unit.as_deref()),
+                        false,
+                        Said::Plain,
+                        setter,
+                    )
+                    .with_unit(unit);
+                    let said = number.said(now, texts);
+                    let step = number.stepped(1, false);
+                    let (less, more) = (
+                        number.act(number.stepped(-1, false)),
+                        number
+                            .act(step)
+                            .or_else(|| number.act(number.stepped(1, false))),
+                    );
+                    let _ = step;
+                    Row {
+                        label: field.name.clone(),
+                        value: said,
+                        less,
+                        more,
+                        act: None,
+                        control: Some(Control::Step(number)),
+                    }
+                }
+                ("boolean", Value::Bool(on)) => {
+                    let choices = [false, true].map(|value| Choice {
+                        word: texts
+                            .text(if value { "gm.value.on" } else { "gm.value.off" }, &[])
+                            .trim()
+                            .to_string(),
+                        acts: Setter::component_field(
+                            one.id,
+                            &Value::Object(fields.clone()),
+                            &field.name,
+                            json!(value),
+                        )
+                        .into_iter()
+                        .collect(),
+                    });
+                    choice_row(
+                        field.name.clone(),
+                        String::new(),
+                        choices.to_vec(),
+                        Some(usize::from(*on)),
+                    )
+                }
+                ("string" | "text", Value::String(text)) => {
+                    field_row(field.name.clone(), text.clone(), setter)
+                }
+                (_, Value::String(word)) if words_of(ty).is_some() => {
+                    let words = words_of(ty).unwrap_or_default();
+                    let choices = words
+                        .iter()
+                        .map(|w| Choice {
+                            word: (*w).to_string(),
+                            acts: Setter::component_field(
+                                one.id,
+                                &Value::Object(fields.clone()),
+                                &field.name,
+                                json!(w),
+                            )
+                            .into_iter()
+                            .collect(),
+                        })
+                        .collect();
+                    let lit = words.iter().position(|w| *w == word);
+                    choice_row(field.name.clone(), word.clone(), choices, lit)
+                }
+                _ => continue,
+            };
+            mine.push(row);
+        }
+        if !mine.is_empty() {
+            rows.push(Row::says(ty, ""));
+            rows.append(&mut mine);
+        }
+    }
+    rows
+}
+
 /// The side of an entity: its behaviour's team, or the `team:` tag, or no side.
 fn side_of(entity: &Entity) -> String {
     entity
@@ -554,7 +837,7 @@ pub fn order_word(entity: &Entity) -> String {
 /// sides the world has, in English (the console's and the page corner's text). Nothing
 /// selected: no rows.
 pub fn rows(world: &World, ids: &[EntityId], teams: &[String]) -> Vec<Row> {
-    controls(world, ids, teams, &english())
+    controls(world, ids, teams, &Specs::new(), &english())
 }
 
 /// The rows of the inspector in the language `texts` gives, each with its control
@@ -565,6 +848,7 @@ pub fn controls(
     world: &World,
     ids: &[EntityId],
     teams: &[String],
+    specs: &Specs,
     texts: &dyn Translate,
 ) -> Vec<Row> {
     let entities: Vec<&Entity> = ids.iter().filter_map(|&id| world.entity(id)).collect();
@@ -610,6 +894,10 @@ pub fn controls(
         .filter(|e| e.character().is_some())
         .collect();
     if characters.is_empty() {
+        // A thing: the fields of its components, as far as their specs say what they are.
+        if let [one] = entities.as_slice() {
+            rows.extend(component_rows(one, specs, texts));
+        }
         return rows;
     }
     let ids: Vec<EntityId> = characters.iter().map(|e| e.id).collect();
@@ -733,6 +1021,11 @@ pub fn controls(
         choices,
         lit,
     ));
+    // One character: the fields of its components follow, as far as their specs say what
+    // they are.
+    if let [one] = entities.as_slice() {
+        rows.extend(component_rows(one, specs, texts));
+    }
     rows
 }
 
@@ -912,7 +1205,7 @@ mod tests {
         // group a field; each sends one command an agent could send.
         let world = world();
         let teams = vec!["blue".to_string(), "red".to_string()];
-        let rows = controls(&world, &[EntityId(1)], &teams, &english());
+        let rows = controls(&world, &[EntityId(1)], &teams, &Specs::new(), &english());
         let Some(Control::Field { text, setter }) = &row(&rows, "Name").control else {
             panic!("the name is a field: {:?}", row(&rows, "Name").control);
         };
@@ -1013,7 +1306,13 @@ mod tests {
     fn several_characters_change_side_with_one_command_each_and_mixed_lights_no_segment() {
         let world = world();
         let teams = vec!["blue".to_string(), "red".to_string()];
-        let rows = controls(&world, &[EntityId(1), EntityId(2)], &teams, &english());
+        let rows = controls(
+            &world,
+            &[EntityId(1), EntityId(2)],
+            &teams,
+            &Specs::new(),
+            &english(),
+        );
         // Sides differ: no segment is lit, the caption says mixed; a segment sends one
         // `entity.set_component` per character with a behaviour.
         let Some(Control::Segmented { choices, lit }) = &row(&rows, "Side").control else {
@@ -1042,7 +1341,7 @@ mod tests {
             ..EntityDraft::default()
         })
         .unwrap();
-        let bare_rows = controls(&bare, &[EntityId(1)], &[], &english());
+        let bare_rows = controls(&bare, &[EntityId(1)], &[], &Specs::new(), &english());
         assert_eq!(row(&bare_rows, "Group").value, "none");
         assert_eq!(
             row(&bare_rows, "Group")
@@ -1057,7 +1356,13 @@ mod tests {
         );
         // In Dutch the same controls, their words Dutch.
         let dutch = (&Catalog::engine(), "nl-BE".to_string());
-        let dutch_rows = controls(&world, &[EntityId(1), EntityId(2)], &teams, &dutch);
+        let dutch_rows = controls(
+            &world,
+            &[EntityId(1), EntityId(2)],
+            &teams,
+            &Specs::new(),
+            &dutch,
+        );
         let Some(Control::Segmented { choices, lit }) = &row(&dutch_rows, "Kant").control else {
             panic!("de kant");
         };
@@ -1150,7 +1455,7 @@ mod tests {
         // In Dutch the rows say it in Dutch; the commands are the same.
         let dutch = (&Catalog::engine(), "nl-BE".to_string());
         let world = world();
-        let rows = controls(&world, &[EntityId(1)], &[], &dutch);
+        let rows = controls(&world, &[EntityId(1)], &[], &Specs::new(), &dutch);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels[1..4], ["Naam", "Gezondheid", "Kant"]);
         assert_eq!(row(&rows, "Naam").value, "Scout");
@@ -1164,5 +1469,115 @@ mod tests {
             choices[2].acts[0].params,
             json!({"entity": [1], "stance": "prone"})
         );
+    }
+    #[test]
+    fn the_fields_of_the_components_are_controls_by_their_spec_types() {
+        let mut session = gamecraft_engine::Session::new(world());
+        let specs = specs_of(&session.run("component.list", &json!({})).unwrap());
+        assert!(
+            specs.contains_key("health"),
+            "{} component types",
+            specs.len()
+        );
+        // A boolean and a string of the behaviour set, as an agent would set them.
+        let mut behaviour = serde_json::to_value(
+            session
+                .current_world()
+                .entity(EntityId(1))
+                .unwrap()
+                .components
+                .iter()
+                .find(|c| matches!(c, Component::Behaviour(_)))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(behaviour["type"], json!("behaviour"));
+        behaviour["close_behind"] = json!(true);
+        behaviour["graph"] = json!("guard");
+        session
+            .run(
+                "entity.set_component",
+                &json!({"id": 1, "component": behaviour}),
+            )
+            .unwrap();
+        let w = session.current_world().clone();
+        let rows = controls(&w, &[EntityId(1)], &[], &specs, &english());
+        for r in &rows {
+            println!("{}", r.line(false));
+        }
+        // The component's type is a line over its fields; a number with a unit is a step of
+        // a whole unit: its arrows and boxes send `entity.set_component` with the component
+        // as it is and the field set.
+        assert!(
+            rows.iter()
+                .any(|r| r.label == "behaviour" && r.value.is_empty())
+        );
+        let reaction = row(&rows, "reaction_s");
+        let Some(Control::Step(number)) = &reaction.control else {
+            panic!("reaction_s is a step: {:?}", reaction.control);
+        };
+        assert_eq!((number.unit.as_str(), number.step), ("s", 1.0));
+        assert_eq!(reaction.value, "0.6 s");
+        let more = reaction.more.clone().expect("a command for more");
+        assert_eq!(more.command, "entity.set_component");
+        assert_eq!(more.params["id"], 1);
+        assert_eq!(more.params["component"]["type"], "behaviour");
+        assert_eq!(more.params["component"]["reaction_s"], 1.6);
+        assert_eq!(more.params["component"]["team"], "red");
+        assert_eq!(
+            reaction.less.clone().unwrap().params["component"]["reaction_s"],
+            0.0
+        );
+        // A boolean is two segments, the one in use lit; a string a field.
+        let close = row(&rows, "close_behind");
+        let (words, lit, acts) = match &close.control {
+            Some(Control::Segmented { choices, lit }) => (
+                choices.iter().map(|c| c.word.clone()).collect::<Vec<_>>(),
+                *lit,
+                choices
+                    .iter()
+                    .map(|c| c.acts.clone())
+                    .collect::<Vec<Vec<Act>>>(),
+            ),
+            other => panic!("close_behind: {other:?}"),
+        };
+        assert_eq!(
+            (words, lit),
+            (vec!["off".to_string(), "on".to_string()], Some(1))
+        );
+        assert_eq!(acts[0][0].params["component"]["close_behind"], json!(false));
+        assert_eq!(acts[1][0].params["component"]["close_behind"], json!(true));
+        assert!(
+            acts.iter()
+                .all(|a| a.len() == 1 && a[0].command == "entity.set_component")
+        );
+        let graph = row(&rows, "graph");
+        assert!(
+            matches!(
+                &graph.control,
+                Some(Control::Field { setter: Setter::Component { field, .. }, .. }) if field == "graph"
+            ),
+            "{:?}",
+            graph.control
+        );
+        // The health's maximum is a step too; its current is the health's own slider; the
+        // fields the inspector already has are not there twice, nor the type.
+        let max = row(&rows, "max");
+        assert!(
+            matches!(&max.control, Some(Control::Step(n)) if n.step == 0.1),
+            "{:?}",
+            max.control
+        );
+        assert_eq!(max.value, "100");
+        for gone in ["current", "type", "mode", "team", "magazine"] {
+            assert!(rows.iter().all(|r| r.label != gone), "{gone}");
+        }
+        // The words are the language's: the segments in Dutch.
+        let dutch = (&Catalog::engine(), "nl-BE".to_string());
+        let dutch_rows = controls(&w, &[EntityId(1)], &[], &specs, &dutch);
+        assert!(matches!(
+            &row(&dutch_rows, "close_behind").control,
+            Some(Control::Segmented { choices, .. }) if choices[0].word == "uit" && choices[1].word == "aan"
+        ));
     }
 }

@@ -61,6 +61,8 @@ const GAP: f32 = 0.7;
 /// How tall a slider's track is and its knob's diameter, in capitals, and by how much the knob
 /// grows while it is dragged.
 const TRACK: f32 = 0.28;
+/// A step's boxes, in capitals: a square apiece.
+const STEP_SIDE: f32 = 1.8;
 const KNOB: f32 = 1.1;
 const DRAGGED: f32 = 1.25;
 /// The strokes: a frame, the focus ring, a caret, a dial's arrow.
@@ -135,6 +137,9 @@ pub enum Control {
         /// The segment in use.
         lit: Option<usize>,
     },
+    /// A number with no known bounds: two boxes, `−` and `+`, each a step ([`step_boxes`]);
+    /// the row's `detail` is its value.
+    Step,
     /// A button; the row's `detail` is its word.
     Button,
     /// A text field; the row's `detail` is its text, and `caret` where it is typed into, as a
@@ -248,48 +253,112 @@ impl PanelRow {
 // The mode lays a panel out without a painter and hit-tests it; the painter draws it. Both
 // take a control's parts from these functions, so they agree to the pixel. A control row is
 // [`CONTROL_LINE`] capitals a line; its first line has the label at the left and the value at
-// the right, a control that fits between them, and one that does not takes the second line.
+// the right, a control that fits between them, and one that does not takes the lines under
+// the label.
 
-/// How wide the value of a control row is, `detail`, at most two fifths of the row.
-fn detail_w(width: f32, caps: f32, detail: &str) -> f32 {
-    text_w(detail, caps).min(width * 0.4)
+/// How much wider than its estimate ([`text_w`]) a control gives a word: the font draws some
+/// words a little wider than the estimate, and a word drawn at exactly its estimate was cut to
+/// an ellipsis for a hair's breadth (the inspector at 960 x 540, 2026-12-18).
+const LAY_SLACK: f32 = 1.12;
+
+/// A word's width as a control lays it out: the estimate with its margin ([`LAY_SLACK`]), so
+/// that what is drawn where it was meant to fit is never cut.
+pub fn laid_w(text: &str, caps: f32) -> f32 {
+    text_w(text, caps) * LAY_SLACK
 }
 
-/// The label's width: its text, cut where the value begins, with a gap between the two.
-fn label_w(width: f32, caps: f32, label: &str, detail: &str) -> f32 {
-    let room = width - detail_w(width, caps, detail) - GAP * caps;
-    text_w(label, caps).min(room.max(0.0))
+/// How much of the first line of a control row its label may take, by what sits at its
+/// right: whole beside a slider's value, a button or a field (cut only where it alone is
+/// wider than the row); three quarters beside a segmented control's caption, which only
+/// repeats its lit segment; half beside a readout's value or a dial's, which say what the
+/// row is about.
+fn label_share(control: &Control) -> f32 {
+    match control {
+        Control::Slider { .. } | Control::Step | Control::Button | Control::Field { .. } => 1.0,
+        Control::Segmented { .. } => 0.75,
+        Control::Readout | Control::Dial { .. } => 0.5,
+    }
+}
+
+/// The label's width on the first line of a control row: whole, within the share the control
+/// gives it ([`label_share`]).
+fn label_w(width: f32, caps: f32, label: &str, control: &Control) -> f32 {
+    laid_w(label, caps).min((width * label_share(control)).max(0.0))
+}
+
+/// The value's width beside the label on the first line: what it needs, and no more than
+/// what is left of the label (the two never meet).
+fn value_w(width: f32, caps: f32, label: &str, detail: &str, control: &Control) -> f32 {
+    let room = (width - label_w(width, caps, label, control) - GAP * caps).max(0.0);
+    laid_w(detail, caps).min(room)
+}
+
+/// The lines the segments of a segmented control take in a row `width` wide inside the row's
+/// ends, from its second line on: as many as its words need, side by side in their order, a
+/// segment never wider than the row; none for none.
+pub fn segment_lines(width: f32, caps: f32, segments: &[String]) -> usize {
+    // More than a line's worth at the start, so that the first word opens the first line.
+    let mut lines = 0;
+    let mut used = width + 1.0;
+    for word in segments {
+        let w = segment_w(width, caps, word);
+        if used + w > width + 0.01 {
+            lines += 1;
+            used = 0.0;
+        }
+        used += w;
+    }
+    lines
+}
+
+/// A segment's width: its word as laid out and its padding, and never wider than the row
+/// (`width`, inside its ends).
+fn segment_w(width: f32, caps: f32, word: &str) -> f32 {
+    (laid_w(word, caps) + SEGMENT_PAD * 2.0 * caps).min(width.max(0.0))
 }
 
 /// How many lines a control's row is, `width` being what it has inside the panel's padding:
 /// one for a readout; one for a slider, a button or a field that fits beside the label, and
-/// two for one that does not (it takes a line of its own under the label); two for a
-/// segmented control (the label and its caption, then the segments); [`DIAL_LINES`] for a
-/// dial. Whoever lays the panel out gives the row this many times [`CONTROL_LINE`]
-/// capitals.
+/// two for one that does not (it takes a line of its own under the label); one line and as
+/// many as its segments need for a segmented control; [`DIAL_LINES`] for a dial. Whoever lays
+/// the panel out gives the row this many times [`CONTROL_LINE`] capitals ([`lines_in`] reads
+/// it back); the painter and a hit-test take a row's lines from its rectangle, so a value
+/// that widens as a slider is dragged never re-lays the row.
 pub fn control_lines(width: f32, caps: f32, label: &str, detail: &str, control: &Control) -> usize {
     let gap = GAP * caps;
-    let fits = |need: f32| width - label_w(width, caps, label, detail) - gap >= need;
+    let room = width - label_w(width, caps, label, control) - gap;
     match control {
         Control::Readout => 1,
         Control::Slider { .. } => {
-            if fits(MIN_BESIDE * caps + gap + detail_w(width, caps, detail)) {
+            if room - laid_w(detail, caps) - gap >= MIN_BESIDE * caps {
                 1
             } else {
                 2
             }
         }
-        Control::Segmented { .. } => 2,
+        Control::Segmented { segments, .. } => {
+            1 + segment_lines((width - ROW_END * caps * 2.0).max(0.0), caps, segments)
+        }
+        Control::Step => {
+            if room - laid_w(detail, caps) - STEP_SIDE * 2.0 * caps - gap * 2.0 >= 0.0 {
+                1
+            } else {
+                2
+            }
+        }
         Control::Button => {
-            if fits(text_w(detail, caps) + BOX_PAD * 2.0 * caps) {
+            if room - laid_w(detail, caps) - BOX_PAD * 2.0 * caps - gap >= 0.0 {
                 1
             } else {
                 2
             }
         }
         Control::Field { .. } => {
-            let room = width - text_w(label, caps).min(width * 0.6) - gap;
-            if room >= MIN_BESIDE * caps { 1 } else { 2 }
+            if room >= MIN_BESIDE * caps {
+                1
+            } else {
+                2
+            }
         }
         Control::Dial { .. } => DIAL_LINES,
     }
@@ -307,21 +376,51 @@ fn line_of(area: &Area, line: usize, lines: usize) -> Area {
     }
 }
 
+/// How many lines of [`CONTROL_LINE`] capitals a control's rectangle holds, as whoever laid
+/// the panel out sized it ([`control_lines`]); one for a rectangle that is not one.
+pub fn lines_in(area: &Area, caps: f32) -> usize {
+    let unit = CONTROL_LINE * caps;
+    if !(area.h.is_finite() && unit.is_finite() && unit > 0.0) {
+        return 1;
+    }
+    ((area.h / unit).round() as usize).max(1)
+}
+
 /// A slider's track in its row: the whole line it lies on, so a press anywhere along it is
-/// the slider's ([`share_at`] reads the pointer's place on it). Beside the label when it
-/// fits between the label and the value, on the second line otherwise.
+/// the slider's ([`share_at`] reads the pointer's place on it). Beside the label and the
+/// value when the row is one line, across the last line otherwise.
 pub fn track(area: &Area, caps: f32, label: &str, detail: &str) -> Area {
-    let slider = Control::Slider {
-        share: 0.0,
-        drag: false,
-    };
-    let lines = control_lines(area.w, caps, label, detail, &slider);
+    let lines = lines_in(area, caps);
     let line = line_of(area, lines, lines);
     let left = area.x + ROW_END * caps;
     let right = area.x + area.w - ROW_END * caps;
     let (x, w) = if lines == 1 {
-        let x = left + label_w(area.w, caps, label, detail) + GAP * caps;
-        (x, right - x - GAP * caps - detail_w(area.w, caps, detail))
+        let x =
+            left + label_w(
+                area.w,
+                caps,
+                label,
+                &Control::Slider {
+                    share: 0.0,
+                    drag: false,
+                },
+            ) + GAP * caps;
+        (
+            x,
+            right
+                - x
+                - GAP * caps
+                - value_w(
+                    area.w,
+                    caps,
+                    label,
+                    detail,
+                    &Control::Slider {
+                        share: 0.0,
+                        drag: false,
+                    },
+                ),
+        )
     } else {
         (left, right - left)
     };
@@ -342,47 +441,72 @@ pub fn share_at(track: &Area, x: f32) -> f32 {
 }
 
 /// The segments of a segmented control in its row: side by side from the row's left on its
-/// second line, each as wide as its word and its padding; when the words do not fit, the
-/// segments share the width. Empty for none.
+/// second line, each as wide as its word and its padding, wrapped to the next line when the
+/// next word does not fit ([`segment_lines`]). Empty for none.
 pub fn segments(area: &Area, caps: f32, segments: &[String]) -> Vec<Area> {
-    if segments.is_empty() {
-        return Vec::new();
-    }
-    let line = line_of(area, 2, 2);
+    let lines = lines_in(area, caps);
     let left = area.x + ROW_END * caps;
     let width = (area.x + area.w - ROW_END * caps - left).max(0.0);
-    let natural: Vec<f32> = segments
+    let mut line = 2;
+    let mut used = 0.0;
+    segments
         .iter()
-        .map(|s| text_w(s, caps) + SEGMENT_PAD * 2.0 * caps)
-        .collect();
-    let total: f32 = natural.iter().sum();
-    let widths = if total <= width {
-        natural
-    } else {
-        vec![width / segments.len() as f32; segments.len()]
-    };
-    let mut x = left;
-    widths
-        .into_iter()
-        .map(|w| {
+        .map(|word| {
+            let w = segment_w(width, caps, word);
+            if used > 0.0 && used + w > width + 0.01 {
+                line += 1;
+                used = 0.0;
+            }
+            let on = line_of(area, line.min(lines), lines);
             let area = Area {
-                x,
-                y: line.y,
+                x: left + used,
+                y: on.y,
                 w,
-                h: line.h,
+                h: on.h,
             };
-            x += w;
+            used += w;
             area
         })
         .collect()
 }
 
-/// A button's box in its row: at the right of its first line, wide as its word and its
-/// padding; on the second line when the label leaves no room.
-pub fn button_box(area: &Area, caps: f32, label: &str, word: &str) -> Area {
-    let lines = control_lines(area.w, caps, label, word, &Control::Button);
+/// A step's two boxes in its row, `−` and `+`, squares of [`STEP_SIDE`] capitals: where a
+/// slider's track would be when the row is one line (the `−` at its left end, the `+` at
+/// its right), and at the right of the last line otherwise.
+pub fn step_boxes(area: &Area, caps: f32, label: &str, detail: &str) -> (Area, Area) {
+    let lines = lines_in(area, caps);
     let line = line_of(area, lines, lines);
-    let w = text_w(word, caps) + BOX_PAD * 2.0 * caps;
+    let side = line.h.min(caps * STEP_SIDE);
+    let y = line.y + (line.h - side) * 0.5;
+    let (x_less, x_more) = if lines == 1 {
+        let t = track(area, caps, label, detail);
+        (t.x, t.x + t.w - side)
+    } else {
+        let right = area.x + area.w - ROW_END * caps;
+        (right - side * 2.0 - GAP * caps * 0.5, right - side)
+    };
+    (
+        Area {
+            x: x_less,
+            y,
+            w: side,
+            h: side,
+        },
+        Area {
+            x: x_more,
+            y,
+            w: side,
+            h: side,
+        },
+    )
+}
+
+/// A button's box in its row: at the right of its last line, wide as its word and its
+/// padding (on the second line when the label leaves no room, which is the row's lines).
+pub fn button_box(area: &Area, caps: f32, word: &str) -> Area {
+    let lines = lines_in(area, caps);
+    let line = line_of(area, lines, lines);
+    let w = laid_w(word, caps) + BOX_PAD * 2.0 * caps;
     let h = line.h.min(caps * 1.8);
     Area {
         x: area.x + area.w - ROW_END * caps - w,
@@ -393,15 +517,14 @@ pub fn button_box(area: &Area, caps: f32, label: &str, word: &str) -> Area {
 }
 
 /// A field's box in its row: from its label to the row's end on the first line, or across
-/// the second when the label leaves no room beside it.
+/// the last line when the label leaves no room beside it.
 pub fn field_box(area: &Area, caps: f32, label: &str) -> Area {
-    let field = Control::Field { caret: None };
-    let lines = control_lines(area.w, caps, label, "", &field);
+    let lines = lines_in(area, caps);
     let line = line_of(area, lines, lines);
     let left = area.x + ROW_END * caps;
     let right = area.x + area.w - ROW_END * caps;
     let x = if lines == 1 {
-        left + text_w(label, caps).min(area.w * 0.6) + GAP * caps
+        left + label_w(area.w, caps, label, &Control::Field { caret: None }) + GAP * caps
     } else {
         left
     };
@@ -513,7 +636,15 @@ fn word_centred(
     room: f32,
     ink: egui::Color32,
 ) {
-    let g = crate::inventory::cut_capped(painter, word, caps, ink, room.max(0.0), usize::MAX);
+    // Whole where it fits; else cut (a cut always ends in an ellipsis, so it is not asked for
+    // first).
+    let room = room.max(0.0);
+    let whole = crate::inventory::galley_capped(painter, word, caps, ink, usize::MAX);
+    let g = if whole.size().x > room {
+        crate::inventory::cut_capped(painter, word, caps, ink, room, usize::MAX)
+    } else {
+        whole
+    };
     let size = g.size();
     let c = area.centre();
     painter.galley(
@@ -541,7 +672,7 @@ fn draw_control(
     if !(area.w.is_finite() && area.h.is_finite() && area.w > 0.0 && area.h > 0.0) {
         return;
     }
-    let lines = control_lines(area.w, caps, &row.text, &row.detail, control) as f32;
+    let lines = lines_in(&area, caps) as f32;
     let line_h = area.h / lines;
     let round = caps * 0.25;
     let role = |which: Role, alpha: f64| color32(theme.palette.colors().role(which, alpha), 1.0);
@@ -561,6 +692,8 @@ fn draw_control(
     let left = area.x + ROW_END * caps;
     let right = area.x + area.w - ROW_END * caps;
     let mid1 = area.y + line_h * 0.5;
+    // The label: whole where it has the room, within the share its control gives it. The
+    // value: what it needs, within what is left of the label.
     let label = |ink: egui::Color32| {
         text_at(
             painter,
@@ -568,31 +701,27 @@ fn draw_control(
             (left, mid1),
             caps,
             ink,
-            label_w(area.w, caps, &row.text, &row.detail),
+            label_w(area.w, caps, &row.text, control),
+        )
+    };
+    let value = |ink: egui::Color32| {
+        text_right_cut(
+            painter,
+            &row.detail,
+            (right, mid1),
+            caps,
+            ink,
+            value_w(area.w, caps, &row.text, &row.detail, control),
         )
     };
     match control {
         Control::Readout => {
             label(dim);
-            text_right_cut(
-                painter,
-                &row.detail,
-                (right, mid1),
-                caps,
-                text,
-                area.w * 0.5,
-            );
+            value(text);
         }
         Control::Slider { share, drag } => {
             label(text);
-            text_right_cut(
-                painter,
-                &row.detail,
-                (right, mid1),
-                caps,
-                if *drag { text } else { dim },
-                detail_w(area.w, caps, &row.detail),
-            );
+            value(if *drag { text } else { dim });
             draw_track(
                 painter,
                 &track(&area, caps, &row.text, &row.detail),
@@ -609,19 +738,40 @@ fn draw_control(
         } => {
             label(text);
             if !row.detail.is_empty() {
-                text_right_cut(painter, &row.detail, (right, mid1), caps, dim, area.w * 0.5);
+                text_right_cut(
+                    painter,
+                    &row.detail,
+                    (right, mid1),
+                    caps,
+                    dim,
+                    value_w(area.w, caps, &row.text, &row.detail, control),
+                );
             }
             let areas = segments(&area, caps, words);
-            if let (Some(first), Some(last)) = (areas.first(), areas.last()) {
-                painter.rect_stroke(
-                    egui::Rect::from_min_max(
-                        egui::Pos2::new(first.x, first.y + caps * 0.15),
-                        egui::Pos2::new(last.x + last.w, last.y + last.h - caps * 0.15),
-                    ),
-                    round,
-                    egui::Stroke::new(FRAME, dim),
-                    egui::StrokeKind::Inside,
-                );
+            // A frame round the segments of each line they take.
+            let mut run = 0;
+            while run < areas.len() {
+                let y = areas.get(run).map(|a| a.y).unwrap_or_default();
+                let end = run
+                    + areas
+                        .iter()
+                        .skip(run)
+                        .take_while(|a| (a.y - y).abs() < 0.01)
+                        .count();
+                if let (Some(first), Some(last)) =
+                    (areas.get(run), areas.get(end.saturating_sub(1)))
+                {
+                    painter.rect_stroke(
+                        egui::Rect::from_min_max(
+                            egui::Pos2::new(first.x, first.y + caps * 0.15),
+                            egui::Pos2::new(last.x + last.w, last.y + last.h - caps * 0.15),
+                        ),
+                        round,
+                        egui::Stroke::new(FRAME, dim),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                run = end.max(run + 1);
             }
             for (i, a) in areas.iter().enumerate() {
                 let word = words.get(i).map(String::as_str).unwrap_or_default();
@@ -651,9 +801,27 @@ fn draw_control(
                 );
             }
         }
+        Control::Step => {
+            label(text);
+            value(dim);
+            let (less, more) = step_boxes(&area, caps, &row.text, &row.detail);
+            for (b, sign) in [(&less, "\u{2212}"), (&more, "+")] {
+                let over = at.is_some_and(|p| b.contains(p));
+                if over {
+                    painter.rect_filled(b.rect(), round, text.linear_multiply(0.12));
+                }
+                painter.rect_stroke(
+                    b.rect(),
+                    round,
+                    egui::Stroke::new(RING, text),
+                    egui::StrokeKind::Inside,
+                );
+                word_centred(painter, sign, b, caps, b.w, text);
+            }
+        }
         Control::Button => {
             label(text);
-            let b = button_box(&area, caps, &row.text, &row.detail);
+            let b = button_box(&area, caps, &row.detail);
             if hovered {
                 painter.rect_filled(b.rect(), round, text.linear_multiply(0.12));
             }
@@ -1139,14 +1307,17 @@ mod tests {
             segments: vec!["hold".into(), "guard".into()],
             lit: Some(0),
         };
-        // A readout is one line; a slider that fits between its label and its value is too.
+        // A readout is one line; a slider is too when its label, its track and its value fit
+        // on the line.
         assert_eq!(
             control_lines(wide, caps, "Health", "95 of 100", &Control::Readout),
             1
         );
+        assert_eq!(control_lines(wide, caps, "Rain", "0 %", &slider(0.5)), 1);
+        // A long value leaves the track too little beside it: the track takes the second line.
         assert_eq!(
             control_lines(wide, caps, "Health", "95 of 100", &slider(0.5)),
-            1
+            2
         );
         // Under a long label, or in a narrow panel, the track takes the second line.
         assert_eq!(
@@ -1164,8 +1335,25 @@ mod tests {
             2
         );
         // A segmented control is two lines: the label with its caption, then its segments; a
-        // dial three.
+        // third when its words do not fit on one line; a dial three.
         assert_eq!(control_lines(wide, caps, "Order", "", &segmented), 2);
+        let formations = Control::Segmented {
+            segments: vec![
+                "none".into(),
+                "line".into(),
+                "wedge".into(),
+                "column".into(),
+            ],
+            lit: None,
+        };
+        assert_eq!(
+            control_lines(wide, caps, "Formation", "mixed", &formations),
+            3
+        );
+        assert_eq!(
+            segment_lines(wide, caps, &["no side".into(), "blue".into()]),
+            1
+        );
         assert_eq!(control_lines(wide, caps, "Wind", "3 m/s", &dial()), 3);
         // A button beside its label, or under a long one; a field from its label to the row's
         // end, or under a label that leaves no room.
@@ -1214,6 +1402,255 @@ mod tests {
         }
     }
 
+    /// What [`paint`] drew of a panel's words, with the engine's fonts and no GPU: the texts
+    /// of its galleys.
+    fn painted(frame: &PanelFrame) -> Vec<String> {
+        let ctx = crate::ui::engine_context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 540.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            paint(&ui.painter().clone(), frame, &Theme::default())
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How wide the engine's font draws `word` with capitals `caps` tall.
+    fn drawn_w(word: &str, caps: f32) -> f32 {
+        let ctx = crate::ui::engine_context();
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            width = ui
+                .painter()
+                .layout_no_wrap(
+                    word.into(),
+                    crate::ui::font_id(crate::ui::Face::Body, caps),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x;
+        });
+        output.textures_delta.clear();
+        width
+    }
+
+    #[test]
+    fn a_control_word_is_never_cut_where_it_was_laid_out_to_fit() {
+        // The words of the inspector and of the world panel, in English and in nl-BE: what
+        // the font draws is never wider than what a control gives them ([`laid_w`]).
+        let words = [
+            "Entity",
+            "Name",
+            "Health",
+            "Side",
+            "Order",
+            "Alertness",
+            "Stance",
+            "Group",
+            "Formation",
+            "Time of day",
+            "Rain",
+            "Mist",
+            "Clouds",
+            "Wind",
+            "Sight",
+            "100 of 100",
+            "14:00",
+            "3 m/s",
+            "hold",
+            "guard",
+            "safe",
+            "aware",
+            "combat",
+            "stand",
+            "crouch",
+            "prone",
+            "none",
+            "line",
+            "wedge",
+            "column",
+            "no side",
+            "blue",
+            "start",
+            "stop",
+            "mixed",
+            "Entiteit",
+            "Naam",
+            "Gezondheid",
+            "Kant",
+            "Alertheid",
+            "Houding",
+            "Groep",
+            "Formatie",
+            "Tijd van de dag",
+            "Regen",
+            "Wolken",
+            "Zicht",
+            "starten",
+            "stoppen",
+            "gemengd",
+            "houden",
+            "bewaken",
+            "veilig",
+            "alert",
+            "gevecht",
+            "staan",
+            "hurken",
+            "liggen",
+            "geen",
+            "lijn",
+            "wig",
+            "kolom",
+            "geen kant",
+            "open",
+            "done",
+            "failed",
+        ];
+        for caps in [9.0, 11.88, 16.0] {
+            for word in words {
+                let drawn = drawn_w(word, caps);
+                assert!(
+                    drawn <= laid_w(word, caps),
+                    "{word:?} at {caps}: drawn {drawn}, laid out {}",
+                    laid_w(word, caps)
+                );
+            }
+        }
+        // The inspector of one character at 960 x 540, as the mode lays it out: no word of it
+        // is cut, the labels whole, the segments' words whole.
+        let caps = 11.88;
+        let (x, y, w) = (19.836, 29.16, 202.344);
+        let rows: Vec<(&str, &str, Control)> = vec![
+            ("Entity", "Alpha 1 · entity 4", Control::Readout),
+            ("Name", "Alpha 1", Control::Field { caret: None }),
+            ("Health", "100 of 100", slider(1.0)),
+            (
+                "Side",
+                "blue",
+                Control::Segmented {
+                    segments: vec!["no side".into(), "blue".into()],
+                    lit: Some(1),
+                },
+            ),
+            (
+                "Order",
+                "hold",
+                Control::Segmented {
+                    segments: vec!["hold".into(), "guard".into()],
+                    lit: Some(0),
+                },
+            ),
+            (
+                "Alertness",
+                "safe",
+                Control::Segmented {
+                    segments: vec!["safe".into(), "aware".into(), "combat".into()],
+                    lit: Some(0),
+                },
+            ),
+            (
+                "Stance",
+                "stand",
+                Control::Segmented {
+                    segments: vec!["stand".into(), "crouch".into(), "prone".into()],
+                    lit: Some(0),
+                },
+            ),
+            ("Group", "none", Control::Field { caret: None }),
+            (
+                "Formation",
+                "none",
+                Control::Segmented {
+                    segments: vec![
+                        "none".into(),
+                        "line".into(),
+                        "wedge".into(),
+                        "column".into(),
+                    ],
+                    lit: None,
+                },
+            ),
+        ];
+        let mut at = y;
+        let mut rows = rows
+            .into_iter()
+            .map(|(label, detail, control)| {
+                let h =
+                    CONTROL_LINE * caps * control_lines(w, caps, label, detail, &control) as f32;
+                let row = PanelRow {
+                    id: format!("row:{label}"),
+                    area: Area { x, y: at, w, h },
+                    text: label.into(),
+                    detail: detail.into(),
+                    kind: PanelRowKind::Control {
+                        focused: false,
+                        control,
+                    },
+                };
+                at += h + caps * 0.08;
+                row
+            })
+            .collect::<Vec<_>>();
+        let frame = PanelFrame {
+            panels: vec![Panel {
+                area: Area {
+                    x: 11.52,
+                    y,
+                    w: 218.976,
+                    h: at - y + caps,
+                },
+                title: "Inspector".into(),
+                caps,
+                rows: std::mem::take(&mut rows),
+            }],
+            pointer: None,
+        };
+        let texts = painted(&frame);
+        for word in [
+            "Health",
+            "Alertness",
+            "Formation",
+            "100 of 100",
+            "no side",
+            "blue",
+            "hold",
+            "guard",
+            "safe",
+            "aware",
+            "combat",
+            "stand",
+            "crouch",
+            "prone",
+            "none",
+            "line",
+            "wedge",
+            "column",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == word),
+                "{word:?} is drawn whole; drawn: {texts:?}"
+            );
+        }
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.ends_with('\u{2026}') && !t.contains("·")),
+            "nothing but the entity's long readout is cut: {texts:?}"
+        );
+    }
+
     #[test]
     fn the_parts_of_a_control_lie_in_its_row_and_follow_its_lines() {
         let caps = 11.9;
@@ -1225,10 +1662,9 @@ mod tests {
         };
         // A slider beside its label: the track lies right of the label and left of the value,
         // inside the row, and is as wide as it needs to be.
-        let t = track(&row, caps, "Health", "95 of 100");
+        let t = track(&row, caps, "Rain", "0 %");
         assert!(
-            t.x > row.x + text_w("Health", caps)
-                && t.x + t.w < row.x + row.w - text_w("95 of 100", caps),
+            t.x > row.x + text_w("Rain", caps) && t.x + t.w < row.x + row.w - text_w("0 %", caps),
             "{t:?}"
         );
         assert!(t.y >= row.y && t.y + t.h <= row.y + row.h, "{t:?}");
@@ -1247,39 +1683,60 @@ mod tests {
         let t2 = track(&two, caps, "Alertness and the weather of the hour", "100 %");
         assert!(t2.y >= row.y + CONTROL_LINE * caps && t2.w > t.w, "{t2:?}");
         // The segments lie side by side from the row's left, each as wide as its word and its
-        // padding, the last inside the row, all on the second line.
+        // padding, on the lines after the label, wrapping when the next word does not fit;
+        // the last inside the row.
         let words = ["none", "line", "wedge", "column"].map(String::from);
         let seg = Area {
-            h: CONTROL_LINE * caps * 2.0,
+            h: CONTROL_LINE * caps * 3.0,
             ..row
         };
         let areas = segments(&seg, caps, &words);
         assert_eq!(areas.len(), 4);
         assert!(
-            (areas[0].x - (seg.x + ROW_END * caps)).abs() < 0.01,
-            "{:?}",
-            areas[0]
+            (areas[0].x - (seg.x + ROW_END * caps)).abs() < 0.01
+                && (areas[1].x - areas[0].x - areas[0].w).abs() < 0.01
+                && (areas[2].x - areas[1].x - areas[1].w).abs() < 0.01,
+            "side by side from the row's left: {:?}",
+            &areas[..3]
         );
-        for pair in areas.windows(2) {
-            assert!((pair[0].x + pair[0].w - pair[1].x).abs() < 0.01, "{pair:?}");
-            assert!(pair[0].y >= seg.y + CONTROL_LINE * caps, "{pair:?}");
+        assert!(
+            (areas[0].y - (seg.y + CONTROL_LINE * caps)).abs() < 0.01
+                && (areas[1].y - areas[0].y).abs() < 0.01
+                && (areas[2].y - areas[0].y).abs() < 0.01,
+            "three share the second line: {:?}",
+            &areas[..3]
+        );
+        assert!(
+            (areas[3].y - (seg.y + CONTROL_LINE * caps * 2.0)).abs() < 0.01
+                && (areas[3].x - (seg.x + ROW_END * caps)).abs() < 0.01,
+            "the last takes the third, from the row's left: {:?}",
+            areas[3]
+        );
+        for last in [&areas[2], &areas[3]] {
+            assert!(
+                last.x + last.w <= seg.x + seg.w - ROW_END * caps + 0.01,
+                "{last:?}"
+            );
         }
-        let last = areas[3];
-        assert!(
-            last.x + last.w <= seg.x + seg.w - ROW_END * caps + 0.01,
-            "{last:?}"
-        );
         assert!(areas[0].w > areas[1].w, "a longer word is a wider segment");
-        // Too narrow for the words: the segments share the width, none past the row's end.
-        let short = Area { w: 100.0, ..seg };
-        let shared = segments(&short, caps, &words);
+        // Too narrow for a word: its segment is the row's width, none past the row's end.
+        let short = Area {
+            w: 40.0,
+            h: CONTROL_LINE * caps * 3.0,
+            ..seg
+        };
+        let two = ["hold", "guard"].map(String::from);
+        let shared = segments(&short, caps, &two);
         assert!(
-            shared[3].x + shared[3].w <= short.x + short.w - ROW_END * caps + 0.01,
+            shared[1].x + shared[1].w <= short.x + short.w - ROW_END * caps + 0.01,
             "{shared:?}"
         );
-        assert!((shared[0].w - shared[3].w).abs() < 0.01, "{shared:?}");
+        assert!(
+            (shared[0].w - shared[1].w).abs() < 0.01 && shared[1].y > shared[0].y,
+            "{shared:?}"
+        );
         // A button at the right of its line, a field from its label to the row's end.
-        let b = button_box(&row, caps, "Timer `bell`", "start");
+        let b = button_box(&row, caps, "start");
         assert!(
             (b.x + b.w - (row.x + row.w - ROW_END * caps)).abs() < 0.01
                 && b.y >= row.y
