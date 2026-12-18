@@ -329,6 +329,11 @@ fn the_screen_nothing_selected_a_selection_an_order_the_keys_and_in_dutch() {
         );
         soldiers.push(id);
     }
+    // The picture's size reaches the mode with a cursor event (one on open ground, far from
+    // every character): the badges are laid out before the plates are taken, so they change
+    // nothing between two of them.
+    game.cursor(5.0, 40.0, SIZE[0], SIZE[1]);
+    frames(&mut game, 2);
     // The world stands still while the plates are taken: what changes between two of them is
     // the screen's.
     press(&mut game, Input::KeyP);

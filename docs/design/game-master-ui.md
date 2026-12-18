@@ -230,7 +230,9 @@ What the world holds is read from the shown world every frame, as the rings are 
 `team:` tag, as the inspector reads it, `attributes.rs:167-180`), health, order, group, stance.
 One scan a second lists the characters in view and reads what only the simulation knows from one
 `gm.overview {near, radius_m}` ask: the brain's state, the target, whether an agent took the
-character over, being down and the clock of it. Today the panel asks once per selected character
+character over, being down and the clock of it. The scan comes again at the first frame after the
+picture's size arrives or changes (it reaches the mode with a cursor event), so the badges are
+there from the first frame the window has a size. Today the panel asks once per selected character
 (`read_panel`, `lib.rs:567-605`); this is one ask for all of them, refreshed as `PANEL_REFRESH_S`
 says (`lib.rs:69`). A world with more characters than the answer lists says how many it does not.
 Counted, as a hot path is (`AGENTS.md` rule 18): one ask a second, at most 200 badges of at most

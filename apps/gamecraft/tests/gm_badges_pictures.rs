@@ -312,6 +312,11 @@ fn badges_near_and_far_with_two_sides_two_groups_one_down_and_a_hover() {
         )
         .unwrap();
     frames(&mut game, 2);
+    // The picture's size reaches the mode with a cursor event, as a window's does within its
+    // first frame (here one on open ground, far from every character): the badges are laid
+    // out from the next frame on, and the asks are counted from there, one a second.
+    game.cursor(5.0, 40.0, SIZE[0], SIZE[1]);
+    frames(&mut game, 2);
 
     let draw = |game: &mut Game, view: &mut GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());

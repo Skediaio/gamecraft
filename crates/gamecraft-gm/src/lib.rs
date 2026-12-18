@@ -1522,6 +1522,11 @@ impl Gm {
     /// The cursor moved.
     fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64, ctx: &mut Ctx<'_>) {
         if let Some(size) = clean_size(width, height) {
+            if size != self.size {
+                // The picture's size arrived or changed: the badges list the characters in
+                // view again at the next frame.
+                self.picture_resized();
+            }
             self.size = size;
         }
         let Some(at) = clean_point(x, y) else {

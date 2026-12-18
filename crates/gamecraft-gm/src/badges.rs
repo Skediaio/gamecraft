@@ -9,7 +9,8 @@
 //! health, order, group. What only the simulation knows (the brain's state, being down and
 //! its clock, whether an agent took the character over) comes from one `gm.overview` ask a
 //! second for all of them, round the camera. A scan a second lists the characters in view,
-//! the teams and the groups. Both are counted ([`Gm::overview_asks`]; AGENTS.md rule 18),
+//! the teams and the groups, and once more at the first frame after the picture's size
+//! arrives or changes. Both are counted ([`Gm::overview_asks`]; AGENTS.md rule 18),
 //! and what is not drawn is counted too ([`Gm::not_marked`]): the cap of [`MAX_BADGES`] and
 //! the badges that find no room are never a silent cut.
 //!
@@ -531,6 +532,13 @@ impl Gm {
         self.badges.shown = shown;
     }
 
+    /// The picture's size arrived or changed (the window hands it over with a cursor event,
+    /// [`Gm::cursor`]): the characters in view are listed again at the next frame, not when
+    /// the second of the scan is up. Until the mode has a size nothing is in view.
+    pub(crate) fn picture_resized(&mut self) {
+        self.badges.scanned_at_s = None;
+    }
+
     /// The badges as last laid out for a click: what the window drew before this frame.
     pub fn badge_frame(&self) -> &OverlayFrame {
         &self.badges.frame
@@ -576,9 +584,10 @@ impl Gm {
         )
     }
 
-    /// Each frame in the camera: once a second the characters in view are listed and
-    /// `gm.overview` asked round the camera; the pointer's badge is found on the frame laid
-    /// out before, and the frame is laid out again for the next click and hover.
+    /// Each frame in the camera: once a second, and at the first frame after the picture's
+    /// size arrived or changed, the characters in view are listed and `gm.overview` asked
+    /// round the camera; the pointer's badge is found on the frame laid out before, and the
+    /// frame is laid out again for the next click and hover.
     pub(crate) fn badges_frame(&mut self, ctx: &mut Ctx<'_>) {
         if !self.state.is_camera() {
             self.badges.frame = OverlayFrame::default();
@@ -1943,5 +1952,72 @@ mod tests {
         );
         assert!(under_strip > 0, "under the top strip: {under_strip}");
         assert!(under_panel > 0, "under the left panel: {under_panel}");
+    }
+
+    #[test]
+    fn the_badges_come_at_the_first_frame_after_the_picture_has_a_size() {
+        // The scan lists the characters in view with the picture's size, which the window
+        // hands over with a cursor event. Until the mode has one nothing is in view: a frame
+        // scans nothing, and without more that would stand for the second the scan waits.
+        // When the size arrives, or changes, the next frame lists the characters again.
+        let mut session = Session::new(world());
+        session.run("sim.start", &json!({})).unwrap();
+        let mut gm = Gm::new(true);
+        let cursor = |gm: &mut Gm, session: &mut Session, at: [f64; 2], size: [f64; 2]| {
+            let mut ctx = Ctx {
+                session,
+                view: view(),
+            };
+            let _ = gm.handle(
+                Event::Cursor {
+                    x: at[0],
+                    y: at[1],
+                    width: size[0],
+                    height: size[1],
+                },
+                &mut ctx,
+            );
+        };
+        {
+            let mut ctx = Ctx {
+                session: &mut session,
+                view: view(),
+            };
+            let _ = gm.handle(Event::Command(Command::Toggle), &mut ctx);
+        }
+        assert_eq!(gm.state(), State::Camera);
+        gm.look_from(DVec3::new(0.0, 25.0, 8.0), DVec3::new(0.0, 0.0, 0.0));
+        tick(&mut gm, &mut session, 0.5);
+        assert_eq!(
+            gm.overview_asks(),
+            0,
+            "nothing asked while nothing is in view"
+        );
+        assert!(overlay(&gm, &session).is_empty(), "no picture, no badges");
+        // The size arrives with the first cursor event: the next frame lays the badges out.
+        cursor(&mut gm, &mut session, [0.0, 0.0], SIZE);
+        tick(&mut gm, &mut session, 0.1);
+        assert_eq!(
+            overlay(&gm, &session).badges.len(),
+            5,
+            "four characters and a group, at once"
+        );
+        assert_eq!(gm.overview_asks(), 1);
+        // Then the scan keeps its second.
+        tick(&mut gm, &mut session, 0.5);
+        assert_eq!(gm.overview_asks(), 1);
+        cursor(&mut gm, &mut session, [10.0, 10.0], SIZE);
+        tick(&mut gm, &mut session, 0.1);
+        assert_eq!(gm.overview_asks(), 1, "the same size asks nothing");
+        tick(&mut gm, &mut session, 0.6);
+        assert_eq!(gm.overview_asks(), 2, "the second is up");
+        // A new size: the window was made bigger or smaller; the next frame lists again.
+        cursor(&mut gm, &mut session, [10.0, 10.0], [1280.0, 720.0]);
+        tick(&mut gm, &mut session, 0.1);
+        assert_eq!(
+            gm.overview_asks(),
+            3,
+            "a new size lists the characters again"
+        );
     }
 }
