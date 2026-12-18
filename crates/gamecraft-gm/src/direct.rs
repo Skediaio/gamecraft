@@ -12,6 +12,7 @@ use crate::world_panel;
 use crate::{Ctx, Gm, PANEL_REFRESH_S};
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
+use gamecraft_project::locale::Translate;
 use gamecraft_render::Tracer;
 use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
@@ -78,6 +79,8 @@ pub(crate) struct Direct {
     overview: Value,
     teams: Vec<String>,
     read_at_s: Option<f64>,
+    /// The fields of every component type (`component.list`), read once; empty until then.
+    specs: crate::attributes::Specs,
 }
 
 impl Direct {
@@ -140,7 +143,8 @@ impl Gm {
             .then_some(self.direct.above_m)
     }
 
-    /// The rows of the open panel, for `world`.
+    /// The rows of the open panel, for `world`, in English (the console's and the page
+    /// corner's text).
     pub fn panel_rows(&self, world: &World) -> Vec<Row> {
         match self.direct.panel {
             Panel::Closed => Vec::new(),
@@ -148,6 +152,22 @@ impl Gm {
                 attributes::rows(world, self.selection.as_slice(), &self.direct.teams)
             }
             Panel::World => world_panel::rows(&self.direct.overview),
+        }
+    }
+
+    /// The rows of the open panel in the language `texts` gives, each with its control: the
+    /// screen lays them out as controls and sends what they say.
+    pub(crate) fn panel_controls(&self, world: &World, texts: &dyn Translate) -> Vec<Row> {
+        match self.direct.panel {
+            Panel::Closed => Vec::new(),
+            Panel::Inspector => attributes::controls(
+                world,
+                self.selection.as_slice(),
+                &self.direct.teams,
+                &self.direct.specs,
+                texts,
+            ),
+            Panel::World => world_panel::controls(&self.direct.overview, texts),
         }
     }
 
@@ -218,7 +238,7 @@ impl Gm {
     }
 
     /// Reads what the world panel shows, the sides and the groups of the world.
-    fn read_world(&mut self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn read_world(&mut self, ctx: &mut Ctx<'_>) {
         let params = json!({"near": NOWHERE, "radius_m": 1.0});
         match ctx.session.run("gm.overview", &params) {
             Ok(answer) => {
@@ -236,6 +256,12 @@ impl Gm {
                 self.direct.overview = answer;
             }
             Err(e) => self.tell(format!("Error: {e}")),
+        }
+        // What a component's fields are, once: the inspector's rows of them.
+        if self.direct.specs.is_empty()
+            && let Ok(list) = ctx.session.run("component.list", &json!({}))
+        {
+            self.direct.specs = crate::attributes::specs_of(&list);
         }
         let world = ctx.session.current_world();
         self.direct.groups =

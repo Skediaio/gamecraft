@@ -407,9 +407,11 @@ fn two_groups_with_queued_waypoints_the_inspector_and_the_world_panel() {
         );
     }
 
-    // The inspector on one soldier: I, down to its health, two steps less.
+    // The inspector on one soldier: I, down to its health (under the name, a field since
+    // card 4), two steps less.
     select(&mut game, &alpha[..1]);
     press(&mut game, Input::KeyI);
+    press(&mut game, Input::ArrowDown);
     press(&mut game, Input::ArrowDown);
     press(&mut game, Input::ArrowLeft);
     press(&mut game, Input::ArrowLeft);
