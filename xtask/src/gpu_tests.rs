@@ -223,11 +223,19 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "effect_pictures", 110),
     gpu("gamecraft", "far_levels", 78),
     gpu("gamecraft", "frame_bench", 0),
+    // Three pictures of 960x540 of the game master's badges (near, far, and the same frame
+    // without them) in one test, each drawn twice with 125 frames of the world between: 48 to
+    // 90 s on the build server's software adapter. An estimate at that; its first gate in CI
+    // replaces it with what it reports.
+    gpu("gamecraft", "gm_badges_pictures", 90),
     // Five pictures of 960x540 of the game master's steering (two groups, their waypoints, the
     // inspector and the world panel) in one test: 100 s on the build server's software adapter,
     // beside `gm_pictures`' 210 s for its 53 s. An estimate at that; its first gate in CI
     // replaces it with what it reports.
     gpu("gamecraft", "gm_direct_pictures", 25),
+    // Five stills of 960x540 of the game master's screen (nothing selected, a selection, an
+    // order's journal line, the keys panel, nl-BE): an estimate until its first gate in CI.
+    gpu("gamecraft", "gm_frame_pictures", 20),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),
@@ -331,6 +339,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
     ("gamecraft", "obstruct"),
+    ("gamecraft", "stderr_pipe"),
     ("gamecraft-cli", "bake"),
     ("gamecraft-cli", "bake_terrain"),
     ("gamecraft-cli", "bridge"),

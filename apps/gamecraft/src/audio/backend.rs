@@ -942,7 +942,9 @@ impl Cpal {
                     && !*told
                 {
                     *told = true;
-                    eprintln!("sound: the output device went wrong, silence until it is back: {e}");
+                    crate::say!(
+                        "sound: the output device went wrong, silence until it is back: {e}"
+                    );
                 }
             }
         };

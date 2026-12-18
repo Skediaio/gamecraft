@@ -31,7 +31,7 @@ mod far_levels {
 
         fn store(&mut self, name: &str, bytes: &[u8]) {
             if let Err(e) = gamecraft_automation::far_cache::store(&self.cache, name, bytes) {
-                eprintln!("GameCraft: a cooked far level was not kept: {e}");
+                crate::say!("GameCraft: a cooked far level was not kept: {e}");
             }
         }
 
@@ -498,11 +498,12 @@ impl GameView {
         game.apply_ui(&mut self.renderer);
         game.apply_fonts(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
-        // While the game master's camera is up, its panel stands in the HUD's place (to the
-        // right of the catalog while that is shown).
-        let hud = match game.gm_hud_frame(width, height) {
-            Some(panel) => Some(panel),
-            None => game.hud_frame(),
+        // While the game master directs, the screen's panels stand in the HUD's place
+        // (`game/gm.rs`); the character is parked and shows nothing of its own.
+        let hud = if game.gm_directing() {
+            None
+        } else {
+            game.hud_frame()
         };
         self.renderer.set_hud(hud);
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
@@ -510,7 +511,11 @@ impl GameView {
             .set_inventory(game.inventory_frame(width, height));
         // The menu, in the HUD's place while one is open (`game/menu.rs`).
         self.renderer.set_menu(game.menu_frame(width, height));
+        // The game master's screen over them all, at the edges of the picture.
         self.renderer.set_panels(game.gm_panels(width, height));
+        // The game master's badges over the characters in view, and their lines.
+        self.renderer
+            .set_overlay(game.gm_overlay(&world, width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

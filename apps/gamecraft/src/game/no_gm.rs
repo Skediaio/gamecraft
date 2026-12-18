@@ -50,15 +50,6 @@ impl Game {
     /// Nothing.
     pub(super) fn gm_release_mouse(&mut self) {}
 
-    /// No panel.
-    pub fn gm_hud_frame(
-        &self,
-        _width: u32,
-        _height: u32,
-    ) -> Option<gamecraft_render::hud::HudFrame> {
-        None
-    }
-
     /// No free camera.
     pub(super) fn gm_camera(&self) -> Option<Camera> {
         None
@@ -86,6 +77,11 @@ impl Game {
 
     /// No mode.
     pub fn game_master(&self) -> Option<&std::convert::Infallible> {
+        None
+    }
+
+    /// No mode.
+    pub fn game_master_mut(&mut self) -> Option<&mut std::convert::Infallible> {
         None
     }
 
@@ -123,6 +119,11 @@ impl Game {
         String::new()
     }
 
+    /// Never: no mode, no screen.
+    pub fn gm_directing(&self) -> bool {
+        false
+    }
+
     /// The mode's panels: none without the mode.
     pub fn gm_panels(
         &self,
@@ -135,5 +136,15 @@ impl Game {
     /// Nothing is drawn.
     pub fn gm_markers(&self, _shown: &World) -> Vec<Tracer> {
         Vec::new()
+    }
+
+    /// No badges without the mode.
+    pub fn gm_overlay(
+        &self,
+        _shown: &World,
+        _width: u32,
+        _height: u32,
+    ) -> Option<gamecraft_render::overlay::OverlayFrame> {
+        None
     }
 }

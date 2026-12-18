@@ -42,7 +42,7 @@ What is left, per milestone (the details are in each section):
 | Milestone | State | What is left |
 |---|---|---|
 | M0 Foundation | done 2026-11-18 | |
-| M1 Walk | almost done | a real native window tried by a person |
+| M1 Walk | almost done; its diagnostics survive a standard error nobody reads (2026-12-18) | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a ring mount a gunner traverses and fires from a seat, with `vehicle.aim` and its nodes drawn where the simulation has them (2026-12-07), a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); step 4, soft ground: a wheel sinks by Bekker's relation under its load, the soil caps its grip, its rut is a resistance, the ruts are a layer of the running world that a kept run leaves in the document and the ground queries and the renderer read, and the self-aligning moment is read (2026-12-06); vehicle dynamics step 8, a steering that is a state the tyres' self-aligning moment moves when the driver lets go, and a handbrake turn (2026-12-09); a wet surface that dries: the ground's `wetness` follows the rain at the world's rates while it plays, and every tyre reads it (2026-12-09); a character picks up, charges and throws a body (2026-12-05); any entity can belong to another and the tick carries a mover's children: `entity.add` below a `parent`, `entity.attach`, `entity.detach` (2026-12-08); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06); the vehicle sprint (2026-12-08): a heavy 4x4 as data drives and turns within its oracles, and a player drives it from the window (the driving keys, seats with doors, a seat's eye and the vehicle's orbit as cameras, a dashboard on the built-in HUD (since the same day over a picture whose camera follows the vehicle too: `view.render`'s `hud` shows the seated character's), and since the follow-up of the same day a seated pose made from the skeleton and the seat's eye as the simulation's); a vehicle takes hits by zone, with armour from data, a flat tyre, a dead engine, a leaking tank and `vehicle.repair` (2026-12-08); a seat's `weapons` says whether the one in it may use the weapon it carries of its own (2026-12-09); a body's `centre_of_mass_offset_m` moves its centre of mass, and so a vehicle's, to tune its pitch under braking, its dive measured against the springs' closed form while the car rolls (2026-12-09) | vehicle dynamics step 5, a game that shows it: Ridgeback Run, one lap on gravel, grass and mud, dry and in the rain, its laps bit-exact natively and as wasm (2026-12-08); the rest of step 8 as the example games ask for it |
@@ -269,6 +269,8 @@ it when it does, and every frame compares the surface with the window's size (`S
 `apps/gamecraft/src/app.rs`). Before, about half the browser runs stayed at 1×1 and showed one stretched pixel, which
 failed the `browser-smoke` job.
 
+The window's lines on standard error go through `say!` (`apps/gamecraft/src/diag.rs`) since 2026-12-18: `eprintln!` panics when the write fails, so a window whose standard error was a pipe nobody reads died on its first line with exit 101, an option it did not know or a world it could not open. Now the line is let go; the usage and the version, on a standard output a shell stopped reading, end with 1 and the error told instead of a panic in `println!`; and `apps/gamecraft/tests/stderr_pipe.rs` starts the program with such a pipe, so every write fails on every machine alike.
+
 
 A person and an agent are in the same world, in a window and in the browser.
 
@@ -317,7 +319,22 @@ Shift queues, the waypoints of the selection drawn as one chain a group, dragged
 with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
 world panel as rows that change through commands, drawn in the picture. Open: a hold for a
 time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
-count of a magazine, the panels as a side panel of the menu system, a click on a row.
+count of a magazine, the panels as controls (the side panel exists since the placing half,
+grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
+layout), a click on a row.
+
+Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
+cards, 1, the frame, and 2, the badges, are built, 2026-12-18: the strips, the chips, the journal
+line and the left panels as rows, and the badges over the characters in view that stay out of the
+screen's rectangles; cards 3 to 5 are not): the screen as data the mode lays out and the renderer
+paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
+world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
+order state, health, group); an order bar at the cursor on a held right button, the formation and
+its ways previewed before the click (`query.plan`, new); the inspector and the world panel as
+sliders, segmented controls, buttons and a dial, each with its key; a catalog of tiles with a
+picture the engine renders (`prefab.picture`, new), a ghost whose heading reads from the side, and
+the reason a place is refused at the cursor. The panels are grown from `gamecraft_render::panel`,
+not from the menu system's layout. In five cards, in that file's *The steps*.
 
 Scenarios, and the game master who steers them.
 

@@ -12,7 +12,9 @@ use gamecraft_world::{Component, Prefab as WorldPrefab, World};
 /// The panel's place in the window, as shares of its width and height.
 const LEFT: f64 = 0.012;
 const TOP: f64 = 0.07;
-const WIDTH: f64 = 0.27;
+/// The panel ends where the screen keeps its middle clear ([`crate::KEEP_CLEAR`], a
+/// quarter of the width in), so it never covers the world the game master directs.
+const WIDTH: f64 = 0.236;
 const HEIGHT: f64 = 0.86;
 /// The height of the capitals of a row, as a share of the window's height.
 const CAPS: f64 = 0.02;
@@ -148,7 +150,7 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
     }
-    let caps = h * CAPS;
+    let caps = (h * CAPS).max(crate::screen::MIN_CAPS_PX);
     let row_h = caps * ROW;
     let pad = caps * PAD;
     let area = Area {

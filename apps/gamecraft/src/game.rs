@@ -895,13 +895,13 @@ impl Game {
                 let mut audio = Audio::new(bank, backend);
                 audio.set_music_loader(loader);
                 self.set_audio(audio);
-                eprintln!("sound: through {name}");
+                crate::say!("sound: through {name}");
             }
             Err(why) => {
                 let mut audio = Audio::silent(bank);
                 audio.set_music_loader(loader);
                 self.set_audio(audio);
-                eprintln!("sound: {why}");
+                crate::say!("sound: {why}");
             }
         }
     }
@@ -1206,7 +1206,9 @@ impl Game {
             match std::fs::read(assets.join(path)) {
                 Ok(bytes) => self.assets.push((path.clone(), bytes)),
                 Err(e) => {
-                    eprintln!("GameCraft: the font {path} of the bundled game cannot be read: {e}")
+                    crate::say!(
+                        "GameCraft: the font {path} of the bundled game cannot be read: {e}"
+                    );
                 }
             }
         }

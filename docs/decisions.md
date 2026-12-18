@@ -8,6 +8,30 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-18: A badge stays out of the game master's screen: the strips and the open panel are in its way, and what finds no room is counted
+
+Card 1 of the game master's screen (the frame: the strips, the chips, the left panels) and
+card 2 (the badges) were built at the same time on two branches. Merged, the renderer paints
+the screen over the badges and a press on a strip or on a panel is the panel's
+(`Gm::pointer_on_panel`), so a badge under one was half hidden and its click went to the
+screen. The batch's brief said the badges must stay out of the frame's rectangles. Decided for
+the release line `local/batch16` by the batch's worker and marked UNSURE in its report:
+
+- **The screen's rectangles are in the way before any badge is** (`crates/gamecraft-gm/src/badges.rs`:
+  what a badge must not overlap starts with the rectangles of `Gm::panels`, grown by the room a
+  click has). A badge steps over a strip or a panel as over another badge, with its stem to
+  its head; a character behind the left panel, or under the top strip, finds no room above
+  and is counted as not marked (`Gm::not_marked`), never drawn under the screen. A name line
+  is as wide as its text there, as it is between badges: a selected character just to the
+  right of the left panel can lose its badge where its name line would reach under the panel.
+- **Proved** by `no_badge_enters_the_screen_s_strips_or_panels` (`gamecraft-gm`): 448 views
+  (nothing, the inspector, the world panel and the keys panel open; every pitch from straight
+  down to nearly level near, and from 150 m up beside the characters far), and no badge's
+  click room shares a pixel with the screen.
+
+Not chosen: leaving a badge under a panel, hidden (a silent cut, and its click the panel's);
+stepping sideways (the design's rule is up, with a stem, `design/game-master-ui.md`, §2).
+
 ### 2026-12-18: The game master's lines of text stand to the right of the catalog while it is shown
 
 Both halves of the sprint put their panel at the left of the picture: the steering its lines
