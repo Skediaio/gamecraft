@@ -30,6 +30,7 @@ mod dive;
 mod doors;
 mod down_after;
 mod drivetrain;
+mod edit_cmds;
 mod effects;
 mod endless_stock;
 mod entity_cmds;
