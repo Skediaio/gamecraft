@@ -61,6 +61,16 @@ pub const HASH_KEEP_TICKS: u64 = 60;
 /// acknowledged for longer is beyond the barrier anyway.
 pub const MAX_INPUT_TICKS_PER_PACKET: u64 = 128;
 
+/// The ticks a peer keeps the records of its confirmed ticks for, for a peer that joins
+/// late: ten minutes at sixty ticks a second. Past it the records are not kept and a late
+/// join is refused, naming the tick.
+pub const MAX_LATE_JOIN_TICKS: u64 = 36_000;
+
+/// Whether the records of tick `tick` are kept for a late join.
+pub fn log_keeps(tick: u64) -> bool {
+    tick <= MAX_LATE_JOIN_TICKS
+}
+
 /// The settings of a session, the same on every peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -197,6 +207,8 @@ pub struct RollbackStats {
     pub bad_packets: u64,
     /// The packets of a tick a newer packet covered already.
     pub stale_packets: u64,
+    /// The ticks a late joiner stepped again from the records of the confirmed ticks.
+    pub catch_up_ticks: u64,
 }
 
 /// What this peer knows of one other peer.
@@ -315,6 +327,13 @@ pub struct Rollback {
     hashes: BTreeMap<u64, u64>,
     /// The newest confirmed tick and its hash, once there is one.
     confirmed: Option<ConfirmedHash>,
+    /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
+    /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
+    stepped: BTreeMap<u64, Vec<EntityInput>>,
+    /// The records of every confirmed tick, by tick, while [`log_keeps`] them: a confirmed
+    /// tick cannot change, so a peer that joins late steps them from tick 0 and lands on the
+    /// same state ([`Session::rollback_catch_up`]). Only ticks with a record are listed.
+    log: BTreeMap<u64, Vec<EntityInput>>,
     inbox: Vec<(usize, PeerPacket)>,
     outbox: Vec<(usize, PeerPacket)>,
     stats: RollbackStats,
@@ -383,6 +402,8 @@ impl Rollback {
             ring,
             hashes: BTreeMap::new(),
             confirmed: None,
+            stepped: BTreeMap::new(),
+            log: BTreeMap::new(),
             inbox: Vec::new(),
             outbox: Vec::new(),
             stats: RollbackStats::default(),
@@ -455,6 +476,84 @@ impl Rollback {
     /// The newest tick every peer's input is known for, once all the peers joined.
     pub fn confirmed_tick(&self) -> Option<u64> {
         self.confirmed.map(|confirmed| confirmed.tick)
+    }
+
+    /// The newest confirmed tick with the state hash of it: what a late joiner replays to.
+    pub fn confirmed(&self) -> Option<ConfirmedHash> {
+        self.confirmed
+    }
+
+    /// The records of the confirmed ticks from `from_tick` on, in tick order, for a late
+    /// joiner ([`Session::rollback_catch_up`]). Empty before the first confirmed tick, and
+    /// from a tick past [`MAX_LATE_JOIN_TICKS`] (nothing is kept there: a join is refused).
+    pub fn log_since(&self, from_tick: u64) -> Vec<TickInputs> {
+        if from_tick > MAX_LATE_JOIN_TICKS {
+            return Vec::new();
+        }
+        self.log
+            .range(from_tick..)
+            .map(|(tick, records)| TickInputs {
+                tick: *tick,
+                records: records.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether a peer may still join this session late: the records are kept to
+    /// [`MAX_LATE_JOIN_TICKS`], and a session that ran past them has none to give.
+    pub fn late_join_open(&self) -> Result<(), String> {
+        let tick = self.confirmed.map_or(0, |kept| kept.tick);
+        if log_keeps(tick) {
+            return Ok(());
+        }
+        Err(format!(
+            "this session ran to tick {tick}, past the {MAX_LATE_JOIN_TICKS} ticks whose \
+             records a peer keeps for one that joins late (ten minutes); nobody can join it \
+             late any more"
+        ))
+    }
+
+    /// Says the peer `seat`'s inputs are known through `tick` after a late join's replay: its
+    /// records of every tick to there were stepped, so this peer acknowledges them, and they
+    /// are final as far as that.
+    pub(crate) fn known_through(&mut self, seat: usize, tick: u64) -> Result<(), String> {
+        let link = self
+            .links
+            .get_mut(seat)
+            .ok_or_else(|| format!("seat {seat} is no seat of this session"))?;
+        if seat == self.seat {
+            return Err("this peer's own seat is known through what it stepped".into());
+        }
+        let stepped_to = tick.saturating_sub(1 + u64::from(self.settings.input_delay_ticks));
+        link.known_tick = Some(
+            link.known_tick
+                .map_or(stepped_to, |known| known.max(stepped_to)),
+        );
+        link.joined = true;
+        Ok(())
+    }
+
+    /// The late join's replay ended on the hash it was told: the confirmed tick is the head's.
+    fn caught_up(&mut self, head: ConfirmedHash) {
+        self.confirmed = Some(head);
+        self.hashes.insert(head.tick, head.hash);
+        self.stats.catch_up_ticks = self.stats.catch_up_ticks.saturating_add(head.tick);
+    }
+
+    /// Notes what `tick` stepped with, for the log once the tick is confirmed.
+    fn note_stepped(&mut self, tick: u64, inputs: &[EntityInput]) {
+        if !inputs.is_empty() {
+            self.stepped.insert(tick, inputs.to_vec());
+        }
+    }
+
+    /// Keeps the last [`RING_TICKS`] snapshots.
+    fn trim_ring(&mut self) {
+        while self.ring.len() > RING_TICKS {
+            if self.ring.pop_front().is_none() {
+                break;
+            }
+        }
     }
 
     /// The newest tick of the peer `peer`'s inputs this peer holds, records of ticks to come
@@ -688,6 +787,8 @@ impl Rollback {
             "rollbacks": self.stats.rollbacks,
             "resimulated_ticks": self.stats.resimulated_ticks,
             "late_inputs": self.stats.late_inputs,
+            "catch_up_ticks": self.stats.catch_up_ticks,
+            "log_kept_to_tick": self.log.last_key_value().map_or(0, |(tick, _)| *tick),
             "last_rollback": self.last_rollback.map(|last| json!({
                 "to_tick": last.to_tick,
                 "ticks": last.ticks,
@@ -937,6 +1038,7 @@ impl Rollback {
     fn forget_before(&mut self, tick: u64) {
         let oldest = self.oldest_tick();
         self.own_changes.retain(|kept, _| *kept > oldest);
+        self.stepped.retain(|kept, _| *kept >= oldest);
         for link in &mut self.links {
             link.changes.retain(|kept, _| *kept > oldest);
             let hashes_from = tick.saturating_sub(HASH_KEEP_TICKS);
@@ -1011,6 +1113,7 @@ impl Rollback {
     /// A rollback to `from` was asked: the snapshots of `from` on go, and their hashes.
     pub(crate) fn begin_rollback(&mut self, from: u64) {
         self.ring.retain(|kept| kept.tick < from);
+        self.stepped.retain(|kept, _| *kept < from);
         self.hashes.retain(|tick, _| *tick < from);
         for link in &mut self.links {
             link.hashes.retain(|tick, _| *tick < from);
@@ -1023,13 +1126,22 @@ impl Rollback {
         self.stats.rollbacks = self.stats.rollbacks.saturating_add(1);
     }
 
-    /// A tick stepped again during a rollback: what is kept of it is kept again.
-    pub(crate) fn stepped_again(&mut self, tick: u64, sim: &Sim, pending_vars: &[String]) {
+    /// A tick stepped again during a rollback or a late join's replay: what is kept of it is
+    /// kept again, with what it stepped with.
+    pub(crate) fn stepped_again(
+        &mut self,
+        tick: u64,
+        sim: &Sim,
+        pending_vars: &[String],
+        inputs: &[EntityInput],
+    ) {
         self.ring.push_back(Snapshot {
             tick,
             sim: sim.clone(),
             pending_vars: pending_vars.to_vec(),
         });
+        self.trim_ring();
+        self.note_stepped(tick, inputs);
     }
 
     /// Ends a rollback that stepped `from..=to` again.
@@ -1044,17 +1156,20 @@ impl Rollback {
 
     /// After `tick` stepped (or, with `stepped` false, after the inbox was read alone): the
     /// snapshot is taken, the confirmed tick is hashed and compared, and the packets go out.
-    pub(crate) fn after_step(&mut self, tick: u64, sim: &Sim, pending_vars: &[String]) {
+    pub(crate) fn after_step(
+        &mut self,
+        tick: u64,
+        sim: &Sim,
+        pending_vars: &[String],
+        inputs: &[EntityInput],
+    ) {
         self.ring.push_back(Snapshot {
             tick,
             sim: sim.clone(),
             pending_vars: pending_vars.to_vec(),
         });
-        while self.ring.len() > RING_TICKS {
-            if self.ring.pop_front().is_none() {
-                break;
-            }
-        }
+        self.trim_ring();
+        self.note_stepped(tick, inputs);
         self.stats.frames = self.stats.frames.saturating_add(1);
         self.settle(tick);
     }
@@ -1094,6 +1209,12 @@ impl Rollback {
                 continue;
             };
             self.confirmed = Some(ConfirmedHash { tick, hash });
+            // The tick is final: what it stepped with is kept for a peer that joins late.
+            if log_keeps(tick)
+                && let Some(records) = self.stepped.get(&tick)
+            {
+                self.log.entry(tick).or_insert_with(|| records.clone());
+            }
             for peer in 0..self.links.len() {
                 let theirs = self
                     .links
@@ -1285,7 +1406,7 @@ fn resimulate(session: &mut Session, from: u64, to: u64) -> Result<(), CommandEr
             .ok_or_else(|| CommandError::Failed("the simulation vanished under a rollback".into()))?
             .clone();
         if let Some(rollback) = session.rollback.as_mut() {
-            rollback.stepped_again(tick, &sim, &pending_vars);
+            rollback.stepped_again(tick, &sim, &pending_vars, &inputs);
         }
         session.play_mut().pending_vars = pending_vars;
     }
@@ -1330,8 +1451,113 @@ pub(crate) fn frame(
     if predicted {
         count_predicted(rollback);
     }
-    rollback.after_step(next, &snapshot, &pending_vars);
+    rollback.after_step(next, &snapshot, &pending_vars, &inputs);
     session.play_mut().pending_vars = pending_vars;
+    Ok(())
+}
+
+/// The replay of a peer that joins a running session late ([`Session::rollback_catch_up`]):
+/// `inputs` are the records of the confirmed ticks a peer that was there from the start holds
+/// ([`Rollback::log_since`]) and `head` the newest confirmed tick with its state hash. Every
+/// tick from 1 to the head's is stepped with them, as a rollback steps a tick again (the
+/// notes off: the picture's is not made for ticks nobody saw), and the state hash of the last
+/// must be the head's, or nothing of it stands: the simulation is put back to tick 0 and the
+/// error names both hashes. The peer then knows the others' inputs through the head's tick.
+pub(crate) fn catch_up(
+    session: &mut Session,
+    inputs: Vec<TickInputs>,
+    head: ConfirmedHash,
+) -> Result<(), String> {
+    let Some(rollback) = session.rollback.as_mut() else {
+        return Err(
+            "this host is in no session of peers; net.join {url, seat, peers} joins one, and a \
+             late join's snapshot is replayed then"
+                .into(),
+        );
+    };
+    let at = rollback.tick();
+    if at != 0 {
+        return Err(format!(
+            "this peer is at tick {at}: a late join's snapshot is replayed from tick 0, where \
+             every peer starts; sim.stop, sim.start, then net.join again"
+        ));
+    }
+    rollback.late_join_open()?;
+    // The shape of the log, before anything steps: ticks in order, none beyond the head.
+    let mut last: Option<u64> = None;
+    for changes in &inputs {
+        if changes.tick == 0 {
+            return Err("the snapshot carries tick 0, which no input is for".into());
+        }
+        if changes.tick > head.tick {
+            return Err(format!(
+                "the snapshot carries tick {}, beyond the confirmed tick {} it says it \
+                 ends on",
+                changes.tick, head.tick
+            ));
+        }
+        if let Some(previous) = last
+            && changes.tick <= previous
+        {
+            return Err(format!(
+                "the snapshot carries tick {} after {previous}",
+                changes.tick
+            ));
+        }
+        last = Some(changes.tick);
+    }
+    let by_tick: BTreeMap<u64, Vec<EntityInput>> = inputs
+        .into_iter()
+        .map(|changes| (changes.tick, changes.records))
+        .collect();
+    // Where a replay that is refused puts the simulation back: the state of tick 0.
+    let start = session
+        .rollback
+        .as_ref()
+        .and_then(|rollback| rollback.ring.front().cloned());
+    for tick in 1..=head.tick {
+        triggers::run_pending(session, tick.saturating_sub(1));
+        session.play_mut().script_operations = None;
+        let records = by_tick.get(&tick).cloned().unwrap_or_default();
+        write_inputs(session, &records).map_err(|e| {
+            format!(
+                "the snapshot's record of tick {tick} is refused by the simulation: {e}; the \
+                 peers are not the same build or the same world"
+            )
+        })?;
+        crate::play_cmds::step_one_tick(session, false, &mut Vec::new())
+            .map_err(|e| format!("tick {tick} did not step again: {e}"))?;
+        let pending_vars = std::mem::take(&mut session.play_mut().pending_vars);
+        let Some(sim) = session.live() else {
+            return Err("the simulation vanished under the replay".into());
+        };
+        let sim = sim.clone();
+        if let Some(rollback) = session.rollback.as_mut() {
+            rollback.stepped_again(tick, &sim, &pending_vars, &records);
+        }
+        session.play_mut().pending_vars = pending_vars;
+    }
+    let hash = session.live().map(Sim::state_hash);
+    if hash != Some(head.hash) {
+        if let (Some(rollback), Some(start)) = (session.rollback.as_mut(), start) {
+            rollback.ring.clear();
+            rollback.ring.push_back(start.clone());
+            rollback.stepped.clear();
+            session.restore_turn(start.sim);
+            session.play_mut().pending_vars = start.pending_vars;
+        }
+        return Err(format!(
+            "the snapshot ends on tick {} with the state hash {}, and the records it \
+             carried reach {} on this peer: the peers are not the same world or the same \
+             build, or the records were changed on the way; nothing of it was stepped here",
+            head.tick,
+            crate::journal::hash_text(head.hash),
+            hash.map_or("no hash".to_owned(), crate::journal::hash_text)
+        ));
+    }
+    if let Some(rollback) = session.rollback.as_mut() {
+        rollback.caught_up(head);
+    }
     Ok(())
 }
 
@@ -2100,6 +2326,318 @@ mod tests {
             .expect_err("no third character")
             .to_string();
         assert!(e.contains("no character is free for seat 2"), "{e}");
+    }
+
+    /// The example world with a third character, `Cara`, four metres east of the `Scout`.
+    fn three_characters() -> World {
+        let mut world = two_characters();
+        world
+            .add_entity(EntityDraft {
+                name: "Cara".into(),
+                position: [4.0, 0.0, 0.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world
+    }
+
+    /// The record of the third character's peer at its frame `at`: Cara walks backwards and
+    /// runs every fourth frame, and jumps at frame 5.
+    fn record_c(at: u64) -> Value {
+        if at == 5 {
+            json!({"forward": -1, "jump": true})
+        } else {
+            json!({"forward": -1, "run": at.is_multiple_of(4)})
+        }
+    }
+
+    /// Three seats over a link of no latency: `a` and `b` step a frame each, `c` from the
+    /// frame it is in. The packets reach the others at once.
+    struct Three {
+        a: Session,
+        b: Session,
+        /// The third peer; it plays only while `c_plays`.
+        c: Session,
+        c_plays: bool,
+        scout: EntityId,
+        walker: EntityId,
+        cara: EntityId,
+        inputs: Vec<(u64, char, Value)>,
+    }
+
+    fn three(settings: RollbackSettings, with_c: bool) -> Three {
+        let mut a = Session::new(three_characters());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, None).unwrap();
+        a.rollback_peer_joined(1, None).unwrap();
+        let mut b = Session::new(three_characters());
+        b.run("sim.start", &Value::Null).unwrap();
+        b.join_rollback(settings, 1, None).unwrap();
+        b.rollback_peer_joined(0, None).unwrap();
+        let world = three_characters();
+        let cara = characters(&world)[2];
+        let scout = a.rollback().unwrap().own()[0];
+        let walker = b.rollback().unwrap().own()[0];
+        let mut c = Session::new(world);
+        if with_c {
+            c.run("sim.start", &Value::Null).unwrap();
+            c.join_rollback(settings, 2, Some(vec![cara])).unwrap();
+            c.rollback_peer_joined(0, None).unwrap();
+            c.rollback_peer_joined(1, None).unwrap();
+            a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+            b.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        } else {
+            a.rollback_peer_left(2).unwrap();
+            b.rollback_peer_left(2).unwrap();
+        }
+        Three {
+            a,
+            b,
+            c,
+            c_plays: with_c,
+            scout,
+            walker,
+            cara,
+            inputs: Vec::new(),
+        }
+    }
+
+    /// Steps `t.which` (`ticks` ticks) and hands what it has to say to the others by seat:
+    /// the session is taken out of `t` for it and put back.
+    macro_rules! stepped {
+        ($t:expr, $which:ident, $ticks:expr) => {{
+            let mut own = std::mem::replace(&mut $t.$which, Session::new(three_characters()));
+            own.run("sim.step", &json!({"ticks": $ticks})).unwrap();
+            let from = own.rollback().unwrap().seat();
+            for (seat, packet) in own.rollback_take_outbox() {
+                let other: &mut Session = match (from, seat) {
+                    (0, 1) | (2, 1) => &mut $t.b,
+                    (0, 2) | (1, 2) => &mut $t.c,
+                    (1, 0) | (2, 0) => &mut $t.a,
+                    _ => panic!("no such pair of seats: {from} to {seat}"),
+                };
+                other.rollback_deliver(from, packet);
+            }
+            $t.$which = own;
+        }};
+    }
+
+    /// One frame of the three: `a` and `b` send the frame's records and step, `c` sends
+    /// `record_c` of its own frame (when it plays) and steps; the packets reach the others at
+    /// once. The records go to the reference's list with the frame they were sent at.
+    fn frame_three(t: &mut Three, at: u64, c_frame: Option<u64>) {
+        let (ra, rb) = records(at);
+        t.a.run("sim.input", &with_entity(ra.clone(), t.scout))
+            .unwrap();
+        t.inputs.push((at, 'a', ra));
+        if let Some(rb) = rb {
+            t.b.run("sim.input", &with_entity(rb.clone(), t.walker))
+                .unwrap();
+            t.inputs.push((at, 'b', rb));
+        }
+        let rc = c_frame.map(|at_c| {
+            let rc = record_c(at_c);
+            // The frame of the reference is the tick `c` is at, plus one.
+            let frame = t.c.rollback().unwrap().tick() + 1;
+            t.inputs.push((frame, 'c', rc.clone()));
+            rc
+        });
+        stepped!(t, a, 1);
+        stepped!(t, b, 1);
+        if let Some(rc) = rc {
+            t.c.run("sim.input", &with_entity(rc, t.cara)).unwrap();
+            stepped!(t, c, 1);
+        }
+    }
+
+    /// Six frames in which nobody steps: the links are read and the last ticks confirmed.
+    fn settle_three(t: &mut Three) {
+        for _ in 0..6 {
+            stepped!(t, a, 0);
+            stepped!(t, b, 0);
+            if t.c_plays {
+                stepped!(t, c, 0);
+            }
+        }
+    }
+
+    /// A session alone that plays the three characters with the records of `inputs` (the
+    /// frame each was sent at, who sent it, the record), with the input delay: the frame a
+    /// record is for is the frame it was sent at plus the delay.
+    fn reference_three(inputs: &[(u64, char, Value)], frames: u64, delay: u64) -> Session {
+        let mut s = Session::new(three_characters());
+        s.run("sim.start", &Value::Null).unwrap();
+        let ids = characters(s.live().unwrap().world());
+        for frame in 1..=frames {
+            for (at, who, input) in inputs {
+                if *at + delay == frame {
+                    let id = ids[usize::from(u8::try_from(*who).unwrap_or(0) - b'a')];
+                    s.run("sim.input", &with_entity(input.clone(), id)).unwrap();
+                }
+            }
+            s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        s
+    }
+
+    /// `c`'s record of its frame `at_c`, sent and stepped, while `a` and `b` pump.
+    fn c_catches_up(t: &mut Three, at_c: u64) {
+        let frame = t.c.rollback().unwrap().tick() + 1;
+        t.inputs.push((frame, 'c', record_c(at_c)));
+        t.c.run("sim.input", &with_entity(record_c(at_c), t.cara))
+            .unwrap();
+        stepped!(t, c, 1);
+        stepped!(t, a, 0);
+        stepped!(t, b, 0);
+    }
+
+    #[test]
+    fn a_peer_that_joins_late_replays_the_confirmed_log_and_ends_on_the_same_hash() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+        };
+        let mut t = three(settings, false);
+        // Nobody waits for the seat that is absent at the start: thirty frames step.
+        for at in 1..=30 {
+            frame_three(&mut t, at, None);
+        }
+        assert_eq!(t.a.rollback().unwrap().tick(), 30);
+        assert_eq!(t.b.rollback().unwrap().tick(), 30);
+        assert!(t.a.rollback().unwrap().waiting_for(31).is_empty());
+        // What `a` holds for a late joiner: the records of every confirmed tick and the hash
+        // of the newest one.
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        assert!(head.tick >= 28, "confirmed to {}", head.tick);
+        assert!(!log.is_empty(), "the log holds the records");
+        assert!(log.iter().all(|tick| tick.tick <= head.tick));
+        let mut c = Session::new(three_characters());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_catch_up(log, head)
+            .expect("the snapshot replays to its hash");
+        assert_eq!(c.rollback().unwrap().tick(), head.tick);
+        assert_eq!(c.live().unwrap().state_hash(), head.hash);
+        assert_eq!(counted(&c, "catch_up_ticks"), head.tick);
+        assert_eq!(c.rollback().unwrap().confirmed_tick(), Some(head.tick));
+        // The others are told it joined, and it knows them through the head's tick: nothing
+        // waits, and it goes on from there.
+        t.a.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.b.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.a.rollback_known_through(2, head.tick).unwrap();
+        t.b.rollback_known_through(2, head.tick).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_peer_joined(1, None).unwrap();
+        c.rollback_known_through(0, head.tick).unwrap();
+        c.rollback_known_through(1, head.tick).unwrap();
+        assert!(c.rollback().unwrap().waiting_for(head.tick + 1).is_empty());
+        t.c = c;
+        t.c_plays = true;
+        let behind = 30 - head.tick;
+        let mut c_frame = 0;
+        for at in 31..=60 {
+            c_frame += 1;
+            frame_three(&mut t, at, Some(c_frame));
+        }
+        // `c` is the ticks `a` was confirmed short of behind: it steps them while the others
+        // pump, then all settle.
+        for _ in 0..behind {
+            c_frame += 1;
+            c_catches_up(&mut t, c_frame);
+        }
+        settle_three(&mut t);
+        let ticks = 60 + behind;
+        assert_eq!(t.a.rollback().unwrap().tick(), ticks);
+        assert_eq!(t.b.rollback().unwrap().tick(), ticks);
+        assert_eq!(t.c.rollback().unwrap().tick(), ticks);
+        let mut expected = reference_three(&t.inputs, ticks, 2);
+        let hash = hash_of(&mut expected);
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b)] {
+            assert_eq!(hash_of(s), hash, "peer {who}");
+            assert!(s.rollback().unwrap().desync().is_none(), "peer {who}");
+        }
+        assert_eq!(hash_of(&mut t.c), hash, "peer c");
+        assert!(t.c.rollback().unwrap().desync().is_none());
+        assert_eq!(t.c.rollback().unwrap().confirmed_tick(), Some(ticks));
+    }
+
+    #[test]
+    fn a_snapshot_that_lies_is_refused_naming_both_hashes() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+        };
+        let mut t = three(settings, false);
+        for at in 1..=12 {
+            frame_three(&mut t, at, None);
+        }
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        let mut c = Session::new(three_characters());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        // A record changed: another hash than the head's.
+        let mut lying = log.clone();
+        lying.last_mut().expect("a record").records = vec![EntityInput {
+            entity: t.scout,
+            input: Input {
+                forward: 0.25,
+                ..Input::default()
+            },
+        }];
+        let e = c
+            .rollback_catch_up(lying, head)
+            .expect_err("another record, another hash");
+        assert!(
+            e.contains(&format!("tick {}", head.tick))
+                && e.contains(&crate::journal::hash_text(head.hash)),
+            "{e}"
+        );
+        assert_eq!(c.rollback().unwrap().tick(), 0, "nothing of it stands");
+        // A log that names a tick beyond the head, or none in order.
+        let mut beyond = log.clone();
+        beyond.push(TickInputs {
+            tick: head.tick + 1,
+            records: vec![],
+        });
+        let e = c.rollback_catch_up(beyond, head).unwrap_err();
+        assert!(e.contains("beyond"), "{e}");
+        let mut twice = log.clone();
+        if let Some(last) = twice.last() {
+            twice.push(last.clone());
+        }
+        let e = c.rollback_catch_up(twice, head).unwrap_err();
+        assert!(e.contains("after"), "{e}");
+        assert_eq!(c.rollback().unwrap().tick(), 0, "nothing of it was stepped");
+    }
+
+    #[test]
+    fn the_log_keeps_ten_minutes_and_a_join_past_them_is_refused() {
+        assert!(log_keeps(MAX_LATE_JOIN_TICKS));
+        assert!(!log_keeps(MAX_LATE_JOIN_TICKS + 1));
+        assert_eq!(MAX_LATE_JOIN_TICKS, 36_000);
+        // A session not at tick 0 cannot replay a snapshot.
+        let mut t = three(
+            RollbackSettings {
+                peers: 3,
+                input_delay_ticks: 2,
+            },
+            true,
+        );
+        frame_three(&mut t, 1, Some(1));
+        let head = ConfirmedHash { tick: 0, hash: 0 };
+        let e = t.c.rollback_catch_up(Vec::new(), head).unwrap_err();
+        assert!(e.contains("tick 1") && e.contains("tick 0"), "{e}");
     }
 
     #[test]
