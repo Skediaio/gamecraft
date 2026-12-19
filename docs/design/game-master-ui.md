@@ -149,10 +149,29 @@ host binds. Under the rows stands the **foot line** (`PanelRowKind::Foot`): what
 head or over a row would do (the row's label, its hint and the command it sends), else the last
 refusal while it stands, in the `warning` role, else the panel's own hint. It is one line; a
 longer sentence (a refusal, a hover's words, a text twice as tall) takes the room the last row
-left, up to three lines, and is cut on its last line beyond that; the panel's own hint shows
-only whole, so a panel whose rows fill it has none. The keys panel has no foot: its rows want
-the room. At 200 % text the band of the chips shrinks its capitals so its three rows stay
-inside the window.
+left, up to three lines, in whole sentences (the last of them cut after a clause where only
+part of it fits, never a word); the panel's own hint shows only whole, so a panel whose rows
+fill it has none. Under the pointer, where the foot says what a hover would do, the rows leave
+it those three lines and the panel scrolls; the wheel and the ring scroll over that same room,
+so what they bring into view is what is drawn (2026-12-19). The keys panel has no foot: its
+rows want the room. At 200 % text the band of the chips shrinks its capitals so its three rows
+stay inside the window.
+
+Every word of the screen is measured with the fonts that draw it, not estimated (2026-12-19,
+`feat/gm-readouts`): the renderer's measure, the menu's, which the window hands the mode with
+its fonts (`Gm::set_measure`, `Game::gm_measure`), and a host that sizes a row itself asks the
+same (`panel::line_lines`, `panel::control_lines`, `panel::tile_name_lines`). So a readout
+that does not fit its row wraps onto a second line, the row grows, and an id or a number is
+never cut; a label and its value stand beside each other where they fit and the value goes
+under the label where they do not; a slider, a step, a cross or a button that does not fit
+beside its label lies under it; the segments of a segmented control wrap onto the lines they
+need, and stack at 640 x 360 rather than shrink under nine pixels; a chip is as wide as its
+key, its verb and its note; the head's segments are as wide as their words and their keys; a
+cursor card's row puts the value under the label where a small picture caps the card's width;
+and the catalog's hint and a tile's name wrap, a tile a line taller for each. Only a field's
+own text, what the player types, is cut at the row's end. A test paints every state of the
+screen in English and nl-BE, at 960 x 540, 640 x 360 and 200 %, and walks every row: nothing
+ends in an ellipsis, and every word is drawn.
 
 ### How it is drawn
 
@@ -485,8 +504,9 @@ A refusal (a command's error) is the panel's **foot line** in the `warning` role
 
 The catalog keeps its groups, its search and its hit-tested rows
 (`feat/gm-place` `crates/gamecraft-gm/src/catalog.rs:122-267`), and its rows become **tiles**: a
-square picture of the prefab, its name under it (centred, cut with an ellipsis before the tile's
-edge), the count of its instances in a corner, four or five tiles across the 27 % panel, the
+square picture of the prefab, its name under it (centred inside the picture's inset, wrapped
+over as many lines as the font needs it since 2026-12-19, a tile a line taller for each), the
+count of its instances in a corner, four or five tiles across the 27 % panel, the
 search above, the groups as headings. With five prefabs the panel is as short as five tiles
 instead of a mostly empty column; with a hundred it scrolls. The arrows walk the tiles in reading
 order.

@@ -745,10 +745,42 @@ fn link(_link: &Path, _target: &str) -> Result<(), String> {
     Err("A .DirIcon link needs a Unix system.".to_owned())
 }
 
+/// How many times more [`output_again_while_busy`] starts the program again while the system
+/// says it is busy: with [`BUSY_WAIT`] between two tries, at most a second.
+#[cfg(test)]
+const BUSY_TRIES: u32 = 100;
+
+/// How long [`output_again_while_busy`] waits between two tries.
+#[cfg(test)]
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Runs `command` for a test and gives its output, again while the system says the program is
+/// busy. Another test thread that forks while a script is open for writing holds it open in its
+/// child for a moment after the writing thread closed it, and in that moment the script a test
+/// wrote refuses to run (`Text file busy`, ETXTBSY): the system's moment, not the script's. At
+/// most a second is waited for it ([`BUSY_TRIES`] of [`BUSY_WAIT`]); what is still busy then is
+/// the error, as any other failure to start is.
+#[cfg(test)]
+pub(crate) fn output_again_while_busy(command: &mut Command) -> std::process::Output {
+    let mut tries = 0;
+    loop {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// [`output_again_while_busy`], as the tests below call it.
+    use super::output_again_while_busy as output;
 
     /// The command line, as the binary gets it.
     fn cli(args: &[&str]) -> Result<(), String> {
@@ -761,20 +793,41 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Runs `command`, again while the system says the file is busy: another test thread that
-    /// forks while a script is open for writing holds it open in its child for a moment
-    /// (ETXTBSY).
-    fn output(command: &mut std::process::Command) -> std::process::Output {
-        let mut tries = 0;
-        loop {
-            match command.output() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                result => return result.unwrap(),
-            }
-        }
+    #[test]
+    fn a_script_runs_once_the_child_that_holds_it_busy_lets_go() {
+        // Another execution context holds the script open for writing, as a forked child of
+        // another test thread does for a moment after the script was written and closed:
+        // until it lets go the system says the program is busy, and `Command::output` fails.
+        let temp = Temp::new("busy");
+        let run = temp.path().join("busy.sh");
+        script(&run, "#!/bin/sh\necho ran\n");
+        let held = File::options().write(true).open(&run).unwrap();
+        let error = Command::new(&run).output().unwrap_err();
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::ExecutableFileBusy,
+            "{error}"
+        );
+        // The helper waits for the holder, which lets go a moment from now.
+        let (give, take) = std::sync::mpsc::channel::<File>();
+        std::thread::spawn(move || {
+            let held = take.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        give.send(held).unwrap();
+        let started = std::time::Instant::now();
+        let out = output(&mut Command::new(&run));
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(100),
+            "it did not wait for the holder"
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
     }
 
     #[test]

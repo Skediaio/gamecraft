@@ -2,6 +2,7 @@
 
 use crate::args::Args;
 use crate::gpu::GpuPictures;
+use crate::net;
 use crate::script::{Step, collect_steps};
 use crate::{CliError, Res, help};
 use gamecraft_automation::{Access, Host, mcp, rpc};
@@ -767,11 +768,24 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--role",
             "--ticks",
             "--epoch-dir",
+            "--world",
+            "--seats",
+            "--start-wait",
+            "--delay",
+            "--jitter",
+            "--loss",
+            "--dup",
         ],
-        &[],
+        &["--relay"],
     )?;
     if a.help() {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
+    }
+    // The server process as a relay of a session of peers: told the world the session plays
+    // (`--world`), simulating nothing (`docs/design/rollback.md`, *The relay*). `--relay` is
+    // a switch: it took the flag after it for its value before 2026-12-19.
+    if a.has("--relay") {
+        return net::relay(&a);
     }
     let net = a.value("--net")?;
     // An address with a scheme is a server to join, not one to run.

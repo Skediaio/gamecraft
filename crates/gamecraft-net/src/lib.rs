@@ -48,6 +48,12 @@
 //!   server bound on a socket that its host pumps around each tick ([`Serving`]), which
 //!   `gamecraft-cli serve --net`, the window's `net.host` and the MCP server share. A
 //!   browser's WebSocket is the page's own, behind the same trait.
+//! - [`relay`] (native only): the server process in a relay role for a session of peers
+//!   (`docs/design/rollback.md`, *The relay*): the handshake that refuses another world,
+//!   build, delay or seat with a sentence, the start at an agreed tick, the forwarding of the
+//!   peers' packets, and the records a late joiner replays ([`Relay`]); and
+//!   [`rollback::PeerSession`], a peer's end of it, which a window or a command line pumps
+//!   around each tick as a server pumps [`Serving`].
 //!
 //! There is no clock and no thread in the protocol: time is the tick a caller hands in, and a
 //! whole server with its clients is a pure function of its seeds, which is what its tests pin.
@@ -75,6 +81,10 @@ pub mod message;
 pub mod packet;
 pub mod plan;
 pub mod predict;
+// The relay speaks the sockets, which a browser has not of its own (its WebSocket is the
+// page's): native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay;
 pub mod reliable;
 pub mod replica;
 pub mod resident;
@@ -105,9 +115,16 @@ pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatCh
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
 pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
+#[cfg(not(target_arch = "wasm32"))]
+pub use relay::{
+    Event as RelayEvent, HELLO_WAIT_TICKS, Message as RelayMessage, Relay, RelayStats,
+    START_WAIT_TICKS,
+};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use resident::{Standing, check_agreement, standing_cell};
 pub use rollback::{Peer, decode, encode};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rollback::{PeerEvent, PeerSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::{EPOCH_TICKS, Epoch, Serving};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};

@@ -7,6 +7,7 @@ use crate::input::InputRecord;
 use gamecraft_automation::Host;
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
+use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::{Camera, Tracer};
 use gamecraft_world::{CameraLook, EntityId, World};
 
@@ -123,6 +124,14 @@ impl Game {
     /// No text.
     pub fn hud_text(&self) -> String {
         String::new()
+    }
+
+    /// Nothing measures without the mode.
+    pub(crate) fn set_gm_measure(&mut self, _measure: EguiMeasure) {}
+
+    /// The engine's own fonts: no mode hands over the renderer's.
+    pub fn gm_measure(&self) -> EguiMeasure {
+        EguiMeasure::default()
     }
 
     /// Never: no mode, no screen.

@@ -22,6 +22,7 @@ use gamecraft_gm::{
     Command, Ctx, Effect, Event, Flight, Gm, KeyCaps, MODE, State, actions, install,
 };
 use gamecraft_math::DVec3;
+use gamecraft_render::menu::EguiMeasure;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_render::model::Rgba;
 use gamecraft_render::overlay::OverlayFrame;
@@ -477,6 +478,18 @@ impl Game {
     /// changes; the picture has the screen itself ([`Game::gm_panels`]).
     pub fn hud_text(&self) -> String {
         self.gm.gm.hud().text()
+    }
+
+    /// The fonts the game master's screen measures its words with: the renderer's context,
+    /// as [`Game::apply_fonts`] hands it over with the menu's.
+    pub(crate) fn set_gm_measure(&mut self, measure: EguiMeasure) {
+        self.gm.gm.set_measure(measure);
+    }
+
+    /// The fonts the game master's screen measures its words with ([`Game::apply_fonts`]):
+    /// what a host needs to lay the panels' parts out as the screen does.
+    pub fn gm_measure(&self) -> EguiMeasure {
+        self.gm.gm.measure()
     }
 
     /// The mode's screen on a picture of `width` x `height` pixels, with the cursor in the

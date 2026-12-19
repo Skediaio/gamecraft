@@ -1442,6 +1442,51 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// A peer that joins a running session late replays what a peer that was there from the
+    /// start holds for it ([`Rollback::log_since`]): the records of the confirmed ticks and
+    /// the hash of the newest. Every tick to the head's steps again from tick 0, where this
+    /// peer must stand ([`Session::join_rollback`] just before), and the state hash of the
+    /// last must be the head's: else nothing of it stands (the simulation is back at tick 0)
+    /// and the error names both hashes. The work is counted (`catch_up_ticks`). The host
+    /// then says the others are joined ([`Session::rollback_peer_joined`]) and known through
+    /// the head's tick ([`Session::rollback_known_through`]).
+    pub fn rollback_catch_up(
+        &mut self,
+        inputs: Vec<crate::rollback::TickInputs>,
+        head: crate::rollback::ConfirmedHash,
+    ) -> Result<(), String> {
+        crate::rollback::catch_up(self, inputs, head)
+    }
+
+    /// After a late join's replay ([`Session::rollback_catch_up`]): the peer `seat`'s inputs
+    /// are known through `tick`, the head's.
+    pub fn rollback_known_through(&mut self, seat: usize, tick: u64) -> Result<(), String> {
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.known_through(seat, tick)
+    }
+
+    /// The characters the peer at `seat` of the session of peers plays, once it joined
+    /// ([`Rollback::peer_plays`]); `None` outside a session too.
+    pub fn rollback_peer_plays(&self, seat: usize) -> Option<&[EntityId]> {
+        self.rollback
+            .as_ref()
+            .and_then(|rollback| rollback.peer_plays(seat))
+    }
+
+    /// The records of the confirmed ticks from `from_tick` on, at most `most` entries, for
+    /// a peer that joins late ([`Rollback::log_chunk`]); empty outside a session.
+    pub fn rollback_log_chunk(
+        &self,
+        from_tick: u64,
+        most: usize,
+    ) -> Vec<crate::rollback::TickInputs> {
+        self.rollback
+            .as_ref()
+            .map_or_else(Vec::new, |rollback| rollback.log_chunk(from_tick, most))
+    }
+
     /// What this peer knows and counted, as `sim.state` shows it under `rollback`.
     pub fn rollback_json(&self) -> Option<Value> {
         self.rollback.as_ref().map(Rollback::json)

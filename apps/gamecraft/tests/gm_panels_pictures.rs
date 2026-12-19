@@ -270,7 +270,7 @@ fn click_head(game: &mut Game, n: usize) {
         panic!("the head");
     };
     let caps = *caps;
-    let places = panel::head_segments(&row.area, caps, segments);
+    let places = panel::head_segments(&game.gm_measure(), &row.area, caps, segments);
     let [x, y] = places.get(n).expect("a segment").centre();
     click_at(game, [f64::from(x), f64::from(y)]);
 }
@@ -425,9 +425,16 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
         wanderer: _,
         home,
     } = scene();
-    // A move under way and two waiting behind it, to whole metres (as the rows say them).
+    // A move under way and four waiting behind it, to whole metres (as the rows say them):
+    // with the rows measured by the font, two waiting orders fit the inspector at 960 x 540,
+    // four do not.
     let (hx, hz) = (home.x.round(), home.z.round());
-    let points = [[hx + 2.0, hz - 14.0], [hx - 3.0, hz - 20.0]];
+    let points = [
+        [hx + 2.0, hz - 14.0],
+        [hx - 3.0, hz - 20.0],
+        [hx + 6.0, hz - 9.0],
+        [hx - 7.0, hz - 4.0],
+    ];
     game.session_mut()
         .run(
             "gm.order",
@@ -494,13 +501,13 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
     println!("pixels changed in the middle of the picture: {clear}");
     assert_eq!(clear, 0, "no panel enters the middle of the picture");
 
-    // Alpha 1 is selected: the inspector fills, the head lights it, and the queue is two
+    // Alpha 1 is selected: the inspector fills, the head lights it, and the queue is four
     // rows under the order, each with its ×.
     select(&mut game, alpha);
     frames(&mut game, 2);
     assert_eq!(head(&game).1, Some(0));
     assert_eq!(left_panel(&game).title, "inspector");
-    let order = row_of(&game, "Order", "move, 2 waiting");
+    let order = row_of(&game, "Order", "move, 4 waiting");
     let first = row_of(
         &game,
         &format!("1. move to ({:.0}, {:.0})", points[0][0], points[0][1]),
@@ -538,7 +545,7 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
     // waypoints are the mode's, drawn in the world. The panel ends before it.)
     assert!(panel.x + panel.w <= KEEP_CLEAR[0] as f32 * SIZE[0] as f32);
 
-    // The rows do not all fit with two waiting: the wheel over the panel scrolls it to the
+    // The rows do not all fit with four waiting: the wheel over the panel scrolls it to the
     // rows under them, Stance and Group among them, shown whole; the head and the foot stay.
     // (batch19.)
     let said = |game: &Game| -> Vec<String> {
@@ -637,7 +644,7 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
     // The × of the second takes it off: one command, and the row is gone.
     let before = game.session().journal().unwrap().entries.len();
     let caps = left_panel(&game).caps;
-    let [x, y] = panel::cross_box(&second.area, caps).centre();
+    let [x, y] = panel::cross_box(&game.gm_measure(), &second.area, caps, &second.text).centre();
     click_at(&mut game, [f64::from(x), f64::from(y)]);
     frames(&mut game, 2);
     assert_eq!(
@@ -648,8 +655,8 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
         )]
     );
     assert_eq!(
-        row_of(&game, "Order", "move, 1 waiting").detail,
-        "move, 1 waiting"
+        row_of(&game, "Order", "move, 3 waiting").detail,
+        "move, 3 waiting"
     );
     assert!(
         screen(&game)
@@ -813,7 +820,13 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
         foot(&game),
         "blue and no side: a character without a side is nobody's friend or enemy."
     );
-    let places = control(&relation).segments_in(&relation.area, left_panel(&game).caps);
+    let places = control(&relation).segments_in(
+        &game.gm_measure(),
+        &relation.area,
+        left_panel(&game).caps,
+        &relation.text,
+        &relation.detail,
+    );
     assert_eq!(places.len(), 3);
     // The three chips share one line under the pair (batch20): the row is two lines, and no
     // chip is on a line of its own.
@@ -1106,7 +1119,13 @@ fn the_panels_in_nl_be_and_the_keys_panel_with_a_text_twice_as_tall() {
     assert!(!shown.is_empty());
     for row in &shown {
         assert!(matches!(row.kind, PanelRowKind::Wrapped));
-        let (lines, _) = panel::wrapped_lines(&row.area, left.caps, &row.text, &row.detail);
+        let (lines, _) = panel::wrapped_lines(
+            &game.gm_measure(),
+            &row.area,
+            left.caps,
+            &row.text,
+            &row.detail,
+        );
         assert_eq!(lines.join(" ").trim(), row.text, "{}", row.id);
         assert!(!row.text.contains("Spelleider:"), "{}", row.text);
     }
