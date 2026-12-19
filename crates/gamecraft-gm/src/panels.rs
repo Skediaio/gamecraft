@@ -400,10 +400,10 @@ impl Gm {
             let typed = self.panel_controls(ctx.session.current_world(), &texts);
             let chosen = typed.get(index).and_then(|r| r.control.as_ref());
             match (control, chosen) {
-                (
-                    panel::Control::Segmented { segments, .. },
-                    Some(Control::Segmented { choices, .. }),
-                ) => panel::segments(&row.area, caps, segments)
+                // A segment of a segmented control, or a chip of a relation row: the choice
+                // under the pointer.
+                (_, Some(Control::Segmented { choices, .. })) => control
+                    .segments_in(&row.area, caps)
                     .iter()
                     .position(|area| area.contains(at))
                     .and_then(|at| choices.get(at))

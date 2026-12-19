@@ -4,15 +4,17 @@
 //! *The panels*). The sides and their counts are the last `gm.overview`'s.
 //!
 //! How every two sides stand to each other is the world's (`sides` section, `side.relation`):
-//! each pair is a segmented control (friends, neutral, enemies) whose segments send the
-//! command, on the document and on a running world. A character without a side is nobody's
-//! friend and nobody's enemy, so a pair with no side has no relation to set. A click on a
-//! side selects the characters of it that are up.
+//! each pair is a row whose first line is the two sides, each a swatch in the shape of its
+//! outline and its name, with a segmented control under it (friends, neutral, enemies) whose
+//! segments send the command, on the document and on a running world. A character without a
+//! side is nobody's friend and nobody's enemy, so a pair with no side has no relation to set:
+//! its row is the pair alone. A click on a side selects the characters of it that are up.
 
 use crate::attributes::{Act, Choice, Control, Row, choice_row, english, side_of};
 use crate::{Ctx, Gm};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::overlay::{Hue, Outline};
+use gamecraft_render::panel::SideMark;
 use gamecraft_world::Relation;
 use serde_json::{Value, json};
 
@@ -97,6 +99,20 @@ pub(crate) fn controls(
             .clone()
             .unwrap_or_else(|| texts.text("gm.side.none", &[]))
     };
+    // A side's short name, for a relation row too narrow for both names: no side's short
+    // word, else the first word of its name.
+    let said_short = |side: &Side| match &side.name {
+        Some(name) => name.split_whitespace().next().unwrap_or(name).to_owned(),
+        None => texts.text("gm.side.none_short", &[]),
+    };
+    // A side as a relation row draws it: its name, its short one, and the colour and the
+    // outline of its swatch, as the badges wear them.
+    let mark = |side: &Side| SideMark {
+        name: said(side),
+        short: said_short(side),
+        hue: side.hue,
+        outline: side.outline,
+    };
     // How the overview says every two sides stand (the last `gm.overview`; `side.relation`
     // changes it), and how a pair stands when it says nothing: enemies, the rule every world
     // had.
@@ -140,6 +156,7 @@ pub(crate) fn controls(
                 outline: side.outline,
             }),
             hint: None,
+            sides: None,
         })
         .collect();
     if sides.len() >= 2 {
@@ -148,6 +165,9 @@ pub(crate) fn controls(
             for b in sides.iter().skip(i + 1) {
                 let args = [("a", json!(said(a))), ("b", json!(said(b)))];
                 let label = texts.text("gm.row.relation", &args);
+                // The pair is the row's first line, each side a swatch and its name, whether
+                // or not there is a relation to set.
+                let sides = [mark(a), mark(b)];
                 let row = match (&a.name, &b.name) {
                     // Two sides: how they stand, set by a click on a segment.
                     (Some(a), Some(b)) => {
@@ -173,14 +193,16 @@ pub(crate) fn controls(
                             lit,
                         );
                         row.hint = Some(texts.text("gm.foot.relation", &args));
+                        row.sides = Some(sides);
                         row
                     }
                     // No side: nobody's friend or enemy, so nothing to set. A readout whose
-                    // label is the whole row (no value): the pair's names are never cut, and
-                    // the foot line says why nothing can be set.
+                    // first line is the pair and nothing else (no value, no segment): the
+                    // foot line says why nothing can be set.
                     _ => {
                         let mut row = Row::says(label, String::new());
                         row.hint = Some(texts.text("gm.foot.no_side_relation", &args));
+                        row.sides = Some(sides);
                         row
                     }
                 };

@@ -434,16 +434,20 @@ and the control sends the row's command:
   `teams` (`1 up · 0 down`). The player's side comes first (`set_players_side`).
 - **A click on a side** selects its characters that are up, as a click on a badge does; it sends
   nothing.
-- **Relations** (2026-12-19, with `side.relation`): for every two sides a row whose control
-  is a **segmented control**, friends · neutral · enemies, the one in use lit from the last
-  `gm.overview`'s `relations`. A click on a segment sends `side.relation {a, b, relation}`,
-  on the document and on a running world, and the segment is lit after; the arrows walk the
-  choices. A side and no side is a readout (`none`): a character without a side is nobody's
+- **Relations** (2026-12-19, with `side.relation`): for every two sides a **relation row**
+  (`panel::Control::Relation`): its first line is the pair, each side a swatch in its colour
+  and the shape of its outline and its name (their short names where the pair is long; a name
+  is never cut), with the relation at the right of the line; under it a **segmented control**,
+  friends · neutral · enemies, the one in use lit from the last `gm.overview`'s `relations`.
+  A click on a segment sends `side.relation {a, b, relation}`, on the document and on a
+  running world, and the segment is lit after; the arrows walk the choices. A side and no side
+  is the pair alone, and takes no click (`none`): a character without a side is nobody's
   friend or enemy, so there is nothing to set, and the foot line says so. The console's line
   and the foot line say the pair as the language does (`blue and red: enemies`; the foot:
   `a click sets how they stand to each other. Sends side.relation.`), and the journal line is
   in the player's words (`blue and red are friends from now on`). Until batch19 the rows were
-  read-only, with a swatch a side.
+  read-only, with a swatch a side; the swatches were lost when the segmented controls came,
+  and batch20 (2026-12-19) brought them back.
 
 ### Keyboard
 

@@ -12,8 +12,9 @@
 //! screen, square, with no title band, whose rows lie anywhere in it (segments side by side,
 //! chips from the left, the take-back chips from the right).
 //!
-//! The **controls** of the inspector and the world panel (`docs/design/game-master-ui.md`, §4)
-//! are rows of the kind [`PanelRowKind::Control`]: a slider, a segmented control, a button, a
+//! The **controls** of the inspector, the world panel and the sides panel
+//! (`docs/design/game-master-ui.md`, §4) are rows of the kind [`PanelRowKind::Control`]: a
+//! slider, a segmented control, a relation row (two sides and a segmented control), a button, a
 //! text field, a dial with a slider beside it, or a readout, and the one the keys act on wears
 //! the focus ring. A control's parts (a slider's track, a segment, a button, a field, a dial)
 //! are placed by the functions here from the row's rectangle alone, with the same estimate of
@@ -97,6 +98,18 @@ const HEAD_KEY: f32 = 1.6;
 const HEAD_GAP: f32 = SEGMENT_PAD;
 const SWATCH: f32 = 1.3;
 const CROSS: f32 = 1.6;
+/// A relation row's parts, in capitals: its swatches, a little smaller than a side's own in
+/// its row so that two fit beside the names; the room between a swatch and its name, between
+/// the two sides and between the pair and the row's caption.
+const RELATION_SWATCH: f32 = 1.1;
+const SWATCH_GAP: f32 = 0.25;
+const SIDE_GAP: f32 = 0.4;
+const RELATION_GAP: f32 = 0.4;
+/// How tall the capitals of a relation row's segments are, as a share of its row's: a
+/// relation's segments are drawn smaller than a segmented control's, so that the three of the
+/// sides panel (friends, neutral, enemies) share one line where a segmented control's would
+/// wrap.
+pub const RELATION_CAPS: f32 = 0.8;
 
 /// What a row of a panel is.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +217,21 @@ pub struct HeadSegment {
     pub word: String,
 }
 
+/// One side of a relation row ([`Control::Relation`]): its name as the side's own row says
+/// it, a shorter one for a row too narrow for both names, and the colour and the outline of
+/// its swatch, as the badges wear them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideMark {
+    /// The side's name.
+    pub name: String,
+    /// Its short name.
+    pub short: String,
+    /// The side's colour, as the badges wear it.
+    pub hue: Hue,
+    /// The side's outline, as the badges wear it.
+    pub outline: Outline,
+}
+
 /// What a control row is drawn as ([`PanelRowKind::Control`]). The row's `text` is the
 /// control's label and its `detail` its value: a slider's, a dial's slider's, the caption of a
 /// segmented control (what it is when no segment is lit), a button's word, a field's text.
@@ -218,6 +246,23 @@ pub enum Control {
     /// selection differs, or the value is not among the choices: the caption says what it is).
     Segmented {
         /// The segments' words, from the left.
+        segments: Vec<String>,
+        /// The segment in use.
+        lit: Option<usize>,
+    },
+    /// How two sides stand to each other (the sides panel's relation rows): the label line is
+    /// the two sides, each a swatch of its colour in the shape of its outline and its name
+    /// ([`SideMark`]), their short names where the pair is long and never cut, with the row's
+    /// `detail` at its right where there is room; the segments of a segmented control sit under
+    /// it from the second line on, as many lines as they need ([`relation_segments`]). With no
+    /// segments (a pair with no side, which has no relation to set) it is the label line alone,
+    /// and nothing to click.
+    Relation {
+        /// The first side.
+        first: SideMark,
+        /// The second side.
+        second: SideMark,
+        /// The segments' words, from the left; empty for a pair with nothing to set.
         segments: Vec<String>,
         /// The segment in use.
         lit: Option<usize>,
@@ -256,9 +301,25 @@ pub enum Control {
 }
 
 impl Control {
-    /// Whether a click on the control is the control's (a readout only says something).
+    /// Whether a click on the control is the control's (a readout only says something, and so
+    /// does a relation with no segment).
     pub fn takes_click(&self) -> bool {
-        !matches!(self, Control::Readout)
+        match self {
+            Control::Readout => false,
+            Control::Relation { segments, .. } => !segments.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// The segments of the control in a row of `area` with capitals `caps`: a segmented
+    /// control's ([`segments`]), a relation's, drawn smaller ([`relation_segments`]); none for
+    /// every other control. The mode hit-tests the very rectangles [`paint`] draws.
+    pub fn segments_in(&self, area: &Area, caps: f32) -> Vec<Area> {
+        let words = match self {
+            Control::Segmented { segments, .. } | Control::Relation { segments, .. } => segments,
+            _ => return Vec::new(),
+        };
+        segments(area, caps, words)
     }
 
     /// Whether the keys act on it (the focus ring comes to it): the same, a readout excepted.
@@ -419,6 +480,8 @@ fn label_share(control: &Control, detail: &str) -> f32 {
         | Control::Cross
         | Control::Field { .. } => 1.0,
         Control::Segmented { .. } => 0.75,
+        // The pair is the label line; its caption takes what is left of it.
+        Control::Relation { .. } => 1.0,
         Control::Readout if detail.is_empty() => 1.0,
         Control::Readout | Control::Dial { .. } | Control::Side { .. } => 0.5,
     }
@@ -480,7 +543,7 @@ pub fn control_lines(width: f32, caps: f32, label: &str, detail: &str, control: 
                 2
             }
         }
-        Control::Segmented { segments, .. } => {
+        Control::Segmented { segments, .. } | Control::Relation { segments, .. } => {
             1 + segment_lines((width - ROW_END * caps * 2.0).max(0.0), caps, segments)
         }
         Control::Step => {
@@ -621,6 +684,107 @@ pub fn segments(area: &Area, caps: f32, segments: &[String]) -> Vec<Area> {
             area
         })
         .collect()
+}
+
+/// How a relation row's pair is named on its label line ([`relation_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RelationLayout {
+    /// Whether the sides are named shortly: the row is too narrow for both names and the
+    /// row's caption beside each other.
+    pub short: bool,
+}
+
+/// How wide the two sides of a relation are on their line, their swatches and their names
+/// (short, or as [`SideMark::name`] says them), in capitals `caps`.
+fn pair_w(caps: f32, first: &SideMark, second: &SideMark, short: bool) -> f32 {
+    let name = |mark: &SideMark| laid_w(if short { &mark.short } else { &mark.name }, caps);
+    RELATION_SWATCH * caps * 2.0
+        + SWATCH_GAP * caps * 2.0
+        + SIDE_GAP * caps
+        + name(first)
+        + name(second)
+}
+
+/// How a relation row's pair is named on its label line in a row `width` wide inside its
+/// ends: with both sides' names where they and the row's `caption` (its `detail`) fit beside
+/// each other, else with their short names. A name is never cut: where even the short names
+/// leave the caption no room, the caption goes (it only repeats the lit segment) and the
+/// names stay whole.
+pub fn relation_layout(
+    width: f32,
+    caps: f32,
+    caption: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> RelationLayout {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let inner = (width - ROW_END * caps * 2.0).max(0.0);
+    let whole = pair_w(caps, first, second, false);
+    let with_caption = |pair: f32| pair + RELATION_GAP * caps + laid_w(caption, caps) <= inner;
+    let short = if with_caption(whole) {
+        false
+    } else if with_caption(pair_w(caps, first, second, true)) {
+        true
+    } else {
+        // The caption goes: the names are whole where the pair alone fits the line.
+        whole > inner
+    };
+    RelationLayout { short }
+}
+
+/// Whether the row's caption has room beside the pair on its label line, whole: it is drawn
+/// whole or not at all, as it only repeats the lit segment ([`relation_layout`]).
+fn caption_fits(width: f32, caps: f32, caption: &str, first: &SideMark, second: &SideMark) -> bool {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let laid = relation_layout(width, caps, caption, first, second);
+    let inner = (width - ROW_END * caps * 2.0).max(0.0);
+    pair_w(caps, first, second, laid.short) + RELATION_GAP * caps + laid_w(caption, caps) <= inner
+}
+
+/// Where a relation row's two swatches are drawn ([`Control::Relation`]): squares of
+/// [`RELATION_SWATCH`] capitals on the row's first line, the first at the row's left, the
+/// second after the first side's name, as [`relation_layout`] names it for the row's `caption`.
+pub fn relation_swatches(
+    area: &Area,
+    caps: f32,
+    caption: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> [Area; 2] {
+    let laid = relation_layout(area.w, caps, caption, first, second);
+    let side = RELATION_SWATCH * caps;
+    let mid1 = area.y + (area.h / lines_in(area, caps).max(1) as f32) * 0.5;
+    let name = laid_w(
+        if laid.short {
+            &first.short
+        } else {
+            &first.name
+        },
+        caps,
+    );
+    let x = area.x + ROW_END * caps;
+    [
+        Area {
+            x,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+        Area {
+            x: x + side + SWATCH_GAP * caps + name + SIDE_GAP * caps,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+    ]
 }
 
 /// A step's two boxes in its row, `−` and `+`, squares of [`STEP_SIDE`] capitals: where a
@@ -955,35 +1119,58 @@ fn draw_control(
                 );
             }
             let areas = segments(&area, caps, words);
-            // A frame round the segments of each line they take.
-            frame_runs(painter, &areas, caps * 0.15, round, dim);
-            for (i, a) in areas.iter().enumerate() {
-                let word = words.get(i).map(String::as_str).unwrap_or_default();
-                let on = *lit == Some(i);
-                let over = at.is_some_and(|p| a.contains(p));
-                if on {
-                    painter.rect_filled(a.rect(), round, role(Role::Objective, 0.30));
-                } else if over {
-                    painter.rect_filled(a.rect(), round, text.linear_multiply(0.10));
-                }
-                if i > 0 {
-                    painter.line_segment(
-                        [
-                            egui::Pos2::new(a.x, a.y + caps * 0.35),
-                            egui::Pos2::new(a.x, a.y + a.h - caps * 0.35),
-                        ],
-                        egui::Stroke::new(FRAME, dim),
-                    );
-                }
-                word_centred(
+            draw_segments(
+                painter, &areas, words, *lit, at, caps, round, text, dim, &role,
+            );
+        }
+        Control::Relation {
+            first,
+            second,
+            segments: words,
+            lit,
+        } => {
+            // The two sides on the label line, each a swatch of its colour in the shape of
+            // its outline and its name (shortly where the pair is long, never cut:
+            // [`relation_layout`]); the row's caption at the right of the line where it fits
+            // whole, as it only repeats the lit segment. The segments under it, from the
+            // second line on.
+            let laid = relation_layout(area.w, caps, &row.detail, first, second);
+            let [a, b] = relation_swatches(&area, caps, &row.detail, first, second);
+            let pair_mid = a.y + a.h * 0.5;
+            for (mark, s) in [(first, a), (second, b)] {
+                let [r, g, blue] = mark.hue.color(theme.palette);
+                outline_shape(
                     painter,
-                    word,
-                    a,
+                    mark.outline,
+                    s,
+                    0.0,
+                    Some(color32([r, g, blue, 1.0], 1.0)),
+                    Some((dim, FRAME)),
+                );
+                let name = if laid.short { &mark.short } else { &mark.name };
+                text_at(
+                    painter,
+                    name,
+                    (s.x + s.w + SWATCH_GAP * caps, pair_mid),
                     caps,
-                    a.w - SEGMENT_PAD * 1.2 * caps,
-                    if on { role(Role::Objective, 1.0) } else { text },
+                    text,
+                    laid_w(name, caps),
                 );
             }
+            if !row.detail.is_empty() && caption_fits(area.w, caps, &row.detail, first, second) {
+                text_right_cut(
+                    painter,
+                    &row.detail,
+                    (right, pair_mid),
+                    caps,
+                    dim,
+                    laid_w(&row.detail, caps),
+                );
+            }
+            let areas = segments(&area, caps, words);
+            draw_segments(
+                painter, &areas, words, *lit, at, caps, round, text, dim, &role,
+            );
         }
         Control::Step => {
             label(text);
@@ -1131,6 +1318,55 @@ fn draw_control(
                 text,
             );
         }
+    }
+}
+
+/// The segments of a segmented control or of a relation row over their `areas` (as
+/// [`segments`] or [`relation_segments`] places them): a frame round the segments of each line
+/// they take, the one in use (`lit`) filled with its word in the `objective` role, a divider
+/// between two on a line, and every word centred in its segment with capitals `word_caps` (the
+/// row's own, or a relation's smaller ones).
+#[allow(clippy::too_many_arguments)]
+fn draw_segments(
+    painter: &egui::Painter,
+    areas: &[Area],
+    words: &[String],
+    lit: Option<usize>,
+    at: Option<[f32; 2]>,
+    word_caps: f32,
+    round: f32,
+    text: egui::Color32,
+    dim: egui::Color32,
+    role: &dyn Fn(Role, f64) -> egui::Color32,
+) {
+    // A frame round the segments of each line they take.
+    frame_runs(painter, areas, word_caps * 0.15, round, dim);
+    for (i, a) in areas.iter().enumerate() {
+        let word = words.get(i).map(String::as_str).unwrap_or_default();
+        let on = lit == Some(i);
+        let over = at.is_some_and(|p| a.contains(p));
+        if on {
+            painter.rect_filled(a.rect(), round, role(Role::Objective, 0.30));
+        } else if over {
+            painter.rect_filled(a.rect(), round, text.linear_multiply(0.10));
+        }
+        if i > 0 {
+            painter.line_segment(
+                [
+                    egui::Pos2::new(a.x, a.y + word_caps * 0.35),
+                    egui::Pos2::new(a.x, a.y + a.h - word_caps * 0.35),
+                ],
+                egui::Stroke::new(FRAME, dim),
+            );
+        }
+        word_centred(
+            painter,
+            word,
+            a,
+            word_caps,
+            a.w - SEGMENT_PAD * 1.2 * word_caps,
+            if on { role(Role::Objective, 1.0) } else { text },
+        );
     }
 }
 
@@ -2272,9 +2508,8 @@ mod tests {
         }
     }
 
-    /// What [`paint`] drew of a panel's words, with the engine's fonts and no GPU: the texts
-    /// of its galleys.
-    fn painted(frame: &PanelFrame) -> Vec<String> {
+    /// What [`paint`] drew of a panel, with the engine's fonts and no GPU: its shapes.
+    fn painted_shapes(frame: &PanelFrame) -> Vec<egui::Shape> {
         let ctx = crate::ui::engine_context();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -2290,8 +2525,16 @@ mod tests {
         output.textures_delta.clear();
         output
             .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect()
+    }
+
+    /// What [`paint`] drew of a panel's words: the texts of its galleys.
+    fn painted(frame: &PanelFrame) -> Vec<String> {
+        painted_shapes(frame)
             .iter()
-            .filter_map(|s| match &s.shape {
+            .filter_map(|s| match s {
                 egui::Shape::Text(t) => Some(t.galley.text().to_string()),
                 _ => None,
             })
@@ -3269,5 +3512,230 @@ mod tests {
             ),
             width * 0.75
         );
+    }
+
+    /// A side of a relation row as the sides panel gives it: the blue side, the red side and
+    /// no side, each with its name, its short name and the badges' colour and outline.
+    fn marks() -> [SideMark; 3] {
+        let mark = |name: &str, short: &str, index: usize| SideMark {
+            name: name.into(),
+            short: short.into(),
+            hue: Hue::of_side(index),
+            outline: Outline::of_side(index),
+        };
+        [
+            mark("blue", "blue", 0),
+            mark("red", "red", 1),
+            mark("no side", "none", 2),
+        ]
+    }
+
+    /// The segments of a relation row: friends, neutral and enemies, in English and in
+    /// Flemish Dutch.
+    fn choices(dutch: bool) -> Vec<String> {
+        let words: [&str; 3] = if dutch {
+            ["vrienden", "neutraal", "vijanden"]
+        } else {
+            ["friends", "neutral", "enemies"]
+        };
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    /// A relation row of `lines` lines, `width` wide, as a panel places it.
+    fn relation_row(width: f32, caps: f32, lines: usize, row: PanelRow) -> PanelRow {
+        PanelRow {
+            area: Area {
+                x: 11.5,
+                y: 30.0,
+                w: width,
+                h: CONTROL_LINE * caps * lines as f32,
+            },
+            ..row
+        }
+    }
+
+    /// How many shapes that are not text lie inside `area` (grown by their stroke): a
+    /// swatch is a filled shape.
+    fn shapes_in(frame: &PanelFrame, area: &Area) -> usize {
+        let inside = egui::Rect::from_min_max(
+            egui::Pos2::new(area.x - 2.0, area.y - 2.0),
+            egui::Pos2::new(area.x + area.w + 2.0, area.y + area.h + 2.0),
+        );
+        painted_shapes(frame)
+            .iter()
+            .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+            .filter(|shape| inside.contains_rect(shape.visual_bounding_rect()))
+            .count()
+    }
+
+    /// The sides panel at 960 x 540 (its rows 202.5 inside its padding, capitals 11.88), at
+    /// 640 x 360 (132.5 wide, capitals 9) and with a text twice as tall at 960 x 540.
+    const SIZES: [(f32, f32); 3] = [(11.88, 202.5), (9.0, 132.5), (23.76, 202.5)];
+
+    #[test]
+    fn a_relation_row_names_both_sides_with_their_swatches_and_never_cuts_a_name() {
+        let [blue, red, none] = marks();
+        let segments = choices(false);
+        let relations = [
+            ("blue and red", "enemies", blue.clone(), red.clone()),
+            ("blue and no side", "", blue.clone(), none.clone()),
+            ("red and no side", "", red.clone(), none.clone()),
+        ];
+        for (caps, width) in SIZES {
+            for (label, caption, first, second) in &relations {
+                let settable = !caption.is_empty();
+                let control = Control::Relation {
+                    first: first.clone(),
+                    second: second.clone(),
+                    segments: if settable {
+                        segments.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    lit: settable.then_some(2),
+                };
+                let lines = control_lines(width, caps, label, caption, &control);
+                assert!(
+                    (if settable { 2 } else { 1 }..=4).contains(&lines),
+                    "{label:?} at {caps}: {lines} lines"
+                );
+                let row = relation_row(
+                    width,
+                    caps,
+                    lines,
+                    kind_row(
+                        "row:0",
+                        label,
+                        caption,
+                        PanelRowKind::Control {
+                            focused: false,
+                            control,
+                        },
+                    ),
+                );
+                let frame = one_row(caps, row);
+                let texts = words_of(&frame);
+                // Nothing is cut: never "blue and n...".
+                assert!(
+                    texts.iter().all(|t| !t.contains('\u{2026}')),
+                    "{label:?} at {caps}: {texts:?}"
+                );
+                // The pair is not drawn as the sentence the console says: the swatches part
+                // the names, each drawn after its own swatch.
+                assert!(
+                    !texts.iter().any(|t| t.contains(" and ")),
+                    "{label:?} at {caps}: {texts:?}"
+                );
+                for mark in [first, second] {
+                    let named = texts.iter().any(|t| t == &mark.name || t == &mark.short);
+                    assert!(named, "{label:?} at {caps}: {:?}", mark.name);
+                }
+                // The two swatches: squares on the first line at the row's left and after
+                // the first side's name, each with a filled shape of the side's colour.
+                let [a, b] = relation_swatches(
+                    &frame.row("row:0").unwrap().area,
+                    caps,
+                    caption,
+                    first,
+                    second,
+                );
+                let line1 = CONTROL_LINE * caps;
+                assert!(
+                    a.w > 0.0
+                        && (a.h - a.w).abs() < 0.01
+                        && (b.w - a.w).abs() < 0.01
+                        && b.x > a.x + a.w
+                        && a.y >= 30.0 - 0.01
+                        && b.y + b.h <= 30.0 + line1 + 0.01,
+                    "{label:?} at {caps}: {a:?} {b:?}"
+                );
+                assert!(
+                    shapes_in(&frame, &a) >= 1 && shapes_in(&frame, &b) >= 1,
+                    "{label:?} at {caps}: the swatches are drawn"
+                );
+                // The caption and the words are whole.
+                if !caption.is_empty() {
+                    assert!(texts.iter().any(|t| t == caption), "{texts:?}");
+                    for word in &segments {
+                        assert!(texts.iter().any(|t| t == word), "{label:?}: {texts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_relation_with_no_segment_is_one_line_and_takes_no_click() {
+        let [blue, _red, none] = marks();
+        let control = Control::Relation {
+            first: blue.clone(),
+            second: none.clone(),
+            segments: Vec::new(),
+            lit: None,
+        };
+        assert_eq!(control_lines(SIZES[0].1, SIZES[0].0, "", "", &control), 1);
+        assert!(!control.takes_click());
+        assert!(!control.takes_focus());
+        assert!(
+            Control::Relation {
+                first: blue.clone(),
+                second: none.clone(),
+                segments: choices(false),
+                lit: Some(2),
+            }
+            .takes_click()
+        );
+        // A pointer over the pair with nothing to set is over no row that takes a click; over
+        // a chip of a relation it is over its row.
+        let (caps, _width) = SIZES[0];
+        let row = |id: &str, y: f32, control: Control| {
+            let lines = match &control {
+                Control::Relation { segments, .. } => 1 + segments.len(),
+                _ => 1,
+            };
+            PanelRow {
+                id: id.into(),
+                area: Area {
+                    x: 10.0,
+                    y,
+                    w: 200.0,
+                    h: CONTROL_LINE * caps * lines as f32,
+                },
+                text: String::new(),
+                detail: String::new(),
+                kind: PanelRowKind::Control {
+                    focused: false,
+                    control,
+                },
+            }
+        };
+        let settable = Control::Relation {
+            first: blue.clone(),
+            second: marks()[1].clone(),
+            segments: choices(false),
+            lit: Some(2),
+        };
+        let frame = PanelFrame {
+            panels: vec![Panel {
+                area: Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 300.0,
+                    h: 300.0,
+                },
+                title: String::new(),
+                caps,
+                rows: vec![
+                    row("none", 10.0, control),
+                    row("pair", 10.0 + CONTROL_LINE * caps, settable.clone()),
+                ],
+            }],
+            pointer: None,
+        };
+        let [x, y] = frame.row("none").unwrap().area.centre();
+        assert_eq!(frame.hit([x, y]), None);
+        let places = settable.segments_in(&frame.row("pair").unwrap().area, caps);
+        let [x, y] = places[0].centre();
+        assert_eq!(frame.hit([x, y]).map(|r| r.id.as_str()), Some("pair"));
     }
 }

@@ -738,12 +738,27 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
             outline: Outline::Triangle
         }
     );
-    // A relation is a segmented control, friends, neutral and enemies, with the one in use
-    // lit: how the overview says the pair stands. No side has no relation to set: a readout.
+    // A relation is a relation row (batch20): the pair on its first line, each a swatch in
+    // the shape of its outline, and under it a segmented control, friends, neutral and
+    // enemies, with the one in use lit: how the overview says the pair stands. No side has
+    // no relation to set: its row is the pair alone, and takes no click.
     let relation = row_of(&game, "blue and red", "enemies");
+    let blue_mark = panel::SideMark {
+        name: "blue".into(),
+        short: "blue".into(),
+        hue: Hue::Friend,
+        outline: Outline::Round,
+    };
     assert_eq!(
         control(&relation),
-        panel::Control::Segmented {
+        panel::Control::Relation {
+            first: blue_mark.clone(),
+            second: panel::SideMark {
+                name: "red".into(),
+                short: "red".into(),
+                hue: Hue::Foe,
+                outline: Outline::Lozenge
+            },
             segments: vec!["friends".into(), "neutral".into(), "enemies".into()],
             lit: Some(2)
         }
@@ -751,10 +766,21 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
     let long = row_of(&game, "blue and no side", "");
     assert_eq!(
         control(&long),
-        panel::Control::Readout,
+        panel::Control::Relation {
+            first: blue_mark,
+            second: panel::SideMark {
+                name: "no side".into(),
+                short: "none".into(),
+                hue: Hue::Objective,
+                outline: Outline::Triangle
+            },
+            segments: Vec::new(),
+            lit: None
+        },
         "{:?}",
         control(&long)
     );
+    assert!(!control(&long).takes_click(), "nothing to set");
     draw(&mut game, &mut view);
     let sides = read_back(&device, &queue, &texture);
     save("gm-panels-sides.png", &sides);
@@ -787,15 +813,8 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
         foot(&game),
         "blue and no side: a character without a side is nobody's friend or enemy."
     );
-    let places = panel::segments(
-        &relation.area,
-        left_panel(&game).caps,
-        &[
-            "friends".to_string(),
-            "neutral".to_string(),
-            "enemies".to_string(),
-        ],
-    );
+    let places = control(&relation).segments_in(&relation.area, left_panel(&game).caps);
+    assert_eq!(places.len(), 3);
     let [fx, fy] = places[0].centre();
     click_at(&mut game, [f64::from(fx), f64::from(fy)]);
     frames(&mut game, 2);
@@ -814,7 +833,7 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
     assert!(
         matches!(
             control(&friends),
-            panel::Control::Segmented { lit: Some(0), .. }
+            panel::Control::Relation { lit: Some(0), .. }
         ),
         "{:?}",
         control(&friends)
