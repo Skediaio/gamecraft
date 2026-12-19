@@ -1437,6 +1437,158 @@ mod tests {
     }
 
     #[test]
+    fn enter_sends_the_order_while_the_bar_is_open_although_the_ring_is_on_a_field() {
+        // Card 4 opens a field with Enter when the inspector's ring is on one. While the order
+        // bar is open Enter is the bar's: it sends the highlighted chip, and the field stays
+        // shut. Without the bar, Enter on the same row opens the field (card 4, as before).
+        let (mut gm, mut session) = up(world(false));
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        {
+            let texts = session.texts();
+            let controls = gm.panel_controls(session.current_world(), &texts);
+            assert!(
+                matches!(
+                    controls.get(1).and_then(|row| row.control.as_ref()),
+                    Some(crate::attributes::Control::Field { .. })
+                ),
+                "the ring is on the Name field: {controls:?}"
+            );
+        }
+        assert!(!gm.is_typing());
+        // The bar springs over the inspector: nothing is sent, the field is not opened.
+        let _ = cursor_at(&mut gm, &mut session, POINT);
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, true),
+        );
+        frame(&mut gm, &mut session, ORDER_BAR_S + 0.02);
+        assert!(gm.order_bar_open(), "the bar springs");
+        assert!(!gm.is_typing());
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(!gm.is_typing(), "no field opened under the bar");
+        assert!(gm.order_bar_open(), "the bar stays till the release");
+        let given = orders(&session);
+        assert_eq!(given.len(), 1, "Enter sent the highlighted chip: {given:?}");
+        assert_eq!(given[0]["order"], "move");
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, false),
+        );
+        assert!(!gm.order_bar_open());
+        assert!(!gm.is_typing(), "the release opens nothing");
+        // The arrows are the bar's too, while it is open: the ring stays where it was.
+        let _ = cursor_at(&mut gm, &mut session, POINT);
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, true),
+        );
+        frame(&mut gm, &mut session, ORDER_BAR_S + 0.02);
+        key(&mut gm, &mut session, Command::ListUp);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(orders(&session).len(), 2, "the highlighted chip again");
+        assert!(!gm.is_typing());
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, false),
+        );
+        assert!(!gm.order_bar_open());
+        // Without the bar, Enter on the same row is the panel's: the field opens.
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(
+            gm.is_typing(),
+            "card 4: Enter opens the field under the ring"
+        );
+    }
+
+    #[test]
+    fn a_focused_field_blocks_the_order_bar_s_keys_and_the_placing_keys() {
+        // While a field is typed into every key of the mode is the field's (card 4): the
+        // order bar's (card 3) and the placing keys (card 5) too. Although the bar is open
+        // over the field, its arrows, its orders and the hold send nothing, Enter leaves the
+        // field before it is the bar's, and turn, copy beside and remove send nothing.
+        let (mut gm, mut session) = up(world(false));
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        assert_eq!(gm.selection().as_slice(), [EntityId(1)]);
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::ListDown);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(gm.is_typing(), "the name field is open");
+        // The bar springs over the field.
+        let _ = cursor_at(&mut gm, &mut session, POINT);
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, true),
+        );
+        frame(&mut gm, &mut session, ORDER_BAR_S + 0.02);
+        assert!(gm.order_bar_open(), "the bar springs");
+        assert!(gm.is_typing(), "the field stays open");
+        let entries = session.journal().unwrap().entries.len();
+        let turned = |session: &Session| {
+            session
+                .current_world()
+                .entity(EntityId(1))
+                .map(|e| e.rotation_y_deg)
+        };
+        let turn = turned(&session);
+        key(&mut gm, &mut session, Command::ListDown);
+        key(&mut gm, &mut session, Command::Hold);
+        key(&mut gm, &mut session, Command::Patrol);
+        key(&mut gm, &mut session, Command::Formation);
+        key(&mut gm, &mut session, Command::Rotate);
+        key(&mut gm, &mut session, Command::Duplicate);
+        key(&mut gm, &mut session, Command::Delete);
+        assert!(
+            orders(&session).is_empty(),
+            "no order while the field is focused"
+        );
+        assert_eq!(session.journal().unwrap().entries.len(), entries);
+        assert_eq!(turned(&session), turn, "the selection did not turn");
+        assert_eq!(
+            session.current_world().entities().count(),
+            2,
+            "no copy beside"
+        );
+        assert!(gm.is_typing() && gm.order_bar_open());
+        // Enter is the field's first: it leaves the field (its text is not a change, nothing
+        // is sent), and the bar's highlight stayed on its first chip, move.
+        key(&mut gm, &mut session, Command::Confirm);
+        assert!(!gm.is_typing(), "Enter left the field");
+        assert!(orders(&session).is_empty(), "not the bar's yet");
+        assert_eq!(session.journal().unwrap().entries.len(), entries);
+        assert!(gm.order_bar_open(), "the bar stays");
+        // The next Enter is the bar's.
+        key(&mut gm, &mut session, Command::Confirm);
+        let given = orders(&session);
+        assert_eq!(given.len(), 1, "{given:?}");
+        assert_eq!(
+            given[0]["order"], "move",
+            "the first chip, still highlighted"
+        );
+        send(
+            &mut gm,
+            &mut session,
+            Event::Button(Input::MouseRight, false),
+        );
+    }
+
+    #[test]
     fn the_how_shape_and_gap_chips_change_what_goes_out() {
         // Shift at the press: the order waits. Enter on the gap chip "less" sends the chosen
         // order (a move) with the bar's choices: waiting, and the spacing (two metres, for a

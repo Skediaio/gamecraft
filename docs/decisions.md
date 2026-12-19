@@ -300,6 +300,33 @@ Not done here: the layout of the inventory screen (`ui/inventory.json`) and the 
 graphs of a pack are not carried by a web bundle; an image a menu names is not copied (a
 profile's is).
 
+### 2026-12-11: `edit.undo` and `edit.redo` are engine commands, with `steps`, and the answer names what went
+
+`edit.undo` and `edit.redo` existed only in the automation host, which called `Session::undo()`
+and `Session::redo()` itself, and the window's game master did the same: two actions of the
+engine were not commands, against AGENTS.md rule 1. Decided by the worker of the handover's
+`undo` task (`feat/edit-undo`):
+
+- **Two commands of the engine** (`crates/gamecraft-engine/src/edit_cmds.rs`, scope `play`,
+  right `host`), each with `steps` (1 to `MAX_EDIT_STEPS`, 100, the most steps the history
+  keeps): the whole history goes in one command, and more than it holds is an error naming
+  `steps` and the nearest valid value. The host's special case is gone: the host says in the
+  listing whether the command can run now, as for every command, and never sends the history
+  to a server, which does not hold it (the history is the session's own).
+- **The answer names what went.** The history keeps whole documents (snapshot undo,
+  `architecture.md`), which say nothing of what changed; since this decision each step also
+  keeps the ids of the commands that made it (one, or all of a transaction's), and the answer
+  is `{steps, changes: [command], can_undo, can_redo, undo_left, redo_left}`. Not kept: the
+  parameters (a `tilemap.set_cells` of 262144 cells is megabytes, and a hundred such steps
+  gigabytes). Not chosen: a diff of the two documents (what changed, not which command made
+  it, and work in proportion to the world).
+- **While a simulation runs they are refused**, as before: a running world has no history
+  (`sim.stop` first); the game master's own placing is taken back with commands while the
+  world plays (2026-12-16, above).
+- `Session::undo()` and `Session::redo()` stay for the engine's callers and the tests and tell
+  their errors with their own name in front (`undo: there is nothing to undo`); the commands'
+  errors carry their id, as every command's does.
+
 ### 2026-12-11: An exported game carries its languages beside its world file, as it carries its sounds, and a world file speaks those of the pack it finds
 
 The open item of the same day (below, closed): a page of Hearthward's exported bundle showed

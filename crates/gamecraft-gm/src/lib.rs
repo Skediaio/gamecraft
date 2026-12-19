@@ -38,6 +38,7 @@ mod direct;
 mod hud;
 mod order_bar;
 mod orders;
+mod panels;
 mod pick;
 mod place;
 mod screen;
@@ -424,7 +425,8 @@ impl Gm {
     /// Whether the search of the list is open: typed characters are the search's then, and
     /// the keys bound to the flight do nothing.
     pub fn is_typing(&self) -> bool {
-        self.state.is_camera() && matches!(self.placing, Some(Placing::Listing(_)))
+        self.state.is_camera()
+            && (matches!(self.placing, Some(Placing::Listing(_))) || self.screen.editing.is_some())
     }
 
     /// Whether the mode looks with the mouse now (the right button is held in the camera):
@@ -487,6 +489,10 @@ impl Gm {
         self.hold = None;
         self.rest = None;
         self.preview = None;
+        self.screen.editing = None;
+        self.screen.press = None;
+        self.screen.scroll = 0;
+        self.screen.panel_seen = None;
     }
 
     /// Handles one event; returns what it asks of the window. Never panics: a command that
@@ -512,7 +518,11 @@ impl Gm {
             } => self.cursor(x, y, width, height, ctx),
             Event::Motion(dx, dy) => self.motion(dx, dy),
             Event::Wheel(up) => {
-                self.wheel(up, ctx);
+                // The wheel scrolls the left panel under the pointer when it has more rows than
+                // fit (card 4); otherwise it is the camera's, the list's or the order bar's.
+                if !self.panel_wheel(up, ctx) {
+                    self.wheel(up, ctx);
+                }
                 self.after_change(ctx.session.current_world());
             }
             Event::Text(text) => {
@@ -527,6 +537,11 @@ impl Gm {
     /// Esc, as the window's `release` action fires it: what was being placed is called off.
     /// `world` is the world shown, for the panel.
     pub fn cancel(&mut self, world: &World) {
+        // A field being typed into is left as it was.
+        if self.screen.editing.take().is_some() {
+            self.after_change(world);
+            return;
+        }
         if !self.state.is_camera() {
             return;
         }
@@ -560,6 +575,8 @@ impl Gm {
         self.drag = None;
         self.arrange.release();
         self.hold_released();
+        // A control the button held is let go without sending; a field stays open.
+        self.screen.press = None;
     }
 
     /// Puts the free camera at `position`, looking at `target`: where a test or a script wants
@@ -849,7 +866,13 @@ impl Gm {
             return;
         }
         let typing = self.is_typing();
+        // The order bar's keys are the bar's while it is open, before the panels take theirs
+        // (card 4): Enter and the arrows are both of theirs, and the bar is held at the
+        // pointer. While a field is typed into, every key is the field's.
         if !typing && self.bar_key(command, ctx) {
+            return;
+        }
+        if self.panel_command(command, ctx) {
             return;
         }
         if !typing && self.direct_command(command, ctx) {
@@ -1245,6 +1268,11 @@ impl Gm {
     /// chip sends its key's command, a segment of the top strip opens a panel, a row of the
     /// inspector is chosen ([`Gm::screen_click`]).
     fn panel_click(&mut self, ctx: &mut Ctx<'_>, effects: &mut Vec<Effect>) {
+        // A control of the panels sends when the button comes up; a field opens.
+        if self.panel_release(ctx) {
+            self.after_change(ctx.session.current_world());
+            return;
+        }
         let Some((row, at)) = self
             .panel_here(ctx)
             .zip(self.pointer)
@@ -1304,6 +1332,9 @@ impl Gm {
 
     /// A character typed into the search.
     fn text(&mut self, text: &str) {
+        if self.edit_text(text) {
+            return;
+        }
         let Some(Placing::Listing(listing)) = &mut self.placing else {
             return;
         };
@@ -1413,6 +1444,9 @@ impl Gm {
         // A press on one of the screen's panels is the panel's; while the search is typed
         // into, a press beside it is nobody's.
         self.arrange.panel_press = self.pointer_on_panel(ctx);
+        if self.arrange.panel_press {
+            self.panel_press(ctx);
+        }
         if self.arrange.panel_press || self.is_typing() {
             self.drag = None;
             return;

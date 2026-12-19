@@ -192,9 +192,9 @@ drawn with VisionCraft's renderer.
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
-| `gamecraft-engine`: session, command specs, world commands on the document and on a running world, queries, undo, play commands | done 2026-11-18 |
+| `gamecraft-engine`: session, command specs, world commands on the document and on a running world, queries, undo, play commands | done 2026-11-18; `edit.undo` and `edit.redo` are the engine's own commands since 2026-12-11, with `steps`, and the answer names the commands that went (`edit_cmds.rs`) |
 | `gamecraft-render`: terrain, shapes, plants, sky and weather through VisionCraft; PNG out | done 2026-11-18 |
-| `gamecraft-automation`: JSON lines, MCP, host commands (`file.*`, `edit.*`, `view.render`) | done 2026-11-18 |
+| `gamecraft-automation`: JSON lines, MCP, host commands (`file.*`, `view.render`; `edit.undo` and `edit.redo` were host commands until they moved into the engine, 2026-12-11) | done 2026-11-18 |
 | `gamecraft-cli`: `run`, `play`, `info`, `render`, `commands`, `new`, `serve`, `mcp` (`docs/guide/command-line.md`) | done 2026-11-18 |
 | `docs/agent.md` with a worked example that a test runs | done 2026-11-18 |
 
@@ -317,30 +317,32 @@ that the engine advances when a move arrived), `gm.waypoint` (shift or take off 
 `gm.group` (a group as tags, with the formation and the stance it keeps), and in the window:
 Shift queues, the waypoints of the selection drawn as one chain a group, dragged and taken off
 with the mouse, groups made with a key and seen as one mark from high up, an inspector and a
-world panel as rows that change through commands, drawn in the picture. Open: a hold for a
-time and "get in the vehicle" as queued orders, renaming from the inspector, the live round
-count of a magazine, the panels as controls (the side panel exists since the placing half,
-grown from `gamecraft_render::panel`: what it borrows from the menus is their rules, not their
-layout), a click on a row.
+world panel as rows that change through commands, drawn in the picture. Since card 4 of the
+game master's screen (below) the inspector renames and is a panel of controls a row of which is
+clicked; it says how many rounds a magazine holds when it is full, not how many are in it. Open:
+a hold for a time and "get in the vehicle" as queued orders, the live round count of a magazine.
 
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
-cards, 1, the frame, and 2, the badges, are built, 2026-12-18: the strips, the chips, the journal
-line and the left panels as rows, and the badges over the characters in view that stay out of the
-screen's rectangles; 3, the orders, is built, 2026-12-11: `query.plan` answers what an order
-would do without doing it, the order bar springs from a held right button, the preview draws the
-places and the ways with a refused place in the warning role and its reason at the cursor,
-waypoints carry numbers and chevrons, the cursor card names a character under its badge, and the
-`gm_badges` action and its chip hide the badges while the strip counts those not marked; 5,
-Placing, is built, 2026-12-18: `prefab.picture`, the catalog as tiles with the pictures the
-window draws of them, the ghost's bold front third and arrowhead, and the reason a place is
-refused at the cursor; card 4 is not): the screen as data the mode lays out and the renderer
-paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
-world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
-order state, health, group); an order bar at the cursor on a held right button, the formation and
-its ways previewed before the click (`query.plan`, new); the inspector and the world panel as
-sliders, segmented controls, buttons and a dial, each with its key; a catalog of tiles with a
-picture the engine renders (`prefab.picture`, new), a ghost whose heading reads from the side, and
-the reason a place is refused at the cursor. The panels are grown from `gamecraft_render::panel`,
+cards, all five are built: 1, the frame, and 2, the badges, 2026-12-18: the strips, the chips,
+the journal line and the left panels as rows, and the badges over the characters in view that
+stay out of the screen's rectangles; 3, the orders, is built, 2026-12-11: `query.plan` answers
+what an order would do without doing it, the order bar springs from a held right button, the
+preview draws the places and the ways with a refused place in the warning role and its reason at
+the cursor, waypoints carry numbers and chevrons, the cursor card names a character under its
+badge, and the `gm_badges` action and its chip hide the badges while the strip counts those not
+marked; 4, the controls, is built, 2026-12-18: the inspector and the world panel as controls
+with a focus ring (a slider dragged sends one command when let go, a field typed into silences
+the mode's keys, the keys panel scrolls); 5, Placing, is built, 2026-12-18: `prefab.picture`,
+the catalog as tiles with the pictures the window draws of them, the ghost's bold front third and
+arrowhead, and the reason a place is refused at the cursor): the screen as data the mode lays out
+and the renderer paints, two strips, chips and a journal line at the edges, panels with controls
+at the left, the world clear in the middle; badges over every character that read from 25 m and
+from 150 m up (side, order state, health, group); an order bar at the cursor on a held right
+button, the formation and its ways previewed before the click (`query.plan`, new); the inspector
+and the world panel as sliders, segmented controls, buttons and a dial, each with its key; a
+catalog of tiles with a picture the engine renders (`prefab.picture`, new), a ghost whose heading
+reads from the side, and the reason a place is refused at the cursor. The panels are grown from
+`gamecraft_render::panel`,
 not from the menu system's layout. In five cards, in that file's *The steps*. Card 5, Placing
 (2026-12-18): `prefab.picture` (the engine describes a prefab alone on a plate, a host with a
 renderer draws it, the window on a stills renderer of its own, one tile a frame, kept by prefab
@@ -348,6 +350,12 @@ and content hash), the catalog as tiles with those pictures and the glyph of a k
 are there, the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the
 height and the heading in a cursor card, and from the moment the ghost is red the reason at the
 cursor (`gm.place.blocked`) with the blocker's footprint ringed; stills in `gm_placing_pictures`.
+The five cards met in batch18 (2026-12-11) with `edit.undo` and `edit.redo` as the engine's own
+commands (above): every take-back of the window, Z, Y and the chips, sends them by id, also in
+play once the mode's own edits are gone, where the engine refuses them and the journal line says
+in the player's words that a control's change is not taken back while the world plays
+(`gm.take_back.playing`); while the order bar is open its keys are the bar's before the panels',
+and while the catalog is shown its search takes them.
 
 Scenarios, and the game master who steers them.
 

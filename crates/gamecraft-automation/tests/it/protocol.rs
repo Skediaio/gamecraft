@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 47] = [
+const HOST_COMMANDS: [&str; 45] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -29,8 +29,6 @@ const HOST_COMMANDS: [&str; 47] = [
     "asset.list",
     "asset.reimport",
     "attachment.posed",
-    "edit.redo",
-    "edit.undo",
     "file.new",
     "file.open",
     "file.save",
@@ -594,7 +592,8 @@ fn every_command_is_listed_sorted_with_its_parts() {
     assert_eq!(by_id("entity.add")["scope"], "world");
     assert_eq!(by_id("world.inspect")["scope"], "query");
     assert_eq!(by_id("sim.step")["scope"], "play");
-    // Nothing to undo yet, and no renderer.
+    // Nothing to undo yet, and no renderer. The history is the engine's own since 2026-12-11
+    // (`edit_cmds.rs`): a play command of the host's right, listed with its parameter.
     let undo = by_id("edit.undo");
     assert_eq!(undo["enabled"], false);
     assert!(
@@ -602,6 +601,23 @@ fn every_command_is_listed_sorted_with_its_parts() {
             .as_str()
             .unwrap()
             .contains("nothing to undo")
+    );
+    assert_eq!(undo["scope"], "play", "{undo}");
+    assert_eq!(undo["right"], "host", "{undo}");
+    assert_eq!(undo["undoable"], false, "{undo}");
+    assert_eq!(undo["params"], "{\"steps\": integer = 1}", "{undo}");
+    assert_eq!(undo["parameters"][0]["name"], "steps", "{undo}");
+    let redo = by_id("edit.redo");
+    assert_eq!(
+        (redo["scope"].clone(), redo["right"].clone()),
+        (json!("play"), json!("host")),
+        "{redo}"
+    );
+    assert_eq!(redo["disabledReason"], "nothing to redo", "{redo}");
+    ok(&mut h, "entity.add", json!({"position": [0, 0, 0]}));
+    assert_eq!(
+        commands(&mut h, json!({"id": "edit.undo"}))[0]["enabled"],
+        true
     );
     assert_eq!(by_id("view.render")["enabled"], false);
     assert_eq!(by_id("sim.step")["enabled"], false);
@@ -621,7 +637,6 @@ fn every_listed_example_runs() {
         // tests/assets.rs, tests/heightmap.rs, tests/geodata.rs and tests/it/anim.rs run
         // them). The map example needs an open project (tests/map.rs).
         if id.starts_with("file.")
-            || id.starts_with("edit.")
             || id.starts_with("project.")
             || id.starts_with("pack.")
             || id.starts_with("asset.")
@@ -645,6 +660,18 @@ fn every_listed_example_runs() {
             continue;
         }
         let (mut fresh, _) = host_with_pictures(host());
+        // The history's examples need a change behind it, which a command makes (one undo
+        // step); `edit.redo`'s example needs it taken back first.
+        if id == "edit.undo" || id == "edit.redo" {
+            ok(
+                &mut fresh,
+                "entity.add",
+                json!({"name": "Tower", "position": [3.0, 0.0, -2.0]}),
+            );
+            if id == "edit.redo" {
+                ok(&mut fresh, "edit.undo", json!({}));
+            }
+        }
         // The timer commands' examples name the timer `chime`: the example world has no
         // timers (giving it one would change its hash), so the session gets one first.
         if id.starts_with("timer.") && id != "timer.add" {
@@ -1528,16 +1555,61 @@ fn undo_and_redo_answer_with_the_history() {
     let error = err(&mut h, "edit.redo", json!({}));
     assert!(error.contains("nothing to redo"), "{error}");
     ok(&mut h, "entity.add", json!({"position": [0, 0, 0]}));
+    // The engine's own commands since 2026-12-11 (`edit_cmds.rs`): the answer says what went
+    // and what is left, where the host's own said `{can_undo, can_redo}` only.
     assert_eq!(
         ok(&mut h, "edit.undo", json!({})),
-        json!({"can_undo": false, "can_redo": true})
+        json!({
+            "steps": 1,
+            "changes": ["entity.add"],
+            "can_undo": false,
+            "can_redo": true,
+            "undo_left": 0,
+            "redo_left": 1,
+        })
     );
     assert_eq!(
         ok(&mut h, "edit.redo", json!({})),
-        json!({"can_undo": true, "can_redo": false})
+        json!({
+            "steps": 1,
+            "changes": ["entity.add"],
+            "can_undo": true,
+            "can_redo": false,
+            "undo_left": 1,
+            "redo_left": 0,
+        })
+    );
+    // `steps` is a parameter now: more than the history holds names the nearest valid value,
+    // and the refusal changes nothing.
+    let (entities, revision) = (
+        h.session().document().entity_count(),
+        h.session().revision(),
     );
     let error = err(&mut h, "edit.undo", json!({"steps": 2}));
-    assert!(error.contains("unknown parameter `steps`"), "{error}");
+    assert!(
+        error.starts_with("edit.undo: bad parameters: `steps` is 2")
+            && error.contains("nearest valid value is 1"),
+        "{error}"
+    );
+    assert_eq!(
+        (
+            h.session().document().entity_count(),
+            h.session().revision()
+        ),
+        (entities, revision)
+    );
+    // The whole history goes in one command.
+    ok(&mut h, "entity.add", json!({"position": [1, 0, 0]}));
+    let r = ok(&mut h, "edit.undo", json!({"steps": 2}));
+    assert_eq!(
+        (
+            r["steps"].clone(),
+            r["changes"].clone(),
+            r["can_undo"].clone()
+        ),
+        (json!(2), json!(["entity.add", "entity.add"]), json!(false)),
+        "{r}"
+    );
     ok(&mut h, "sim.start", json!({}));
     let error = err(&mut h, "edit.undo", json!({}));
     assert!(error.contains("sim.stop"), "{error}");

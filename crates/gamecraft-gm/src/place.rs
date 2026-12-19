@@ -7,7 +7,7 @@
 //! (`edit.undo` is the document's), so the mode keeps the edits it made itself ([`Edit`]) and
 //! takes one back with the command that reverses it: a placed entity is removed, a moved one
 //! is set back where it stood, a removed one is placed again from what it was (under a new
-//! id). While nothing plays, the keys are the session's own `edit.undo` and `edit.redo`.
+//! id). While nothing plays, the keys are the engine's own `edit.undo` and `edit.redo`.
 
 use crate::pick::{self, Volume};
 use crate::spawn::Prefab;
@@ -901,44 +901,28 @@ impl Gm {
     }
 
     /// The undo key (`redo` false) or the redo key: while a simulation runs, the mode's own
-    /// last edit is reversed with commands; while none runs, it is the document's own
-    /// history, `edit.undo` or `edit.redo` as a host runs them (the session's method: the
-    /// engine has no command of that name, so `run` refused it until 2026-12-19).
+    /// last edit is reversed with commands, and once none is left the engine's history is
+    /// asked by id as while nothing plays (it refuses while a simulation runs: a running world
+    /// has no history); while none runs, it is the document's own history, the engine's
+    /// commands `edit.undo` and `edit.redo`, sent by id as every other key's are (2026-12-11;
+    /// before, the session's own methods, since the engine had no command of that name). A
+    /// refusal is the engine's sentence, which names the command.
     pub(crate) fn take_back(&mut self, ctx: &mut Ctx<'_>, redo: bool) {
-        let word = if redo { "redo" } else { "undo" };
+        let command = if redo { "edit.redo" } else { "edit.undo" };
         if !ctx.session.is_playing() {
-            let command = if redo { "edit.redo" } else { "edit.undo" };
-            let taken = if redo {
-                ctx.session.redo()
-            } else {
-                ctx.session.undo()
-            };
-            match taken {
-                Ok(()) => {
-                    self.tell(format!("Game master: {command}."));
-                    self.screen.journal = Some(crate::screen::JournalLine {
-                        tick: 0,
-                        command: command.into(),
-                        text: crate::journal_sentence(command, &Value::Null, &ctx.session.texts()),
-                        warning: false,
-                        at_s: self.clock_s,
-                    });
-                }
-                Err(e) => self.tell(format!("Error: {e}")),
-            }
-            self.selection.retain_existing(ctx.session.current_world());
+            self.history(ctx, command);
             return;
         }
+        let word = if redo { "redo" } else { "undo" };
         let edit = if redo {
             self.arrange.redo.pop()
         } else {
             self.arrange.undo.pop()
         };
         let Some(edit) = edit else {
-            self.tell(format!(
-                "Game master: nothing to {word} (only the game master's own placing, moving, \
-                 turning, duplicating and removing is kept)."
-            ));
+            // Nothing of the mode's own while the world plays: the history is still asked by
+            // id, and the engine's refusal is told.
+            self.history(ctx, command);
             return;
         };
         let what = match &edit {
@@ -955,6 +939,27 @@ impl Gm {
             self.tell(format!("Game master: {word}, {what}."));
         }
         self.read_panel(ctx);
+    }
+
+    /// The document's history, one step back (`edit.undo`) or forward (`edit.redo`), sent by
+    /// id: the journal line is the command's own, and a refusal is the engine's sentence
+    /// (told as every error is). What was taken back may leave the selection: it keeps what
+    /// still stands.
+    fn history(&mut self, ctx: &mut Ctx<'_>, command: &str) {
+        match ctx.session.run(command, &Value::Null) {
+            Ok(_) => {
+                self.tell(format!("Game master: {command}."));
+                self.screen.journal = Some(crate::screen::JournalLine {
+                    tick: 0,
+                    command: command.into(),
+                    text: crate::journal_sentence(command, &Value::Null, &ctx.session.texts()),
+                    warning: false,
+                    at_s: self.clock_s,
+                });
+            }
+            Err(e) => self.tell(format!("Error: {e}")),
+        }
+        self.selection.retain_existing(ctx.session.current_world());
     }
 
     /// The rings of a drag under way: each moved entity's footprint where it would land.
@@ -1475,8 +1480,31 @@ mod tests {
         assert_eq!(pose(&session, first), ([8.0, 0.0, 0.0], 0.0));
         assert_eq!(gm.arrange().depth(), (0, 5));
         let _ = gm.take_told();
+        // Nothing of the mode's own is left while the world plays: Z still asks the engine's
+        // history by id, as it does while nothing plays, and the engine refuses while a
+        // simulation runs (its sentence names the command); nothing changes.
+        let stood = (
+            crates(&session),
+            pose(&session, first),
+            gm.arrange().depth(),
+            commands(&session).len(),
+        );
         key(&mut gm, &mut session, Command::Undo);
-        assert!(gm.take_told().join("\n").contains("nothing to undo"));
+        let told = gm.take_told().join("\n");
+        assert!(
+            told.contains("Error: edit.undo:"),
+            "sent by id and refused: {told}"
+        );
+        assert_eq!(
+            (
+                crates(&session),
+                pose(&session, first),
+                gm.arrange().depth(),
+                commands(&session).len(),
+            ),
+            stood,
+            "nothing changed"
+        );
         // Y does the move again; a new edit forgets what could be done again.
         key(&mut gm, &mut session, Command::Redo);
         assert_eq!(pose(&session, first), (moved, 0.0));

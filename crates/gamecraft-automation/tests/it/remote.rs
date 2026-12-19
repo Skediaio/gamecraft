@@ -150,3 +150,29 @@ fn a_host_that_only_asks_a_server_sends_the_world_s_commands_and_runs_its_own() 
     assert!(h.session().document().find("Crate").is_ok());
     assert_eq!(asked.borrow().len(), 4);
 }
+
+#[test]
+fn the_history_is_this_session_s_own_and_is_never_sent_to_the_server() {
+    let mut h = empty_host();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    h.set_remote(Some(Box::new(Asks(asked.clone()))));
+    // `edit.undo` and `edit.redo` are the engine's commands since 2026-12-11, no longer host
+    // commands a remote never saw: the stub forwards everything but the player's own, so
+    // without the host's own rule the server would be asked to step through a history it
+    // does not hold. Here there is nothing to undo, and that is this session's answer.
+    let error = err(&mut h, "edit.undo", json!({}));
+    assert!(
+        error.starts_with("edit.undo: ") && error.contains("nothing to undo"),
+        "{error}"
+    );
+    let error = err(&mut h, "edit.redo", json!({"steps": 1}));
+    assert!(error.contains("nothing to redo"), "{error}");
+    assert!(
+        asked.borrow().is_empty(),
+        "the history went to the server: {:?}",
+        asked.borrow()
+    );
+    assert!(!h.forwards("edit.undo") && !h.forwards("edit.redo"));
+    // The world's commands still go.
+    assert!(h.forwards("entity.add"));
+}
