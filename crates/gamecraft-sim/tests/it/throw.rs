@@ -648,3 +648,214 @@ fn the_same_run_twice_hashes_alike_to_the_end_of_a_throw() {
     }
     assert_eq!(run(), run());
 }
+
+/// A carrier that fumbles: the thrower's block, and a jump or a bump of 3 m/s makes it let
+/// go of what it holds (`Throw::drop_on_jump`, `Throw::drop_on_bump_mps`).
+fn fumbler(bump_mps: f64) -> Character {
+    Character {
+        throw: Some(Throw {
+            drop_on_jump: Some(true),
+            drop_on_bump_mps: Some(bump_mps),
+            ..thrower().throw.unwrap()
+        }),
+        ..Character::default()
+    }
+}
+
+/// A lane: the hero at the origin with `carrier`'s block, facing north, a runner with the
+/// default character `gap` metres from it (north of it, in front, or south of it, behind), and
+/// the ball at (0.3, 0, -0.8), settled. The simulation and the three ids.
+fn lane(carrier: Character, gap: f64, behind: bool) -> (Sim, EntityId, EntityId, EntityId) {
+    let mut world = flat_world(0.0);
+    let hero = add_character_with(&mut world, [0.0, 0.0, 0.0], carrier);
+    let runner = add_character_with(
+        &mut world,
+        [0.0, 0.0, if behind { gap } else { -gap }],
+        Character::default(),
+    );
+    let ball = ball(&mut world, "Ball", 0.4, 10.0, [0.3, 0.0, -0.8]);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.take_events();
+    (sim, hero, runner, ball)
+}
+
+/// Makes the runner run straight at the hero.
+fn charge(sim: &mut Sim, runner: EntityId, behind: bool, run: bool) {
+    sim.set_input(
+        runner,
+        Input {
+            forward: 1.0,
+            yaw_deg: if behind { 0.0 } else { 180.0 },
+            run,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+}
+
+/// Steps until the hero puts the ball down, and says the tick; `None` when it never does
+/// within `ticks`.
+fn dropped_at(sim: &mut Sim, hero: EntityId, ball: EntityId, ticks: u64) -> Option<i64> {
+    for tick in 1..=ticks {
+        sim.step(1);
+        if kinds(sim).contains(&EventKind::PutDown {
+            who: hero,
+            target: ball,
+        }) {
+            return Some(i64::try_from(tick).unwrap_or(i64::MAX));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_carrier_that_jumps_drops_what_it_holds_when_its_block_says_so() {
+    // With the block's word: the ball leaves the hands on the tick of the jump, where they
+    // are, and falls to the ground.
+    let (mut sim, hero, ball) = yard(fumbler(3.0));
+    press(&mut sim, hero);
+    assert_eq!(sim.holding(hero).map(|held| held.body), Some(ball));
+    sim.set_input(
+        hero,
+        Input {
+            jump: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    let events = kinds(&mut sim);
+    assert!(
+        events.contains(&EventKind::PutDown {
+            who: hero,
+            target: ball
+        }),
+        "{events:?}"
+    );
+    assert_eq!(sim.holding(hero), None);
+    assert_eq!(sim.holder_of(ball), None);
+    sim.set_input(hero, Input::default()).unwrap();
+    sim.step(120);
+    let at = centre(&sim, ball, 0.2);
+    assert!(
+        (at[1] - 0.2).abs() < 0.02,
+        "the ball did not come to rest: {at:?}"
+    );
+    // Without the block's word the carrier keeps the ball through its jump.
+    let (mut sim, hero, ball) = yard(thrower());
+    press(&mut sim, hero);
+    sim.set_input(
+        hero,
+        Input {
+            jump: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    sim.set_input(hero, Input::default()).unwrap();
+    sim.step(1);
+    let events = kinds(&mut sim);
+    assert!(
+        !events.contains(&EventKind::PutDown {
+            who: hero,
+            target: ball
+        }),
+        "{events:?}"
+    );
+    assert_eq!(sim.holding(hero).map(|held| held.body), Some(ball));
+}
+
+#[test]
+fn a_carrier_that_is_run_into_drops_what_it_holds_above_the_block_s_speed() {
+    let default = Character::default();
+    // The lane's ball is 0.4 m across (`ball`): its radius is 0.2.
+    let (run, radius, ball_radius) = (default.run_speed_mps, default.radius_m, 0.2);
+    assert!(
+        run > 3.5,
+        "the default run is {run} m/s: a run would never be a bump"
+    );
+    // In front: the hero holds the ball where it lies, in front of it, and a runner comes
+    // south at a run from three metres away. Characters do not collide with each other, but
+    // the runner's capsule is stopped by the held ball: the charge counts from the tick the
+    // runner's disc touches the ball round the held body (its radius and the touch), on a
+    // course at the hero.
+    let (mut sim, hero, runner, ball) = lane(fumbler(3.0), 3.0, false);
+    assert!(sim.pick_up(hero, Some(ball)).unwrap());
+    let held = sim.world().entity(ball).unwrap().position;
+    let reach = radius + ball_radius + gamecraft_sim::throw::BUMP_TOUCH_M;
+    let along = reach * reach - held[0] * held[0];
+    assert!(along > 0.0, "the ball is not in the runner's way: {held:?}");
+    let touch: i64 = ((3.0 + held[2] - along.sqrt()) / (run * DT)).ceil() as i64;
+    charge(&mut sim, runner, false, true);
+    let tick = dropped_at(&mut sim, hero, ball, 90).expect("the runner never made the hero fumble");
+    assert_eq!(
+        tick, touch,
+        "the drop is on the tick the runner touches the ball round the held body (held at \
+         {held:?}, reach {reach})"
+    );
+    assert_eq!(sim.holding(hero), None);
+
+    // From behind: nothing in between, so the charge counts from the tick the two capsules
+    // touch, and the runner goes on through the hero.
+    let (mut sim, hero, runner, ball) = lane(fumbler(3.0), 3.0, true);
+    assert!(sim.pick_up(hero, Some(ball)).unwrap());
+    let touch: i64 =
+        ((3.0 - 2.0 * radius - gamecraft_sim::throw::BUMP_TOUCH_M) / (run * DT)).ceil() as i64;
+    charge(&mut sim, runner, true, true);
+    let tick = dropped_at(&mut sim, hero, ball, 90).expect("the runner never made the hero fumble");
+    assert_eq!(tick, touch, "the drop is on the tick the capsules touch");
+    assert_eq!(sim.holding(hero), None);
+
+    // A walk is no bump: the walker goes through the hero, who holds on to the ball.
+    let (mut sim, hero, walker, ball) = lane(fumbler(3.0), 3.0, true);
+    assert!(sim.pick_up(hero, Some(ball)).unwrap());
+    charge(&mut sim, walker, true, false);
+    assert_eq!(dropped_at(&mut sim, hero, ball, 120), None);
+    assert!(sim.holding(hero).is_some());
+
+    // Above the block's speed a run is no bump either.
+    let (mut sim, hero, runner, ball) = lane(fumbler(run + 1.0), 3.0, true);
+    assert!(sim.pick_up(hero, Some(ball)).unwrap());
+    charge(&mut sim, runner, true, true);
+    assert_eq!(dropped_at(&mut sim, hero, ball, 120), None);
+    assert!(sim.holding(hero).is_some());
+
+    // Only the charger's motion counts: a carrier that runs into somebody keeps what it
+    // holds. The hero holds the ball and runs north; the runner stands a metre ahead.
+    let (mut sim, hero, stander, ball) = lane(fumbler(3.0), 1.0, false);
+    assert!(sim.pick_up(hero, Some(ball)).unwrap());
+    charge(&mut sim, hero, true, true);
+    assert!(sim.holding(stander).is_none());
+    assert_eq!(dropped_at(&mut sim, hero, ball, 60), None);
+    assert!(
+        sim.holding(hero).is_some(),
+        "the hero dropped the ball by running"
+    );
+}
+
+#[test]
+fn a_bump_speed_out_of_range_is_refused_naming_the_field() {
+    let mut world = flat_world(0.0);
+    let error = world
+        .add_entity(EntityDraft {
+            name: "hero".into(),
+            position: [0.0; 3],
+            components: vec![Component::Character(Character {
+                throw: Some(Throw {
+                    drop_on_bump_mps: Some(0.1),
+                    ..Throw::default()
+                }),
+                ..Character::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .expect_err("a bump of 0.1 m/s was accepted");
+    let error = error.to_string();
+    assert!(
+        error.contains("character.throw.drop_on_bump_mps")
+            && error.contains("0.5 to 30 metres per second"),
+        "{error}"
+    );
+}

@@ -5555,6 +5555,8 @@ impl Sim {
             let mut vaults: Vec<EventKind> = Vec::new();
             // The throws of this tick: spent in the loop, said after it.
             let mut throws: Vec<EventKind> = Vec::new();
+            // The characters whose jump begins this tick.
+            let mut jumped_now: Vec<EntityId> = Vec::new();
             // The lamps the `flashlight` action switched in this tick.
             let mut lamps: Vec<EventKind> = Vec::new();
             // The `weapon` presses of this tick and the fire mode presses of characters that
@@ -5781,6 +5783,7 @@ impl Sim {
                     state: next,
                     landing_mps,
                     push,
+                    jumped,
                 } = around.step(
                     state,
                     &self.loaded(id, character),
@@ -5862,6 +5865,10 @@ impl Sim {
                     && let Some(kind) = self.hold_tick(id, i.fire)
                 {
                     throws.push(kind);
+                }
+                // A jump that begins this tick may make a carrier let go ([`Sim::fumbles`]).
+                if jumped {
+                    jumped_now.push(id);
                 }
                 // The tick the feet of a body cross the surface of a water area going down, in
                 // a fall or by landing in it: the speed it enters the water with is kept
@@ -5978,7 +5985,12 @@ impl Sim {
             for (id, wanted) in pushes {
                 self.physics.push_from_character(id, wanted);
             }
-            // Every character moved: who is held back, and by what, is read from all of them.
+            // Every character moved: a carrier that jumped, or that another ran into, lets go
+            // of what it holds when its block says so ([`throw`], *A fumble*); then who is
+            // held back, and by what, is read from all of them.
+            for kind in self.fumbles(&jumped_now) {
+                throws.push(kind);
+            }
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             self.step_rigids();
             self.contact_hits();

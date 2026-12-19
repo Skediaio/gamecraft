@@ -1573,6 +1573,19 @@ second notion of "has a rigid body".
 world again from the next tick. The charge is the ticks held over `round(charge_s * 60)`, at
 most 600; at least one, so a tap gives `min_speed_mps` plus a sixtieth of the range.
 
+**A fumble** (2026-12-19) is a carrier letting go without a command: `drop_on_jump` makes it
+put the body down on the tick its jump begins, and `drop_on_bump_mps` (0.5 to 30) when another
+character charges it: one that asks to move towards the carrier at that speed or more, on its
+level (their feet within a metre) and touching its capsule or the ball round the body in its
+hands (the two radii and 5 cm). The charge is what the charger's input asks for, its own course
+and speed, not what the collision made of it: characters do not collide with each other, so a
+runner that is stopped by a held body a metre short of the carrier goes on counting. Only the
+charger's motion counts, so a carrier that runs into somebody keeps what it holds, and two
+carriers that run into each other both let go. Either way the body is put down where it is, as
+`body.put_down` does, and the `put_down` event says so. The speed is the game's: the engine's
+own walk is 1.6 m/s and its run 5, so 3 makes every run a charge and no walk one
+(`examples/lanterns`). Left out, nothing changes.
+
 **State and hash**: what is held is simulation state, hashed only while any character holds a
 body (`HASH_MARK_HOLDING`: who, the body, the ticks, whether it charges): a world in which
 nobody picks anything up hashes as it did. `sim.state` lists a character's `held` (`{body,
