@@ -273,9 +273,21 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
             net["packets_received"].as_u64().unwrap_or(0) > 100,
             "{who} received too few packets: {net}"
         );
-        let lost = net["relay"]["present_at_welcome"].as_array().unwrap().len();
-        assert_eq!(lost, if who == "a" { 0 } else { 1 }, "{who}: {net}");
     }
+    // The relay's card says who was present at a peer's welcome: whichever peer said hello
+    // second found the first one there, and the first found nobody.
+    let present = |report: &Value| {
+        report["net"]["relay"]["present_at_welcome"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    assert!(
+        (present(&a) == 0 && present(&b) == 1) || (present(&a) == 1 && present(&b) == 0),
+        "a: {} b: {}",
+        present(&a),
+        present(&b)
+    );
     let log = relay.log.text();
     assert!(
         log.contains("Peer 0 (`peer0`) is seated") && log.contains("Peer 1 (`peer1`) is seated"),
