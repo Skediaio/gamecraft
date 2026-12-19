@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use gamecraft_automation::{Host, NetBackend, Remote, mcp, rpc};
 use gamecraft_net::link::Link;
 use gamecraft_net::{
-    ClientState, Epoch, Hello, NetClient, NetError, Plan, Role, Serving, SocketLink, identity,
+    ClientState, Epoch, Hello, NetClient, NetError, PeerSession, Plan, Role, Serving, SocketLink,
+    identity,
 };
 use gamecraft_world::World;
 use serde_json::{Map, Value, json};
@@ -249,6 +250,262 @@ fn take_notes(
     }
 }
 
+/// `gamecraft-cli serve --relay [--net ADDR] [--seats N] [--start-wait N] [--delay N]
+/// [--jitter N] [--loss P] [--dup P] [--ticks N]`: the server process as a relay of a session
+/// of peers (`docs/design/rollback.md`, *The relay*). It binds `addr` (any free port of
+/// 127.0.0.1 by default), checks each peer's hello, starts the session, forwards the peers'
+/// packets (with the faults given, to try the rollback against latency and loss) and hands a
+/// late joiner the records of the confirmed ticks. It simulates nothing. The address is said
+/// on standard error first, then one line per event; with `ticks` its `net.state` is printed
+/// as JSON when it stops, else it relays until it is killed.
+pub fn relay(a: &Args) -> Res {
+    let number = |flag: &str, default: u64, most: u64| -> Result<u64, CliError> {
+        match a.value(flag)? {
+            None => Ok(default),
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n <= most)
+                .ok_or_else(|| {
+                    CliError::Usage(format!("`{flag} {text}`: a whole number, at most {most}"))
+                }),
+        }
+    };
+    let seats = number("--seats", 2, 4)?;
+    if seats < 2 {
+        return Err(CliError::Usage(
+            "`--seats 1`: a session has 2 to 4 peers".into(),
+        ));
+    }
+    let seats = u8::try_from(seats).map_err(|_| CliError::Usage("`--seats`: at most 4".into()))?;
+    let start_wait = number("--start-wait", gamecraft_net::START_WAIT_TICKS, 36_000)?;
+    let profile = gamecraft_net::Profile {
+        latency_ticks: u32::try_from(number("--delay", 0, 600)?)
+            .map_err(|_| CliError::Usage("`--delay`: at most 600".into()))?,
+        jitter_ticks: u32::try_from(number("--jitter", 0, 600)?)
+            .map_err(|_| CliError::Usage("`--jitter`: at most 600".into()))?,
+        loss_per_mille: u32::try_from(number("--loss", 0, 1000)?)
+            .map_err(|_| CliError::Usage("`--loss`: at most 1000".into()))?,
+        duplicate_per_mille: u32::try_from(number("--dup", 0, 1000)?)
+            .map_err(|_| CliError::Usage("`--dup`: at most 1000".into()))?,
+    };
+    let ticks =
+        match a.value("--ticks")? {
+            None => None,
+            Some(text) => Some(text.parse::<u64>().map_err(|_| {
+                CliError::Usage(format!("`--ticks {text}`: a whole number of ticks"))
+            })?),
+        };
+    let addr = a.value("--net")?.unwrap_or("127.0.0.1:0");
+    let mut relay = gamecraft_net::Relay::bind(addr, seats)
+        .map_err(|e| CliError::Failed(format!("cannot relay on {addr}: {e}")))?;
+    relay.faults(profile);
+    relay.start_wait(start_wait);
+    crate::say!(
+        "gamecraft-cli: relaying a session of {seats} peers on {}",
+        relay.url()
+    );
+    let started = Instant::now();
+    let mut now = 0_u64;
+    loop {
+        now += 1;
+        if ticks.is_some_and(|ticks| now > ticks) {
+            break;
+        }
+        // Sixty ticks a second of wall time, from the start.
+        let due = started + Duration::from_micros(now * 1_000_000 / RATE);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        for event in relay.pump(now) {
+            crate::say!("gamecraft-cli: {}", event.line());
+        }
+    }
+    commands::print_json(&relay.state_json())
+}
+
+/// A headless peer's connection to the relay, as the host's commands see it (`net.state`,
+/// `net.profile`, `net.leave`, `net.open {relay}`): shared with the loop, which runs on the
+/// same thread and borrows it only between two of the host's commands.
+#[derive(Clone)]
+struct PeerHandle(Rc<RefCell<Option<PeerSession>>>);
+
+impl PeerHandle {
+    fn with<T>(&self, f: impl FnOnce(&mut PeerSession) -> T) -> Result<T, String> {
+        let mut slot = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "the peer is busy; try again".to_string())?;
+        match slot.as_mut() {
+            Some(peer) => Ok(f(peer)),
+            None => Err("this host is no peer of a session; net.open {relay} or net.join {url, seat, peers} makes it one".to_string()),
+        }
+    }
+}
+
+impl NetBackend for PeerHandle {
+    fn state(&mut self) -> Result<Value, String> {
+        self.with(|peer| peer.link_json())
+    }
+
+    fn can(&self, id: &str) -> Result<(), String> {
+        let linked = self.0.try_borrow().is_ok_and(|slot| slot.is_some());
+        match (linked, id) {
+            (true, "net.state" | "net.profile" | "net.leave")
+            | (false, "net.open" | "net.join") => Ok(()),
+            (true, _) => {
+                Err("this host is a peer of a session already; net.leave ends it first".to_string())
+            }
+            (false, "net.host") => Err(
+                "this host has no listening socket of its own for clients: `gamecraft-cli serve \
+                 --net ADDR` serves a world, `gamecraft-cli serve --relay` relays a session of \
+                 peers, and this host joins one with net.join"
+                    .to_string(),
+            ),
+            (false, _) => Ok(()),
+        }
+    }
+
+    fn peers(
+        &mut self,
+        url: &str,
+        settings: &gamecraft_engine::rollback::RollbackSettings,
+        seat: u8,
+        own: Option<Vec<gamecraft_world::EntityId>>,
+        name: &str,
+        document: &World,
+    ) -> Result<Value, String> {
+        let mut slot = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "the peer is busy; try again".to_string())?;
+        if slot.is_some() {
+            return Err(
+                "this host is a peer of a session already; net.leave ends it first".to_string(),
+            );
+        }
+        let peer = PeerSession::connect(
+            url,
+            *settings,
+            seat,
+            own,
+            name,
+            document,
+            u64::from(std::process::id()),
+        )
+        .map_err(|e| format!("cannot reach the relay at {url}: {e}"))?;
+        let answer = json!({
+            "role": "peer",
+            "mode": "relay",
+            "phase": peer.phase().name(),
+            "url": url,
+            "seat": seat,
+        });
+        *slot = Some(peer);
+        Ok(answer)
+    }
+
+    fn linked(&self) -> bool {
+        self.0.try_borrow().is_ok_and(|slot| slot.is_some())
+    }
+
+    fn leave(&mut self) -> Result<Value, String> {
+        self.with(|peer| peer.leave())?;
+        self.0
+            .try_borrow_mut()
+            .map_err(|_| "the peer is busy; try again".to_string())?
+            .take();
+        Ok(json!({ "left": "peers" }))
+    }
+}
+
+/// A record of a peer's script: the input and the tick it is given before.
+type Record = (u64, Value);
+
+/// `--script FILE` as records by tick, in order.
+fn script(path: &str) -> Result<Vec<Record>, CliError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| CliError::Failed(format!("cannot read the script {path}: {e}")))?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::Usage(format!("the script {path} is not JSON: {e}")))?;
+    let list = value.as_array().ok_or_else(|| {
+        CliError::Usage(format!(
+            "the script {path} is not a JSON list of {{tick, input}}"
+        ))
+    })?;
+    let mut records = Vec::with_capacity(list.len());
+    for item in list {
+        let tick = item
+            .get("tick")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| CliError::Usage(format!("the script {path}: a record has no `tick`")))?;
+        let input = item
+            .get("input")
+            .cloned()
+            .filter(|input| input.is_object())
+            .ok_or_else(|| {
+                CliError::Usage(format!(
+                    "the script {path}: the record of tick {tick} has no `input` object"
+                ))
+            })?;
+        records.push((tick, input));
+    }
+    records.sort_by_key(|(tick, _)| *tick);
+    Ok(records)
+}
+
+/// A frame of the peer loop: the link is read and written around `step`, which runs between
+/// the two. The events of the relay are said on standard error; `Some(why)` once the session
+/// is over.
+fn pump_peer(
+    handle: &PeerHandle,
+    now: u64,
+    host: &mut Host,
+    step: impl FnOnce(&mut Host) -> Result<(), String>,
+) -> Option<String> {
+    let events = {
+        let mut slot = match handle.0.try_borrow_mut() {
+            Ok(slot) => slot,
+            Err(_) => return Some("the peer is busy; try again".to_string()),
+        };
+        match slot.as_mut() {
+            Some(peer) => peer.before_tick(now, host.session_mut()),
+            None => return Some("this host is no peer of a session".to_string()),
+        }
+    };
+    let mut ended = None;
+    for event in &events {
+        crate::say!("gamecraft-cli: {}", event.line());
+        if let (true, Some(reason)) = (
+            event.ends(),
+            match event {
+                gamecraft_net::PeerEvent::Refused(reason)
+                | gamecraft_net::PeerEvent::Failed(reason) => Some(reason),
+                _ => None,
+            },
+        ) {
+            ended = Some(reason.clone());
+        }
+    }
+    if ended.is_some() {
+        return ended;
+    }
+    if let Err(why) = step(host) {
+        return Some(why);
+    }
+    let mut slot = match handle.0.try_borrow_mut() {
+        Ok(slot) => slot,
+        Err(_) => return Some("the peer is busy; try again".to_string()),
+    };
+    match slot.as_mut() {
+        Some(peer) => peer
+            .after_tick(now, host.session_mut())
+            .err()
+            .map(|e| e.to_string()),
+        None => Some("this host is no peer of a session".to_string()),
+    }
+}
+
 /// `gamecraft-cli join ws://ADDR/ --file WORLD [--name N] [--role R] [--ticks N]
 /// [--walk YAW | --plan FILE]`: a headless client. It plays for `--ticks` (600) ticks, walking
 /// towards `--walk` degrees, or following the seat's plan of `--plan` (`gamecraft_net::plan`:
@@ -260,7 +517,8 @@ pub fn join(raw: &[String]) -> Res {
     let a = Args::parse(
         raw,
         &[
-            "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan",
+            "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan", "--peers",
+            "--seat", "--settle", "--wait", "--delay", "--script",
         ],
         &[],
     )?;
@@ -275,6 +533,10 @@ pub fn join(raw: &[String]) -> Res {
     let file = a.value("--file")?.ok_or_else(|| {
         CliError::Usage("give the world the server plays with --file WORLD: both open it".into())
     })?;
+    if a.value("--peers")?.is_some() || a.value("--seat")?.is_some() {
+        // A peer of a session of peers at a relay, not a server's client.
+        return peer(url, file, &a);
+    }
     let host = commands::opened(file, None, a.value("--pack")?)?;
     let document = host.session().document().clone();
     let number = |flag: &str, default: f64| -> Result<f64, CliError> {
@@ -405,6 +667,251 @@ pub fn join(raw: &[String]) -> Res {
     }))?;
     match failed {
         Some(why) => Err(CliError::Failed(format!("the plan failed: {why}"))),
+        None => Ok(()),
+    }
+}
+
+/// `gamecraft-cli join ws://RELAY/ --file WORLD --peers N --seat S [--pack DIR] [--name NAME]
+/// [--ticks N] [--settle N] [--delay D] [--script FILE | --walk YAW]`: a headless peer of a
+/// session of peers at the relay (`docs/design/rollback.md`, *The relay*). It opens the
+/// world, starts it, opens the session (seat 0) or joins it (seat 1 or more) at the relay
+/// through the host's own commands, and then pumps the link around each tick at sixty a
+/// second, as a window does, until the world stepped `ticks` ticks: before a tick the relay
+/// is read (the records of the other peers, the late join's replay) and after it this peer's
+/// packets go out. Nothing steps before the relay says start. A record of the script is given
+/// with sim.input before its tick is stepped, or the character walks towards `walk` degrees
+/// all the time. Then the link is pumped `settle` frames more, so the last ticks are
+/// confirmed, and one JSON object is printed: the peer's `net.state` (with the rollbacks and
+/// the last confirmed tick), the `hash` of the world at the end (every peer and one session
+/// of the same records end on it), the `ticks` stepped and `ended`, when the relay refused
+/// this peer or the connection went (exit code 1 then).
+fn peer(url: &str, file: &str, a: &Args) -> Res {
+    let number = |flag: &str, default: u64| -> Result<u64, CliError> {
+        match a.value(flag)? {
+            None => Ok(default),
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .ok_or_else(|| CliError::Usage(format!("`{flag} {text}`: not a whole number"))),
+        }
+    };
+    let peers = number("--peers", 2)?;
+    if !(2..=4).contains(&peers) {
+        return Err(CliError::Usage(format!(
+            "`--peers {peers}`: a session has 2 to 4 peers"
+        )));
+    }
+    let Some(seat_text) = a.value("--seat")? else {
+        return Err(CliError::Usage(
+            "give the seat of this peer with --seat: 0 opens the session at the relay, 1 or more joins it".into(),
+        ));
+    };
+    let seat: u64 = seat_text
+        .parse()
+        .ok()
+        .filter(|seat| *seat < peers)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "`--seat {seat_text}`: a seat of a session of {peers} peers is 0 to {}",
+                peers - 1
+            ))
+        })?;
+    let delay = number("--delay", 2)?;
+    if delay > 8 {
+        return Err(CliError::Usage(format!(
+            "`--delay {delay}`: the input delay is 0 to 8 ticks"
+        )));
+    }
+    let ticks = number("--ticks", 600)?.clamp(1, 3_600_000);
+    let settle = number("--settle", 12)?.min(3_600);
+    let wait = number("--wait", 1800)?.min(36_000);
+    let script = match (a.value("--script")?, a.value("--walk")?) {
+        (Some(path), None) => Some(script(path)?),
+        (None, Some(_)) | (None, None) => None,
+        (Some(_), Some(_)) => {
+            return Err(CliError::Usage(
+                "give --script or --walk, not both: a script says every record".into(),
+            ));
+        }
+    };
+    if a.value("--plan")?.is_some() || a.value("--role")?.is_some() {
+        return Err(CliError::Usage(
+            "--plan and --role are a server client's; a peer of a session gives its records with --script, or walks with --walk".into(),
+        ));
+    }
+    let mut host = commands::opened(file, None, a.value("--pack")?)?;
+    if host.session().live().is_none() {
+        host.session_mut()
+            .run("sim.start", &json!({}))
+            .map_err(|e| CliError::Failed(format!("the world does not play: {e}")))?;
+    }
+    let handle = PeerHandle(Rc::new(RefCell::new(None)));
+    host.set_net(Some(Box::new(handle.clone())));
+    let name = a.value("--name")?.unwrap_or("gamecraft-cli").to_string();
+    let (command, params) = if seat == 0 {
+        (
+            "net.open",
+            json!({"relay": url, "peers": peers, "input_delay_ticks": delay, "name": name}),
+        )
+    } else {
+        (
+            "net.join",
+            json!({"url": url, "seat": seat, "peers": peers, "input_delay_ticks": delay, "name": name}),
+        )
+    };
+    let first = host
+        .execute(command, &params)
+        .map_err(|e| CliError::Failed(format!("{command} at the relay {url}: {e}")))?;
+    let phase = first
+        .get("phase")
+        .and_then(Value::as_str)
+        .unwrap_or("connecting")
+        .to_string();
+    crate::say!("gamecraft-cli: peer {seat} of {peers} at {url} ({phase}), playing `{name}`");
+    let mut script = script.unwrap_or_default();
+    let walk = a
+        .value("--walk")?
+        .map(|text| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| CliError::Usage(format!("`--walk {text}`: not a number")))
+        })
+        .transpose()?;
+    let started = Instant::now();
+    let mut now = 0_u64;
+    let mut ended = None;
+    let (mut stepped, mut settled) = (0_u64, 0_u64);
+    while ended.is_none() {
+        now += 1;
+        // Sixty ticks a second of wall time, from the start.
+        let due = started + Duration::from_micros(now * 1_000_000 / RATE);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        let running = handle
+            .0
+            .try_borrow()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(PeerSession::running));
+        let at = host.session().live().map_or(0, |sim| sim.tick());
+        let script = &mut script;
+        let walk = walk.filter(|_| running && at < ticks);
+        ended = if !running {
+            // Nothing steps before the relay says start, or once it ended: the link is
+            // pumped all the same, for at most `wait` frames.
+            if now > wait {
+                let phase = handle
+                    .0
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|peer| peer.phase().name().to_string()))
+                    .unwrap_or_default();
+                Some(format!(
+                    "the relay did not start the session within {wait} frames (net.state says \
+                     `{phase}`)"
+                ))
+            } else {
+                pump_peer(&handle, now, &mut host, |_| Ok(()))
+            }
+        } else if at >= ticks {
+            // The end: `settle` frames in which nothing steps, so the last ticks are
+            // confirmed (`sim.step {ticks: 0}` reads what the step would).
+            if settled >= settle {
+                break;
+            }
+            settled += 1;
+            pump_peer(&handle, now, &mut host, |host| {
+                host.session_mut()
+                    .run("sim.step", &json!({"ticks": 0}))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        } else {
+            pump_peer(&handle, now, &mut host, |host| {
+                let next = host.session().live().map_or(0, |sim| sim.tick()) + 1;
+                // A peer that is behind the present of the others (it joined late) catches
+                // up first, without input.
+                let catching_up = host
+                    .session()
+                    .rollback()
+                    .is_some_and(|rollback| !rollback.plays_now());
+                // The records of ticks that went by are dropped: a late joiner stands ahead
+                // of the script's start.
+                while script.first().is_some_and(|(tick, _)| *tick < next) {
+                    script.remove(0);
+                }
+                let mut records = Vec::new();
+                while script.first().is_some_and(|(tick, _)| *tick == next) {
+                    if let Some((_, input)) = script.first().cloned() {
+                        records.push(input);
+                    }
+                    script.remove(0);
+                }
+                if catching_up {
+                    records.clear();
+                }
+                let walk = walk.filter(|_| !catching_up);
+                if let Some(yaw) = walk {
+                    let own = host
+                        .session()
+                        .rollback()
+                        .and_then(|rollback| rollback.own().first().copied())
+                        .map(|id| json!(id.0));
+                    let mut input = Map::new();
+                    if let Some(entity) = own {
+                        input.insert("entity".to_string(), entity);
+                    }
+                    input.insert("forward".to_string(), json!(1.0));
+                    input.insert("yaw_deg".to_string(), json!(yaw));
+                    records.push(Value::Object(input));
+                }
+                for input in records {
+                    host.session_mut()
+                        .run("sim.input", &input)
+                        .map(|_| ())
+                        .map_err(|e| format!("the record for tick {next}: {e}"))?;
+                }
+                // A peer that waits for another within the rollback window steps nothing
+                // this frame (a late joiner's handshake, a slow peer), but reads what came.
+                let waiting = host
+                    .session()
+                    .rollback()
+                    .is_some_and(|rollback| !rollback.waiting_for(next).is_empty());
+                // A peer that is behind the present catches up: more ticks a frame, on
+                // the records the others sent of them.
+                let catch_up = host
+                    .session()
+                    .rollback()
+                    .map_or(0, |rollback| rollback.catch_up_ticks());
+                let ticks = if waiting { 0 } else { 1 + catch_up };
+                host.session_mut()
+                    .run("sim.step", &json!({"ticks": ticks}))
+                    .map(|answer| {
+                        if answer
+                            .get("tick")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|tick| tick >= next)
+                        {
+                            stepped += 1;
+                        }
+                    })
+                    .map_err(|e| e.to_string())
+            })
+        };
+    }
+    let state = host.execute("net.state", &json!({})).unwrap_or(Value::Null);
+    let hash = host
+        .session()
+        .live()
+        .map(|sim| format!("{:016x}", sim.state_hash()));
+    commands::print_json(&json!({
+        "net": state,
+        "hash": hash,
+        "ticks": stepped,
+        "ended": ended,
+    }))?;
+    match ended {
+        Some(why) => Err(CliError::Failed(why)),
         None => Ok(()),
     }
 }

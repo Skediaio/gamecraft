@@ -10,6 +10,12 @@
 //! A packet is JSON today (the typed records of the engine, as they are): a frame that is not
 //! one is refused before anything is read, and counted, never a panic. Time is the tick the
 //! host hands in, as everywhere in this crate; there is no clock and no thread here.
+//!
+//! Over a socket the peers meet through a relay ([`crate::relay`]), and a peer's end of that
+//! is [`PeerSession`]: one connection, the handshake, the start at the agreed tick, the
+//! late join's replay, and the packets multiplexed by seat. A host pumps it around each
+//! tick as it pumps a server ([`crate::Serving`]): [`PeerSession::before_tick`] reads, the
+//! step runs, [`PeerSession::after_tick`] sends.
 
 use gamecraft_engine::rollback::{PeerPacket, RollbackSettings};
 use gamecraft_engine::{CommandError, Session};
@@ -209,6 +215,734 @@ impl Peer {
     }
 }
 
+/// A peer's end of a session of peers over a relay ([`crate::relay`]), native only.
+#[cfg(not(target_arch = "wasm32"))]
+mod session {
+    use super::*;
+    use crate::relay::{HELLO_WAIT_TICKS, Message};
+    use crate::socket::SocketLink;
+    use crate::{NetError, identity};
+    use gamecraft_engine::rollback::{ConfirmedHash, TickInputs};
+    use gamecraft_world::World;
+    use serde_json::json;
+
+    /// How many ticks a late joiner waits for the records of the session: a minute.
+    pub const LOG_WAIT_TICKS: u64 = 3600;
+
+    /// The most bytes of records one chunk of a late join carries; the frame stays under
+    /// [`MAX_PACKET_BYTES`] with room for the message around them.
+    pub const LOG_CHUNK_BYTES: usize = MAX_PACKET_BYTES / 2;
+
+    /// The most entries one chunk of a late join carries, whatever their size.
+    pub const LOG_CHUNK_ENTRIES: usize = 4096;
+
+    /// Where a peer's connection to the relay stands.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Phase {
+        /// The connection is open; the relay's card is waited for.
+        Connecting,
+        /// The hello went; the welcome is waited for.
+        Helloed,
+        /// Welcomed; the start is waited for, with the other peers.
+        Waiting,
+        /// Welcomed late; the records of the confirmed ticks are waited for.
+        CatchingUp,
+        /// The session runs: a tick a frame steps and the packets travel.
+        Running,
+        /// The relay refused the hello, saying why; the connection is closed.
+        Refused(String),
+        /// The connection ended, or the handshake got no answer; the session is over.
+        Failed(String),
+        /// `net.leave` ended it.
+        Left,
+    }
+
+    impl Phase {
+        /// Its name, as `net.state` shows it.
+        pub fn name(&self) -> &'static str {
+            match self {
+                Phase::Connecting => "connecting",
+                Phase::Helloed => "helloed",
+                Phase::Waiting => "waiting",
+                Phase::CatchingUp => "catching_up",
+                Phase::Running => "running",
+                Phase::Refused(_) => "refused",
+                Phase::Failed(_) => "failed",
+                Phase::Left => "left",
+            }
+        }
+
+        /// Why it ended, once it did.
+        pub fn reason(&self) -> Option<&str> {
+            match self {
+                Phase::Refused(reason) | Phase::Failed(reason) => Some(reason),
+                _ => None,
+            }
+        }
+    }
+
+    /// What a pump told the host of the session ([`PeerSession::before_tick`]).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum PeerEvent {
+        /// The relay took the hello: this peer holds its seat; `late` when the session runs
+        /// and its records are on their way.
+        Welcomed { seat: u8, late: bool },
+        /// The session starts: step from `tick`.
+        Started { tick: u64 },
+        /// A peer joined.
+        Joined { seat: u8 },
+        /// A peer left.
+        Left { seat: u8 },
+        /// A peer joins late, and this one was asked for the records of the session: they
+        /// go out with the next frames.
+        Snapshot { for_seat: u8 },
+        /// The late join's records came and were replayed to `tick`.
+        CaughtUp { tick: u64 },
+        /// The relay refused this peer, saying why; the session is over.
+        Refused(String),
+        /// The connection ended or the handshake got no answer; the session is over.
+        Failed(String),
+    }
+
+    impl PeerEvent {
+        /// The sentence a window shows for the event.
+        pub fn line(&self) -> String {
+            match self {
+                PeerEvent::Welcomed { seat, late: false } => {
+                    format!("This window is peer {seat} of the session; the others are waited for")
+                }
+                PeerEvent::Welcomed { seat, late: true } => format!(
+                    "This window is peer {seat} of the running session; the records of its \
+                     ticks so far are waited for"
+                ),
+                PeerEvent::Started { tick } => format!("The session starts at tick {tick}"),
+                PeerEvent::Joined { seat } => format!("Peer {seat} joined the session"),
+                PeerEvent::Left { seat } => format!("Peer {seat} left the session"),
+                PeerEvent::Snapshot { for_seat } => format!(
+                    "Peer {for_seat} joins late: the records of the confirmed ticks go to it"
+                ),
+                PeerEvent::CaughtUp { tick } => format!(
+                    "The records of the session were replayed to tick {tick}, on the others' \
+                     hash"
+                ),
+                PeerEvent::Refused(reason) => format!("The relay refused this window: {reason}"),
+                PeerEvent::Failed(reason) => reason.clone(),
+            }
+        }
+
+        /// Whether the session is over after this event.
+        pub fn ends(&self) -> bool {
+            matches!(self, PeerEvent::Refused(_) | PeerEvent::Failed(_))
+        }
+    }
+
+    /// A late join this peer serves: the records it still has to send, for one seat.
+    #[derive(Clone, Copy, Debug)]
+    struct Serving {
+        for_seat: u8,
+        from_tick: u64,
+        head: ConfirmedHash,
+    }
+
+    /// One peer of a session of peers over a relay: its connection, the handshake and the
+    /// start, and the packets by seat. The engine's session is the host's ([`PeerSession`]
+    /// borrows it for each frame); the world must play at tick 0 and hold the session of
+    /// peers already ([`Session::open_rollback`], [`Session::join_rollback`]) when this is
+    /// made.
+    pub struct PeerSession {
+        link: SocketLink,
+        url: String,
+        settings: RollbackSettings,
+        seat: u8,
+        own: Option<Vec<EntityId>>,
+        name: String,
+        fingerprint: u64,
+        engine: String,
+        phase: Phase,
+        /// The tick of the host the phase began at, once the host said one.
+        since: Option<u64>,
+        /// The peers the welcome said were present.
+        present: Vec<u8>,
+        /// The records of the late join so far, and the tick the next chunk must start at.
+        log: Vec<TickInputs>,
+        log_next: u64,
+        serving: Option<Serving>,
+        start_tick: u64,
+        bad_frames: u64,
+    }
+
+    impl std::fmt::Debug for PeerSession {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("PeerSession")
+                .field("url", &self.url)
+                .field("seat", &self.seat)
+                .field("phase", &self.phase.name())
+                .field("start_tick", &self.start_tick)
+                .finish()
+        }
+    }
+
+    impl PeerSession {
+        /// Connects to the relay at `url` as the peer `seat` of a session of `settings`
+        /// (seat 0 opens it, a joiner takes a seat from 1), playing `own` or the seat's
+        /// character, named `name`, for the world `document` (whose fingerprint and engine
+        /// build the hello states). The hello goes once the relay's card came.
+        pub fn connect(
+            url: &str,
+            settings: RollbackSettings,
+            seat: u8,
+            own: Option<Vec<EntityId>>,
+            name: &str,
+            document: &World,
+            seed: u64,
+        ) -> Result<PeerSession, NetError> {
+            settings.validate().map_err(|detail| NetError::Config {
+                field: if detail.starts_with("`peers`") {
+                    "peers"
+                } else {
+                    "input_delay_ticks"
+                },
+                detail,
+            })?;
+            if seat >= settings.peers {
+                return Err(NetError::Config {
+                    field: "seat",
+                    detail: format!(
+                        "`seat` is {seat}, and a session of {} peers has the seats 0 to {}",
+                        settings.peers,
+                        settings.peers.saturating_sub(1)
+                    ),
+                });
+            }
+            let link = SocketLink::connect(url, seed)?;
+            Ok(PeerSession {
+                link,
+                url: url.to_string(),
+                settings,
+                seat,
+                own,
+                name: name.to_string(),
+                fingerprint: identity::fingerprint(document),
+                engine: identity::engine(),
+                phase: Phase::Connecting,
+                since: None,
+                present: Vec::new(),
+                log: Vec::new(),
+                log_next: 1,
+                serving: None,
+                start_tick: 0,
+                bad_frames: 0,
+            })
+        }
+
+        /// The relay's address.
+        pub fn url(&self) -> &str {
+            &self.url
+        }
+
+        /// This peer's seat.
+        pub fn seat(&self) -> u8 {
+            self.seat
+        }
+
+        /// Where the connection stands.
+        pub fn phase(&self) -> &Phase {
+            &self.phase
+        }
+
+        /// Whether the session runs: ticks step and packets travel.
+        pub fn running(&self) -> bool {
+            self.phase == Phase::Running
+        }
+
+        /// Why the session is over, once it is (the relay's refusal, or the connection's end).
+        pub fn ended(&self) -> Option<&str> {
+            self.phase.reason()
+        }
+
+        /// The tick the session started from.
+        pub fn start_tick(&self) -> u64 {
+            self.start_tick
+        }
+
+        /// What the link counted, packets and bytes both ways.
+        pub fn counters(&self) -> &Counters {
+            self.link.counters()
+        }
+
+        /// Ends the session here: the connection closes and the relay tells the others.
+        pub fn leave(&mut self) {
+            self.link.close();
+            self.phase = Phase::Left;
+        }
+
+        /// Before the step into tick `now`: what the relay said since the last frame is
+        /// read, the handshake goes on, a late join's records are replayed, and the peers'
+        /// packets are handed to the session. The events are the host's to show. Nothing
+        /// steps here, and the step is refused by the engine until the session runs
+        /// ([`PeerSession::running`]).
+        pub fn before_tick(&mut self, now: u64, session: &mut Session) -> Vec<PeerEvent> {
+            let mut events = Vec::new();
+            if self.since.is_none() {
+                self.since = Some(now);
+            }
+            while self.ended().is_none() && self.phase != Phase::Left {
+                let Some(frame) = self.link.receive(now) else {
+                    break;
+                };
+                match Message::decode(&frame) {
+                    Ok(message) => self.take(message, now, session, &mut events),
+                    Err(_) => self.bad_frames = self.bad_frames.saturating_add(1),
+                }
+            }
+            if self.ended().is_none() && self.phase != Phase::Left && self.link.closed() {
+                let why = match self.link.ending() {
+                    Some(crate::socket::Ending::Closed(Some((code, reason)))) => {
+                        format!("the relay closed the connection (code {code}, {reason})")
+                    }
+                    Some(crate::socket::Ending::Closed(None)) => {
+                        "the relay closed the connection (code 1005, )".to_string()
+                    }
+                    Some(crate::socket::Ending::Lost) | None => {
+                        "the connection to the relay was lost".to_string()
+                    }
+                };
+                self.fail(why, &mut events);
+            }
+            let since = self.since.unwrap_or(now);
+            let waited = now.saturating_sub(since);
+            match &self.phase {
+                Phase::Connecting | Phase::Helloed if waited >= HELLO_WAIT_TICKS => {
+                    let why = format!(
+                        "the relay at {} said nothing within {HELLO_WAIT_TICKS} ticks: is it a \
+                         relay (`gamecraft-cli serve --relay`)? A server's address is joined \
+                         with net.join {{url}} without `peers`",
+                        self.url
+                    );
+                    self.fail(why, &mut events);
+                }
+                Phase::CatchingUp if waited >= LOG_WAIT_TICKS => {
+                    let why = format!(
+                        "the records of the session did not come within {LOG_WAIT_TICKS} ticks"
+                    );
+                    self.fail(why, &mut events);
+                }
+                _ => {}
+            }
+            events
+        }
+
+        /// After the step that ended on tick `now`: the session's packets go to the relay
+        /// for their seats, and a late join's records go out a chunk a frame. An error means
+        /// the connection is gone.
+        pub fn after_tick(&mut self, now: u64, session: &mut Session) -> Result<(), NetError> {
+            if self.phase != Phase::Running {
+                return Ok(());
+            }
+            for (seat, packet) in session.rollback_take_outbox() {
+                let seat = u8::try_from(seat).map_err(|_| {
+                    NetError::Session(
+                        "a seat over 255 came out of the engine's session".to_string(),
+                    )
+                })?;
+                let frame = Message::To { seat, packet }.encode()?;
+                self.link.send(now, frame)?;
+            }
+            if let Some(serving) = self.serving.take() {
+                self.serve(serving, now, session)?;
+            }
+            Ok(())
+        }
+
+        /// What the connection knows, as `net.state` lays it over the engine's `rollback`
+        /// block: the mode, the relay's address, the phase and why it ended, the tick the
+        /// session started from and the link's counters.
+        pub fn link_json(&self) -> Value {
+            json!({
+                "role": "peer",
+                "mode": "relay",
+                "url": self.url,
+                "name": self.name,
+                "seat": self.seat,
+                "phase": self.phase.name(),
+                "reason": self.phase.reason(),
+                "start_tick": self.start_tick,
+                "entities": self.own,
+                "relay": {
+                    "seats": self.settings.peers,
+                    "input_delay_ticks": self.settings.input_delay_ticks,
+                    "present_at_welcome": self.present,
+                    "bad_frames": self.bad_frames,
+                    "serving_snapshot_for": self.serving.map(|serving| serving.for_seat),
+                },
+                "counted": self.link.counters().to_json(),
+            })
+        }
+
+        /// Everything the peer knows, as `net.state` shows it: the engine's `rollback` block
+        /// with [`PeerSession::link_json`] laid over it.
+        pub fn state_json(&self, session: &Session) -> Value {
+            let mut state = session.rollback_json().unwrap_or_else(|| json!({}));
+            if let (Some(state), Some(link)) = (state.as_object_mut(), self.link_json().as_object())
+            {
+                for (key, value) in link {
+                    state.insert(key.clone(), value.clone());
+                }
+            }
+            state
+        }
+
+        /// What the link counted, as `net.profile` lays it over the engine's rollback
+        /// statistics.
+        pub fn link_profile(&self) -> Value {
+            json!({
+                "role": "peer",
+                "mode": "relay",
+                "seat": self.seat,
+                "url": self.url,
+                "phase": self.phase.name(),
+                "reason": self.phase.reason(),
+                "counted": self.link.counters().to_json(),
+                "bad_frames": self.bad_frames,
+            })
+        }
+
+        /// One message of the relay.
+        fn take(
+            &mut self,
+            message: Message,
+            now: u64,
+            session: &mut Session,
+            events: &mut Vec<PeerEvent>,
+        ) {
+            match message {
+                Message::Relay {
+                    seats,
+                    input_delay_ticks,
+                    fingerprint,
+                    engine,
+                    ..
+                } if self.phase == Phase::Connecting => {
+                    let differs = if seats != self.settings.peers {
+                        Some(format!(
+                            "the relay seats {seats} peers and this peer is one of {} (net.open's \
+                             `peers`)",
+                            self.settings.peers
+                        ))
+                    } else if input_delay_ticks != self.settings.input_delay_ticks {
+                        Some(format!(
+                            "the session's input delay is {input_delay_ticks} ticks and this \
+                             peer's is {}",
+                            self.settings.input_delay_ticks
+                        ))
+                    } else if fingerprint.is_some_and(|known| known != self.fingerprint) {
+                        Some(format!(
+                            "the world differs: the relay's session is of fingerprint \
+                             {:016x} and this peer's is {:016x}; open the same world",
+                            fingerprint.unwrap_or(0),
+                            self.fingerprint
+                        ))
+                    } else if engine.as_deref().is_some_and(|known| known != self.engine) {
+                        Some(format!(
+                            "the engine build differs: the session is `{}` and this peer is                              `{}`; use the same build",
+                            engine.as_deref().unwrap_or(""),
+                            self.engine
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(why) = differs {
+                        self.fail(why, events);
+                        return;
+                    }
+                    let hello = Message::Hello {
+                        engine: self.engine.clone(),
+                        fingerprint: self.fingerprint,
+                        seat: self.seat,
+                        peers: self.settings.peers,
+                        input_delay_ticks: self.settings.input_delay_ticks,
+                        entities: self.own.clone(),
+                        name: self.name.clone(),
+                    };
+                    match hello.encode().and_then(|frame| self.link.send(now, frame)) {
+                        Ok(()) => {
+                            self.phase = Phase::Helloed;
+                            self.since = Some(now);
+                        }
+                        Err(e) => self.fail(format!("the hello did not go out: {e}"), events),
+                    }
+                }
+                Message::Welcome {
+                    seat, others, late, ..
+                } if self.phase == Phase::Helloed => {
+                    if seat != self.seat {
+                        self.fail(
+                            format!(
+                                "the relay seated this peer at {seat}, where it asked for {}",
+                                self.seat
+                            ),
+                            events,
+                        );
+                        return;
+                    }
+                    self.present = others.iter().map(|other| other.seat).collect();
+                    for other in &others {
+                        if let Err(why) = session
+                            .rollback_peer_joined(usize::from(other.seat), other.entities.clone())
+                        {
+                            self.fail(
+                                format!(
+                                    "the relay says peer {} joined, and the session refuses it: {why}",
+                                    other.seat
+                                ),
+                                events,
+                            );
+                            return;
+                        }
+                    }
+                    self.phase = if late {
+                        Phase::CatchingUp
+                    } else {
+                        Phase::Waiting
+                    };
+                    self.since = Some(now);
+                    events.push(PeerEvent::Welcomed { seat, late });
+                }
+                Message::Start { tick } if self.phase == Phase::Waiting => {
+                    let at = session.rollback().map_or(0, |rollback| rollback.tick());
+                    if tick != at {
+                        self.fail(
+                            format!(
+                                "the relay says the session starts at tick {tick}, and this peer \
+                                 stands at {at}"
+                            ),
+                            events,
+                        );
+                        return;
+                    }
+                    self.start_tick = tick;
+                    self.phase = Phase::Running;
+                    self.since = Some(now);
+                    events.push(PeerEvent::Started { tick });
+                }
+                Message::Log {
+                    seat: from,
+                    from_tick,
+                    inputs,
+                    head,
+                    last,
+                    refused,
+                } if self.phase == Phase::CatchingUp => {
+                    if let Some(why) = refused {
+                        self.fail(
+                            format!("peer {from} cannot give the records of the session: {why}"),
+                            events,
+                        );
+                        return;
+                    }
+                    if from_tick != self.log_next {
+                        self.fail(
+                            format!(
+                                "the records of the session came out of order: a chunk from tick \
+                                 {from_tick} where {} was expected",
+                                self.log_next
+                            ),
+                            events,
+                        );
+                        return;
+                    }
+                    if let Some(newest) = inputs.last().map(|changes| changes.tick) {
+                        self.log_next = newest.saturating_add(1);
+                    }
+                    self.log.extend(inputs);
+                    if !last {
+                        return;
+                    }
+                    // The peers that are present are the welcome's (joined); where each
+                    // stands is what its packets say from here: until the first comes this
+                    // peer waits (the barrier), then it catches up with the present
+                    // (`gamecraft_engine::rollback::Rollback::catch_up_ticks`).
+                    let log = std::mem::take(&mut self.log);
+                    let present = std::mem::take(&mut self.present);
+                    let replayed = session.rollback_catch_up(log, head);
+                    let replayed = replayed.and_then(|()| {
+                        Message::Ready { tick: head.tick }
+                            .encode()
+                            .and_then(|frame| self.link.send(now, frame))
+                            .map_err(|e| e.to_string())
+                    });
+                    match replayed {
+                        Ok(()) => {
+                            self.present = present;
+                            self.start_tick = head.tick;
+                            self.phase = Phase::Waiting;
+                            self.since = Some(now);
+                            events.push(PeerEvent::CaughtUp { tick: head.tick });
+                        }
+                        Err(e) => {
+                            let why = e.to_string();
+                            self.fail(why, events);
+                        }
+                    }
+                }
+                Message::From { seat, packet } if self.phase == Phase::Running => {
+                    session.rollback_deliver(usize::from(seat), packet);
+                }
+                Message::Joined {
+                    seat,
+                    entities,
+                    tick,
+                } if matches!(self.phase, Phase::Running | Phase::Waiting) => {
+                    // A peer the welcome listed is said to join again at the start: the
+                    // same characters make it the same news, other ones a relay that lies.
+                    let again =
+                        session
+                            .rollback_peer_plays(usize::from(seat))
+                            .is_some_and(|plays| {
+                                entities
+                                    .as_ref()
+                                    .is_none_or(|entities| plays == entities.as_slice())
+                            });
+                    let joined = if again {
+                        Ok(())
+                    } else {
+                        session
+                            .rollback_peer_joined(usize::from(seat), entities)
+                            .map(|_| ())
+                    }
+                    .and_then(|_| {
+                        if tick > 0 {
+                            session.rollback_known_through(usize::from(seat), tick)
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    match joined {
+                        Ok(()) => events.push(PeerEvent::Joined { seat }),
+                        Err(why) => self.fail(
+                            format!("the relay says peer {seat} joined, and the session refuses it: {why}"),
+                            events,
+                        ),
+                    }
+                }
+                Message::Left { seat }
+                    if matches!(
+                        self.phase,
+                        Phase::Running | Phase::Waiting | Phase::CatchingUp
+                    ) =>
+                {
+                    let _ = session.rollback_peer_left(usize::from(seat));
+                    self.present.retain(|present| *present != seat);
+                    events.push(PeerEvent::Left { seat });
+                }
+                Message::Snapshot { seat } if self.phase == Phase::Running => {
+                    let served = session.rollback().and_then(|rollback| {
+                        rollback.late_join_open().ok()?;
+                        Some(Serving {
+                            for_seat: seat,
+                            from_tick: 1,
+                            head: rollback
+                                .confirmed()
+                                .unwrap_or(ConfirmedHash { tick: 0, hash: 0 }),
+                        })
+                    });
+                    match served {
+                        Some(serving) => {
+                            self.serving = Some(serving);
+                            events.push(PeerEvent::Snapshot { for_seat: seat });
+                        }
+                        None => {
+                            // The records are not kept any more: the joiner is told so.
+                            let why = session
+                                .rollback()
+                                .and_then(|rollback| rollback.late_join_open().err())
+                                .unwrap_or_else(|| {
+                                    "this peer holds no session of peers".to_string()
+                                });
+                            let message = Message::Log {
+                                seat,
+                                from_tick: 0,
+                                inputs: Vec::new(),
+                                head: ConfirmedHash { tick: 0, hash: 0 },
+                                last: true,
+                                refused: Some(why),
+                            };
+                            if let Ok(frame) = message.encode() {
+                                let _ = self.link.send(now, frame);
+                            }
+                        }
+                    }
+                }
+                Message::Refused { reason } => {
+                    self.phase = Phase::Refused(reason.clone());
+                    self.link.close();
+                    events.push(PeerEvent::Refused(reason));
+                }
+                _ => self.bad_frames = self.bad_frames.saturating_add(1),
+            }
+        }
+
+        /// The session is over, saying why.
+        fn fail(&mut self, why: String, events: &mut Vec<PeerEvent>) {
+            if self.ended().is_some() {
+                return;
+            }
+            self.link.close();
+            self.phase = Phase::Failed(why.clone());
+            events.push(PeerEvent::Failed(why));
+        }
+
+        /// Sends one chunk of the records a late joiner replays, of at most
+        /// [`LOG_CHUNK_BYTES`]; the rest goes with the next frames.
+        fn serve(
+            &mut self,
+            serving: Serving,
+            now: u64,
+            session: &mut Session,
+        ) -> Result<(), NetError> {
+            // The records up to the head the joiner was promised: the log may hold ticks
+            // beyond it that are not confirmed yet, and the joiner replays the confirmed.
+            let entries = session.rollback_log_chunk(serving.from_tick, LOG_CHUNK_ENTRIES);
+            let mut inputs: Vec<TickInputs> = Vec::new();
+            let mut bytes = 0_usize;
+            for entry in entries {
+                if entry.tick > serving.head.tick {
+                    break;
+                }
+                let size = serde_json::to_vec(&entry).map_or(MAX_PACKET_BYTES, |bytes| bytes.len());
+                if !inputs.is_empty() && bytes.saturating_add(size) > LOG_CHUNK_BYTES {
+                    break;
+                }
+                bytes = bytes.saturating_add(size);
+                inputs.push(entry);
+            }
+            let newest = inputs.last().map(|changes| changes.tick);
+            let last = newest.is_none_or(|newest| newest >= serving.head.tick);
+            let message = Message::Log {
+                seat: serving.for_seat,
+                from_tick: serving.from_tick,
+                inputs,
+                head: serving.head,
+                last,
+                refused: None,
+            };
+            self.link.send(now, message.encode()?)?;
+            if !last {
+                self.serving = Some(Serving {
+                    from_tick: newest.map_or(serving.from_tick, |newest| newest.saturating_add(1)),
+                    ..serving
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use session::{
+    LOG_CHUNK_BYTES, LOG_CHUNK_ENTRIES, LOG_WAIT_TICKS, PeerEvent, PeerSession, Phase,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +952,7 @@ mod tests {
     fn packet() -> PeerPacket {
         PeerPacket {
             tick: 12,
+            final_tick: 12,
             ack: 9,
             inputs: vec![TickInputs {
                 tick: 10,
