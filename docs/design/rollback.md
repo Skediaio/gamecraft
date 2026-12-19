@@ -616,7 +616,9 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   {relay, peers: 2, name: Liese, entities: ["Liese"]}`) and *Join a relay* (`net.join {url,
   seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
   follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
-  the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU).
+  the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU). The same
+  file joins a window the way a page does (`?relay=`): the join closes the start menu and the
+  wait shows the world, on every target since the page is a peer's end.
 - **The relay's address is the game's, and it is told the game.** The start menu names
   `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
   --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with

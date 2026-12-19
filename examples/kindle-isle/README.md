@@ -268,8 +268,9 @@ on the 290th day at 50.85 degrees north.
   lies on the ground a step before her, and the HUD no longer says she holds it).
 - `apps/gamecraft/tests/kindle_isle_peers.rs`: two windows that become peers by the start menu's
   own buttons, play their own characters and see the round begin, at a relay bound in the test;
-  and the same two buttons at the relay of the command line above, told the game's folder: it
-  seats both windows and they check each other's hashes.
+  the same two buttons at the relay of the command line above, told the game's folder: it seats
+  both windows and they check each other's hashes; and a window that joins the way a page does
+  (`?relay=`): the start menu closes, nothing shows over the wait for the relay's start.
 - `crates/gamecraft-wasmcheck`: the scenario `kindle-isle-round`, the same hash natively and as
   wasm.
 

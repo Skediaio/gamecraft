@@ -8,10 +8,12 @@ developer as a recommendation.
 
 ## Taken
 
-### 2026-12-19: Lanterns is the first game on the peer mode; a fumble is a capability of the engine, and the start menu's buttons make peers
+### 2026-12-19: Kindle Isle is the first game on the peer mode; a fumble is a capability of the engine, and the start menu's buttons make peers
 
-The rollback mode of the decision below had no game. **Lanterns** (`examples/lanterns`, its
-README) is an original two-player game on it: an island at dusk with six dark braziers, a
+The rollback mode of the decision below had no game. **Kindle Isle** (`examples/kindle-isle`,
+its README; called Lanterns until the afternoon of this day, when it was renamed, hash-neutral,
+because main already had `examples/lantern` and `lamplighter-drift`: a third lantern game
+confused) is an original two-player game on it: an island at dusk with six dark braziers, a
 lantern that appears on a stone in the middle, and two players who carry lanterns to the
 braziers of their side; the first with three lit wins, a round lasts three minutes, and the
 next begins by itself ten seconds after. Decided by the orchestrator:
@@ -37,22 +39,34 @@ next begins by itself ten seconds after. Decided by the orchestrator:
   Each window follows the character its seat plays (`follow_own`): seat 1 would otherwise
   follow the first character by id, which is the other player's.
 - **The oracles:** the agents' round (3 to 1 at 23 s) played by one session ends on a state
-  hash pinned natively and as wasm (`lanterns-round` of `gamecraft-wasmcheck`); the same
+  hash pinned natively and as wasm (`kindle-isle-round` of `gamecraft-wasmcheck`); the same
   inputs as the records of two headless peers over a relay with three to five ticks of delay, a
   tenth of loss and a fiftieth of duplication end on that hash, with rollbacks; two windows
   become peers by the menu's own buttons and see the round begin
-  (`apps/gamecraft/tests/lanterns_peers.rs`); stills with the HUD, before and after the round
-  and with a lantern in the hands (`lanterns_pictures`). A peer's record is written two ticks
+  (`apps/gamecraft/tests/kindle_isle_peers.rs`); stills with the HUD, before and after the round
+  and with a lantern in the hands (`kindle_isle_pictures`). A peer's record is written two ticks
   before the tick it is for, the input delay (`tools/make_playthrough.py` writes both files).
+- **The players are the engine's mannequin in the colour of their side** (the polish of the
+  same day): `examples/characters/mannequin.glb` (CC0) with its one material split in four,
+  the shirt of each player in the colour of the side with a faint glow of it, the mesh, the
+  skin and the clips the mannequin's byte for byte. The character system has no carry pose, so
+  the lantern hangs at the hand: a follow-up of that system, not a pose of this game.
+- **Rematch is a pressed action, not a variable set** (the same polish). The result's
+  *Rematch* is a button whose `act` is `{"op": "press", "action": "rematch"}`: the declared
+  action goes on in the record of the player's character, and every peer carries that record,
+  so two windows begin the next round alike. A `var.set` button is the game master's to send,
+  and a session of peers refuses it (`design/rollback.md`, *What a command is*). The result
+  itself is a card in the winner's colour with the score as lit braziers: general menu
+  mechanisms (a `card`, a `tint`, a `score` item and an item's `when`), not things of this
+  game (`design/ui.md`, *Menus as data*).
 - **A relay listens on the address it is given.** `serve --relay --net ADDR` parsed `--relay`
   as a flag with a value until this day, so it swallowed `--net` and every relay listened on a
   port of the system's choice; the start menu names `ws://127.0.0.1:7100/`, so the flag is a
   switch now and a test holds the address (`net_relay.rs`).
-- **Not chosen:** a model for the two players (the examples' characters are the engine's
-  capsules; a CC0 model with its licence is a later asset); a thrown lantern that lights a
-  brazier in flight (it must lie still, so a throw is a risk and a set-down is sure); a HUD
-  that shows more than the clock, the scores and the throw (the braziers' light is the score a
-  player sees across the arena).
+- **Not chosen:** a thrown lantern that lights a brazier in flight (it must lie still, so a
+  throw is a risk and a set-down is sure); a HUD that shows more than the clock, the scores
+  and the throw (the braziers' light is the score a player sees across the arena). The players'
+  model was open at first (the capsules); it was chosen the same day, above.
 
 ### 2026-12-19: Small sessions play peer to peer with rollback; the server stays for the large world
 
@@ -74,7 +88,7 @@ and nothing of the server's changes.
   at most"). It was first planned as what the ninth example, **Tidecourt** (`roadmap.md`),
   tests, over the engine's determinism, with physics; that example was put on the server model
   on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own
-  (its first game is Lanterns, the decision above).
+  (its first game is Kindle Isle, the decision above).
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation

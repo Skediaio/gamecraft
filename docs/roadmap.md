@@ -192,7 +192,9 @@ relay that seats the peers, the handshake, a late join over the records of the c
 ticks, and the window and the CLI driving it as they drive the server mode. The page in the
 browser is a peer of it since the same day: its WebSocket is the transport, the join is a
 page's address, and a page and a command line peer play the seesaw to its pinned hash in
-headless Chromium (`design/rollback.md`, *As built: the page as a peer*).
+headless Chromium (`design/rollback.md`, *As built: the page as a peer*). batch22 (2026-12-19)
+merged that page with the mode's first game, Kindle Isle: its two windows are peers over the
+same `PeerSession` on every target, at a relay told the world with `serve --relay --world`.
 
 ## M0: Foundation (done 2026-11-18)
 
