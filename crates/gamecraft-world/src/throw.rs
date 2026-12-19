@@ -9,6 +9,12 @@
 //! after `charge_s` of holding, and `up_bias_deg` over where it looks. Left out, the character
 //! takes nothing: as every character did before the block existed, to the bit.
 //!
+//! **A fumble** (`drop_on_jump`, `drop_on_bump_mps`): a character may let go of what it holds
+//! when it jumps, and when another character charges it: asks to run at it at a speed and
+//! touches it or what it holds. A carrier that runs into somebody keeps what it holds. Left
+//! out, a carrier holds on through a jump and a bump, as every character did before the
+//! fields existed.
+//!
 //! **Nothing else is stored.** What a character holds and how far its throw is charged is
 //! counted by the simulation (`gamecraft_sim`), and is part of the state hash only while it
 //! holds a body. A pack sets the numbers; the engine has the mechanism.
@@ -16,10 +22,10 @@
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    THROW_CHARGE_DEFAULT_S, THROW_CHARGE_MAX_S, THROW_CHARGE_MIN_S, THROW_MAX_MASS_DEFAULT_KG,
-    THROW_MAX_MASS_MAX_KG, THROW_MAX_MASS_MIN_KG, THROW_MAX_SPEED_DEFAULT_MPS,
-    THROW_MIN_SPEED_DEFAULT_MPS, THROW_SPEED_MAX_MPS, THROW_SPEED_MIN_MPS,
-    THROW_UP_BIAS_DEFAULT_DEG, THROW_UP_BIAS_MAX_DEG,
+    THROW_BUMP_MAX_MPS, THROW_BUMP_MIN_MPS, THROW_CHARGE_DEFAULT_S, THROW_CHARGE_MAX_S,
+    THROW_CHARGE_MIN_S, THROW_MAX_MASS_DEFAULT_KG, THROW_MAX_MASS_MAX_KG, THROW_MAX_MASS_MIN_KG,
+    THROW_MAX_SPEED_DEFAULT_MPS, THROW_MIN_SPEED_DEFAULT_MPS, THROW_SPEED_MAX_MPS,
+    THROW_SPEED_MIN_MPS, THROW_UP_BIAS_DEFAULT_DEG, THROW_UP_BIAS_MAX_DEG,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +57,17 @@ pub struct Throw {
     /// Left out: [`THROW_UP_BIAS_DEFAULT_DEG`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub up_bias_deg: Option<f64>,
+    /// The character lets go of what it holds when it jumps. Left out: it carries a body
+    /// through a jump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_on_jump: Option<bool>,
+    /// The character lets go of what it holds when another character charges it: one that
+    /// asks to move towards it at this speed or more, metres per second, 0.5 to
+    /// [`THROW_BUMP_MAX_MPS`], and touches its capsule or the body in its hands. A walk is
+    /// no charge at any speed a game is likely to set (the engine's walk is 1.6 m/s and its
+    /// run 5). Left out: a bump drops nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_on_bump_mps: Option<f64>,
 }
 
 impl Throw {
@@ -68,6 +85,8 @@ impl Throw {
             max_speed_mps: Some(max_speed_mps),
             charge_s: Some(charge_s),
             up_bias_deg: Some(up_bias_deg),
+            drop_on_jump: None,
+            drop_on_bump_mps: None,
         }
     }
 
@@ -94,6 +113,19 @@ impl Throw {
     /// How far a throw looks up over the look, degrees.
     pub fn bias_deg(&self) -> f64 {
         self.up_bias_deg.unwrap_or(THROW_UP_BIAS_DEFAULT_DEG)
+    }
+
+    /// Whether a jump makes the character let go of what it holds.
+    pub fn drops_on_jump(&self) -> bool {
+        self.drop_on_jump.unwrap_or(false)
+    }
+
+    /// The speed another character must charge the carrier at, towards it and touching it
+    /// or what it holds, for it to let go of what it holds, metres per second; `None` when a
+    /// bump drops nothing.
+    pub fn bump_mps(&self) -> Option<f64> {
+        self.drop_on_bump_mps
+            .filter(|mps| mps.is_finite() && *mps >= THROW_BUMP_MIN_MPS)
     }
 
     /// The speed a body leaves the hands with, metres per second, at a charge of `charge`
@@ -166,6 +198,15 @@ impl Throw {
                 " degrees",
             )?;
         }
+        if let Some(mps) = self.drop_on_bump_mps {
+            ctx.range(
+                "character.throw.drop_on_bump_mps",
+                mps,
+                THROW_BUMP_MIN_MPS,
+                THROW_BUMP_MAX_MPS,
+                " metres per second",
+            )?;
+        }
         Ok(())
     }
 }
@@ -187,6 +228,16 @@ mod tests {
         assert_eq!(serde_json::from_str::<Throw>(&text).unwrap(), set);
         let read: Throw = serde_json::from_str("{\"max_mass_kg\": 12}").unwrap();
         assert_eq!(read.max_mass_kg, Some(12.0));
+        // A fumble: written only when it is set, read back as it was.
+        assert!(!read.drops_on_jump() && read.bump_mps().is_none());
+        let fumble: Throw =
+            serde_json::from_str("{\"drop_on_jump\": true, \"drop_on_bump_mps\": 3.5}").unwrap();
+        assert!(fumble.drops_on_jump());
+        assert_eq!(fumble.bump_mps(), Some(3.5));
+        assert_eq!(
+            serde_json::to_string(&fumble).unwrap(),
+            "{\"drop_on_jump\":true,\"drop_on_bump_mps\":3.5}"
+        );
         assert_eq!(read.charge_s, None);
     }
 

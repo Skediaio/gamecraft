@@ -7194,6 +7194,83 @@ fn restart_closes_the_start_menu_and_plays() {
     assert!(game.session().is_playing());
 }
 
+/// A project folder whose pack declares one action (`again`): a copy of the demo pack.
+fn project_declaring_again(tag: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!(
+        "gamecraft-window-press-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
+    copy_dir(&demo, &tmp);
+    std::fs::write(
+        tmp.join("controls.json"),
+        r#"{"gamecraft_controls": 1, "actions": [{"name": "again", "kind": "button", "label": "Again",
+        "bindings": [{"input": "Enter"}]}]}"#,
+    )
+    .unwrap();
+    tmp
+}
+
+/// A menu button's `press` is for the player of the window when its `act` names none: the
+/// action is in the player's next record, as a tap of its key makes it (not the host's own
+/// `sim.input`, which that record would replace before the tick), and the record after it
+/// turns the action off.
+#[test]
+fn a_press_on_the_menu_is_in_the_next_record_of_the_player() {
+    let tmp = project_declaring_again("a");
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    escape(&mut game);
+    assert!(game.menu_open());
+    let player = game.player().expect("the demo world has a character");
+    let answer = game
+        .menu_op(&MenuOp::Press {
+            action: "again".to_owned(),
+            who: None,
+        })
+        .unwrap();
+    assert_eq!(answer["sent"], json!([]), "nothing is sent: the window's");
+    assert_eq!(answer["press"], json!({"action": "again", "for": player.0}));
+    // The menu closed, the simulation steps with the record that carries the press.
+    game.menu_op(&MenuOp::Resume).unwrap();
+    game.frame(DT);
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let scout = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(player.0))
+        .cloned()
+        .unwrap_or_else(|| panic!("no {player:?} in {state}"));
+    assert_eq!(scout["actions"], json!({"again": 1.0}), "{scout}");
+    game.frame(DT);
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let scout = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(player.0))
+        .cloned()
+        .unwrap_or_else(|| panic!("no {player:?} in {state}"));
+    assert!(
+        scout.get("actions").is_none(),
+        "the press stayed on: {scout}"
+    );
+    // An action the controls do not have is the host's to refuse, naming it.
+    escape(&mut game);
+    let refused = game
+        .menu_op(&MenuOp::Press {
+            action: "nobody_declared_this".to_owned(),
+            who: None,
+        })
+        .unwrap_err();
+    assert!(
+        refused.contains("unknown action `nobody_declared_this`"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let (mut game, _, _, _) = looting_game();

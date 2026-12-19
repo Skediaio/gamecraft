@@ -10,6 +10,12 @@
 //! of a bus), `bindings` (the key bindings of the controls), `text` (a key with arguments) or
 //! `saves` (a row per saved game of the host's slots, each a click that loads it: `sim.load`
 //! with its slot, as a button's `command` sends `sim.save`; `docs/design/save.md`, 2026-12-06).
+//! A `score` is the score of a game's sides, a row a side: its name in its colour and its
+//! points as marks, lit one a point (`docs/design/ui.md`, *A score*). A screen drawn as a
+//! `card` is a compact panel centred on the picture, and a `tint` colours its title band by
+//! the value of a world variable (the winner's colour); and an item has a `when`, a condition
+//! over the world as a menu's `opens` reads one, that leaves it out while it does not hold
+//! (2026-12-19).
 //! Every word is by key (`docs/design/locale.md`). The engine ships `start`, `pause` and
 //! `settings` ([`Catalog::engine`]); a pack's file of the same id replaces the engine's, as a
 //! HUD profile does.
@@ -31,7 +37,7 @@
 
 use crate::ProjectError;
 use crate::hud::{
-    Arg, RECORD_BINDING, VAR_BINDING, Where, Words, is_record_binding, is_var_binding, shown,
+    Arg, Color, RECORD_BINDING, VAR_BINDING, Where, Words, is_record_binding, is_var_binding, shown,
 };
 use crate::locale::{self, Translate};
 use crate::palette::Palette;
@@ -220,7 +226,38 @@ pub enum Kind {
         /// The fewest rows it shows with; `None`: one.
         min_rows: Option<usize>,
     },
+    /// The score of a game's sides: a row a side, its name in its colour and its points as
+    /// marks, lit one a point up to `of` (`docs/design/ui.md`, *A score*).
+    Score {
+        /// The sides, a row each.
+        sides: Vec<Side>,
+        /// How many marks a row has: the points that win the game, 1 to [`MAX_MARKS`].
+        of: u32,
+        /// The pack's image of a lit mark, and of one not won yet (paths inside `assets/`).
+        lit: String,
+        dark: String,
+    },
 }
+
+/// A side of a `score` item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    /// Its name, by key.
+    pub name: Words,
+    /// Its colour.
+    pub color: Color,
+    /// The world variable with its points (`var.score_w`).
+    pub bind: String,
+}
+
+/// Most sides a `score` item has.
+pub const MAX_SIDES: usize = 8;
+/// Most marks a row of a `score` has (`of`).
+pub const MAX_MARKS: u32 = 12;
+/// Most colours a screen's `tint` names.
+pub const MAX_TINT_COLORS: usize = 16;
+/// Most characters in the name of a colour of a `tint`.
+pub const MAX_TINT_NAME_CHARS: usize = 32;
 
 impl Kind {
     /// The kind as a file names it.
@@ -232,6 +269,7 @@ impl Kind {
             Kind::Bindings { .. } => "bindings",
             Kind::Text { .. } => "text",
             Kind::Saves { .. } => "saves",
+            Kind::Score { .. } => "score",
         }
     }
 
@@ -241,7 +279,9 @@ impl Kind {
         match self {
             Kind::Bindings { .. } | Kind::Saves { .. } => true,
             Kind::Choice { setting, .. } => setting.is_list(),
-            Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } => false,
+            Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } | Kind::Score { .. } => {
+                false
+            }
         }
     }
 }
@@ -299,12 +339,40 @@ impl Item {
                     map.insert("min_rows".into(), json!(n));
                 }
             }
+            Kind::Score {
+                sides,
+                of,
+                lit,
+                dark,
+            } => {
+                map.insert(
+                    "sides".into(),
+                    Value::Array(
+                        sides
+                            .iter()
+                            .map(|side| {
+                                json!({"name": side.name.to_value(), "color": side.color,
+                                       "bind": side.bind})
+                            })
+                            .collect(),
+                    ),
+                );
+                map.insert("of".into(), json!(of));
+                map.insert("lit".into(), json!(lit));
+                map.insert("dark".into(), json!(dark));
+            }
         }
         if let Some(heading) = &self.heading {
             map.insert("heading".into(), heading.to_value());
         }
         if let Some(space) = self.space {
             map.insert("space".into(), json!(space));
+        }
+        if let Some(when) = &self.when {
+            map.insert(
+                "when".into(),
+                serde_json::to_value(when).unwrap_or(Value::Null),
+            );
         }
         Value::Object(map)
     }
@@ -321,6 +389,18 @@ pub struct Item {
     pub heading: Option<Words>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
+    /// The condition under which the item is shown, as a menu's [`Menu::opens`] reads one
+    /// (`{"var": "winner", "op": "==", "value": "none"}`: a line only a draw shows); `None`:
+    /// always. Evaluated by the session ([`Menu::view_when`]), for a condition reads the
+    /// world; an item whose condition does not hold is not in the view at all.
+    pub when: Option<Condition>,
+}
+
+impl Item {
+    /// Whether the item is shown: it has no `when`, or `holds` says its condition does.
+    pub fn shows(&self, holds: &dyn Fn(&Condition) -> bool) -> bool {
+        self.when.as_ref().is_none_or(holds)
+    }
 }
 
 impl Column {
@@ -359,15 +439,52 @@ pub struct Foot {
 impl Screen {
     /// As a file writes it.
     pub fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "title": self.title.to_value(),
-            "columns": self.columns.iter().map(Column::to_json).collect::<Vec<_>>(),
-            "foot": {
+        let mut map = Map::new();
+        map.insert("id".into(), json!(self.id));
+        map.insert("title".into(), self.title.to_value());
+        map.insert(
+            "columns".into(),
+            Value::Array(self.columns.iter().map(Column::to_json).collect::<Vec<_>>()),
+        );
+        map.insert(
+            "foot".into(),
+            json!({
                 "refusal": self.foot.refusal,
                 "items": self.foot.items.iter().map(Item::to_json).collect::<Vec<_>>(),
-            },
-        })
+            }),
+        );
+        if self.card {
+            map.insert("card".into(), json!(true));
+        }
+        if let Some(tint) = &self.tint {
+            map.insert("tint".into(), tint.to_json());
+        }
+        Value::Object(map)
+    }
+}
+
+/// The colour a screen is tinted with: the value of a world variable names a colour, as a
+/// `tint` of a screen's file gives them (`{"bind": "var.winner", "colors": {"Liese": [..]}}`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tint {
+    /// The world variable whose value, as text, names a colour (`var.winner`).
+    pub bind: String,
+    /// The colours by the variable's value (`"Liese"`).
+    pub colors: BTreeMap<String, Color>,
+    /// The colour of any other value (`"none"`: a draw); `None`: the screen is not tinted then.
+    pub fallback: Option<Color>,
+}
+
+impl Tint {
+    /// As a file writes it.
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("bind".into(), json!(self.bind));
+        map.insert("colors".into(), json!(self.colors));
+        if let Some(fallback) = self.fallback {
+            map.insert("else".into(), json!(fallback));
+        }
+        Value::Object(map)
     }
 }
 
@@ -382,6 +499,11 @@ pub struct Screen {
     pub columns: Vec<Column>,
     /// The foot.
     pub foot: Foot,
+    /// Drawn as a card: a panel as tall as what it shows, centred on the picture, not the
+    /// whole of it (a result, a game over); `docs/design/ui.md`, *A card*.
+    pub card: bool,
+    /// The colour of its title band, by the value of a world variable (the winner's).
+    pub tint: Option<Tint>,
 }
 
 /// A menu: named screens of columns of items.
@@ -583,6 +705,7 @@ impl Menu {
                     Kind::Slider {
                         text: Some(text), ..
                     } => add(text),
+                    Kind::Score { sides, .. } => sides.iter().for_each(|side| add(&side.name)),
                     Kind::Choice { .. }
                     | Kind::Bindings { .. }
                     | Kind::Saves { text: None, .. }
@@ -663,6 +786,19 @@ impl Menu {
         actions: Option<&[ActionRow]>,
         texts: &dyn Translate,
     ) -> MenuView {
+        self.view_when(screen, values, actions, texts, &|_| true)
+    }
+
+    /// [`Menu::view`] with every item shown whose `when` holds, as `holds` says of it (the
+    /// session's reading of a condition over the world; [`Menu::view`] shows them all).
+    pub fn view_when(
+        &self,
+        screen: &Screen,
+        values: &Values,
+        actions: Option<&[ActionRow]>,
+        texts: &dyn Translate,
+        holds: &dyn Fn(&Condition) -> bool,
+    ) -> MenuView {
         let variable = |name: &str| {
             if let Some(record) = is_record_binding(name) {
                 return values
@@ -682,6 +818,7 @@ impl Menu {
                 column
                     .items
                     .iter()
+                    .filter(|item| item.shows(holds))
                     .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
                     .collect(),
             );
@@ -690,12 +827,24 @@ impl Menu {
             .foot
             .items
             .iter()
+            .filter(|item| item.shows(holds))
             .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
             .collect();
+        // The tint: the colour the variable's value names, else the one for any other value;
+        // a screen whose variable holds a value it names no colour for is not tinted.
+        let tint = screen.tint.as_ref().and_then(|tint| {
+            variable(&tint.bind)
+                .as_str()
+                .and_then(|value| tint.colors.get(value))
+                .or(tint.fallback.as_ref())
+                .cloned()
+        });
         MenuView {
             menu: self.id.clone(),
             screen: screen.id.clone(),
             screens: self.screen_ids().into_iter().map(String::from).collect(),
+            card: screen.card,
+            tint,
             title: resolve(&screen.title),
             widths: column_widths(&screen.columns.iter().map(|c| c.width).collect::<Vec<_>>()),
             columns,
@@ -741,6 +890,8 @@ impl Menu {
             max_rows: MAX_LIST_ROWS,
             min_rows: 1,
             act: None,
+            of: None,
+            images: None,
         };
         match &item.kind {
             Kind::Button { text, act } => {
@@ -752,6 +903,9 @@ impl Menu {
                     text: element.text.clone(),
                     keys: Vec::new(),
                     chosen: false,
+                    color: None,
+                    points: None,
+                    lit: None,
                     act: element.act.clone(),
                 }];
             }
@@ -763,6 +917,9 @@ impl Menu {
                     text: element.text.clone(),
                     keys: Vec::new(),
                     chosen: false,
+                    color: None,
+                    points: None,
+                    lit: None,
                     act: None,
                 }];
             }
@@ -783,6 +940,9 @@ impl Menu {
                         text: element.text.clone(),
                         keys: Vec::new(),
                         chosen: false,
+                        color: None,
+                        points: None,
+                        lit: None,
                         act: None,
                     }]
                 } else {
@@ -813,6 +973,9 @@ impl Menu {
                     text: element.text.clone(),
                     keys: Vec::new(),
                     chosen: false,
+                    color: None,
+                    points: None,
+                    lit: None,
                     act: element.act.clone(),
                 }];
             }
@@ -828,6 +991,9 @@ impl Menu {
                                 text: action.label_in(&values.words),
                                 keys: action.keys.clone(),
                                 chosen: false,
+                                color: None,
+                                points: None,
+                                lit: None,
                                 act: Some(if waiting == Some(action.id.as_str()) {
                                     json!({"op": "cancel_rebind"})
                                 } else {
@@ -837,6 +1003,36 @@ impl Menu {
                             .collect()
                     })
                     .unwrap_or_default();
+            }
+            Kind::Score {
+                sides,
+                of,
+                lit,
+                dark,
+            } => {
+                // A row a side: its name in its colour, and its points rounded and kept to
+                // 0..of as the marks that are lit. A variable that is not a number, or not
+                // there, is no point.
+                element.kind = ElementKind::Score;
+                element.of = Some(*of);
+                element.images = Some([lit.clone(), dark.clone()]);
+                element.rows = sides
+                    .iter()
+                    .map(|side| {
+                        let points = variable(&side.bind).as_f64().filter(|p| p.is_finite());
+                        let marks = points.map_or(0.0, |p| p.round().clamp(0.0, f64::from(*of)));
+                        ElementRow {
+                            id: is_var_binding(&side.bind).unwrap_or_default().to_string(),
+                            text: resolve(&side.name),
+                            keys: Vec::new(),
+                            chosen: false,
+                            act: None,
+                            color: Some(side.color),
+                            points,
+                            lit: Some(marks as u32),
+                        }
+                    })
+                    .collect();
             }
             Kind::Choice {
                 setting,
@@ -873,6 +1069,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
                 text: profile.name.clone(),
                 keys: Vec::new(),
                 chosen: profile.id == values.current,
+                color: None,
+                points: None,
+                lit: None,
                 act: Some(json!({"op": "hud", "profile": profile.id})),
             })
             .collect(),
@@ -881,6 +1080,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             text: texts.text("menu.system", &[]),
             keys: Vec::new(),
             chosen: settings.lang.is_none(),
+            color: None,
+            points: None,
+            lit: None,
             act: Some(json!({"op": "language", "lang": Value::Null})),
         })
         .chain(settings.languages.iter().map(|tag| ElementRow {
@@ -888,6 +1090,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             text: tag.clone(),
             keys: Vec::new(),
             chosen: settings.lang.as_deref() == Some(tag.as_str()),
+            color: None,
+            points: None,
+            lit: None,
             act: Some(json!({"op": "language", "lang": tag})),
         }))
         .collect(),
@@ -898,6 +1103,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
                 text: texts.text("menu.percent", &[("percent", json!(percent))]),
                 keys: Vec::new(),
                 chosen: false,
+                color: None,
+                points: None,
+                lit: None,
                 act: Some(json!({
                     "op": "text_size",
                     "ui_scale": next_choice(&settings.ui_scale_choices, settings.ui_scale),
@@ -909,6 +1117,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             text: texts.text(&format!("palette.{}", settings.palette), &[]),
             keys: Vec::new(),
             chosen: false,
+            color: None,
+            points: None,
+            lit: None,
             act: Some(json!({
                 "op": "palette",
                 "palette": next_name(&settings.palettes, &settings.palette),
@@ -926,6 +1137,9 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             ),
             keys: Vec::new(),
             chosen: false,
+            color: None,
+            points: None,
+            lit: None,
             act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
         }],
     }
@@ -984,6 +1198,9 @@ fn save_row(
         text: words.resolve(&Value::Null, variable, texts),
         keys: Vec::new(),
         chosen: false,
+        color: None,
+        points: None,
+        lit: None,
         act: Some(json!({
             "op": "command",
             "command": "sim.load",
@@ -1179,13 +1396,27 @@ fn parse_screen(
             ),
         ));
     };
-    const FIELDS: [&str; 4] = ["id", "title", "columns", "foot"];
+    const FIELDS: [&str; 6] = ["id", "title", "columns", "foot", "card", "tint"];
     if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
-            "is not a field of a screen; the fields are id, title, columns and foot",
+            "is not a field of a screen; the fields are id, title, columns, foot, card and tint",
         ));
     }
+    let card = match map.get("card") {
+        None => false,
+        Some(Value::Bool(card)) => *card,
+        Some(other) => {
+            return Err(at.fail(
+                &format!("{path}.card"),
+                format!("must be true or false, got {}", shown(other)),
+            ));
+        }
+    };
+    let tint = match map.get("tint") {
+        None => None,
+        Some(v) => Some(parse_tint(at, &format!("{path}.tint"), v)?),
+    };
     let id = match map.get("id") {
         None => "main".to_string(),
         Some(Value::String(id)) if is_plain_name(id) => id.clone(),
@@ -1293,6 +1524,104 @@ fn parse_screen(
         title,
         columns: out,
         foot,
+        card,
+        tint,
+    })
+}
+
+/// Reads a screen's `tint`: `{"bind": "var.winner", "colors": {"Liese": [r, g, b]}, "else":
+/// [...]}`; the error names the field.
+fn parse_tint(at: &Where<'_>, path: &str, value: &Value) -> Result<Tint, ProjectError> {
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"bind\": \"var.winner\", \"colors\": {{...\"Liese\": [r, g, \
+                 b]}}}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "bind" | "colors" | "else"))
+    {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            "is not a field of a tint; the fields are bind, colors and else",
+        ));
+    }
+    let bind = match map.get("bind").and_then(Value::as_str) {
+        Some(bind) if is_var_binding(bind).is_some() => bind.to_string(),
+        Some(bind) => {
+            return Err(at.fail(
+                &format!("{path}.bind"),
+                format!(
+                    "binds {bind:?}, which is not a world variable; a tint's is the variable \
+                     whose value names a colour, like \"var.winner\""
+                ),
+            ));
+        }
+        None => {
+            return Err(at.fail(
+                &format!("{path}.bind"),
+                "is missing; it is the world variable whose value names a colour, like \
+                 \"var.winner\"",
+            ));
+        }
+    };
+    let colors = match map.get("colors") {
+        Some(Value::Object(colors)) => colors,
+        Some(other) => {
+            return Err(at.fail(
+                &format!("{path}.colors"),
+                format!(
+                    "must be an object from a value of the variable (\"Liese\") to a colour, got {}",
+                    shown(other)
+                ),
+            ));
+        }
+        None => {
+            return Err(at.fail(
+                &format!("{path}.colors"),
+                "is missing; it is the colours by the value of the variable, like {\"Liese\": \
+                 [0.45, 0.78, 1.0]}",
+            ));
+        }
+    };
+    if colors.is_empty() || colors.len() > MAX_TINT_COLORS {
+        return Err(at.fail(
+            &format!("{path}.colors"),
+            format!(
+                "names {} colours; a tint names 1 to {MAX_TINT_COLORS}",
+                colors.len()
+            ),
+        ));
+    }
+    let mut out = BTreeMap::new();
+    for (name, color) in colors {
+        if name.is_empty() || name.chars().count() > MAX_TINT_NAME_CHARS {
+            return Err(at.fail(
+                &format!("{path}.colors.{name}"),
+                format!(
+                    "is not the name of a value: 1 to {MAX_TINT_NAME_CHARS} characters, as the \
+                     variable holds it"
+                ),
+            ));
+        }
+        out.insert(
+            name.clone(),
+            crate::hud::color(at, &format!("{path}.colors.{name}"), color)?,
+        );
+    }
+    let fallback = match map.get("else") {
+        None => None,
+        Some(v) => Some(crate::hud::color(at, &format!("{path}.else"), v)?),
+    };
+    Ok(Tint {
+        bind,
+        colors: out,
+        fallback,
     })
 }
 
@@ -1381,7 +1710,7 @@ fn parse_item(
             path,
             format!(
                 "must be an object {{\"kind\": \"button\" | \"choice\" | \"slider\" | \"bindings\" \
-                 | \"text\", ...}}, got {}",
+                 | \"text\" | \"saves\" | \"score\", ...}}, got {}",
                 shown(value)
             ),
         ));
@@ -1389,7 +1718,7 @@ fn parse_item(
     let kind = map.get("kind").and_then(Value::as_str).ok_or_else(|| {
         at.fail(
             &format!("{path}.kind"),
-            "is missing; it is button, choice, slider, bindings or text",
+            "is missing; it is button, choice, slider, bindings, text, saves or score",
         )
     })?;
     let index = *items;
@@ -1403,6 +1732,7 @@ fn parse_item(
         kind: Kind::Bindings { bound_only: false },
         heading: None,
         space: None,
+        when: None,
     };
     let allowed: &[&str] = match kind {
         "button" => &["id", "kind", "text", "act", "heading", "space"],
@@ -1415,16 +1745,21 @@ fn parse_item(
         "saves" => &[
             "id", "kind", "heading", "space", "text", "max_rows", "min_rows",
         ],
+        "score" => &[
+            "id", "kind", "heading", "space", "sides", "of", "lit", "dark",
+        ],
         other => {
             return Err(at.fail(
                 &format!("{path}.kind"),
                 format!(
                     "{other:?} is not a kind of item; an item is a button, a choice, a slider, \
-                     the bindings or text"
+                     the bindings, text, the saved games or a score"
                 ),
             ));
         }
     };
+    let allowed: Vec<&str> = allowed.iter().copied().chain(["when"]).collect();
+    let allowed = allowed.as_slice();
     if let Some(unknown) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(at.fail(
             &format!("{path}.{unknown}"),
@@ -1433,6 +1768,13 @@ fn parse_item(
                 allowed.join(", ")
             ),
         ));
+    }
+    if let Some(v) = map.get("when") {
+        item.when = Some(
+            v.clone()
+                .try_into()
+                .map_err(|why: String| at.fail(&format!("{path}.when"), why))?,
+        );
     }
     if let Some(id) = map.get("id")
         && item.id != *id.as_str().unwrap_or("")
@@ -1641,6 +1983,101 @@ fn parse_item(
                 min_rows,
             };
         }
+        "score" => {
+            let given = need("sides")?;
+            let Value::Array(sides) = given else {
+                return Err(at.fail(
+                    &format!("{path}.sides"),
+                    format!(
+                        "must be the list of the game's sides, each {{\"name\", \"color\", \
+                         \"bind\"}}, got {}",
+                        shown(given)
+                    ),
+                ));
+            };
+            if sides.is_empty() || sides.len() > MAX_SIDES {
+                return Err(at.fail(
+                    &format!("{path}.sides"),
+                    format!("lists {} sides; a score has 1 to {MAX_SIDES}", sides.len()),
+                ));
+            }
+            let mut out = Vec::new();
+            for (i, side) in sides.iter().enumerate() {
+                let side_path = format!("{path}.sides[{i}]");
+                let Value::Object(fields) = side else {
+                    return Err(at.fail(
+                        &side_path,
+                        format!(
+                            "must be an object {{\"name\", \"color\", \"bind\"}}, got {}",
+                            shown(side)
+                        ),
+                    ));
+                };
+                if let Some(unknown) = fields
+                    .keys()
+                    .find(|k| !matches!(k.as_str(), "name" | "color" | "bind"))
+                {
+                    return Err(at.fail(
+                        &format!("{side_path}.{unknown}"),
+                        "is not a field of a side; the fields are name, color and bind",
+                    ));
+                }
+                let missing = |field: &str, what: &str| {
+                    at.fail(
+                        &format!("{side_path}.{field}"),
+                        format!("is missing; it is the side's {what}"),
+                    )
+                };
+                let name = menu_words(
+                    at,
+                    &format!("{side_path}.name"),
+                    fields
+                        .get("name")
+                        .ok_or_else(|| missing("name", "name, by key"))?,
+                )?;
+                let color = crate::hud::color(
+                    at,
+                    &format!("{side_path}.color"),
+                    fields
+                        .get("color")
+                        .ok_or_else(|| missing("color", "colour"))?,
+                )?;
+                let bind = match fields.get("bind").and_then(Value::as_str) {
+                    Some(bind) if is_var_binding(bind).is_some() => bind.to_string(),
+                    Some(bind) => {
+                        return Err(at.fail(
+                            &format!("{side_path}.bind"),
+                            format!(
+                                "binds {bind:?}, which is not a world variable; a side's points \
+                                 are a world variable's ({{\"bind\": \"var.score_w\"}})"
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(missing(
+                            "bind",
+                            "points, a world variable like \"var.score_w\"",
+                        ));
+                    }
+                };
+                out.push(Side { name, color, bind });
+            }
+            let of = crate::hud::number(
+                at,
+                &format!("{path}.of"),
+                need("of")?,
+                1.0,
+                f64::from(MAX_MARKS),
+            )? as u32;
+            let lit = crate::hud::image_path(at, &format!("{path}.lit"), need("lit")?)?;
+            let dark = crate::hud::image_path(at, &format!("{path}.dark"), need("dark")?)?;
+            item.kind = Kind::Score {
+                sides: out,
+                of,
+                lit,
+                dark,
+            };
+        }
         _ => {}
     }
     Ok(item)
@@ -1823,6 +2260,8 @@ pub enum ElementKind {
     Text,
     /// The saved games, a row each that loads it.
     Saves,
+    /// The score of a game's sides: a row a side, its points as marks.
+    Score,
 }
 
 /// One row of an element as a menu shows it.
@@ -1839,6 +2278,15 @@ pub struct ElementRow {
     pub chosen: bool,
     /// The parameters of `ui.act` a click on the row sends; `None` for a line.
     pub act: Option<Value>,
+    /// The colour of the row's words (a side of a score, in its own colour).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// The points the row's side has (a score).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<f64>,
+    /// How many of the element's marks the row lights (a score).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lit: Option<u32>,
 }
 
 /// What one item of a menu shows and does.
@@ -1869,6 +2317,12 @@ pub struct Element {
     /// The parameters of `ui.act` a click sends when it has no rows to click in; a slider's
     /// names its bus with its volume as it is.
     pub act: Option<Value>,
+    /// How many marks a row of a score has (`of`); `None` for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
+    /// The pack's images of a score's mark, the lit one and the dark one; `None` elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<[String; 2]>,
 }
 
 /// What a menu's screen shows, worked out without pixels: the oracle of the renderer and of
@@ -1885,6 +2339,12 @@ pub struct MenuView {
     /// gives, a column without one taking the average of the others' (an equal share when
     /// none does).
     pub widths: Vec<f64>,
+    /// The screen is drawn as a card: a panel as tall as what it shows, centred.
+    pub card: bool,
+    /// The colour of the title band, by a world variable (the winner's colour); `None`: the
+    /// band is the panel's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Color>,
     /// The title, in the language in use.
     pub title: String,
     /// The columns' elements, left to right, from the top.
@@ -1932,7 +2392,9 @@ impl Element {
         match self.kind {
             ElementKind::Bindings | ElementKind::Saves => true,
             ElementKind::Choice => self.setting.is_some_and(Setting::is_list),
-            ElementKind::Button | ElementKind::Slider | ElementKind::Text => false,
+            ElementKind::Button | ElementKind::Slider | ElementKind::Text | ElementKind::Score => {
+                false
+            }
         }
     }
 }
@@ -2119,11 +2581,22 @@ pub enum MenuOp {
     },
     /// Back to the menu this one was opened from; closes it when there was none.
     Back,
+    /// Press a declared action for the character the window plays (`for`: its id or name;
+    /// left out, the host chooses: the character a session of peers plays, else the first
+    /// character of the world). In the record as a tap of the action's key is (`sim.input`,
+    /// `actions` on), which a session of peers carries as every record does; the window's
+    /// next record turns it off, so a press is a tick.
+    Press {
+        /// The action's name, as a pack's controls file declares it.
+        action: String,
+        /// The character: an id or a name.
+        who: Option<Value>,
+    },
 }
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 15] = [
+    pub const OPS: [&'static str; 16] = [
         "resume",
         "hud",
         "language",
@@ -2139,6 +2612,7 @@ impl MenuOp {
         "open",
         "command",
         "back",
+        "press",
     ];
 
     /// Whether `command` is a command's id as the registry names one: letters, digits, `.`
@@ -2191,6 +2665,15 @@ impl MenuOp {
                 act
             }
             MenuOp::Back => json!({"op": "back"}),
+            MenuOp::Press { action, who } => {
+                let mut act = json!({"op": "press", "action": action});
+                if let Some(who) = who
+                    && let Value::Object(map) = &mut act
+                {
+                    map.insert("for".into(), who.clone());
+                }
+                act
+            }
         }
     }
 
@@ -2349,6 +2832,27 @@ impl MenuOp {
                 })
             }
             "back" => Ok(MenuOp::Back),
+            "press" => {
+                let action = text("action")?;
+                if !gamecraft_world::is_action_name(&action) {
+                    return Err(format!(
+                        "`action` is {action:?}; it is a declared action's name: 1 to {} \
+                         characters, a lowercase letter, then lowercase letters, digits and `_`",
+                        gamecraft_world::limits::MAX_ACTION_NAME_CHARS
+                    ));
+                }
+                let who = match map.get("for") {
+                    None | Some(Value::Null) => None,
+                    Some(value @ (Value::Number(_) | Value::String(_))) => Some(value.clone()),
+                    Some(other) => {
+                        return Err(format!(
+                            "`for` is {other}; it is the character's id or name, or null for \
+                             the one the window plays"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Press { action, who })
+            }
             other => Err(format!(
                 "`op` is {:?}; on a menu it is {}",
                 other.chars().take(40).collect::<String>(),
@@ -3361,7 +3865,57 @@ mod tests {
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
-        assert_eq!(MenuOp::OPS.len(), 15);
+        assert_eq!(MenuOp::OPS.len(), 16);
+        // A press: the action's name is checked as a declaration's is, the character is an id
+        // or a name or the window's own.
+        for (act, action, who) in [
+            (json!({"op": "press", "action": "again"}), "again", None),
+            (
+                json!({"op": "press", "action": "vote_yes", "for": 7}),
+                "vote_yes",
+                Some(json!(7)),
+            ),
+            (
+                json!({"op": "press", "action": "vote_yes", "for": "Scout"}),
+                "vote_yes",
+                Some(json!("Scout")),
+            ),
+            (
+                json!({"op": "press", "action": "again", "for": null}),
+                "again",
+                None,
+            ),
+        ] {
+            let got = MenuOp::from_params(act.as_object().unwrap()).unwrap();
+            assert_eq!(
+                got,
+                MenuOp::Press {
+                    action: action.to_owned(),
+                    who
+                },
+                "{act}"
+            );
+        }
+        let back = MenuOp::Press {
+            action: "again".to_owned(),
+            who: Some(json!(7)),
+        }
+        .to_value();
+        assert_eq!(back, json!({"op": "press", "action": "again", "for": 7}));
+        for (act, needle) in [
+            (json!({"op": "press"}), "`action` is needed"),
+            (
+                json!({"op": "press", "action": "Rematch"}),
+                "`action` is \"Rematch\"",
+            ),
+            (
+                json!({"op": "press", "action": "again", "for": [1]}),
+                "`for` is [1]",
+            ),
+        ] {
+            let why = MenuOp::from_params(act.as_object().unwrap()).unwrap_err();
+            assert!(why.contains(needle), "{act}: {why}");
+        }
         for (params, field) in [
             (json!({}), "op"),
             (json!({"op": "nope"}), "op"),
@@ -3614,5 +4168,352 @@ mod tests {
             .map_err(|e| e.to_string())
             .unwrap_err();
         assert!(error.contains("no.such"), "{error}");
+    }
+
+    /// A `score` item reads (its sides with their colour and the variable of their points,
+    /// its marks and its two images), and a screen says whether it is a card and how it is
+    /// tinted. The view lights a side's marks, rounds and keeps its points to them, and
+    /// tints the screen by the variable's value. What is wrong is named by its path.
+    #[test]
+    fn a_score_item_and_a_card_screen_read_and_the_view_lights_the_marks() {
+        let score = json!({
+            "kind": "score", "id": "score", "of": 3,
+            "lit": "icons/brazier-lit.png", "dark": "icons/brazier-dark.png",
+            "sides": [
+                {"name": {"key": "game.liese"}, "color": [0.45, 0.78, 1.0], "bind": "var.score_w"},
+                {"name": "Senne", "color": [1.0, 0.56, 0.36], "bind": "var.score_e"}
+            ]
+        });
+        let again = json!({"kind": "button", "id": "again", "text": "Again",
+            "act": {"op": "command", "command": "var.set",
+                    "params": {"name": "again", "value": 1}}});
+        let menu = parse(json!({"gamecraft_menu": 1, "id": "result", "screens": [{
+            "title": {"key": "game.over"}, "card": true,
+            "tint": {"bind": "var.winner",
+                     "colors": {"Liese": [0.45, 0.78, 1.0], "Senne": [1.0, 0.56, 0.36]},
+                     "else": [0.4, 0.4, 0.4]},
+            "columns": [{"items": [score]}],
+            "foot": {"items": [again]}
+        }]}))
+        .unwrap();
+        let screen = menu.screen(None).unwrap();
+        assert!(screen.card);
+        let tint = screen.tint.as_ref().expect("a tint");
+        assert_eq!(tint.bind, "var.winner");
+        assert_eq!(tint.colors.get("Senne"), Some(&[1.0, 0.56, 0.36, 1.0]));
+        assert_eq!(tint.fallback, Some([0.4, 0.4, 0.4, 1.0]));
+        assert!(menu.keys().contains("game.liese"));
+        // What a file wrote comes back as it was written.
+        let written = menu.to_json();
+        assert_eq!(written["screens"][0]["card"], json!(true));
+        assert_eq!(
+            written["screens"][0]["tint"]["colors"]["Senne"],
+            // A colour read without an alpha is written with its 1.
+            json!([1.0, 0.56, 0.36, 1.0])
+        );
+        assert!(written["screens"][0]["tint"].get("else").is_some());
+        let Kind::Score {
+            sides,
+            of,
+            lit,
+            dark,
+        } = &screen.columns[0].items[0].kind
+        else {
+            panic!("a score");
+        };
+        assert_eq!(*of, 3);
+        assert_eq!(
+            (lit.as_str(), dark.as_str()),
+            ("icons/brazier-lit.png", "icons/brazier-dark.png")
+        );
+        assert_eq!(sides.len(), 2);
+        assert_eq!(
+            (&sides[1].bind, &sides[1].color),
+            (&"var.score_e".to_string(), &[1.0, 0.56, 0.36, 1.0])
+        );
+        // The view: the marks a side lights, the tint by the winner.
+        let mut v = values();
+        v.vars.insert("score_w".into(), json!(3.0));
+        v.vars.insert("score_e".into(), json!(1));
+        v.vars.insert("winner".into(), json!("Liese"));
+        let view = menu.view(screen, &v, None, &Words_);
+        assert!(view.card);
+        assert_eq!(view.tint, Some([0.45, 0.78, 1.0, 1.0]));
+        let element = view.element("score").expect("the score");
+        assert_eq!(element.kind, ElementKind::Score);
+        assert!(!element.is_list());
+        assert_eq!(element.of, Some(3));
+        assert_eq!(
+            element
+                .images
+                .as_ref()
+                .map(|[lit, dark]| (lit.as_str(), dark.as_str())),
+            Some(("icons/brazier-lit.png", "icons/brazier-dark.png"))
+        );
+        let rows = &element.rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (
+                rows[0].id.as_str(),
+                rows[0].points,
+                rows[0].lit,
+                rows[0].text.as_str()
+            ),
+            ("score_w", Some(3.0), Some(3), "game.liese")
+        );
+        assert_eq!(
+            (
+                rows[1].id.as_str(),
+                rows[1].points,
+                rows[1].lit,
+                rows[1].text.as_str()
+            ),
+            ("score_e", Some(1.0), Some(1), "Senne")
+        );
+        assert_eq!(rows[1].color, Some([1.0, 0.56, 0.36, 1.0]));
+        assert!(rows[0].act.is_none());
+        // The points are rounded and kept to the marks; a variable that is not a number is
+        // no point; a tint whose variable names no colour takes its `else`, and without one
+        // the screen is not tinted.
+        v.vars.insert("score_w".into(), json!(2.6));
+        v.vars.insert("score_e".into(), json!("many"));
+        v.vars.insert("winner".into(), json!("nobody"));
+        let view = menu.view(screen, &v, None, &Words_);
+        let element = view.element("score").expect("the score");
+        assert_eq!(
+            (element.rows[0].points, element.rows[0].lit),
+            (Some(2.6), Some(3))
+        );
+        assert_eq!(
+            (element.rows[1].points, element.rows[1].lit),
+            (None, Some(0))
+        );
+        assert_eq!(view.tint, Some([0.4, 0.4, 0.4, 1.0]));
+        let plain = parse(json!({"gamecraft_menu": 1, "id": "result", "screens": [{
+            "title": "Over", "columns": [{"items": [score]}],
+            "tint": {"bind": "var.winner", "colors": {"Liese": [0.45, 0.78, 1.0]}}
+        }]}))
+        .unwrap();
+        let view = plain.view(plain.screen(None).unwrap(), &v, None, &Words_);
+        assert!(!view.card);
+        assert_eq!(view.tint, None);
+        // What is wrong is named by its path, as for every item.
+        let screen_of = |v: Value| json!({"gamecraft_menu": 1, "id": "result", "screens": [v]});
+        let with_score = |v: Value| screen_of(json!({"title": "t", "columns": [{"items": [v]}]}));
+        let side = |bind: &str| json!({"name": "Liese", "color": [1.0, 0.0, 0.0], "bind": bind});
+        let whole = |of: Value, lit: &str, sides: Value| {
+            with_score(
+                json!({"kind": "score", "of": of, "lit": lit, "dark": "icons/d.png",
+                              "sides": sides}),
+            )
+        };
+        let at = "screens[0].columns[0].items[0]";
+        let cases = [
+            (
+                whole(json!(3), "icons/l.png", json!([])),
+                format!("{at}.sides: lists 0 sides; a score has 1 to {MAX_SIDES}"),
+            ),
+            (
+                whole(json!(0), "icons/l.png", json!([side("var.score_w")])),
+                format!("{at}.of:"),
+            ),
+            (
+                whole(json!(13), "icons/l.png", json!([side("var.score_w")])),
+                format!("{at}.of:"),
+            ),
+            (
+                whole(json!(3), "../l.png", json!([side("var.score_w")])),
+                format!("{at}.lit: \"../l.png\" is not an image path"),
+            ),
+            (
+                with_score(json!({"kind": "score", "of": 3, "lit": "icons/l.png",
+                                  "dark": "icons/d.png", "sides": [side("var.score_w")],
+                                  "chosen": 1})),
+                format!(
+                    "{at}.chosen: is not a field of a score; the fields are id, kind, heading, \
+                     space, sides, of, lit, dark, when"
+                ),
+            ),
+            (
+                with_score(json!({"kind": "score", "of": 3, "lit": "icons/l.png",
+                                  "dark": "icons/d.png"})),
+                format!("{at}.sides: is missing for a score"),
+            ),
+            (
+                whole(json!(3), "icons/l.png", json!([side("score_w")])),
+                format!(
+                    "{at}.sides[0].bind: binds \"score_w\", which is not a world variable; a \
+                     side's points are a world variable's"
+                ),
+            ),
+            (
+                whole(
+                    json!(3),
+                    "icons/l.png",
+                    json!([
+                        json!({"name": "Liese", "color": [1.0, 0.0, 0.0], "bind": "var.w",
+                                  "score": 3})
+                    ]),
+                ),
+                format!(
+                    "{at}.sides[0].score: is not a field of a side; the fields are name, color \
+                     and bind"
+                ),
+            ),
+            (
+                whole(
+                    json!(3),
+                    "icons/l.png",
+                    json!([json!({"name": "Liese", "color": [1.0, 0.0, 0.0]})]),
+                ),
+                format!("{at}.sides[0].bind: is missing; it is the side's points"),
+            ),
+            (
+                screen_of(json!({"title": "t", "card": "yes", "columns": [{"items": [score]}]})),
+                "screens[0].card: must be true or false".to_string(),
+            ),
+            (
+                screen_of(json!({"title": "t", "cards": true, "columns": [{"items": [score]}]})),
+                "screens[0].cards: is not a field of a screen; the fields are id, title, \
+                 columns, foot, card and tint"
+                    .to_string(),
+            ),
+            (
+                screen_of(
+                    json!({"title": "t", "tint": {"colors": {"Liese": [1.0, 0.0, 0.0]}},
+                                 "columns": [{"items": [score]}]}),
+                ),
+                "screens[0].tint.bind: is missing".to_string(),
+            ),
+            (
+                screen_of(
+                    json!({"title": "t", "tint": {"bind": "winner", "colors": {"Liese":
+                     [1.0, 0.0, 0.0]}}, "columns": [{"items": [score]}]}),
+                ),
+                "screens[0].tint.bind: binds \"winner\", which is not a world variable".to_string(),
+            ),
+            (
+                screen_of(
+                    json!({"title": "t", "tint": {"bind": "var.winner", "colors": {}},
+                                 "columns": [{"items": [score]}]}),
+                ),
+                format!(
+                    "screens[0].tint.colors: names 0 colours; a tint names 1 to \
+                     {MAX_TINT_COLORS}"
+                ),
+            ),
+            (
+                screen_of(
+                    json!({"title": "t", "tint": {"bind": "var.winner", "color": {}},
+                                 "columns": [{"items": [score]}]}),
+                ),
+                "screens[0].tint.color: is not a field of a tint; the fields are bind, colors \
+                 and else"
+                    .to_string(),
+            ),
+        ];
+        for (v, expected) in cases {
+            let why = parse(v).unwrap_err();
+            assert!(why.contains(&expected), "{why}");
+        }
+        // A card without a tint, and a screen that is neither: the engine's own menus.
+        let engine = Catalog::engine();
+        let pause = engine.get("pause").expect("the engine's pause menu");
+        assert!(
+            !pause
+                .menu
+                .screens
+                .iter()
+                .any(|s| s.card || s.tint.is_some())
+        );
+    }
+    /// An item's `when` is a condition over the world, as a menu's `opens` reads one: `view`
+    /// shows every item, `view_when` the ones whose condition the session says holds (a line
+    /// for a win, one for a draw), in the columns and in the foot. What is wrong is named.
+    #[test]
+    fn an_item_is_shown_while_its_when_holds() {
+        let menu = parse(json!({"gamecraft_menu": 1, "id": "result", "screens": [{
+            "title": "Over",
+            "columns": [{"items": [
+                {"kind": "text", "id": "won", "text": "{winner} wins",
+                 "when": {"var": "winner", "op": "!=", "value": "none"}},
+                {"kind": "text", "id": "draw", "text": "A draw",
+                 "when": {"var": "winner", "op": "==", "value": "none"}},
+                {"kind": "text", "id": "always", "text": "The round is over"}
+            ]}],
+            "foot": {"items": [{"kind": "button", "id": "menu", "text": "Menu",
+                        "act": {"op": "open", "menu": "start"},
+                        "when": {"var": "phase", "op": ">=", "value": 3}}]}
+        }]}))
+        .unwrap();
+        let screen = menu.screen(None).unwrap();
+        assert_eq!(
+            screen.columns[0].items[0]
+                .when
+                .as_ref()
+                .and_then(|c| match c {
+                    Condition::Compare { var, .. } => Some(var.as_str()),
+                    _ => None,
+                }),
+            Some("winner")
+        );
+        assert!(screen.columns[0].items[2].when.is_none());
+        assert_eq!(
+            menu.to_json()["screens"][0]["columns"][0]["items"][1]["when"],
+            json!({"var": "winner", "op": "==", "value": "none"})
+        );
+        let v = values();
+        let all = menu.view(screen, &v, None, &Words_);
+        assert_eq!(all.columns[0].len(), 3);
+        assert_eq!(all.foot.len(), 1);
+        // The session's reading of a condition: here by the condition's own words.
+        let draws_only = |c: &Condition| {
+            matches!(
+                c,
+                Condition::Compare {
+                    var,
+                    op: gamecraft_world::CompareOp::Eq,
+                    value: gamecraft_world::VarValue::Text(text),
+                } if var == "winner" && text == "none"
+            )
+        };
+        // ... the line without a `when` is always among them.
+        let view = menu.view_when(screen, &v, None, &Words_, &draws_only);
+        assert_eq!(view.columns[0].len(), 2);
+        assert_eq!(view.columns[0][0].id, "draw");
+        assert_eq!(view.columns[0][1].id, "always");
+        assert!(view.foot.is_empty());
+        let winner_named =
+            |c: &Condition| matches!(c, Condition::Compare { var, .. } if var == "winner");
+        let view = menu.view_when(screen, &v, None, &Words_, &winner_named);
+        assert_eq!(view.columns[0].len(), 3);
+        // The foot's button waits for the end of the round, a condition on another variable.
+        assert!(view.foot.is_empty());
+        let ended = |c: &Condition| matches!(c, Condition::Compare { var, .. } if var == "phase");
+        let view = menu.view_when(screen, &v, None, &Words_, &ended);
+        assert_eq!(view.columns[0].len(), 1);
+        assert_eq!(view.columns[0][0].id, "always");
+        assert_eq!(view.foot.len(), 1);
+        assert_eq!(view.foot[0].id, "menu");
+        // A condition that is not one, and one that is not read as a trigger reads it.
+        let screen_of = |v: Value| json!({"gamecraft_menu": 1, "id": "result", "screens": [v]});
+        let with = |when: Value| {
+            let item = json!({"kind": "text", "id": "won", "text": "t", "when": when});
+            screen_of(json!({"title": "Over", "columns": [{"items": [item]}]}))
+        };
+        for (bad, expected) in [
+            (json!("winner == none"), "items[0].when:"),
+            (json!({"winner": "none"}), "items[0].when:"),
+            (
+                json!({"var": "winner", "op": "~=", "value": "none"}),
+                "items[0].when:",
+            ),
+        ] {
+            let why = parse(with(bad)).unwrap_err();
+            assert!(
+                why.contains("screens[0].columns[0].items[0].when:") && why.contains(expected),
+                "{why}"
+            );
+        }
     }
 }

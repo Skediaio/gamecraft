@@ -273,6 +273,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "sights", 105),
     gpu("gamecraft-cli", "stackfall_pictures", 55),
     gpu("gamecraft-cli", "tumble_pictures", 75),
+    // Six stills of 1280x720 with the HUD, a whole round over `serve` and a menu: an estimate
+    // at tumble_pictures'; its first gate replaces it with what it reports.
+    gpu("gamecraft-cli", "kindle_isle_pictures", 75),
     gpu("gamecraft-cli", "world_file_pack", 135),
 ];
 
@@ -351,6 +354,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "control_socket"),
     ("gamecraft", "gm"),
     ("gamecraft", "hearthward_pages"),
+    ("gamecraft", "kindle_isle_peers"),
     ("gamecraft", "held"),
     ("gamecraft", "held_view"),
     ("gamecraft", "net"),
@@ -366,6 +370,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "ground"),
     ("gamecraft-cli", "hearthward"),
     ("gamecraft-cli", "journal"),
+    ("gamecraft-cli", "kindle_isle"),
     ("gamecraft-cli", "m0_scenario"),
     ("gamecraft-cli", "m2_done"),
     ("gamecraft-cli", "net_hearthward"),

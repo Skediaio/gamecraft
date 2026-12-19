@@ -860,6 +860,12 @@ pub const THROW_UP_BIAS_DEFAULT_DEG: f64 = 10.0;
 /// Largest `character.throw.up_bias_deg`, degrees: a throw is never straight up, so it always
 /// leaves the thrower.
 pub const THROW_UP_BIAS_MAX_DEG: f64 = 89.0;
+/// Slowest bump that may make a carrier let go of what it holds
+/// (`character.throw.drop_on_bump_mps`), metres per second: a walk into somebody is no bump.
+pub const THROW_BUMP_MIN_MPS: f64 = 0.5;
+/// Fastest bump a block asks for (`character.throw.drop_on_bump_mps`), metres per second: well
+/// over a sprint, so a block can ask for a bump nobody gives.
+pub const THROW_BUMP_MAX_MPS: f64 = 30.0;
 /// The time a door takes to swing when its component gives none, seconds.
 pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
 /// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes

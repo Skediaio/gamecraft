@@ -532,6 +532,9 @@ pub struct Game {
     /// A press of `raise_held` that waits for the player's next record: the weapon in its
     /// hands is lowered on a toggle (`sim.input`'s `raise_held`), the simulation's own.
     raise_asked: Option<EntityId>,
+    /// A declared action a menu button pressed for the player, waiting for its next record
+    /// (`game/menu.rs`, a `press`): in that record as a tap of the action's key is.
+    press_asked: Option<(EntityId, String)>,
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
@@ -1041,6 +1044,7 @@ impl Game {
             lower: Aim::HIP,
             lowering_asked: None,
             raise_asked: None,
+            press_asked: None,
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
@@ -2801,7 +2805,12 @@ impl Game {
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
         self.sync_look();
-        self.session_mut().sync_menus();
+        // A peer that waits for the relay's start shows the world, not the screen a condition
+        // would open: the start menu was closed to play in the session (`net_command_ran`),
+        // and it would come back over the wait; the round's own rules open what comes next.
+        if !self.waiting_for_relay() {
+            self.session_mut().sync_menus();
+        }
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
@@ -4243,6 +4252,16 @@ impl Game {
         // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
         if self.inventory_open() || self.menu_open() {
             record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
+        }
+        // A press a menu button asked for (a Rematch): in this one record, as a tap of the
+        // action's key is; the next record turns it off.
+        if self
+            .press_asked
+            .as_ref()
+            .is_some_and(|(who, _)| *who == player)
+            && let Some((_, action)) = self.press_asked.take()
+        {
+            record.actions.insert(action, Value::Bool(true));
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is

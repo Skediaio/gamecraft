@@ -1308,6 +1308,16 @@ impl Session {
         self.live.as_ref()
     }
 
+    /// The character a menu button's `press` is for when none is named (2026-12-19): in a
+    /// session of peers the first this peer plays, else the first character of the world
+    /// ([`Self::hud_default_player`]), as the window follows it.
+    pub fn pressed_for(&self) -> Option<EntityId> {
+        self.rollback
+            .as_ref()
+            .and_then(|r| r.own().first().copied())
+            .or_else(|| self.hud_default_player())
+    }
+
     /// Opens a session of peers over the running simulation (`docs/design/rollback.md`):
     /// this host is peer 0 of `settings.peers` and plays `own`, or else the first character
     /// in id order that is a character standing on its own. Every peer starts the same world

@@ -445,7 +445,9 @@ value (0 when off) and `action_went_on(entity, "name")` 1 in the tick it turned 
 So a game makes "inspect weapon" play a clip with a trigger on `{"event": "action", "name":
 "inspect_weapon"}` that starts the clip on `$who`, and shows a sign while `radio_talk` is on
 with a trigger whose `do` sets a variable from `action($who, "radio_talk")` and one on the turn
-off that clears it.
+off that clears it. A menu button can press one for the player (2026-12-19, `ui.act` with
+`press`, `design/ui.md`): it is in the player's next record as a tap of the key is, which is how
+a button of a game played in two windows changes the world on every peer alike.
 
 **A pack action is not an engine action.** It has no engine meaning: the simulation keeps what
 is on and tells the world, nothing more. A capability (to switch a fire mode, to hold one's

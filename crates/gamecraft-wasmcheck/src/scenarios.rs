@@ -64,6 +64,16 @@ const TUMBLE_PERSON_PLAYTHROUGH: &str =
     include_str!("../../../examples/tumble/playthrough-person.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
+/// The Kindle Isle example, as committed: the island at dusk, six dark braziers and the judge's
+/// five scripts.
+const KINDLE_ISLE_WORLD: &str = include_str!("../../../examples/kindle-isle/world.gamecraft");
+/// The round two agents play: Senne lights his middle brazier, Liese her three (3 to 1).
+const KINDLE_ISLE_PLAYTHROUGH: &str =
+    include_str!("../../../examples/kindle-isle/playthrough.json");
+/// Kindle Isle is played to 24 s, as its CLI test and the test of its two peers over the relay
+/// do (the third of Liese's braziers is lit at 23 s; the result stands for ten).
+const KINDLE_ISLE_END_S: u64 = 24;
+
 /// The Mirror Garden example, as committed: a game played in turns.
 const MIRROR_GARDEN_WORLD: &str = include_str!("../../../examples/mirror-garden/world.gamecraft");
 /// The playthrough that wins Mirror Garden's first three generated levels.
@@ -375,6 +385,19 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         TUMBLE_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
+    )
+}
+
+/// Kindle Isle won by its playthrough: a lantern taken off the stone with `interact`, carried
+/// and set down by a brazier, four times, the judge's scripts counting, the same natively and
+/// as wasm; the records are the ones its two peers play over the relay.
+pub fn kindle_isle(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        KINDLE_ISLE_WORLD,
+        KINDLE_ISLE_PLAYTHROUGH,
+        KINDLE_ISLE_END_S,
+        "match",
     )
 }
 

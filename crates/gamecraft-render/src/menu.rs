@@ -22,6 +22,11 @@
 //! [`paint`] draws exactly those rectangles with egui
 //! ([`crate::ui`]) in the words of the view and under the [`Theme`], and the window hit-tests
 //! the same ones ([`Placed::hit`]) to turn a click or the wheel into the row's `ui.act`.
+//! A screen that is a **card** is laid out twice: once in a panel as tall as the standard
+//! one's, to measure what it shows, then in one as tall as that (and a gap over its foot),
+//! centred on the picture (`docs/design/ui.md`, *A card*; 2026-12-19). A **score** is a row
+//! a side, its marks drawn with two images of the pack ([`images`]) or dots when a picture
+//! was not handed one; a **tint** colours the band of the title.
 
 use crate::inventory::{
     Area, ListWindow, text_at, text_right, text_right_cut, text_sentence, text_wrapped, title_at,
@@ -160,6 +165,15 @@ const SLIDER_TWO_LINE_UNDER: f32 = 13.0;
 const SLIDER_TWO_LINE_OVER_CAPS: f32 = 2.2;
 /// The panel: its margins, as a share of the picture.
 const PANEL: [f32; 4] = [0.08, 0.06, 0.84, 0.88];
+/// A card's width over the picture's height (never wider than the panel's share of the
+/// picture, [`PANEL`]): a result, a game over, is read at a glance, not across the screen.
+const CARD_WIDTH: f32 = 0.8;
+/// The side of a score's mark over a row's height, and the gap between two marks in capitals.
+const SCORE_MARK: f32 = 0.82;
+const SCORE_MARK_GAP: f32 = 0.45;
+/// A colour of a tint brighter than this (its luminance) takes a dark ink for the title.
+const TINT_LIGHT: f64 = 0.3;
+const INK_DARK: [f64; 4] = [0.07, 0.07, 0.09, 1.0];
 
 const TEXT: [f64; 4] = [0.925, 0.91, 0.878, 1.0];
 const DIM: [f64; 4] = [0.627, 0.62, 0.588, 1.0];
@@ -768,16 +782,76 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             problems: Vec::new(),
         };
     }
+    let mut placed = place_in(view, size, theme, measure, panel_of(view.card, size));
+    if view.card {
+        // **A card**: what the columns show whole is measured in the first layout, from
+        // under the title band to the lowest row of each (a heading's band counts), and the
+        // panel is laid out again as tall as that, a foot's gap over the foot. What did not
+        // fit even the tall panel keeps that panel's height: a card never cuts to be short.
+        let caps = placed.caps;
+        let full = placed.panel;
+        let lists_top = full.y + caps * TITLE_BAND;
+        let mut shown_to = lists_top;
+        for element in &placed.elements {
+            if element.column.is_none() {
+                continue;
+            }
+            if let Some(heading) = &element.heading {
+                shown_to = shown_to.max(heading.y + heading.h);
+            }
+            if let Some(row) = element.rows.last() {
+                shown_to = shown_to.max(row.area.y + row.area.h);
+            }
+        }
+        let room = placed.foot_top - lists_top;
+        let wanted = (shown_to - lists_top + caps * FOOT_GAP).min(room);
+        let h = full.h - (room - wanted);
+        let card = Area {
+            x: full.x,
+            y: ((size[1] - h) * 0.5).max(0.0),
+            w: full.w,
+            h,
+        };
+        placed = place_in(view, size, theme, measure, card);
+    }
+    placed
+}
+
+/// The panel of a screen on a picture of `size` pixels: the standard one ([`PANEL`]); a
+/// card's is [`CARD_WIDTH`] over the picture's height, never wider than the standard one,
+/// centred from left to right, and as tall as the standard one's room until [`place`] has
+/// measured what the screen shows.
+fn panel_of(card: bool, size: [f32; 2]) -> Area {
+    let w = if card {
+        (CARD_WIDTH * size[1]).min(PANEL[2] * size[0])
+    } else {
+        PANEL[2] * size[0]
+    };
+    let x = if card {
+        (size[0] - w) * 0.5
+    } else {
+        PANEL[0] * size[0]
+    };
+    Area {
+        x,
+        y: PANEL[1] * size[1],
+        w,
+        h: PANEL[3] * size[1],
+    }
+}
+
+/// [`place`] on a picture of `size` pixels with the panel `panel` given.
+fn place_in(
+    view: &MenuView,
+    size: [f32; 2],
+    theme: &Theme,
+    measure: &dyn Measure,
+    panel: Area,
+) -> Placed {
     let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
     let percent = (theme.ui_scale.max(0.5) * 100.0).round() as u32;
     let row_h = caps * ROW_OVER_CAPS;
     let heading_h = caps * HEADING_CAPS;
-    let panel = Area {
-        x: PANEL[0] * size[0],
-        y: PANEL[1] * size[1],
-        w: PANEL[2] * size[0],
-        h: PANEL[3] * size[1],
-    };
     let inset = caps * 0.8;
     let [px, py, pw, ph] = [panel.x, panel.y, panel.w, panel.h];
     let n = view.columns.len();
@@ -1575,7 +1649,30 @@ fn slider(
     );
 }
 
+/// The pack's images a menu's screen draws, each once: the marks of its scores (the lit one
+/// and the dark one of each), for the host to hand over before [`paint`], as the HUD's icons
+/// are handed over.
+pub fn images(view: &MenuView) -> Vec<String> {
+    let mut out = Vec::new();
+    for element in view.columns.iter().flatten().chain(&view.foot) {
+        if let Some(paths) = &element.images {
+            for path in paths {
+                if !out.contains(path) {
+                    out.push(path.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The pack's images a picture hands [`paint`]: by path, the egui texture and the image's
+/// size in pixels; `None` for one the picture was not given.
+pub type Images<'a> = &'a dyn Fn(&str) -> Option<(egui::TextureId, [f32; 2])>;
+
 /// Draws the menu on the picture: the rest of the picture dimmed, the panel and its rows.
+/// `images` gives the texture and the size in pixels of a pack's image by path ([`images`]);
+/// a score's mark whose image is not there is a problem of the picture and a dot stands in.
 /// What the layout could not draw as the menu's file asks ([`Placed::problems`]), for the
 /// picture's `problems`.
 pub fn paint(
@@ -1583,12 +1680,14 @@ pub fn paint(
     frame: &MenuFrame,
     size: [f32; 2],
     theme: &Theme,
+    images: Images<'_>,
 ) -> Vec<String> {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return Vec::new();
     }
     let view = &frame.view;
     let placed = place(view, size, theme, painter);
+    let mut problems = placed.problems.clone();
     let caps = placed.caps;
     let row_h = caps * ROW_OVER_CAPS;
     let line_h = painter.line_height(caps);
@@ -1606,6 +1705,22 @@ pub fn paint(
     );
     painter.rect_filled(placed.panel.rect(), round, color32(theme.panel()));
     painter.rect_stroke(placed.panel.rect(), round, edge, egui::StrokeKind::Inside);
+    // A screen's tint (the winner's colour): its band over the panel, as tall as the title's,
+    // and the title in a dark ink over a light colour, in the text's over a dark one.
+    let mut title_ink = text;
+    if let Some(tint) = view.tint {
+        let band = Area {
+            x: placed.panel.x,
+            y: placed.panel.y,
+            w: placed.panel.w,
+            h: (caps * TITLE_BAND).min(placed.panel.h),
+        };
+        painter.rect_filled(band.rect(), round, color32(tint));
+        let [r, g, b, _] = tint;
+        if 0.2126 * r + 0.7152 * g + 0.0722 * b > TINT_LIGHT {
+            title_ink = color32(INK_DARK);
+        }
+    }
     let left = placed.panel.x + caps * 0.8;
     // The title, in the font of the titles (the pack's own when it names one).
     title_at(
@@ -1613,7 +1728,7 @@ pub fn paint(
         &view.title,
         (left, placed.panel.y + row_h * 0.85),
         caps * 1.5,
-        text,
+        title_ink,
         placed.panel.w,
     );
     // A row that takes a click: lit while the pointer is on it, and while it waits for a key.
@@ -1800,6 +1915,86 @@ pub fn paint(
                     }
                 }
             }
+            ElementKind::Score => {
+                // A row a side: its name in its colour, and at the right of the row its
+                // marks, as many lit as the side has points (the pack's image of a lit mark,
+                // of a dark one for the rest). An image the picture was not given is a
+                // problem, and a dot stands in: never a row without its marks.
+                let Some(of) = element.of else {
+                    continue;
+                };
+                let marks_w = of as f32 * (row_h * SCORE_MARK + caps * SCORE_MARK_GAP)
+                    - caps * SCORE_MARK_GAP;
+                // The images said to be missing, once each.
+                let mut missing = Vec::new();
+                for (placed_row, element_row) in placed_element.rows.iter().zip(
+                    element
+                        .rows
+                        .iter()
+                        .skip(placed_element.rows.first().map_or(0, |r| r.index)),
+                ) {
+                    let area = &placed_row.area;
+                    let ink = element_row.color.map_or(text, color32);
+                    text_at(
+                        painter,
+                        &element_row.text,
+                        (area.x + caps * TEXT_PAD, area.centre()[1]),
+                        caps,
+                        ink,
+                        (area.w - marks_w - caps * 2.0).max(0.0),
+                    );
+                    let side = row_h * SCORE_MARK;
+                    let mut x = area.x + area.w - caps * TEXT_PAD - marks_w;
+                    let lit = element_row.lit.unwrap_or(0);
+                    for mark in 0..of {
+                        let path = element.images.as_ref().map_or("", |paths| {
+                            paths
+                                .get(usize::from(mark >= lit))
+                                .map_or("", String::as_str)
+                        });
+                        let [cx, cy] = [x + side * 0.5, area.centre()[1]];
+                        match images(path) {
+                            Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
+                                let fit = side / w.max(h);
+                                let [mw, mh] = [w * fit, h * fit];
+                                painter.image(
+                                    id,
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(cx - mw * 0.5, cy - mh * 0.5),
+                                        egui::vec2(mw, mh),
+                                    ),
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::Pos2::new(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            }
+                            _ => {
+                                painter.circle(
+                                    egui::pos2(cx, cy),
+                                    side * 0.28,
+                                    if mark < lit {
+                                        highlight
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    },
+                                    egui::Stroke::new(1.0, dim),
+                                );
+                                if !missing.contains(&path) {
+                                    missing.push(path);
+                                    problems.push(format!(
+                                        "menu {}, screen {}, item {:?}: the image {:?} of its \
+                                         marks was not handed over, a dot stands in",
+                                        view.menu, view.screen, element.id, path
+                                    ));
+                                }
+                            }
+                        }
+                        x += side + caps * SCORE_MARK_GAP;
+                    }
+                }
+            }
             ElementKind::Saves => {
                 // A row a saved game, a button that loads it; with none, the words that say
                 // so, without a box (the row sends nothing).
@@ -1972,7 +2167,7 @@ pub fn paint(
             placed.refusal.w,
         );
     }
-    placed.problems
+    problems
 }
 
 #[cfg(test)]
@@ -2627,7 +2822,7 @@ mod tests {
                         pointer: None,
                     };
                     let mut output = ctx.run_ui(input.clone(), |ui| {
-                        paint(&ui.painter().clone(), &frame, size, &theme);
+                        paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
                     });
                     output.textures_delta.clear();
                     // Every word painted: its text, over how many lines, and where.
@@ -3016,7 +3211,7 @@ mod tests {
                 pointer: None,
             };
             let mut output = ctx.run_ui(input.clone(), |ui| {
-                paint(&ui.painter().clone(), &frame, size, &theme);
+                paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
             });
             output.textures_delta.clear();
             output
@@ -3115,7 +3310,7 @@ mod tests {
                 pointer: None,
             };
             let mut output = ctx.run_ui(input.clone(), |ui| {
-                paint(&ui.painter().clone(), &frame, size, &theme);
+                paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
             });
             output.textures_delta.clear();
             let texts: Vec<String> = std::mem::take(&mut output.shapes)
@@ -3215,7 +3410,7 @@ mod tests {
             pointer: None,
         };
         let mut output = ctx.run_ui(input, |ui| {
-            paint(&ui.painter().clone(), &frame, size, theme);
+            paint(&ui.painter().clone(), &frame, size, theme, &|_| None);
         });
         output.textures_delta.clear();
         painted_of(&mut output)
@@ -3353,6 +3548,8 @@ mod tests {
             max_rows: 1,
             min_rows: 1,
             act: None,
+            of: None,
+            images: None,
         };
         let button = |id: &str, act: serde_json::Value| Element {
             id: id.into(),
@@ -3372,6 +3569,8 @@ mod tests {
             max_rows: 1,
             min_rows: 1,
             act: None,
+            of: None,
+            images: None,
         };
         let mut view = MenuView {
             menu: "x".into(),
@@ -3401,6 +3600,8 @@ mod tests {
             pause: false,
             texts: words("en"),
             mixer: Vec::new(),
+            card: false,
+            tint: None,
         };
         let theme = Theme::default();
         let size = [1280.0, 720.0];
@@ -3481,7 +3682,7 @@ mod tests {
         };
         let mut said = Vec::new();
         let mut output = ctx.run_ui(input, |ui| {
-            said = paint(&ui.painter().clone(), &frame, size, &theme);
+            said = paint(&ui.painter().clone(), &frame, size, &theme, &|_| None);
         });
         output.textures_delta.clear();
         assert_eq!(said, placed.problems);
@@ -3598,6 +3799,8 @@ mod tests {
             max_rows: 1,
             min_rows: 1,
             act: None,
+            of: None,
+            images: None,
         }
     }
 
@@ -3625,6 +3828,8 @@ mod tests {
             pause: false,
             texts: words("en"),
             mixer: Vec::new(),
+            card: false,
+            tint: None,
         }
     }
 
@@ -3742,7 +3947,7 @@ mod tests {
             pointer: None,
         };
         let mut output = ctx.run_ui(input, |ui| {
-            paint(&ui.painter().clone(), &frame, size, theme);
+            paint(&ui.painter().clone(), &frame, size, theme, &|_| None);
         });
         output.textures_delta.clear();
         output
@@ -4194,5 +4399,233 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A result screen as a card: a line, a score (a row a side) and two buttons in the foot.
+    fn result_view() -> MenuView {
+        let mut score = item("score", ElementKind::Score, "");
+        score.of = Some(3);
+        score.images = Some(["icons/lit.png".into(), "icons/dark.png".into()]);
+        score.rows = ["Liese", "Senne"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| gamecraft_project::menu::ElementRow {
+                id: format!("score_{i}"),
+                text: (*name).into(),
+                color: Some([0.45, 0.78, 1.0, 1.0]),
+                points: Some(f64::from(3 - i as u32)),
+                lit: Some(3 - i as u32),
+                ..gamecraft_project::menu::ElementRow::default()
+            })
+            .collect();
+        let mut again = item("again", ElementKind::Button, "Rematch");
+        let act =
+            json!({"op": "command", "command": "var.set", "params": {"name": "again", "value": 1}});
+        again.act = Some(act.clone());
+        if let Some(row) = again.rows.first_mut() {
+            row.act = Some(act);
+        }
+        let menu = item("menu", ElementKind::Button, "Menu");
+        let mut view = view_of(vec![vec![
+            item("line", ElementKind::Text, "The round is over."),
+            score,
+        ]]);
+        view.title = "The round is over".into();
+        view.foot = vec![again, menu];
+        view.card = true;
+        view
+    }
+
+    /// A card is as tall as what it shows (its title band, its rows, a gap and its foot) and
+    /// centred on the picture, at every text size and in any shape of picture; a score is a
+    /// row a side, one row tall; a screen that is no card keeps the standard panel.
+    #[test]
+    fn a_card_is_as_tall_as_what_it_shows_and_centred_and_a_score_is_a_row_a_side() {
+        let view = result_view();
+        for size in [
+            [1280.0, 720.0],
+            [640.0, 360.0],
+            [1024.0, 768.0],
+            [2560.0, 1080.0],
+        ] {
+            for theme in [
+                Theme::default(),
+                Theme::new(Palette::Default, 1.5),
+                Theme::new(Palette::Default, 2.0),
+            ] {
+                let label = format!("{size:?} {:?}", theme.palette);
+                let mut plain = view.clone();
+                plain.card = false;
+                let placed = place(&plain, size, &theme, &measure());
+                let [x, y, w, h] = [
+                    PANEL[0] * size[0],
+                    PANEL[1] * size[1],
+                    PANEL[2] * size[0],
+                    PANEL[3] * size[1],
+                ];
+                assert_eq!(placed.panel, Area { x, y, w, h }, "{label}");
+                let placed = place(&view, size, &theme, &measure());
+                let caps = placed.caps;
+                let row_h = caps * ROW_OVER_CAPS;
+                // The title band; the line and the two sides, a row each; the foot's gap; its
+                // two buttons with the gap between them; the bottom margin, under the foot as
+                // over it.
+                let want = caps * TITLE_BAND
+                    + 3.0 * row_h
+                    + 2.0 * caps * FOOT_GAP
+                    + 2.0 * row_h
+                    + 2.0 * caps * BOTTOM_MARGIN;
+                assert!(
+                    (placed.panel.h - want).abs() < 0.51,
+                    "{label}: the card is {} px tall, not {want}",
+                    placed.panel.h
+                );
+                // The card's width and its place: centred both ways.
+                let w = (CARD_WIDTH * size[1]).min(PANEL[2] * size[0]);
+                assert!((placed.panel.w - w).abs() < 0.01, "{label}");
+                assert!(
+                    (placed.panel.x - (size[0] - w) * 0.5).abs() < 0.51,
+                    "{label}"
+                );
+                assert!(
+                    (placed.panel.y - (size[1] - placed.panel.h) * 0.5).abs() < 0.51,
+                    "{label}"
+                );
+                // Everything drawn lies in the card; nothing is a problem or scrolls.
+                for element in &placed.elements {
+                    for row in &element.rows {
+                        assert!(
+                            row.area.y >= placed.panel.y - 0.01
+                                && row.area.y + row.area.h
+                                    <= placed.panel.y + placed.panel.h + 0.01,
+                            "{label}: {element:?}"
+                        );
+                    }
+                }
+                assert!(placed.problems.is_empty(), "{label}: {:?}", placed.problems);
+                assert_eq!(placed.scroll_max, 0, "{label}");
+                // The score: two rows a row tall, the foot's first button a gap under them,
+                // and a click on a side's row sends nothing (its row has no `ui.act`).
+                let score = placed.element("score").expect("the score");
+                assert_eq!(score.rows.len(), 2, "{label}");
+                assert_eq!(score.rows[0].id, "score_0");
+                assert_eq!(score.rows[1].id, "score_1");
+                assert!((score.rows[1].area.h - row_h).abs() < 0.01, "{label}");
+                let line = placed.row("line").expect("the line");
+                assert!((score.rows[0].area.y - (line.area.y + line.area.h)).abs() < 0.01);
+                let again = placed.row("again").expect("the button");
+                let under = score.rows[1].area.y + score.rows[1].area.h;
+                assert!(again.area.y + 0.01 >= under + caps * FOOT_GAP, "{label}");
+                assert_eq!(
+                    ids(&placed, centre(&score.rows[0].area)),
+                    Some(("score", "score_0"))
+                );
+            }
+        }
+        // The images a host hands over: the two of the score, each once, with a second score
+        // naming the same ones and a card that draws none.
+        let mut twice = view.clone();
+        let second = twice.columns[0][1].clone();
+        twice.columns[0].push(second);
+        assert_eq!(images(&twice), vec!["icons/lit.png", "icons/dark.png"]);
+        assert!(images(&view_of(vec![vec![item("a", ElementKind::Button, "A")]])).is_empty());
+    }
+
+    /// A card is painted with its tint over the title band and the title in a dark ink over a
+    /// light colour; a score's marks are the pack's images, and an image the picture was not
+    /// given is said once, a dot standing in.
+    #[test]
+    fn a_card_is_painted_with_its_tint_and_a_score_with_the_pack_s_images() {
+        let size = [1280.0, 720.0];
+        let theme = Theme::default();
+        let mut view = result_view();
+        view.tint = Some([0.45, 0.78, 1.0, 1.0]);
+        let ctx = crate::ui::Ui::new().context();
+        let mark = ctx.load_texture(
+            "mark",
+            egui::ColorImage::filled([8, 8], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            ..Default::default()
+        };
+        let frame = MenuFrame {
+            view: Arc::new(view.clone()),
+            pointer: None,
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            paint(&ui.painter().clone(), &frame, size, &theme, &|path| {
+                (path == "icons/lit.png").then_some((mark.id(), [8.0, 8.0]))
+            });
+        });
+        fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::Shape> {
+            let mut out = Vec::new();
+            for clipped in shapes {
+                match clipped.shape {
+                    egui::Shape::Vec(nested) => {
+                        out.extend(flat(
+                            nested
+                                .into_iter()
+                                .map(|shape| egui::epaint::ClippedShape {
+                                    clip_rect: clipped.clip_rect,
+                                    shape,
+                                    transform_after_tessellation: clipped
+                                        .transform_after_tessellation,
+                                })
+                                .collect(),
+                        ));
+                    }
+                    shape => out.push(shape),
+                }
+            }
+            out
+        }
+        let shapes = flat(std::mem::take(&mut output.shapes));
+        output.textures_delta.clear();
+        let band = shapes.iter().any(|shape| match shape {
+            egui::Shape::Rect(painted) => painted.fill == color32([0.45, 0.78, 1.0, 1.0]),
+            _ => false,
+        });
+        assert!(band, "the title band in the tint's colour");
+        // The five lit marks (three of one side, two of the other) are five images of the
+        // mark's texture, a quad of four vertices each; the dark one was not handed over, and
+        // is a dot.
+        let vertices: usize = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == mark.id() => {
+                    Some(mesh.vertices.len())
+                }
+                _ => None,
+            })
+            .sum();
+        assert_eq!(vertices, 20);
+        // What could not be drawn is said once, by the picture's `problems` (returned).
+        let mut said = Vec::new();
+        let mut painted = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size[0], size[1]),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                said = paint(&ui.painter().clone(), &frame, size, &theme, &|path| {
+                    (path == "icons/lit.png").then_some((mark.id(), [8.0, 8.0]))
+                });
+            },
+        );
+        painted.textures_delta.clear();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("item \"score\"") && said[0].contains("\"icons/dark.png\""),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("icons/lit.png"), "{said:?}");
     }
 }

@@ -1,0 +1,492 @@
+[
+ [
+  "sim.step",
+  {
+   "ticks": 119
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 70
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 110
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    11.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 104
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    11.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 2
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Senne",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 191
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 104
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 2
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 17
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 104
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 90
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    -4.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 113
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    -4.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 2
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 17
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 112
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 90
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    4.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 116
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    4.0
+   ]
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 2
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": true
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Liese",
+   "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 63
+  }
+ ]
+]

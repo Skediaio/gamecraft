@@ -22,6 +22,15 @@
 //! eye), where it stays until it leaves. It follows from where the character stands, so nothing
 //! of its place is stored.
 //!
+//! **A fumble** (`Throw::drop_on_jump`, `Throw::drop_on_bump_mps`): the tick a carrier's jump
+//! begins it lets go, and a carrier that another character charges lets go too
+//! ([`Sim::fumbles`]): a bump is another character that asks to move at the block's speed or
+//! more on a course towards the carrier and touches its capsule or the body in its hands.
+//! Characters do not collide with each other, so a bump is read from where they stand and
+//! what their inputs ask for, not from what the collision says; only the charger's motion
+//! counts, so a carrier that runs into somebody keeps what it holds. Either way the body
+//! leaves the hands where it is, as a put down, and the `put_down` event says so.
+//!
 //! **What is stored** is [`Sim::holding`]: per character that holds one, the body, how many
 //! ticks the primary action has been held and whether it is held now. It is part of the state
 //! hash only while anybody holds a body, so a world where nobody ever does hashes as it did
@@ -58,6 +67,12 @@ pub const ARC_STEP_M: f64 = 0.3;
 pub const ARC_MAX_POINTS: usize = 128;
 /// Longest flight an arc shows, seconds.
 pub const ARC_MAX_S: f64 = 5.0;
+/// How far apart the capsules of two characters may be and still count as touching for a
+/// bump, metres.
+pub const BUMP_TOUCH_M: f64 = 0.05;
+/// How far apart in height the feet of a charger and those of the carrier may be and still
+/// count as a bump, metres: one standing on the other's shoulders is not run into.
+pub const BUMP_WITHIN_M: f64 = 1.0;
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// a body it takes.
@@ -453,6 +468,116 @@ impl Sim {
                 None
             }
         }
+    }
+
+    /// The carriers that let go of what they hold this tick because they jumped or were run
+    /// into, when their `throw` block says so ([`gamecraft_world::Throw::drops_on_jump`],
+    /// [`gamecraft_world::Throw::bump_mps`]): `jumped` are the characters whose jump begins
+    /// this tick. A bump is another character that asks to move at the block's speed or more
+    /// on a course towards the carrier and touches it: its capsule, or the body in its hands
+    /// ([`Sim::bumped`]). The `put_down` events, in id order of the carriers. A carrier with
+    /// nothing to fumble over costs nothing: the holders are read first.
+    pub(crate) fn fumbles(&mut self, jumped: &[EntityId]) -> Vec<EventKind> {
+        let carriers: Vec<(EntityId, bool, Option<f64>)> = self
+            .holding
+            .keys()
+            .filter_map(|who| {
+                let throw = self
+                    .world
+                    .entity(*who)
+                    .and_then(Entity::character)
+                    .and_then(|character| character.throw)?;
+                let on_jump = throw.drops_on_jump();
+                let on_bump = throw.bump_mps();
+                (on_jump || on_bump.is_some()).then_some((*who, on_jump, on_bump))
+            })
+            .collect();
+        let mut events = Vec::with_capacity(carriers.len());
+        for (who, on_jump, on_bump) in carriers {
+            let by_jump = on_jump && jumped.contains(&who);
+            let by_bump = on_bump.is_some_and(|limit| self.bumped(who, limit));
+            if by_jump || by_bump {
+                events.push(self.let_go(who));
+            }
+        }
+        events
+    }
+
+    /// The discs a charge at the character `who` can meet, each with its radius: its own
+    /// capsule, and the ball round the body in its hands, where it holds it. `None` for
+    /// anything but a character.
+    fn bump_discs(&self, who: EntityId) -> Option<Vec<([f64; 3], f64)>> {
+        let entity = self.world.entity(who)?;
+        let radius = entity.character()?.radius_m;
+        let mut discs = vec![(entity.position, radius)];
+        if let Some(kept) = self.holding.get(&who)
+            && let Some(held) = self.world.entity(kept.body)
+            && let Ok(spec) = crate::colliders::dynamic(&self.world, held)
+        {
+            discs.push((
+                held.position,
+                crate::colliders::bounding_radius(&spec.shape),
+            ));
+        }
+        Some(discs)
+    }
+
+    /// Whether another character touches the character `who`, on its level, and asks to move
+    /// towards it at `limit` metres per second or more: its input's own course and speed
+    /// ([`crate::motion::wanted_velocity`]), so a charge that is pressed against what it met
+    /// goes on counting and one that runs by does not. Only the other's motion counts: a
+    /// carrier that runs into somebody keeps what it holds. The first such in id order says
+    /// yes.
+    fn bumped(&self, who: EntityId, limit: f64) -> bool {
+        let Some(feet) = self.world.entity(who).map(|entity| entity.position[1]) else {
+            return false;
+        };
+        let Some(discs) = self.bump_discs(who) else {
+            return false;
+        };
+        self.bodies
+            .keys()
+            .filter(|other| **other != who)
+            .any(|other| {
+                let Some((at, radius, course)) = self.charge_of(*other) else {
+                    return false;
+                };
+                let speed = (course.0 * course.0 + course.1 * course.1).sqrt();
+                if !speed.is_finite() || speed < limit || (at[1] - feet).abs() > BUMP_WITHIN_M {
+                    return false;
+                }
+                discs.iter().any(|(centre, disc_radius)| {
+                    let (dx, dz) = (centre[0] - at[0], centre[2] - at[2]);
+                    let apart = (dx * dx + dz * dz).sqrt();
+                    if !apart.is_finite() || apart > radius + disc_radius + BUMP_TOUCH_M {
+                        return false;
+                    }
+                    // One on top of the other: any way it moves is towards it.
+                    apart < 1e-9 || (course.0 * dx + course.1 * dz) / apart >= limit
+                })
+            })
+    }
+
+    /// Where the capsule of the character `id` stands (its entity's position), its radius, and
+    /// the horizontal velocity its input asks for this tick, as the step left them; `None`
+    /// for anything but a character (and no course for one that is down, which takes no input).
+    fn charge_of(&self, id: EntityId) -> Option<([f64; 3], f64, (f64, f64))> {
+        let entity = self.world.entity(id)?;
+        let character = entity.character()?;
+        let course = match self.inputs.get(&id) {
+            Some(input) if !entity.is_down() => {
+                let body = self.bodies.get(&id);
+                crate::motion::wanted_velocity(
+                    input,
+                    character,
+                    &body.map_or_else(crate::Posture::default, |body| body.posture),
+                    body.map_or_else(|| f64::NAN, |body| body.limbs.speed_share()),
+                    None,
+                )
+            }
+            _ => (0.0, 0.0),
+        };
+        Some((entity.position, character.radius_m, course))
     }
 
     /// Ends what cannot go on: a body in the hands of a character that is no character any

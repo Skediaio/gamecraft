@@ -1,0 +1,13 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "rematch",
+      "kind": "button",
+      "label": "Rematch",
+      "group": "other",
+      "bindings": [{"input": "Enter"}, {"input": "PadEast"}]
+    }
+  ],
+  "bindings": {}
+}

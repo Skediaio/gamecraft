@@ -279,7 +279,29 @@ impl Game {
         // presentation is the loaded world's, as after a quick load.
         let resume = self.session().resume_revision();
         let at_start = self.at_start_menu();
+        // A button that opens or joins a session of peers starts the simulation when nothing
+        // plays, as Play does: every peer starts from tick 0 of the same world, and the
+        // engine refuses net.open and net.join while nothing plays.
+        if at_start && !self.session().is_playing() && opens_peers(act) {
+            self.start();
+        }
+        // A press of a declared action for the character this window plays: in its next
+        // record, as a tap of the action's key is (the host's own `sim.input` would be
+        // replaced by that record before the tick). For another character, or an action the
+        // controls do not have, the host's, which names what is wrong.
+        if let Some(answer) = self.press_on_menu(act) {
+            return answer;
+        }
+        let was_serving = self.serving();
+        let was_joined = self.net.joined();
+        #[cfg(not(target_arch = "wasm32"))]
+        let was_peering = self.peering();
+        #[cfg(target_arch = "wasm32")]
+        let was_peering = false;
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
+        // What the network commands did to the window itself (`game/net.rs`), as a control
+        // line's do: a peer steps for the others, whatever menu was open.
+        self.net_command_ran(was_serving, was_joined, was_peering);
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
             self.sent = None;
@@ -383,6 +405,32 @@ impl Game {
         self.session_mut().take_quit()
     }
 
+    /// A `press` for this window's player (`game/menu.rs`): `Some` of the answer when the
+    /// window takes it, `None` when it is the host's. The answer is `ui.act`'s shape.
+    fn press_on_menu(&mut self, act: &Map<String, Value>) -> Option<Result<Value, String>> {
+        if act.get("op").and_then(Value::as_str) != Some("press") {
+            return None;
+        }
+        let action = act.get("action").and_then(Value::as_str)?;
+        let player = self.player()?;
+        match act.get("for") {
+            None | Some(Value::Null) => {}
+            Some(Value::Number(id)) if id.as_u64() == Some(player.0) => {}
+            _ => return None,
+        }
+        self.host.controls().action(action)?;
+        self.press_asked = Some((player, action.to_owned()));
+        let mut out = self.menu_state();
+        if let Value::Object(map) = &mut out {
+            map.insert("sent".into(), Value::Array(Vec::new()));
+            map.insert(
+                "press".into(),
+                serde_json::json!({"action": action, "for": player.0}),
+            );
+        }
+        Some(Ok(out))
+    }
+
     /// What the menu shows, for a test or a tool: `ui.state`'s answer.
     pub fn menu_state(&mut self) -> Value {
         self.sync_saves();
@@ -401,5 +449,21 @@ impl Game {
             at[0] * self.menu.picture[0] / window[0],
             at[1] * self.menu.picture[1] / window[1],
         ])
+    }
+}
+
+/// Whether a menu button's `act` opens or joins a session of peers: a command `net.open`, or
+/// `net.join` with a seat or a peers count (a `net.join` with a `url` alone joins a server as a
+/// client, which needs nothing playing here).
+fn opens_peers(act: &Map<String, Value>) -> bool {
+    if act.get("op").and_then(Value::as_str) != Some("command") {
+        return false;
+    }
+    let params = act.get("params").and_then(Value::as_object);
+    let has = |name: &str| params.is_some_and(|p| p.contains_key(name));
+    match act.get("command").and_then(Value::as_str) {
+        Some("net.open") => true,
+        Some("net.join") => has("seat") || has("peers"),
+        _ => false,
     }
 }

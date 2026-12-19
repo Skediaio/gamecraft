@@ -4702,6 +4702,8 @@ impl WorldRenderer {
         let theme = self.theme;
         let texts = self.texts.clone();
         if let Some(menu) = self.menu.clone() {
+            // The pack's images the screen draws (the marks of its scores), handed over first.
+            let found = self.ui_images(crate::menu::images(&menu.view));
             let mut problems = Vec::new();
             let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
                 problems = crate::menu::paint(
@@ -4709,6 +4711,7 @@ impl WorldRenderer {
                     &menu,
                     [width.max(1) as f32, height.max(1) as f32],
                     &theme,
+                    &|path| found.get(path).copied(),
                 );
             });
             return Some((built, problems));

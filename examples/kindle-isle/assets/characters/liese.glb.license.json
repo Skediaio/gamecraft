@@ -1,0 +1,7 @@
+{
+  "license": "CC0-1.0",
+  "author": "The GameCraft project",
+  "source_url": "https://github.com/Skediaio/gamecraft/tree/main/examples/kindle-isle/tools/make_players.py",
+  "title": "Liese, the west player of Kindle Isle",
+  "changes": "Derived from examples/characters/mannequin.glb (CC0-1.0): the one material of its sixteen region nodes replaced by four (skin, boots, trousers in #1d4f79, a shirt in #309cd6 with a faint glow of its own colour); the meshes, the skin and the clips are the mannequin's, byte for byte."
+}
