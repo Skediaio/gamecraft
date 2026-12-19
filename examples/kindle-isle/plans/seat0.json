@@ -1,0 +1,230 @@
+[
+ {
+  "tick": 118,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 188,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 598,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 599,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ },
+ {
+  "tick": 600,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 704,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 706,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 707,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ },
+ {
+  "tick": 724,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 828,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 918,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 919,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ },
+ {
+  "tick": 920,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    -4.0
+   ]
+  }
+ },
+ {
+  "tick": 1033,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    -4.0
+   ]
+  }
+ },
+ {
+  "tick": 1035,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 1036,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ },
+ {
+  "tick": 1053,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 1165,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "tick": 1255,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 1256,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ },
+ {
+  "tick": 1257,
+  "input": {
+   "entity": "Liese",
+   "forward": 1.0,
+   "run": true,
+   "face": [
+    -11.0,
+    4.0
+   ]
+  }
+ },
+ {
+  "tick": 1373,
+  "input": {
+   "entity": "Liese",
+   "forward": 0.0,
+   "run": false,
+   "face": [
+    -11.0,
+    4.0
+   ]
+  }
+ },
+ {
+  "tick": 1375,
+  "input": {
+   "entity": "Liese",
+   "interact": true
+  }
+ },
+ {
+  "tick": 1376,
+  "input": {
+   "entity": "Liese",
+   "interact": false
+  }
+ }
+]

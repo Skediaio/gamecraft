@@ -15,7 +15,8 @@
 //! is [`PeerSession`]: one connection, the handshake, the start at the agreed tick, the
 //! late join's replay, and the packets multiplexed by seat. A host pumps it around each
 //! tick as it pumps a server ([`crate::Serving`]): [`PeerSession::before_tick`] reads, the
-//! step runs, [`PeerSession::after_tick`] sends.
+//! step runs, [`PeerSession::after_tick`] sends. The connection is any [`Transport`]: a
+//! socket natively, the browser's WebSocket in the window's page.
 
 use gamecraft_engine::rollback::{PeerPacket, RollbackSettings};
 use gamecraft_engine::{CommandError, Session};
@@ -25,6 +26,7 @@ use serde_json::Value;
 use crate::MAX_PACKET_BYTES;
 use crate::error::NetError;
 use crate::link::{Counters, Link};
+use crate::transport::Transport;
 
 /// Encodes `packet` as the frame a link carries.
 pub fn encode(packet: &PeerPacket) -> Result<Vec<u8>, NetError> {
@@ -215,12 +217,11 @@ impl Peer {
     }
 }
 
-/// A peer's end of a session of peers over a relay ([`crate::relay`]), native only.
-#[cfg(not(target_arch = "wasm32"))]
+/// A peer's end of a session of peers over a relay ([`crate::relay`]), over any
+/// [`Transport`]: a socket natively, the page's WebSocket in a browser.
 mod session {
     use super::*;
     use crate::relay::{HELLO_WAIT_TICKS, Message};
-    use crate::socket::SocketLink;
     use crate::{NetError, identity};
     use gamecraft_engine::rollback::{ConfirmedHash, TickInputs};
     use gamecraft_world::World;
@@ -352,7 +353,7 @@ mod session {
     /// peers already ([`Session::open_rollback`], [`Session::join_rollback`]) when this is
     /// made.
     pub struct PeerSession {
-        link: SocketLink,
+        link: Box<dyn Transport>,
         url: String,
         settings: RollbackSettings,
         seat: u8,
@@ -363,6 +364,9 @@ mod session {
         phase: Phase,
         /// The tick of the host the phase began at, once the host said one.
         since: Option<u64>,
+        /// The link says the hello itself as soon as the relay's card came ([`Transport::greet`]):
+        /// reading the card then only checks it.
+        greeted: bool,
         /// The peers the welcome said were present.
         present: Vec<u8>,
         /// The records of the late join so far, and the tick the next chunk must start at.
@@ -388,7 +392,9 @@ mod session {
         /// Connects to the relay at `url` as the peer `seat` of a session of `settings`
         /// (seat 0 opens it, a joiner takes a seat from 1), playing `own` or the seat's
         /// character, named `name`, for the world `document` (whose fingerprint and engine
-        /// build the hello states). The hello goes once the relay's card came.
+        /// build the hello states), over a socket ([`crate::SocketLink`]). The hello goes
+        /// once the relay's card came.
+        #[cfg(not(target_arch = "wasm32"))]
         pub fn connect(
             url: &str,
             settings: RollbackSettings,
@@ -397,6 +403,23 @@ mod session {
             name: &str,
             document: &World,
             seed: u64,
+        ) -> Result<PeerSession, NetError> {
+            let link = crate::socket::SocketLink::connect(url, seed)?;
+            Self::over(Box::new(link), url, settings, seat, own, name, document)
+        }
+
+        /// A peer's end over `link`, a connection the host made to the relay at `url` (a
+        /// page's WebSocket, [`PeerSession::connect`]'s socket): as the peer `seat` of a
+        /// session of `settings`, playing `own` or the seat's character, named `name`, for
+        /// the world `document`. The hello goes once the relay's card came.
+        pub fn over(
+            link: Box<dyn Transport>,
+            url: &str,
+            settings: RollbackSettings,
+            seat: u8,
+            own: Option<Vec<EntityId>>,
+            name: &str,
+            document: &World,
         ) -> Result<PeerSession, NetError> {
             settings.validate().map_err(|detail| NetError::Config {
                 field: if detail.starts_with("`peers`") {
@@ -416,7 +439,22 @@ mod session {
                     ),
                 });
             }
-            let link = SocketLink::connect(url, seed)?;
+            let mut link = link;
+            let fingerprint = identity::fingerprint(document);
+            let engine = identity::engine();
+            // A page's link says the hello itself once the card came: its frames are too
+            // long to say it in time ([`Transport::greet`]). The card is checked all the same
+            // when it is read, and the relay checks the hello.
+            let hello = Message::Hello {
+                engine: engine.clone(),
+                fingerprint,
+                seat,
+                peers: settings.peers,
+                input_delay_ticks: settings.input_delay_ticks,
+                entities: own.clone(),
+                name: name.to_string(),
+            };
+            let greeted = hello.encode().is_ok_and(|frame| link.greet(frame));
             Ok(PeerSession {
                 link,
                 url: url.to_string(),
@@ -424,10 +462,11 @@ mod session {
                 seat,
                 own,
                 name: name.to_string(),
-                fingerprint: identity::fingerprint(document),
-                engine: identity::engine(),
+                fingerprint,
+                engine,
                 phase: Phase::Connecting,
                 since: None,
+                greeted,
                 present: Vec::new(),
                 log: Vec::new(),
                 log_next: 1,
@@ -468,13 +507,13 @@ mod session {
         }
 
         /// What the link counted, packets and bytes both ways.
-        pub fn counters(&self) -> &Counters {
+        pub fn counters(&self) -> Counters {
             self.link.counters()
         }
 
         /// Ends the session here: the connection closes and the relay tells the others.
         pub fn leave(&mut self) {
-            self.link.close();
+            let _ = self.link.close();
             self.phase = Phase::Left;
         }
 
@@ -497,19 +536,12 @@ mod session {
                     Err(_) => self.bad_frames = self.bad_frames.saturating_add(1),
                 }
             }
-            if self.ended().is_none() && self.phase != Phase::Left && self.link.closed() {
-                let why = match self.link.ending() {
-                    Some(crate::socket::Ending::Closed(Some((code, reason)))) => {
-                        format!("the relay closed the connection (code {code}, {reason})")
-                    }
-                    Some(crate::socket::Ending::Closed(None)) => {
-                        "the relay closed the connection (code 1005, )".to_string()
-                    }
-                    Some(crate::socket::Ending::Lost) | None => {
-                        "the connection to the relay was lost".to_string()
-                    }
-                };
-                self.fail(why, &mut events);
+            // The connection's own sentence says the server; at a relay it is the relay's.
+            if self.ended().is_none()
+                && self.phase != Phase::Left
+                && let Some(why) = self.link.ended()
+            {
+                self.fail(why.replace("the server", "the relay"), &mut events);
             }
             let since = self.since.unwrap_or(now);
             let waited = now.saturating_sub(since);
@@ -646,7 +678,8 @@ mod session {
                         ))
                     } else if engine.as_deref().is_some_and(|known| known != self.engine) {
                         Some(format!(
-                            "the engine build differs: the session is `{}` and this peer is                              `{}`; use the same build",
+                            "the engine build differs: the session is `{}` and this peer is `{}`; \
+                             use the same build",
                             engine.as_deref().unwrap_or(""),
                             self.engine
                         ))
@@ -655,6 +688,12 @@ mod session {
                     };
                     if let Some(why) = differs {
                         self.refused(why, events);
+                        return;
+                    }
+                    if self.greeted {
+                        // The link said it as the card came.
+                        self.phase = Phase::Helloed;
+                        self.since = Some(now);
                         return;
                     }
                     let hello = Message::Hello {
@@ -883,8 +922,12 @@ mod session {
         /// Refused, saying why: the relay refused the hello, or its card said a session this
         /// peer is not of. The connection is closed.
         fn refused(&mut self, reason: String, events: &mut Vec<PeerEvent>) {
+            if self.ended().is_some() {
+                // The card and the relay's answer can both say it: told once.
+                return;
+            }
             self.phase = Phase::Refused(reason.clone());
-            self.link.close();
+            let _ = self.link.close();
             events.push(PeerEvent::Refused(reason));
         }
 
@@ -893,7 +936,7 @@ mod session {
             if self.ended().is_some() {
                 return;
             }
-            self.link.close();
+            let _ = self.link.close();
             self.phase = Phase::Failed(why.clone());
             events.push(PeerEvent::Failed(why));
         }
@@ -944,7 +987,6 @@ mod session {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     LOG_CHUNK_BYTES, LOG_CHUNK_ENTRIES, LOG_WAIT_TICKS, PeerEvent, PeerSession, Phase,
 };
@@ -952,8 +994,10 @@ pub use session::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relay::Message;
     use gamecraft_engine::rollback::{ConfirmedHash, EntityInput, TickInputs};
     use gamecraft_sim::Input;
+    use gamecraft_world::{Character, Component, EntityDraft, World};
 
     fn packet() -> PeerPacket {
         PeerPacket {
@@ -1002,5 +1046,181 @@ mod tests {
         let frame = encode(&packet()).unwrap();
         assert!(decode(&frame).is_ok());
         assert!(decode(&vec![b' '; MAX_PACKET_BYTES]).is_err());
+    }
+
+    /// A link that says the hello itself when the relay's card comes
+    /// ([`Transport::greet`]), as the page's WebSocket does when `says_it`, and never does as
+    /// a socket; what it was handed and what went out is kept for the test.
+    struct FakeLink {
+        shared: std::rc::Rc<std::cell::RefCell<Fake>>,
+        says_it: bool,
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        inbox: std::collections::VecDeque<Vec<u8>>,
+        sent: Vec<Vec<u8>>,
+        greeted: Option<Vec<u8>>,
+        closed: bool,
+    }
+
+    impl FakeLink {
+        fn new(says_it: bool) -> (FakeLink, std::rc::Rc<std::cell::RefCell<Fake>>) {
+            let shared = std::rc::Rc::new(std::cell::RefCell::new(Fake::default()));
+            (
+                FakeLink {
+                    shared: std::rc::Rc::clone(&shared),
+                    says_it,
+                },
+                shared,
+            )
+        }
+    }
+
+    impl Fake {
+        /// The relay's card comes: a link that says the hello itself says it now.
+        fn card(&mut self, fingerprint: u64) {
+            let card = Message::Relay {
+                seats: 2,
+                input_delay_ticks: 2,
+                fingerprint: Some(fingerprint),
+                engine: None,
+                started: false,
+            }
+            .encode()
+            .expect("the card is written");
+            self.inbox.push_back(card);
+            if let Some(hello) = self.greeted.take() {
+                self.sent.push(hello);
+            }
+        }
+
+        fn hellos(&self) -> usize {
+            self.sent
+                .iter()
+                .filter(|frame| matches!(Message::decode(frame), Ok(Message::Hello { .. })))
+                .count()
+        }
+    }
+
+    impl Link for FakeLink {
+        fn send(&mut self, _now: u64, frame: Vec<u8>) -> Result<(), NetError> {
+            self.shared.borrow_mut().sent.push(frame);
+            Ok(())
+        }
+
+        fn receive(&mut self, _now: u64) -> Option<Vec<u8>> {
+            self.shared.borrow_mut().inbox.pop_front()
+        }
+    }
+
+    impl Transport for FakeLink {
+        fn ended(&self) -> Option<String> {
+            self.shared.borrow().closed.then(|| "closed".to_string())
+        }
+
+        fn close(&mut self) -> Result<(), NetError> {
+            self.shared.borrow_mut().closed = true;
+            Ok(())
+        }
+
+        fn greet(&mut self, hello: Vec<u8>) -> bool {
+            if !self.says_it {
+                return false;
+            }
+            self.shared.borrow_mut().greeted = Some(hello);
+            true
+        }
+    }
+
+    /// A world with two characters, as a session of two peers needs.
+    fn two_characters() -> World {
+        let mut world = World::new("two", 9);
+        for (name, x) in [("Ann", 0.0), ("Bob", 2.0)] {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: [x, 0.0, 0.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .expect("a character");
+        }
+        world
+    }
+
+    /// A page's link says the hello as the card comes, without a frame of the host's: the
+    /// relay waits [`crate::relay::HELLO_WAIT_TICKS`] for it, less than a software adapter's
+    /// frame. Reading the card then checks it and says nothing twice; a socket's link, which
+    /// says nothing by itself, has the host say the hello when it reads the card.
+    #[test]
+    fn a_link_that_says_the_hello_when_the_card_comes_needs_no_frame_of_the_host_for_it() {
+        let world = two_characters();
+        let settings = RollbackSettings::default();
+        let fingerprint = crate::identity::fingerprint(&world);
+        for says_it in [true, false] {
+            let mut host = Session::new(world.clone());
+            host.run("sim.start", &Value::Null).unwrap();
+            host.join_rollback(settings, 1, None).unwrap();
+            let (link, fake) = FakeLink::new(says_it);
+            let mut peer = session::PeerSession::over(
+                Box::new(link),
+                "ws://127.0.0.1:1/",
+                settings,
+                1,
+                None,
+                "page",
+                &world,
+            )
+            .expect("a peer's end");
+            assert_eq!(peer.phase(), &session::Phase::Connecting);
+            if says_it {
+                // Handed to the link as the connection was made, and gone when the card is.
+                assert!(fake.borrow().greeted.is_some(), "the link took the hello");
+            } else {
+                assert!(fake.borrow().greeted.is_none(), "a socket says nothing");
+            }
+            fake.borrow_mut().card(fingerprint);
+            assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+            assert_eq!(peer.phase(), &session::Phase::Helloed, "said it: {says_it}");
+            assert_eq!(fake.borrow().hellos(), 1, "said it: {says_it}");
+            assert!(fake.borrow().sent.len() == 1, "nothing else went out");
+            let hello = match Message::decode(&fake.borrow().sent[0]) {
+                Ok(Message::Hello {
+                    seat,
+                    peers,
+                    fingerprint,
+                    name,
+                    ..
+                }) => (seat, peers, fingerprint, name),
+                other => panic!("not a hello: {other:?}"),
+            };
+            assert_eq!(hello, (1, 2, fingerprint, "page".to_string()));
+        }
+        // A card of another world is refused, said hello or not: told once.
+        let mut host = Session::new(world.clone());
+        host.run("sim.start", &Value::Null).unwrap();
+        host.join_rollback(settings, 1, None).unwrap();
+        let (link, fake) = FakeLink::new(true);
+        let mut peer = session::PeerSession::over(
+            Box::new(link),
+            "ws://127.0.0.1:1/",
+            settings,
+            1,
+            None,
+            "page",
+            &world,
+        )
+        .expect("a peer's end");
+        fake.borrow_mut().card(fingerprint ^ 1);
+        let events = peer.before_tick(1, &mut host);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [session::PeerEvent::Refused(reason)] if reason.contains("the world differs")
+            ),
+            "{events:?}"
+        );
+        assert!(fake.borrow().closed, "the connection is closed");
     }
 }

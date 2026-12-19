@@ -532,6 +532,9 @@ pub struct Game {
     /// A press of `raise_held` that waits for the player's next record: the weapon in its
     /// hands is lowered on a toggle (`sim.input`'s `raise_held`), the simulation's own.
     raise_asked: Option<EntityId>,
+    /// A declared action a menu button pressed for the player, waiting for its next record
+    /// (`game/menu.rs`, a `press`): in that record as a tap of the action's key is.
+    press_asked: Option<(EntityId, String)>,
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
@@ -573,6 +576,14 @@ pub struct Game {
     noticed: bool,
     /// Lines for the console, taken by [`Game::take_notices`].
     told: Vec<String>,
+    /// What the session of peers said since the last call, a line each, for the page
+    /// (`take_peer_lines`): the same lines as `told`.
+    peer_lines: Vec<String>,
+    /// The script a peer of a session at a relay follows (`Game::follow_script`): the input
+    /// records of its character, by tick.
+    script: Option<Value>,
+    /// The tick a peer's session holds at (`Game::hold_at`): `None` at no tick.
+    hold: Option<u64>,
     /// The name of the bundled game the window is titled with ([`Game::titled`]); `None`
     /// titles it GameCraft.
     title: Option<String>,
@@ -1041,6 +1052,7 @@ impl Game {
             lower: Aim::HIP,
             lowering_asked: None,
             raise_asked: None,
+            press_asked: None,
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
@@ -1059,6 +1071,9 @@ impl Game {
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
+            peer_lines: Vec::new(),
+            script: None,
+            hold: None,
             title: None,
             last_error: None,
             hits: Vec::new(),
@@ -2801,7 +2816,12 @@ impl Game {
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
         self.sync_look();
-        self.session_mut().sync_menus();
+        // A peer that waits for the relay's start shows the world, not the screen a condition
+        // would open: the start menu was closed to play in the session (`net_command_ran`),
+        // and it would come back over the wait; the round's own rules open what comes next.
+        if !self.waiting_for_relay() {
+            self.session_mut().sync_menus();
+        }
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
@@ -2829,13 +2849,19 @@ impl Game {
             return self.frame_joined(frame_s);
         }
         // A peer at a relay reads the relay first; before it says start nothing steps.
-        #[cfg(not(target_arch = "wasm32"))]
         if self.peering() && !self.peer_frame_begin(frame_s) {
             self.step.reset();
             return 0;
         }
         // A server, or a peer, keeps stepping for its seats, whatever menu is open over it.
         let keeps_stepping = self.serving() | self.peering();
+        // A peer that reached the tick it holds at stands there (`Game::hold_at`): its clock
+        // is not advanced, so no tick is due, and what it has goes on (the relay is read,
+        // its packets go out, the others confirm the tick).
+        let holding = self.peering()
+            && self
+                .hold
+                .is_some_and(|tick| self.session().live().is_some_and(|sim| sim.tick() >= tick));
         if !self.session().is_playing()
             || (self.paused && !keeps_stepping)
             || (self.menu_waits() && !keeps_stepping)
@@ -2866,9 +2892,19 @@ impl Game {
             .session()
             .live()
             .is_some_and(|sim| sim.world().view.turn_based);
-        let mut ticks = if turns { 1 } else { self.step.advance(frame_s) };
+        let mut ticks = if turns {
+            1
+        } else if holding {
+            // The frame's time is not spent: once the hold ends the clock goes on from here.
+            // One pass of the loop all the same: it reads what came and sends the frame's
+            // packets, so the others confirm the tick the window stands on.
+            self.step.reset();
+            1
+        } else {
+            self.step.advance(frame_s)
+        };
         // A peer that is behind the present catches up: up to three ticks a frame.
-        if self.peering() {
+        if self.peering() && !holding {
             let catch_up = self
                 .session()
                 .rollback()
@@ -2888,16 +2924,20 @@ impl Game {
             }
             // `hash: false`: the answer's hash would walk every entity that has health, and
             // the window never reads it. A peer that waits for another within the rollback
-            // window (a late joiner's handshake, a slow peer) steps nothing this frame, but
-            // reads what came.
+            // window (a late joiner's handshake, a slow peer), or holds at its tick, steps
+            // nothing this frame, but reads what came and sends the frame's packets.
             let waiting = self.peering()
                 && self
                     .session()
                     .rollback()
                     .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
+            // The hold is met tick by tick: a long frame or a catch-up step ends on the tick
+            // the window holds at, not over it (`Game::hold_at`), and the ticks left in the
+            // frame read what came and send the packets all the same.
+            let holding = holding || (self.peering() && self.hold.is_some_and(|tick| at >= tick));
             match self.session_mut().run(
                 "sim.step",
-                &json!({"ticks": u64::from(!waiting), "hash": false}),
+                &json!({"ticks": u64::from(!waiting && !holding), "hash": false}),
             ) {
                 Ok(answer) => {
                     self.note_step(&answer);
@@ -2908,11 +2948,10 @@ impl Game {
                         if self.serving() {
                             self.serve_after_tick(now);
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if self.peering() {
-                            self.peer_after_step();
-                        }
                         self.ticked();
+                    }
+                    if self.peering() {
+                        self.peer_after_step();
                     }
                 }
                 Err(e) => {
@@ -2920,7 +2959,9 @@ impl Game {
                     break;
                 }
             }
-            if self.net_plays() {
+            // No input while the peer is behind the present: it catches up first, and the
+            // engine refuses input there (`Rollback::plays_now`).
+            if self.net_plays() && !holding && !self.peer_catches_up() {
                 self.send_input();
             }
         }
@@ -3949,15 +3990,62 @@ impl Game {
             "tick": self.net.predicted_tick_or(self.session()),
             // The plan the window follows, when it follows one (`?plan=`, `--plan`).
             "plan": self.plan_state(),
+            // A peer's session at a relay: the connection's state and what the engine's
+            // session knows, the tick it holds at, and the hash of the tick it stands on
+            // (`?relay=`, `Game::join_peers`).
+            "peer": self.peer_brief(),
+            // The script the window follows, when it follows one (`?script=`).
+            "script": self.script_state(),
             // What the link and the prediction counted (`Game::link_brief`).
             "link": self.link_brief(),
         })
+    }
+
+    /// What the page and a test show of the window's session of peers ([`Game::join_peers`]):
+    /// `Null` when the window is no peer; else the connection's state (`NetBackend::state`:
+    /// phase, seat, tick, confirmed tick, rollbacks, the links) with `holding`, whether it
+    /// stands at the tick it holds at, and `hash`, the state hash of that tick (with the input
+    /// delay's zeros, as every peer computes it): `Null` while the window does not hold, since
+    /// the hash walks every entity and only a held tick's is asked for.
+    fn peer_brief(&self) -> Value {
+        let mut brief = match self.net.peer_brief(self.session()) {
+            Some(brief) => brief,
+            None => return Value::Null,
+        };
+        let holding = self
+            .hold
+            .is_some_and(|tick| self.session().live().is_some_and(|sim| sim.tick() >= tick));
+        let hash = holding
+            .then(|| {
+                self.session()
+                    .live()
+                    .map(|sim| format!("{:016x}", sim.state_hash()))
+            })
+            .flatten();
+        if let Some(brief) = brief.as_object_mut() {
+            brief.insert("holding".into(), json!(holding));
+            brief.insert("hash".into(), json!(hash));
+        }
+        brief
     }
 
     /// The lines to print since the last call: the messages of its player, objective changes,
     /// errors.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.told)
+    }
+
+    /// The lines the session of peers said since the last call (a handshake that went on, a
+    /// peer that came or went, a refusal with its reason, a connection that ended): what the
+    /// page shows beside the canvas, as the server's replies are ([`Game::take_net_lines`]).
+    pub fn take_peer_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.peer_lines)
+    }
+
+    /// Says a line of the session of peers: printed as a notice, and kept for the page.
+    pub(super) fn tell_peer(&mut self, line: String) {
+        self.peer_lines.push(line.clone());
+        self.told.push(line);
     }
 
     /// Keeps the hits of a `sim.step` answer (its `hit` events) for the puffs, and forgets those
@@ -4156,10 +4244,42 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        // A peer's script gives the tick its records, and then the keys are not read
+        // (`Game::follow_script`); the tick the record is for is the one about to step.
+        if let Some(records) = self.script_input() {
+            for input in records {
+                self.store_scripted(input);
+            }
+            return;
+        }
         let Some((record, raise)) = self.player_input(player) else {
             return;
         };
         self.store_input(player, record, raise);
+    }
+
+    /// Stores a record of the script: the parameters of `sim.input` as the script holds them,
+    /// for the character the window plays when the record names none (a peer's script is the
+    /// records of its own character; one that names another entity plays it, as a peer that
+    /// plays several may).
+    fn store_scripted(&mut self, mut input: Value) {
+        let next = self
+            .session()
+            .live()
+            .map_or(0, |sim| sim.tick())
+            .saturating_add(1);
+        if let Some(player) = self.player()
+            && let Some(record) = input.as_object_mut()
+            && !record.contains_key("entity")
+        {
+            record.insert("entity".into(), json!(player.0));
+        }
+        if let Err(e) = self.host.session_mut().run("sim.input", &input) {
+            self.error(format!("the script's record for tick {next}: {e}"));
+        }
+        // What was sent is the script's, not the keys': the keys' record is sent again whole
+        // once they are read.
+        self.sent = None;
     }
 
     /// Stores the player's record in the simulation, and forgets the press of `raise_held`
@@ -4243,6 +4363,16 @@ impl Game {
         // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
         if self.inventory_open() || self.menu_open() {
             record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
+        }
+        // A press a menu button asked for (a Rematch): in this one record, as a tap of the
+        // action's key is; the next record turns it off.
+        if self
+            .press_asked
+            .as_ref()
+            .is_some_and(|(who, _)| *who == player)
+            && let Some((_, action)) = self.press_asked.take()
+        {
+            record.actions.insert(action, Value::Bool(true));
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is

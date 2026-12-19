@@ -921,6 +921,46 @@ gamecraft-cli mcp --bridge /tmp/gamecraft.sock
 
 Everything else is as above: the commands, the units, the errors and the hash.
 
+## Playing in the browser
+
+The window's page is the same window, built for WebGPU: `trunk build --release` in
+`apps/gamecraft` (the build lands in `apps/gamecraft/dist`), or a bundled game made with
+`cargo xtask export --target web`. It has no control socket, so an agent reaches it through
+what the page is given in its address, and reads it through what it lays open beside the
+canvas. Serve the build and the files it names over HTTP (any static server; the smoke
+scripts under `apps/gamecraft/browser-smoke` bring one) and open the page with:
+
+- `?world=http://HOST/world.gamecraft`: the world it opens. Without more the start menu waits
+  for Play; `?play` starts at once. `quality=low` is for a machine without a GPU,
+  `memory=<MiB>` streams the ground within that budget, and `lang=`, `palette=`, `fov=` are
+  what the native flags are.
+- `?script=http://HOST/script.json` and `?ticks=N`: the page follows a script and holds at a
+  tick, as a headless peer does with `--script` and `--ticks` (2026-12-19). A script is a
+  JSON list of `{"tick": T, "input": {..}}`, the parameters of `sim.input` as you would send
+  them, each given before its tick steps; the page plays its own character, so the records
+  name no `entity`. The keys are taken again once the script is done.
+- `?net=ws://HOST:PORT`: the page joins the server of `gamecraft-cli serve --net` and plays
+  the character its seat is given. You drive that world through the server (`serve`'s JSON
+  lines, or `mcp --net URL` as a seat whose tools answer from the server); the page is one
+  more player there.
+- `?relay=ws://HOST:PORT/&seat=K&peers=N&name=X`: the page is a peer of a session of peers at
+  `gamecraft-cli serve --relay --world WORLD` (`design/rollback.md`, *As built: the page as a
+  peer*): every peer simulates the whole world, the page plays the seat's character, and a
+  command line peer (`gamecraft-cli join URL --file WORLD --peers N --seat K --pace 2`) is
+  in the same session. `--pace 2` keeps that peer from running more than two ticks ahead of
+  the page: a peer that is behind the others by more gives no input, and a page without a
+  GPU draws a frame every few seconds. The page joins once its frames run steady (`?join-at=K`
+  for a test that wants it at a given frame), and says on the page why it could
+  not.
+
+What the page lays open: `window.__gcNet` is its network brief as JSON (a peer's `net.state`
+under `peer`, the script under `script`), `window.__gcNote` the last line the session said,
+and the page's console (`tell`) what it was told. A headless Chromium over the DevTools
+protocol reads them and takes a picture, as `smoke.mjs`, `net-smoke.mjs` and `relay-smoke.mjs`
+do: `node apps/gamecraft/browser-smoke/relay-smoke.mjs --dist apps/gamecraft/dist --cli
+target/debug/gamecraft-cli --dir out/relay-page --software-gpu` plays the seesaw scene with
+the page as a peer beside a native peer and writes the pictures in `out/`.
+
 ## Known limits of M0
 
 - Shapes are boxes, spheres and cylinders; there are no meshes or scripts yet, and packs hold

@@ -56,6 +56,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "kindle-isle",
+      "project": "examples/kindle-isle",
+      "world": "island",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "skyllop",
       "project": "examples/skyllop/project",
       "world": "climb",

@@ -8,6 +8,66 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-19: Kindle Isle is the first game on the peer mode; a fumble is a capability of the engine, and the start menu's buttons make peers
+
+The rollback mode of the decision below had no game. **Kindle Isle** (`examples/kindle-isle`,
+its README; called Lanterns until the afternoon of this day, when it was renamed, hash-neutral,
+because main already had `examples/lantern` and `lamplighter-drift`: a third lantern game
+confused) is an original two-player game on it: an island at dusk with six dark braziers, a
+lantern that appears on a stone in the middle, and two players who carry lanterns to the
+braziers of their side; the first with three lit wins, a round lasts three minutes, and the
+next begins by itself ten seconds after. Decided by the orchestrator:
+
+- **A fumble is a capability, not a script.** A carrier that jumps, or that another character
+  runs into, lets go of what it holds: `character.throw.drop_on_jump` (a flag) and
+  `drop_on_bump_mps` (0.5 to 30, the speed of the run that makes the carrier let go) are data
+  of the block, and the simulation drops the body after every character has moved
+  (`design/physics.md`, *A fumble*). A bump is the **charger's asked velocity** (what its input
+  asks for, from the stance and the pace), not its realized one: a runner stopped by the held
+  body has realized nothing and would never make anybody drop. The carrier's own running into
+  somebody drops nothing. Chosen over a script that tests positions: the scripts see positions
+  after the tick, cannot know who ran into whom, and every pack would write it again.
+- **The rules are the pack's five scripts**, under the source limit of 2000 characters each,
+  in a fixed order, every sixth tick; a script counts a score by hand in the tick it queues
+  the variable (what a run queues is not committed until it ends). The round begins by the
+  world's own clock, two seconds after `phase` 1: a session of peers starts stepping with
+  nobody pressing Play, and a start menu whose condition still holds would open again over the
+  wait, so the window skips its menus until the relay says start.
+- **The start menu's buttons make the peers**: *Host at a relay* is `net.open` and *Join a
+  relay* `net.join {seat: 1, entities: ["Senne"]}`, and the window starts the simulation when
+  such a button is pressed, since a session of peers opens on a world that plays at tick 0.
+  Each window follows the character its seat plays (`follow_own`): seat 1 would otherwise
+  follow the first character by id, which is the other player's.
+- **The oracles:** the agents' round (3 to 1 at 23 s) played by one session ends on a state
+  hash pinned natively and as wasm (`kindle-isle-round` of `gamecraft-wasmcheck`); the same
+  inputs as the records of two headless peers over a relay with three to five ticks of delay, a
+  tenth of loss and a fiftieth of duplication end on that hash, with rollbacks; two windows
+  become peers by the menu's own buttons and see the round begin
+  (`apps/gamecraft/tests/kindle_isle_peers.rs`); stills with the HUD, before and after the round
+  and with a lantern in the hands (`kindle_isle_pictures`). A peer's record is written two ticks
+  before the tick it is for, the input delay (`tools/make_playthrough.py` writes both files).
+- **The players are the engine's mannequin in the colour of their side** (the polish of the
+  same day): `examples/characters/mannequin.glb` (CC0) with its one material split in four,
+  the shirt of each player in the colour of the side with a faint glow of it, the mesh, the
+  skin and the clips the mannequin's byte for byte. The character system has no carry pose, so
+  the lantern hangs at the hand: a follow-up of that system, not a pose of this game.
+- **Rematch is a pressed action, not a variable set** (the same polish). The result's
+  *Rematch* is a button whose `act` is `{"op": "press", "action": "rematch"}`: the declared
+  action goes on in the record of the player's character, and every peer carries that record,
+  so two windows begin the next round alike. A `var.set` button is the game master's to send,
+  and a session of peers refuses it (`design/rollback.md`, *What a command is*). The result
+  itself is a card in the winner's colour with the score as lit braziers: general menu
+  mechanisms (a `card`, a `tint`, a `score` item and an item's `when`), not things of this
+  game (`design/ui.md`, *Menus as data*).
+- **A relay listens on the address it is given.** `serve --relay --net ADDR` parsed `--relay`
+  as a flag with a value until this day, so it swallowed `--net` and every relay listened on a
+  port of the system's choice; the start menu names `ws://127.0.0.1:7100/`, so the flag is a
+  switch now and a test holds the address (`net_relay.rs`).
+- **Not chosen:** a thrown lantern that lights a brazier in flight (it must lie still, so a
+  throw is a risk and a set-down is sure); a HUD that shows more than the clock, the scores
+  and the throw (the braziers' light is the score a player sees across the arena). The players'
+  model was open at first (the capsules); it was chosen the same day, above.
+
 ### 2026-12-19: Small sessions play peer to peer with rollback; the server stays for the large world
 
 The engine has a second network mode beside the authoritative server of `design/networking.md`
@@ -27,8 +87,8 @@ and nothing of the server's changes.
   model at 2 to 8 players (GGPO was made for two; Fiedler counts on 2 to 4; Cannon: "2-4 players
   at most"). It was first planned as what the ninth example, **Tidecourt** (`roadmap.md`),
   tests, over the engine's determinism, with physics; that example was put on the server model
-  on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own:
-  no game uses it yet.
+  on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own
+  (its first game is Kindle Isle, the decision above).
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
@@ -1607,6 +1667,11 @@ placed on a hillside at anything but the lowest ground floats over its low corne
   of as out of a tipped box (the facets of the placed hull), what the navigation raster takes
   as the upright prism around the turned corners, and what the spatial index boxes around the
   corners of both caps. Upright, every cut, solid and collider is built as before, to the bit.
+  Below a parent the rule does not hold either (2026-12-19): the simulation carries a child
+  in its parent's frame, orientation included, so a lantern's iron frame is written with the
+  tilt of the body it belongs to while it is carried, and a document with it must still be
+  one the engine reads (Kindle Isle's round could not be saved at its midpoint: `sim.save`
+  refused the frame for a thousandth of a degree of pitch).
 - **`base: "terrain"`: the bottom follows the ground under each corner, the roof stays at
   `height_m`, the walls stay vertical.** A sheared prism: each wall runs from its corner's
   bottom, the ground there less the entity's base, up to the roof. Chosen over tilting the

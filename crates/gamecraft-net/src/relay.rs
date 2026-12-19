@@ -30,16 +30,27 @@
 //! The forwarded packets may be delayed, lost and repeated on purpose
 //! ([`Relay::faults`]): a test of the rollback's oracles over real sockets.
 //! Bytes that are not a message are counted and dropped, never a panic.
+//!
+//! The messages ([`Message`]) are every target's: a page's peer's end reads them over the
+//! browser's WebSocket too (`rollback::PeerSession`). The relay itself listens on a socket,
+//! so it is native only.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
 use gamecraft_engine::rollback::{ConfirmedHash, PeerPacket, TickInputs};
+#[cfg(not(target_arch = "wasm32"))]
 use gamecraft_engine::rollback::{MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS};
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::EntityId;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_world::World;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::link::{Link, Loopback, Profile};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::socket::{Listener, SocketLink};
 use crate::{MAX_PACKET_BYTES, NetError};
 
@@ -51,6 +62,7 @@ pub const START_WAIT_TICKS: u64 = 600;
 pub const HELLO_WAIT_TICKS: u64 = 300;
 
 /// The most characters of a peer's name.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_NAME_CHARS: usize = 64;
 
 /// One peer as the relay seats it.
@@ -166,6 +178,7 @@ impl Message {
 }
 
 /// What the relay told its host of a pump ([`Relay::pump`]).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A peer's hello was taken: it holds `seat` until it leaves.
@@ -182,6 +195,7 @@ pub enum Event {
     Refused { seat: Option<u8>, reason: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Event {
     /// The sentence the relay's host shows for the event.
     pub fn line(&self) -> String {
@@ -215,6 +229,7 @@ impl Event {
 }
 
 /// How the relay took a frame of a peer.
+#[cfg(not(target_arch = "wasm32"))]
 enum Taken {
     /// It was a message, and it was handled.
     Ok,
@@ -225,6 +240,7 @@ enum Taken {
 }
 
 /// A peer's hello, as the relay took it (its world was the relay's: [`Relay::check_hello`]).
+#[cfg(not(target_arch = "wasm32"))]
 struct Hello {
     seat: u8,
     engine: String,
@@ -235,6 +251,7 @@ struct Hello {
 
 /// What the session is, as the first hello said it: the world is the relay's own
 /// ([`Relay`]'s `world`), said when it was bound.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Card {
     input_delay_ticks: u8,
@@ -242,6 +259,7 @@ struct Card {
 }
 
 /// A peer the relay seats.
+#[cfg(not(target_arch = "wasm32"))]
 struct Peer {
     link: SocketLink,
     name: String,
@@ -256,12 +274,14 @@ struct Peer {
 }
 
 /// A connection that said no hello yet.
+#[cfg(not(target_arch = "wasm32"))]
 struct Pending {
     link: SocketLink,
     since_tick: u64,
 }
 
 /// What the relay counted.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RelayStats {
     /// Packets forwarded between peers.
@@ -277,6 +297,7 @@ pub struct RelayStats {
 }
 
 /// The relay, bound on a socket and pumped by its host's thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Relay {
     listener: Listener,
     seats: u8,
@@ -302,6 +323,7 @@ pub struct Relay {
     now: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for Relay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Relay")
@@ -313,6 +335,7 @@ impl std::fmt::Debug for Relay {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Relay {
     /// Relays a session of `seats` peers (2 to 4) over the world `world` on `addr`
     /// (`127.0.0.1:7000`, or `127.0.0.1:0` for any free port, then [`Relay::url`] names it).
@@ -1005,6 +1028,7 @@ impl Relay {
 }
 
 /// What a connection is told whose first frame is not a message.
+#[cfg(not(target_arch = "wasm32"))]
 const NOT_A_RELAY_MESSAGE: &str = "this is a relay for a session of peers, not a server: its \
                                    first frame must be a peer's hello (net.join {url, seat, \
                                    peers}; `gamecraft-cli serve --relay --world WORLD` runs a \
@@ -1143,6 +1167,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn a_relay_on_any_free_port_names_its_address_and_refuses_a_bad_seat_count() {
         let world = World::new("relay-unit", 7);
         let relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");

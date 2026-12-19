@@ -1,0 +1,936 @@
+//! Kindle Isle, the two-player game of `examples/kindle-isle`, through the built binary: the
+//! world is what its `build.json` builds, its `playthrough.json` (two agents: Senne lights
+//! his middle brazier, Liese her three) ends the round 3 to 1 on a pinned state hash that a
+//! second run repeats, the project folder plays to the same hash, the HUD shows the clock,
+//! the scores and the lantern in a character's hands, the HUD lights a brazier a point and the
+//! result is a card that rematches, the players are the engine's mannequin in the colour of
+//! their side, and the same inputs played by two
+//! headless peers over a lossy relay end on that hash too (`docs/design/rollback.md`): the
+//! peers' records are `plans/seat0.json` and `plans/seat1.json`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+/// The example's directory, which is its project.
+fn game() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().and_then(|p| p.parent()).unwrap();
+    root.join("examples").join("kindle-isle")
+}
+
+fn text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// Runs the binary and parses its one JSON answer; it must exit with code 0.
+fn json_of(args: &[&str]) -> Value {
+    let ran = run(args);
+    assert_eq!(ran.code, 0, "{args:?}: {}{}", ran.out, ran.err);
+    serde_json::from_str(&ran.out).unwrap_or_else(|e| panic!("{args:?}: not JSON: {e}"))
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn status(state: &Value, id: &str) -> String {
+    state["objectives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap_or_else(|| panic!("no objective {id}: {state}"))["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The round lasts 1440 ticks in the playthrough: the first lantern appears at 4 s, the
+/// fourth brazier is lit at 23 s, and the result stands from then (ten seconds).
+const END_TICKS: &str = "1440";
+
+/// The state hash after the Kindle Isle round (Senne's middle brazier, Liese's three) and 1440
+/// ticks in all. A change means the simulation, the judge's scripts or the world of the
+/// example changed.
+///
+/// It moved on 2026-12-19, from `89dc7a18364c3f6f`, when the world changed for the polish of
+/// the game: the players got their models, the lantern became a prefab with its frame and
+/// handle and a smaller glow, every brazier a bowl and a flame that carries its embers, the
+/// result's Rematch a declared action the judge's script reads, and the pack's keys their
+/// `kindle_isle.` names. The round itself
+/// plays as before: over the control channel, the old world and the new one stepped
+/// tick by tick with the same records light the same brazier at the same tick (438, 738,
+/// 1068, 1410), bring and take every lantern at the same tick, and end every thirtieth tick
+/// on the same poses (`lanternspolish-report.md`).
+const KINDLE_ISLE_HASH: &str = "b669103ba0c9cfae";
+
+#[test]
+fn kindle_isle_world_is_what_its_build_script_builds() {
+    let dir = game();
+    let temp = Temp::new("kindle-isle-build");
+    let built = temp.path("world.gamecraft");
+    let ran = run(&[
+        "run",
+        "--new",
+        r#"{"name": "Kindle Isle", "seed": 11}"#,
+        "--script",
+        &text(&dir.join("build.json")),
+        "--out",
+        &text(&built),
+    ]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let fresh = run(&["info", &text(&built)]);
+    let committed = run(&["info", &text(&dir.join("world.gamecraft"))]);
+    assert_eq!(fresh.code, 0, "{}", fresh.err);
+    assert_eq!(committed.code, 0, "{}", committed.err);
+    assert!(
+        fresh.out == committed.out,
+        "kindle-isle: world.gamecraft is not what build.json builds; rebuild it with \
+         tools/make_project.sh (the README says how)"
+    );
+}
+
+#[test]
+fn kindle_isle_is_won_3_to_1_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game().join("playthrough.json"));
+    let first = json_of(&[
+        "play",
+        &text(&game().join("world.gamecraft")),
+        "--script",
+        &script,
+        "--ticks",
+        END_TICKS,
+    ]);
+    assert_eq!(first["tick"], 1440, "{first}");
+    assert_eq!(status(&first, "match"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], KINDLE_ISLE_HASH, "golden hash changed");
+    let second = json_of(&[
+        "play",
+        &text(&game().join("world.gamecraft")),
+        "--script",
+        &script,
+        "--ticks",
+        END_TICKS,
+    ]);
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+/// The project folder is the same world as the file: it plays to the same hash.
+#[test]
+fn kindle_isle_as_a_project_plays_to_the_same_hash() {
+    let state = json_of(&[
+        "play",
+        &text(&game()),
+        "--script",
+        &text(&game().join("playthrough.json")),
+        "--ticks",
+        END_TICKS,
+    ]);
+    assert_eq!(status(&state, "match"), "done", "{state}");
+    assert_eq!(state["hash"], KINDLE_ISLE_HASH, "{state}");
+}
+
+/// A variable of the world after the playthrough, over the control channel.
+fn var_after_playthrough(name: &str) -> Value {
+    let dir = Temp::new("kindle-isle-vars");
+    let mut s = Server::start(
+        "serve",
+        &["--file", &text(&game().join("world.gamecraft"))],
+        &dir.0,
+    );
+    s.ok("sim.start", json!({}));
+    let steps: Vec<(String, Value)> =
+        serde_json::from_str(&std::fs::read_to_string(game().join("playthrough.json")).unwrap())
+            .unwrap();
+    for (command, params) in &steps {
+        s.ok(command, params.clone());
+    }
+    let world = s.ok("world.inspect", json!({"entities": false}));
+    let state = s.ok("sim.state", json!({}));
+    assert_eq!(state["hash"], KINDLE_ISLE_HASH, "{state}");
+    assert!(s.finish(), "serve did not end well");
+    world["vars"][name].clone()
+}
+
+#[test]
+fn kindle_isle_round_ends_on_the_result_with_the_scores_and_the_winner() {
+    assert_eq!(var_after_playthrough("phase"), json!(3.0));
+    assert_eq!(var_after_playthrough("score_w"), json!(3.0));
+    assert_eq!(var_after_playthrough("score_e"), json!(1.0));
+    assert_eq!(var_after_playthrough("winner"), json!("Liese"));
+}
+
+/// Gives the records of a seat as a session takes them, in order: a peer sends a record two
+/// ticks before the tick it is for, and a session takes it the tick before.
+fn give_records(s: &mut Server, plan: &[Value]) {
+    for record in plan {
+        let (Some(tick), Some(input)) = (record["tick"].as_u64(), record["input"].as_object())
+        else {
+            panic!("a record of the seat is not `{{tick, input}}`: {record}")
+        };
+        let step = s.ok("sim.state", json!({}))["tick"].as_u64().unwrap();
+        if tick + 1 > step {
+            s.ok("sim.step", json!({"ticks": tick + 1 - step}));
+        }
+        s.ok("sim.input", json!(input));
+    }
+}
+
+/// The value a profile's widget reads for a binding, and its text.
+fn widget(state: &Value, bind: &str) -> (Value, String) {
+    let widget = state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"));
+    (
+        widget["value"].clone(),
+        widget["text"].as_str().unwrap_or("").to_owned(),
+    )
+}
+
+fn drawn(state: &Value, bind: &str) -> bool {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .map(|w| w["drawn"].as_bool().unwrap())
+        .unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"))
+}
+
+#[test]
+fn kindle_isle_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
+    let dir = Temp::new("kindle-isle-hud");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&game(), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
+    // The start menu is open (`phase` is 0): nothing of the game is drawn over it.
+    let before = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    for bind in [
+        "var.time_left",
+        "var.time_text",
+        "var.score_w",
+        "var.score_e",
+        "var.lit_w1",
+        "var.lit_w2",
+        "var.lit_w3",
+        "var.lit_e1",
+        "var.lit_e2",
+        "var.lit_e3",
+        "held.body",
+        "throw.charge",
+    ] {
+        assert!(
+            !drawn(&before, bind),
+            "{bind} drawn over the start menu: {before}"
+        );
+    }
+    // Liese runs to the stone with the records of her seat; the round runs by the world's
+    // own clock: the clock counts down and both scores show.
+    s.ok("sim.start", json!({}));
+    let plan: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(game().join("plans/seat0.json")).unwrap())
+            .unwrap();
+    let press = plan
+        .iter()
+        .position(|r| r["input"]["interact"] == json!(true))
+        .unwrap();
+    assert_eq!(plan[press + 1]["input"]["interact"], json!(false));
+    give_records(&mut s, &plan[..2]);
+    s.ok("sim.step", json!({"ticks": 111}));
+    let playing = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    for bind in [
+        "var.time_left",
+        "var.time_text",
+        "var.score_w",
+        "var.score_e",
+    ] {
+        assert!(drawn(&playing, bind), "{bind} not drawn in play: {playing}");
+    }
+    assert_eq!(
+        widget(&playing, "var.time_text"),
+        (json!("2:57"), "2:57".to_owned()),
+        "{playing}"
+    );
+    assert_eq!(
+        widget(&playing, "var.score_w"),
+        (json!(0.0), "Liese: 0".to_owned()),
+        "{playing}"
+    );
+    assert_eq!(
+        widget(&playing, "var.score_e"),
+        (json!(0.0), "Senne: 0".to_owned()),
+        "{playing}"
+    );
+    assert!(
+        !drawn(&playing, "held.body") && !drawn(&playing, "throw.arc"),
+        "nothing held yet: {playing}"
+    );
+    // A metre and a fifth from the stone she takes the lantern that lies on it, with the
+    // records of her seat up to the press and its release: what she holds shows, and the arc
+    // and the charge with it.
+    give_records(&mut s, &plan[2..=press + 1]);
+    s.ok("sim.step", json!({"ticks": 2}));
+    let held = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    let (value, _) = widget(&held, "held.body");
+    assert_eq!(value, "Lantern 1", "{held}");
+    assert!(
+        drawn(&held, "held.body") && drawn(&held, "throw.arc"),
+        "{held}"
+    );
+    assert_eq!(widget(&held, "throw.charge").0, 0.0, "{held}");
+    let arc = held["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == "throw.arc")
+        .unwrap();
+    assert!(arc["points"].as_array().map_or(0, Vec::len) >= 3, "{arc}");
+    s.kill();
+}
+
+// ------------------------------------------------------------------------- the polish (2026-12-19)
+
+/// The image a profile's icon widget shows for a binding (a pack path, `icons/...`).
+fn image(state: &Value, bind: &str) -> String {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == bind)
+        .map(|w| w["image"].as_str().unwrap_or("").to_owned())
+        .unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"))
+}
+
+/// Gives the playthrough's steps from `step` on, whole ones, until the simulation's tick is
+/// `tick` or past it; `step` is left where the next call goes on (a call that began again at
+/// the first step would give the opening moves a second time).
+fn play_to(s: &mut Server, step: &mut usize, tick: u64) {
+    let steps: Vec<(String, Value)> =
+        serde_json::from_str(&std::fs::read_to_string(game().join("playthrough.json")).unwrap())
+            .unwrap();
+    let mut at = s.ok("sim.state", json!({}))["tick"].as_u64().unwrap();
+    while *step < steps.len() && at < tick {
+        let (command, params) = &steps[*step];
+        *step += 1;
+        s.ok(command, params.clone());
+        at = s.ok("sim.state", json!({}))["tick"].as_u64().unwrap();
+    }
+}
+
+/// A project keeps a prefab as a file beside its worlds (`prefabs/<id>.json`), and the game's
+/// folder is a project: without that file the lantern is never spawned in it, and nobody can
+/// take one (it was missing on 2026-12-19: the world as a file played the round, the game as a
+/// project stood still). The file is the prefab the world document holds.
+#[test]
+fn the_project_folder_keeps_the_lantern_prefab() {
+    let world: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("world.gamecraft")).unwrap())
+            .unwrap();
+    let document = world["prefabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lantern")
+        .unwrap();
+    let path = game().join("prefabs").join("lantern.json");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["gamecraft_prefab"], json!(1));
+    for key in ["id", "name", "components", "children"] {
+        assert_eq!(file[key], document[key], "{key}: {}", path.display());
+    }
+    let parts: Vec<&str> = file["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            "Frame",
+            "Base",
+            "Top",
+            "Handle West",
+            "Handle East",
+            "Handle Top"
+        ]
+    );
+    // Every part is for the eye alone: the glass box alone collides.
+    for part in file["children"].as_array().unwrap() {
+        assert_eq!(part["components"][0]["solid"], json!(false));
+    }
+    assert_eq!(file["components"][0]["solid"], json!(true));
+}
+
+/// The ids of the elements of a list of a menu's view.
+fn ids_of(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect()
+}
+
+/// The ids of the elements of the open menu's `list` (its foot).
+fn ids<'a>(ui: &'a Value, list: &str) -> Vec<&'a str> {
+    ids_of(&ui[list])
+}
+
+/// The actions on for the character of id `id` in `sim.state`: null when none is.
+fn actions_of(s: &mut Server, id: &Value) -> Value {
+    s.ok("sim.state", json!({}))["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| &c["id"] == id)
+        .unwrap_or_else(|| panic!("no character {id}"))
+        .get("actions")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+const ICONS: [&str; 6] = [
+    "var.lit_w1",
+    "var.lit_w2",
+    "var.lit_w3",
+    "var.lit_e1",
+    "var.lit_e2",
+    "var.lit_e3",
+];
+
+#[test]
+fn the_hud_lights_a_brazier_a_point_and_the_result_is_a_card_that_rematches() {
+    let dir = Temp::new("kindle-isle-result");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&game(), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
+    s.ok("sim.start", json!({}));
+    // Over the start menu no brazier is drawn; in play all six are, dark until lit.
+    let before = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    for bind in ICONS {
+        assert!(
+            !drawn(&before, bind),
+            "{bind} drawn over the start menu: {before}"
+        );
+    }
+    // Thirteen seconds in: Senne's middle brazier lit at tick 438 and Liese's second at 738,
+    // by the playthrough; the other four are dark.
+    let mut step = 0;
+    play_to(&mut s, &mut step, 800);
+    let playing = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    for bind in ICONS {
+        assert!(drawn(&playing, bind), "{bind} not drawn in play: {playing}");
+    }
+    for bind in ["var.lit_e2", "var.lit_w2"] {
+        assert_eq!(image(&playing, bind), "icons/brazier-lit.png", "{playing}");
+    }
+    for bind in ["var.lit_w1", "var.lit_w3", "var.lit_e1", "var.lit_e3"] {
+        assert_eq!(image(&playing, bind), "icons/brazier-dark.png", "{playing}");
+    }
+    // The end: the result is a card in the winner's colour, the score as lit braziers (three
+    // to one), the line of the win and not the one of a draw, and two buttons.
+    play_to(&mut s, &mut step, 1440);
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["open"], json!(true), "{ui}");
+    assert_eq!(ui["menu"], "result");
+    assert_eq!(ui["screen"], "result");
+    assert_eq!(ui["card"], json!(true), "{ui}");
+    assert_eq!(ui["tint"], json!([0.45, 0.78, 1.0, 1.0]), "{ui}");
+    assert_eq!(ui["title"], "The round is over");
+    assert_eq!(ids_of(&ui["columns"][0]), ["score", "won"], "{ui}");
+    assert_eq!(
+        ids(&ui["columns"][0].as_array().unwrap()[0], "rows"),
+        ["score_w", "score_e"]
+    );
+    let score = &ui["columns"][0].as_array().unwrap()[0];
+    assert_eq!(score["kind"], "score", "{score}");
+    assert_eq!(score["of"], 3);
+    assert_eq!(
+        score["images"],
+        json!(["icons/brazier-lit.png", "icons/brazier-dark.png"])
+    );
+    assert_eq!(score["rows"][0]["lit"], 3, "{score}");
+    assert_eq!(score["rows"][0]["points"], 3.0);
+    assert_eq!(score["rows"][0]["color"], json!([0.45, 0.78, 1.0, 1.0]));
+    assert_eq!(score["rows"][1]["lit"], 1, "{score}");
+    assert_eq!(score["rows"][1]["text"], "Senne");
+    let line = &ui["columns"][0].as_array().unwrap()[1];
+    assert_eq!(line["text"], "Liese wins the round.", "{ui}");
+    assert_eq!(ids(&ui, "foot"), ["again", "menu"], "{ui}");
+    let foot = ui["foot"].as_array().unwrap();
+    assert_eq!(foot[0]["text"], "Rematch");
+    assert_eq!(foot[0]["act"], json!({"op": "press", "action": "rematch"}));
+    assert_eq!(foot[1]["text"], "Menu");
+    assert_eq!(foot[1]["act"], json!({"op": "restart"}));
+    // Rematch, with the button's own act as the window sends it: the pack's `rematch` action
+    // is on in the record of the player (the first character where no window names one), the
+    // judge's script reads it within its six ticks, and the island is as it was and the next
+    // round plays, with no menu over it and every brazier dark and out.
+    let pressed = s.ok("ui.act", foot[0]["act"].clone());
+    assert_eq!(
+        pressed["sent"][0]["command"],
+        json!("sim.input"),
+        "{pressed}"
+    );
+    assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
+    s.ok("sim.step", json!({"ticks": 1}));
+    let liese = s.ok("entity.get", json!({"id": "Liese"}))["id"].clone();
+    assert_eq!(
+        actions_of(&mut s, &liese),
+        json!({"rematch": 1.0}),
+        "the press is not in the record"
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    let world = s.ok("world.inspect", json!({"entities": false}));
+    for (name, value) in [
+        ("phase", json!(1.0)),
+        ("score_w", json!(0.0)),
+        ("score_e", json!(0.0)),
+        ("lit_w1", json!(0.0)),
+        ("lit_w2", json!(0.0)),
+        ("lit_w3", json!(0.0)),
+        ("lit_e1", json!(0.0)),
+        ("lit_e2", json!(0.0)),
+        ("lit_e3", json!(0.0)),
+        ("time_left", json!(180.0)),
+    ] {
+        assert_eq!(world["vars"][name], value, "{name}: {world}");
+    }
+    assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
+    let playing = s.ok("hud.state", json!({"profile": "kindle-isle"}));
+    for bind in ICONS {
+        assert!(drawn(&playing, bind), "{bind} not drawn in play: {playing}");
+        assert_eq!(image(&playing, bind), "icons/brazier-dark.png", "{playing}");
+    }
+    // The window's next record turns the action off, as every record replaces the set.
+    s.ok("sim.input", json!({"entity": "Liese", "actions": {}}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    assert_eq!(actions_of(&mut s, &liese), Value::Null);
+    let brazier = s.ok("entity.get", json!({"id": "West Brazier 2"}));
+    let light = brazier["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "light")
+        .unwrap_or_else(|| panic!("no light on the brazier: {brazier}"));
+    assert_eq!(light["on"], json!(false), "{light}");
+    // Nobody moves from here: the clock runs out at 0 to 0, a draw. The card says so, in the
+    // colour of a draw, with no brazier lit; and Menu asks for the restart.
+    let mut phase = 1.0;
+    for _ in 0..40 {
+        s.ok("sim.step", json!({"ticks": 600}));
+        let world = s.ok("world.inspect", json!({"entities": false}));
+        phase = world["vars"]["phase"].as_f64().unwrap();
+        if phase == 3.0 {
+            break;
+        }
+    }
+    assert_eq!(phase, 3.0, "the round did not end at 0 to 0");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ids_of(&ui["columns"][0]), ["score", "draw"], "{ui}");
+    assert_eq!(
+        ui["columns"][0].as_array().unwrap()[1]["text"],
+        "A draw: neither lights a third brazier."
+    );
+    assert_eq!(ui["tint"], json!([0.3, 0.31, 0.36, 1.0]), "{ui}");
+    let score = &ui["columns"][0].as_array().unwrap()[0];
+    assert_eq!(
+        (
+            score["rows"][0]["lit"].clone(),
+            score["rows"][1]["lit"].clone()
+        ),
+        (json!(0), json!(0))
+    );
+    // Menu plays again from the document: a host no window draws stops and starts the
+    // simulation itself.
+    let answer = s.ok("ui.act", ui["foot"].as_array().unwrap()[1]["act"].clone());
+    let sent: Vec<&str> = answer["sent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(sent, ["sim.stop", "sim.start"], "{answer}");
+    let state = s.ok("sim.state", json!({}));
+    assert_eq!(state["tick"], json!(0), "{state}");
+    s.kill();
+}
+
+/// A GLB as its JSON document and its binary chunk.
+fn glb(path: &Path) -> (Value, Vec<u8>) {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(&bytes[0..4], b"glTF", "not a GLB: {}", path.display());
+    let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    assert_eq!(length, bytes.len(), "{}", path.display());
+    let (mut at, mut doc, mut bin) = (12usize, None, Vec::new());
+    while at < length {
+        let size = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let kind = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+        let chunk = &bytes[at + 8..at + 8 + size];
+        match kind {
+            0x4E4F534A => doc = Some(serde_json::from_slice(chunk).unwrap()),
+            0x004E4942 => bin = chunk.to_vec(),
+            other => panic!("{}: a chunk of kind {other:#x}", path.display()),
+        }
+        at += 8 + size;
+    }
+    (doc.unwrap(), bin)
+}
+
+fn examples() -> PathBuf {
+    game().parent().unwrap().to_path_buf()
+}
+
+/// The players are the engine's mannequin (`examples/characters/mannequin.glb`, CC0) with its
+/// one material split in four, so that each wears the colour of their side: the mesh, the
+/// skin and the clips are the mannequin's byte for byte, every region wears what
+/// `tools/make_players.py` says, and the world draws each player with their file.
+#[test]
+fn the_players_are_the_engine_s_mannequin_in_the_colour_of_their_side() {
+    let (mannequin, body) = glb(&examples().join("characters").join("mannequin.glb"));
+    let mut shirts = Vec::new();
+    for (file, shirt, trousers) in [
+        ("liese", [0.03, 0.333, 0.672], [0.012, 0.078, 0.19]),
+        ("senne", [0.745, 0.089, 0.03], [0.157, 0.024, 0.013]),
+    ] {
+        let path = game()
+            .join("assets")
+            .join("characters")
+            .join(format!("{file}.glb"));
+        let (doc, own_body) = glb(&path);
+        assert_eq!(
+            own_body,
+            body,
+            "{}: not the mannequin's body",
+            path.display()
+        );
+        // Everything but the materials, the meshes' choice of them and the copyright is the
+        // mannequin's: the nodes, the skin, the accessors, the eleven clips.
+        for (key, value) in doc.as_object().unwrap() {
+            if !matches!(key.as_str(), "materials" | "meshes" | "asset") {
+                assert_eq!(value, &mannequin[key], "{key}");
+            }
+        }
+        assert_eq!(doc["animations"].as_array().unwrap().len(), 11);
+        let materials = doc["materials"].as_array().unwrap();
+        let names: Vec<&str> = materials
+            .iter()
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["skin", "boots", "trousers", "shirt"],
+            "{}",
+            path.display()
+        );
+        let color = |i: usize| -> Vec<f64> {
+            materials[i]["pbrMetallicRoughness"]["baseColorFactor"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect()
+        };
+        assert_eq!(color(0), vec![0.768, 0.439, 0.258, 1.0]);
+        assert_eq!(color(2)[..3], trousers, "{}", path.display());
+        assert_eq!(color(3)[..3], shirt, "{}", path.display());
+        // The shirt glows with a 150th of its own colour, so a player reads their own at dusk
+        // (a twelfth read as white: a glTF emissive of 1 is 1000 cd/m2).
+        let glow = materials[3]["emissiveFactor"].as_array().unwrap();
+        for (glow, channel) in glow.iter().zip(shirt) {
+            assert!(
+                (glow.as_f64().unwrap() - channel / 150.0).abs() < 1e-9,
+                "{glow}"
+            );
+        }
+        shirts.push(color(3));
+        // Every region wears its part: the head, the neck and the hands skin, the feet boots,
+        // the pelvis and the legs trousers, the torso and the arms the shirt.
+        let wears = |region: &str| match region {
+            "body_head" | "body_neck" | "body_hand_l" | "body_hand_r" => "skin",
+            "body_foot_l" | "body_foot_r" => "boots",
+            "body_pelvis" | "body_thigh_l" | "body_thigh_r" | "body_shin_l" | "body_shin_r" => {
+                "trousers"
+            }
+            "body_torso" | "body_upperarm_l" | "body_upperarm_r" | "body_forearm_l"
+            | "body_forearm_r" => "shirt",
+            other => panic!("{other} is no region of the mannequin"),
+        };
+        let mut regions = 0;
+        for node in doc["nodes"].as_array().unwrap() {
+            let Some(region) = node["name"].as_str().filter(|n| n.starts_with("body_")) else {
+                continue;
+            };
+            let Some(mesh) = node["mesh"].as_u64() else {
+                continue;
+            };
+            for primitive in doc["meshes"][mesh as usize]["primitives"]
+                .as_array()
+                .unwrap()
+            {
+                let material = primitive["material"].as_u64().unwrap() as usize;
+                assert_eq!(
+                    names[material],
+                    wears(region),
+                    "{region} in {}",
+                    path.display()
+                );
+            }
+            regions += 1;
+        }
+        assert_eq!(regions, 16, "{}", path.display());
+        // The record of the licence, as every asset has one.
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(path.with_extension("glb.license.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["license"], "CC0-1.0");
+        assert!(
+            record["changes"]
+                .as_str()
+                .unwrap()
+                .contains("mannequin.glb")
+        );
+    }
+    assert_ne!(shirts[0], shirts[1], "the two sides wear one colour");
+    // The world draws each player with their file, and nothing of it collides (the
+    // character's capsule does).
+    let world: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("world.gamecraft")).unwrap())
+            .unwrap();
+    for (name, file) in [("Liese", "liese"), ("Senne", "senne")] {
+        let player = world["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {world}"));
+        let model = player["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "model")
+            .unwrap_or_else(|| panic!("{name} has no model: {player}"));
+        assert_eq!(model["asset"], format!("characters/{file}.glb"));
+        assert_eq!(model["collider"], "none");
+    }
+}
+
+/// The brazier icons of the HUD and the result card: two PNGs of 64 by 64 with a CC0 record,
+/// made by the pack's own tool from nothing.
+#[test]
+fn the_brazier_icons_are_the_pack_s_own_pictures() {
+    for name in ["brazier-dark", "brazier-lit"] {
+        let path = game()
+            .join("assets")
+            .join("icons")
+            .join(format!("{name}.png"));
+        let png = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "{}", path.display());
+        assert_eq!(&png[12..16], b"IHDR");
+        let (width, height) = (
+            u32::from_be_bytes(png[16..20].try_into().unwrap()),
+            u32::from_be_bytes(png[20..24].try_into().unwrap()),
+        );
+        assert_eq!((width, height), (64, 64), "{}", path.display());
+        assert_eq!(png[24], 8, "eight bits a channel");
+        assert_eq!(png[25], 6, "RGBA");
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(path.with_extension("png.license.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["license"], "CC0-1.0");
+        assert!(
+            record["source_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("examples/kindle-isle/tools/make_icons.py")
+        );
+    }
+    // The HUD and the result name them, as paths inside the pack's assets/.
+    for file in ["hud/kindle-isle.json", "menus/result.json"] {
+        let text = std::fs::read_to_string(game().join(file)).unwrap();
+        assert!(text.contains("icons/brazier-lit.png"), "{file}");
+        assert!(text.contains("icons/brazier-dark.png"), "{file}");
+    }
+}
+
+// ---------------------------------------------------------------------------- the peers over the relay
+
+/// A relay that runs, and what it says.
+struct Relay {
+    child: Child,
+    url: String,
+    log: Log,
+}
+
+impl Relay {
+    /// Starts `serve --relay --world WORLD` for the game's world with `args` on any free port,
+    /// and reads its address. The relay is told the world both peers open with `--file`: it
+    /// refuses a peer of another world before seating it (main, 2026-12-19).
+    fn start(args: &[&str]) -> Relay {
+        let mut child = Command::new(BIN)
+            .args([
+                "serve",
+                "--relay",
+                "--world",
+                &text(&game().join("world.gamecraft")),
+                "--net",
+                "127.0.0.1:0",
+            ])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        errors.read_line(&mut line).unwrap();
+        let url = line
+            .split_whitespace()
+            .find(|word| word.starts_with("ws://"))
+            .unwrap_or_else(|| panic!("no address in `{line}`"))
+            .to_string();
+        let log = Log::drain(errors);
+        Relay { child, url, log }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts a headless peer of the relay with the records of its seat.
+fn peer(relay: &Relay, seat: &str) -> Child {
+    Command::new(BIN)
+        .args([
+            "join",
+            &relay.url,
+            "--file",
+            &text(&game().join("world.gamecraft")),
+            "--peers",
+            "2",
+            "--seat",
+            seat,
+            "--name",
+            if seat == "0" { "Liese" } else { "Senne" },
+            "--ticks",
+            END_TICKS,
+            "--settle",
+            "60",
+            "--script",
+            &text(&game().join("plans").join(format!("seat{seat}.json"))),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// What a peer printed and said, and how it ended.
+fn report(child: Child) -> (Value, String, bool) {
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "a peer printed `{}`: {e}\n{said}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    (report, said, out.status.success())
+}
+
+#[test]
+fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
+    // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
+    // twice: the records of a peer come late, the others predict them and step again.
+    let relay = Relay::start(&[
+        "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
+    ]);
+    let a = peer(&relay, "0");
+    std::thread::sleep(Duration::from_millis(300));
+    let b = peer(&relay, "1");
+    let (a, a_said, a_ok) = report(a);
+    let (b, b_said, b_ok) = report(b);
+    println!("a: {a}\nb: {b}\nrelay: {}", relay.log.text());
+    for (who, report, said, ok) in [("a", &a, &a_said, a_ok), ("b", &b, &b_said, b_ok)] {
+        assert!(ok, "{who} did not end well: {said}");
+        assert_eq!(report["ended"], Value::Null, "{who}: {report}");
+        assert_eq!(report["ticks"], 1440, "{who}: {report}");
+        assert_eq!(
+            report["hash"], KINDLE_ISLE_HASH,
+            "{who} ended on another hash than one session of the same records"
+        );
+        let net = &report["net"];
+        assert_eq!(net["role"], "peer", "{who}: {net}");
+        assert_eq!(net["mode"], "relay", "{who}: {net}");
+        assert_eq!(net["phase"], "running", "{who}: {net}");
+        assert_eq!(net["peers"], 2, "{who}: {net}");
+        assert_eq!(net["tick"], 1440, "{who}: {net}");
+        assert_eq!(net["confirmed_tick"], 1440, "{who}: {net}");
+        assert_eq!(net["desync"], Value::Null, "{who}: {net}");
+        assert!(
+            net["rollbacks"].as_u64().unwrap_or(0) >= 1,
+            "{who} stepped nothing again over a link of three to five ticks: {net}"
+        );
+        assert!(
+            net["hash_matched"].as_u64().unwrap_or(0) > 1000,
+            "{who} confirmed too few hashes: {net}"
+        );
+    }
+    let log = relay.log.text();
+    assert!(
+        log.contains("is seated") && log.contains("The session starts with peers 0, 1"),
+        "{log}"
+    );
+    assert!(!log.contains("refused"), "{log}");
+}

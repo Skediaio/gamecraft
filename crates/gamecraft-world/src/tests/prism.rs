@@ -698,3 +698,58 @@ fn an_unknown_field_of_a_prism_is_refused() {
     let err = World::from_json(text).expect_err("no `footprint` field");
     assert!(err.to_string().contains("footprint"), "{err}");
 }
+
+/// A prism below a parent is tilted as its parent is: the simulation carries a child in its
+/// parent's frame, orientation included (`gamecraft-sim`, `hierarchy`), so a lantern's frame
+/// in somebody's hands is written with the body's tilt. That is still a document the engine
+/// reads back: Kindle Isle's round could not be saved at its midpoint for a thousandth of a
+/// degree of pitch on its lantern's frame (2026-12-19). The rule of the test above stands
+/// for a prism of its own.
+#[test]
+fn a_prism_below_a_parent_is_tilted_as_its_parent_is_and_is_still_a_document() {
+    let square = vec![
+        [-0.135, -0.135],
+        [0.135, -0.135],
+        [0.135, 0.135],
+        [-0.135, 0.135],
+    ];
+    let ring = vec![vec![
+        [-0.115, -0.115],
+        [0.115, -0.115],
+        [0.115, 0.115],
+        [-0.115, 0.115],
+    ]];
+    let glass = Shape {
+        kind: ShapeKind::Box,
+        size: [0.22, 0.32, 0.22],
+        ..Shape::default()
+    };
+    let mut iron = prism_shape(square, ring, 0.33);
+    iron.solid = false;
+    let mut w = World::new("Test", 1);
+    let lantern = w
+        .add_entity(draft("Lantern", glass).with_body())
+        .expect("a box with a body");
+    // In somebody's hands the physics writes the body with a tilt of a thousandth of a degree.
+    let carried = gamecraft_math::Orientation {
+        yaw_deg: 0.0,
+        pitch_deg: 0.001_032_247_742_968_289_1,
+        roll_deg: 0.0,
+    };
+    w.entity_mut(lantern)
+        .expect("the lantern")
+        .set_orientation(carried);
+    let frame = w
+        .add_entity_under(draft("Frame", iron), lantern)
+        .expect("the frame below the lantern, tilted as the lantern is");
+    let tilted = w.entity(frame).expect("the frame");
+    assert_eq!(tilted.parent, Some(lantern));
+    assert!(
+        (tilted.pitch_deg - carried.pitch_deg).abs() < 1e-9,
+        "the frame's pitch is {}",
+        tilted.pitch_deg
+    );
+    let json = w.to_json().expect("the document");
+    let back = World::from_json(&json).expect("the document reads back");
+    assert_eq!(back, w);
+}

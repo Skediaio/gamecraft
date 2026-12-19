@@ -91,6 +91,9 @@ pub(crate) struct Stepped {
     /// ground after a fall. `None` while it stays on the ground or in the air.
     pub(crate) landing_mps: Option<f64>,
     pub(crate) push: Option<(EntityId, [f64; 2])>,
+    /// The character jumped this tick: its feet left the ground by a press of `jump`
+    /// (not by an edge, a vault or a climb), the one tick the jump begins.
+    pub(crate) jumped: bool,
 }
 
 /// Where a character's body is while its posture moves this tick, for the look that keeps
@@ -1192,6 +1195,7 @@ impl Surroundings<'_> {
                 state: self.vaulted(state, rotation_y_deg, body, character),
                 landing_mps: None,
                 push: None,
+                jumped: false,
             };
         }
         // A climb in progress ([`crate::climb`]): the body goes up the line to the landing,
@@ -1209,6 +1213,7 @@ impl Surroundings<'_> {
                 },
                 landing_mps: None,
                 push: None,
+                jumped: false,
             };
         }
         // The water a wading character stands in slows it; a swimmer's speed is its own.
@@ -1252,10 +1257,12 @@ impl Surroundings<'_> {
         // asked while grounded, or within the grace after the feet left the ground by walking
         // off; a jump spends the grace, so it is never a second one in the air.
         let in_grace = !grounded && grace > 0 && off_ground <= grace;
+        let mut jumped = false;
         if (grounded || in_grace) && jump {
             vy = character.jump_speed_mps;
             grounded = false;
             off_ground = grace.saturating_add(1);
+            jumped = true;
         }
         if grounded {
             vy = 0.0;
@@ -1425,6 +1432,7 @@ impl Surroundings<'_> {
                 state: next,
                 landing_mps,
                 push,
+                jumped,
             }
         } else {
             // Never write a non-finite number: stay, at rest.
@@ -1435,6 +1443,7 @@ impl Surroundings<'_> {
                 },
                 landing_mps: None,
                 push: None,
+                jumped: false,
             }
         }
     }

@@ -541,7 +541,7 @@ pub fn join(raw: &[String]) -> Res {
         raw,
         &[
             "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan", "--peers",
-            "--seat", "--settle", "--wait", "--delay", "--script",
+            "--seat", "--settle", "--wait", "--delay", "--script", "--pace",
         ],
         &[],
     )?;
@@ -695,7 +695,8 @@ pub fn join(raw: &[String]) -> Res {
 }
 
 /// `gamecraft-cli join ws://RELAY/ --file WORLD --peers N --seat S [--pack DIR] [--name NAME]
-/// [--ticks N] [--settle N] [--delay D] [--script FILE | --walk YAW]`: a headless peer of a
+/// [--ticks N] [--settle N] [--delay D] [--pace N] [--script FILE | --walk YAW]`: a headless
+/// peer of a
 /// session of peers at the relay (`docs/design/rollback.md`, *The relay*). It opens the
 /// world, starts it, opens the session (seat 0) or joins it (seat 1 or more) at the relay
 /// through the host's own commands, and then pumps the link around each tick at sixty a
@@ -747,6 +748,15 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     }
     let ticks = number("--ticks", 600)?.clamp(1, 3_600_000);
     let settle = number("--settle", 12)?.min(3_600);
+    // `--pace N`: step only while no peer stands more than N ticks behind (none without it).
+    let pace = match a.value("--pace")? {
+        None => None,
+        Some(text) => Some(
+            text.parse::<u64>()
+                .ok()
+                .ok_or_else(|| CliError::Usage(format!("`--pace {text}`: not a whole number")))?,
+        ),
+    };
     let wait = number("--wait", 1800)?.min(36_000);
     let script = match (a.value("--script")?, a.value("--walk")?) {
         (Some(path), None) => Some(script(path)?),
@@ -858,22 +868,38 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     .session()
                     .rollback()
                     .is_some_and(|rollback| !rollback.plays_now());
-                // The records of ticks that went by are dropped: a late joiner stands ahead
-                // of the script's start.
-                while script.first().is_some_and(|(tick, _)| *tick < next) {
-                    script.remove(0);
-                }
+                // `--pace N`: this peer steps only while no peer stands more than N ticks
+                // behind it (`Rollback::furthest_behind`): beside a slow peer, a page on a
+                // software adapter for one, the session then plays at that peer's pace. A
+                // peer that is behind the present by more than two ticks gives no input, so
+                // N is two in practice: neither peer is ever behind it. A frame that steps
+                // nothing gives none and keeps the script's records of the tick for when it
+                // steps.
+                let paced = pace.is_some_and(|pace| {
+                    host.session()
+                        .rollback()
+                        .is_some_and(|rollback| rollback.furthest_behind(next) > pace)
+                });
                 let mut records = Vec::new();
-                while script.first().is_some_and(|(tick, _)| *tick == next) {
-                    if let Some((_, input)) = script.first().cloned() {
-                        records.push(input);
+                if !paced {
+                    // The records of ticks that went by are dropped: a late joiner stands
+                    // ahead of the script's start.
+                    while script.first().is_some_and(|(tick, _)| *tick < next) {
+                        script.remove(0);
                     }
-                    script.remove(0);
+                    let mut of_tick = Vec::new();
+                    while script.first().is_some_and(|(tick, _)| *tick == next) {
+                        if let Some((_, input)) = script.first().cloned() {
+                            of_tick.push(input);
+                        }
+                        script.remove(0);
+                    }
+                    // A peer that catches up steps its ticks without input.
+                    if !catching_up {
+                        records = of_tick;
+                    }
                 }
-                if catching_up {
-                    records.clear();
-                }
-                let walk = walk.filter(|_| !catching_up);
+                let walk = walk.filter(|_| !catching_up && !paced);
                 if let Some(yaw) = walk {
                     let own = host
                         .session()
@@ -906,7 +932,7 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     .session()
                     .rollback()
                     .map_or(0, |rollback| rollback.catch_up_ticks());
-                let ticks = if waiting { 0 } else { 1 + catch_up };
+                let ticks = if waiting || paced { 0 } else { 1 + catch_up };
                 host.session_mut()
                     .run("sim.step", &json!({"ticks": ticks}))
                     .map(|answer| {

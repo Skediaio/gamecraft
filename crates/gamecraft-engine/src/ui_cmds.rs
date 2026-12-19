@@ -1485,7 +1485,11 @@ fn act_spec() -> CommandSpec {
          move: true}` after it when it went through: the move of the button in a world played in \
          turns (design/turns.md), which also runs the rules of what the command changed; \
          `back` returns to the menu this one was opened \
-         from, or closes it. Each change is the command, answered under `sent`.",
+         from, or closes it; `press` with `action` (a declared action's name) presses it for \
+         `for` (a character's id or name; left out, the character the window plays): in its \
+         input record, `actions` on (`sim.input`), as a tap of the action's key is, which a \
+         session of peers carries as every record does, and the window's next record turns off. \
+         Each change is the command, answered under `sent`.",
         vec![
             param(
                 "op",
@@ -1493,7 +1497,7 @@ fn act_spec() -> CommandSpec {
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
                  drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
                  language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
-                 volume, quit, restart, open, command or back.",
+                 volume, quit, restart, open, command, back or press.",
             )
             .required()
             .allowed(&[
@@ -1523,6 +1527,7 @@ fn act_spec() -> CommandSpec {
                 "open",
                 "command",
                 "back",
+                "press",
             ]),
             param(
                 "item",
@@ -1565,7 +1570,16 @@ fn act_spec() -> CommandSpec {
             param(
                 "action",
                 T::String,
-                "For rebind: the action's id as ui.state lists it.",
+                "For rebind: the action's id as ui.state lists it. For press: a declared \
+                 action's name, as a pack's controls file declares it (design/controls.md, A \
+                 pack's own actions).",
+            ),
+            param(
+                "for",
+                T::Entity,
+                "For press: the character the action is pressed for; left out, the character \
+                 the window plays (a session of peers': its own; else the first character of \
+                 the world).",
             ),
             param(
                 "key",

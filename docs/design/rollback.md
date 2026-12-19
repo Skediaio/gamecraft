@@ -250,10 +250,19 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 | frames that arrive twice or out of order: stale, not bad, and the same hash | `gamecraft-net` `tests/rollback.rs` |
 | a frame of unchanged input is a packet of 80 bytes as JSON (479 with a record) | `gamecraft-net` `tests/rollback.rs` |
 | a see-saw on a hinge, a ball dropped on it, two peers over a link of three frames with five frames of packets dropped: both peers and one session end on one hash, and the checkpoints are compared natively and as wasm | `gamecraft-wasmcheck` `rollback-seesaw` |
+| a page (the window's own frame loop, and the page itself in headless Chromium) and a native peer over a real relay with delay, jitter, loss and duplicates play the seesaw to its pinned hash, each confirmed through 180; a page that joins late replays to the head's hash and ends on the native peer's; a page of another world or of a taken seat is refused and shows why | `gamecraft` `tests/relay_page.rs`, `apps/gamecraft/browser-smoke/relay-smoke.mjs` (2026-12-19) |
 | the frame loop's rules: the delay (a record steps its tick as one session steps it), the prediction, the late input, the window, the ring, the refusals, the seats and the settings, the corrupted peer | `gamecraft-engine` `rollback` unit (12) |
 | a packet round-trips as JSON; bytes that are not one are refused, never a panic | `gamecraft-net` `rollback` unit |
 
 ## Limits and open
+
+- **A peer that is behind gives no input** (`CATCH_UP_BEHIND_TICKS`, two): beside a peer
+  that steps on regardless, a slow peer, a page on a software adapter, never plays (2026-12-19,
+  *As built: the page as a peer*). Until the engine takes input for the ticks a peer catches
+  up through, the fast peers pace themselves (`gamecraft-cli join --pace`); a native window
+  has no such pace yet.
+- **A page in a background tab pumps nothing**: its frames stop, and the others wait for its
+  inputs at the rollback window, naming it. The session has no idle timeout yet.
 
 - **Sockets and the handshake** *(planned)*: `net.open` listening, `net.join` connecting, the
   hello that states the engine, the build, the project's fingerprint and the delay, the
@@ -481,6 +490,141 @@ relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` a
 `net.peer.*` are refused, since the relay carries the packets and says who joined.
 `net.state` and `net.profile` answer with the peer's session. The CLI has `serve --relay
 --world WORLD`, and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`,
-`--script` or `--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
+`--pace`, `--script` or `--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
+
+## As built: the page as a peer (2026-12-19)
+
+**The page's WebSocket is a transport.** `crates/gamecraft-net/src/transport.rs` defines
+`Transport`, a [`Link`] that can say how it `ended()`, `close()` itself and what it `counters()`.
+The command line's `SocketLink` is one natively; the page's `WebLink` (`apps/gamecraft/src/
+web.rs`) is one over the browser's WebSocket, counting the bytes it gets and sends. A peer's
+end is made over any of them: `PeerSession::over(link, url, settings, seat, own, name,
+document)`, the one constructor, so the handshake, the replay of a late join, the packets and
+the hash checks are the same code natively and in wasm. What a relay needs to listen is
+native only (`relay.rs`'s listening half is gated); `Message`, `Script`, `Transport`,
+`PeerEvent`, `PeerSession` and `Phase` are on every target, and `cargo xtask wasm` checks the
+page's code as wasm32: L0 to L4 stay headless, the page's socket is the browser's and is
+opened only by the window.
+
+**The join.** A page opened with `?world=W&relay=ws://host:port/&seat=K&peers=N&name=X` loads
+the world and plays it on its own, and joins once its frames run steady, as a page that joins
+a server does: three frames in a row under half a second, or the twelfth frame. On a software
+adapter the first frame compiles the pipelines (55 to 150 seconds), and a page cannot pump a
+handshake before its clock runs. `?join-at=K` makes it join at its K-th frame instead,
+whatever the pace of its frames: for a test that must have the other peers in place first.
+Seat 0 runs `net.open {relay, peers, name}`, any other
+`net.join {url, seat, peers, name}` on the window's own session: the same commands as the
+command line's peer, so the same refusals with the same sentences. The page's link says the
+hello itself as the relay's card comes (`Transport::greet`, `apps/gamecraft/src/web.rs`): a
+relay refuses a connection that says none within `HELLO_WAIT_TICKS` (five seconds), less
+than a software adapter's frame, and a page pumps its link once a frame. The card is checked
+all the same when the page reads it, and the relay checks the hello. A page that played
+ticks before it joined starts over from tick 0, and says so. What the session says is shown
+on the page (the note under the canvas, `#gc-note`, kept as `window.__gcNote`) and laid open
+as JSON (`window.__gcNet`: the peer's `net.state` under `peer`, with `holding` and `hash`
+while the page holds at its tick, and `script`). A refusal at the handshake ends the session
+with its sentence on the page: the page is in no session again (`peer` is `null`) and goes
+on playing its own world. A wrong `?seat=`, `?peers=` or `?name=` is said before anything is
+opened, naming the parameter.
+
+**A script and a hold.** `?script=URL` gives the page a script, a JSON list of
+`{"tick": T, "input": {..}}`: the parameters of `sim.input` as they are, given before tick
+`T` steps (`crates/gamecraft-net/src/script.rs`, which the command line's `--script` reads
+too). The page's script names no `entity`: the window plays its seat's character, as a window
+that joined a server plays the seat's. Records of ticks that went by are dropped, never given:
+a late joiner stands ahead of the script's start. While the page follows a script, a frame
+plays its records instead of the keys; the keys are taken again when the script is done.
+`?ticks=N` holds the page at tick `N`: the step clock is not spent, nothing steps, but each
+frame still reads what came and sends the page's packets, so the others confirm the tick it
+stands on and its hash of that tick is checked against theirs. A window that serves or joined
+a server refuses a script (the world is the server's): `net.leave` first.
+
+**The oracles.** `apps/gamecraft/tests/relay_page.rs` plays the window's own code path
+(`Game`, `game/net.rs`, `game.rs`) as the page, with a native peer of the command line over a
+real relay:
+
+- the seesaw, over a relay of three ticks of delay, two of jitter, 10 % loss and 20 %
+  duplication: the page follows Bob's half of the scene (`?script=`, seat 1) and holds at
+  tick 180; the command line's peer follows Ann's (seat 0). Both end on the pinned hash
+  `138825fe3854d3c8`, each confirmed through 180 by the other (153 hash checks on the page,
+  21 rollbacks and 64 late inputs on the way);
+- a page that joins late: the native peer's session starts alone, the page played ten ticks
+  on its own, replays the confirmed ticks to the head's hash, catches up without input and
+  ends on the native peer's hash at tick 300, confirmed;
+- a script is kept while the page is idle or a peer, and refused while it serves;
+- a page of another world ends on the relay's card and a page asking a taken seat at its
+  hello, both told why in a line the page shows, in no session, playing on;
+- a slow page (frames of half a second) beside a native peer that steps on regardless gives
+  its script's records for a few ticks only: the engine keeps the last record for the ticks
+  it gave none, and its character walks on with it, never turning. The same peer with
+  `--pace 2` keeps the page never behind it, every record is given for its tick, and the
+  character ends where it does in a session of frames at sixty a second.
+
+`browser-smoke/relay-smoke.mjs` plays the same two scenes with the page itself in headless
+Chromium on WebGPU (`--software-gpu`: SwiftShader) over the scene files that test keeps in
+`out/relay-page/`: the seesaw to the pinned hash with the page as a peer and a native peer,
+and a late-joining page that ends on the native peer's hash at tick 60, both with the native
+peer paced (`--pace 2`). For the late join the page joins at its thirtieth frame
+(`?join-at=30`) and the native peer starts at the page's twenty-sixth, so the native peer's
+hello is first and the relay starts without the page; when the page's frames are quick by
+then the smoke slows the page's code fifty times (the debugger's CPU throttle) until it
+joined. It writes
+`out/window-browser-relay-seesaw.png` and `out/window-browser-relay-late.png`.
+
+**A slow peer needs a paced one.** A peer gives no input while it is behind the present of
+the others by more than `CATCH_UP_BEHIND_TICKS` (two): it catches up first, two ticks a
+frame without input, and the engine keeps the last record it gave for a tick it gave none.
+A peer at sixty ticks a second keeps a slow one there for good: the first browser run of the
+seesaw (a frame every 1.7 seconds beside the command line's peer) ended on another hash on
+both peers, 193 checks matched and no rollback, because the page's script was given for a
+few ticks only and its character went on with the last record. The window steps at most
+four ticks a frame, whatever its frame's length, so a page below fifteen frames a second
+cannot keep up with sixty ticks a second by itself. `gamecraft-cli join --pace N` steps only
+while no peer stands more than `N` ticks behind it (`Rollback::furthest_behind`: a peer that
+sent nothing yet stands at the tick the session started from), so the session plays at the
+slow peer's pace. `N` is two in practice, the threshold itself: with `0` the paced peer is
+never ahead of the slowest, but then it trails a page that bursts four ticks a frame, is
+behind the present itself, and drops its own script's records while it catches up (the
+seesaw's second browser run ended on another hash for that). The browser smoke and the
+pacing test use two; a native window beside a slow page needs the same pace until the engine
+lets a peer that catches up give its input (*Limits and open*).
+
+## A game on the peer mode (2026-12-19)
+
+**Kindle Isle** (`examples/kindle-isle`, its README; `decisions.md`, 2026-12-19) is the first game
+played in the peer mode: two players on an island at dusk, each carrying lanterns to the three
+braziers of their side; a fumble (a jump, a bump at a run) is a capability of the `throw` block
+(`design/physics.md`, *A fumble*). What it proves of the mode:
+
+- **A round begins by itself.** A session of peers steps from tick 0 with nobody pressing Play,
+  so the game's clock (`phase` 0 for two seconds, then the round) is a script of the world, and
+  the window draws no menu while it waits for the relay's start: a start menu whose condition
+  holds would open again over the wait.
+- **The same inputs, three ways.** `tools/make_playthrough.py` writes one list of inputs as a
+  one-session playthrough (`playthrough.json`, each input given the tick before the tick it
+  steps) and as the records of the two seats (`plans/seat0.json` Liese's, `plans/seat1.json`
+  Senne's, each two ticks before that: a record sent at frame *f* is for tick *f + 2*, the
+  input delay). One session ends on the hash `b669103ba0c9cfae` at tick 1440, 3 to 1 (it was
+  `89dc7a18364c3f6f` until 2026-12-19, when the game's world got its models, its lantern prefab,
+  its bowls and flames and its rematch action; stepped tick by tick with the same records, the
+  old world and the new one light the same brazier at the same tick); two
+  headless peers over a relay with three to five ticks of delay, a tenth of loss and a
+  fiftieth of duplication end on it too, the one with 7 rollbacks, the other with 20
+  (`apps/gamecraft-cli/tests/kindle_isle.rs`); the wasm scenario `kindle-isle-round` pins it natively
+  and as wasm.
+- **Two windows by the game's own buttons.** The start menu's *Host at a relay* (`net.open
+  {relay, peers: 2, name: Liese, entities: ["Liese"]}`) and *Join a relay* (`net.join {url,
+  seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
+  follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
+  the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU). The same
+  file joins a window the way a page does (`?relay=`): the join closes the start menu and the
+  wait shows the world, on every target since the page is a peer's end.
+- **The relay's address is the game's, and it is told the game.** The start menu names
+  `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
+  --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
+  `--world` the folder both windows open, the relay seats them and would refuse a peer of
+  another world before its hello (`a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows`,
+  in the same file).
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs
+[`Link`]: ../../crates/gamecraft-net/src/link.rs

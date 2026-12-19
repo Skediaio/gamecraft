@@ -218,6 +218,7 @@ fn the_list_prints_the_games_of_the_repository_one_line_each() {
             "hud-demo",
             "inventory-demo",
             "tumble",
+            "kindle-isle",
             "skyllop",
             "burrow-keeper",
             "mirror-garden",

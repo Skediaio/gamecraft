@@ -494,6 +494,61 @@ fn a_stranger_whose_hello_is_the_first_is_refused_by_the_relay_told_the_world() 
     );
 }
 
+/// `--net ADDR` is the address the relay listens on. A game's start menu names it (Kindle Isle's
+/// says `ws://127.0.0.1:7100/`), so a relay given an address is found there, and one given an
+/// address somebody listens on says so instead of relaying elsewhere. (`--relay` was parsed
+/// as a flag with a value until 2026-12-19, and it swallowed `--net`: every relay listened on
+/// a port of the system's choice.)
+#[test]
+fn a_relay_listens_on_the_address_it_is_given() {
+    let temp = Temp::new("net-relay-address");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let world = file.to_str().unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    let taken = run(&[
+        "serve",
+        "--relay",
+        "--world",
+        world,
+        "--net",
+        &format!("127.0.0.1:{port}"),
+        "--ticks",
+        "5",
+    ]);
+    assert!(
+        taken.code != 0,
+        "a relay listened on a port somebody holds: {}{}",
+        taken.out,
+        taken.err
+    );
+    assert!(
+        taken
+            .err
+            .contains(&format!("cannot relay on 127.0.0.1:{port}")),
+        "{}",
+        taken.err
+    );
+    drop(probe);
+    let ran = run(&[
+        "serve",
+        "--relay",
+        "--world",
+        world,
+        "--net",
+        &format!("127.0.0.1:{port}"),
+        "--ticks",
+        "5",
+    ]);
+    assert!(ran.code == 0, "{}{}", ran.out, ran.err);
+    assert!(
+        ran.err.contains(&format!("on ws://127.0.0.1:{port}/")),
+        "{}",
+        ran.err
+    );
+}
+
 #[test]
 fn a_late_joiner_replays_the_confirmed_ticks_and_ends_on_the_others_hash() {
     let temp = Temp::new("net-relay-late");

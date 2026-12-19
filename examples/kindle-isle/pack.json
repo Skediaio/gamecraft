@@ -1,0 +1,156 @@
+{
+  "gamecraft_pack": 1,
+  "id": "kindle-isle",
+  "name": "Kindle Isle",
+  "version": "0.1.0",
+  "worlds": [
+    "island"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/kindle-isle.json"
+    ],
+    "default": "kindle-isle"
+  },
+  "sounds": {
+    "events": {
+      "kindle_isle.take": {
+        "loudness_db": 80.0,
+        "layers": [
+          {
+            "name": "take",
+            "files": [
+              "assets/audio/take.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.drop": {
+        "loudness_db": 86.0,
+        "layers": [
+          {
+            "name": "drop",
+            "files": [
+              "assets/audio/drop.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.land": {
+        "loudness_db": 92.0,
+        "layers": [
+          {
+            "name": "land",
+            "files": [
+              "assets/audio/land.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.throw": {
+        "loudness_db": 84.0,
+        "layers": [
+          {
+            "name": "throw",
+            "files": [
+              "assets/audio/throw.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.lit": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "lit",
+            "files": [
+              "assets/audio/lit.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.won": {
+        "loudness_db": 100.0,
+        "layers": [
+          {
+            "name": "won",
+            "files": [
+              "assets/audio/won.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.lost": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "lost",
+            "files": [
+              "assets/audio/lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "kindle_isle.draw": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "draw",
+            "files": [
+              "assets/audio/draw.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

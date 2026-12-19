@@ -13,28 +13,28 @@
 //! - A joined window runs no world command of its own: it asks the server
 //!   ([`Remote`]) and the answer comes back on its control channel.
 //! - `net.open {relay}` and `net.join {url, seat, peers}` make the window a peer of a
-//!   session of peers at a relay (`docs/design/rollback.md`, *The relay*; native only, a
-//!   page's WebSocket is not a peer's end yet): one [`PeerSession`], pumped by the window's
-//!   own thread around its steps as a server is, with a clock of its own (the link's time is
-//!   wall time in ticks, not the session's tick, which stands still until the relay says
-//!   start). The window plays its character as ever; the engine's session exchanges the
-//!   records.
+//!   session of peers at a relay (`docs/design/rollback.md`, *The relay*): one
+//!   [`PeerSession`] over the window's connection (a socket natively, the page's WebSocket in
+//!   a browser, both behind [`Transport`]), pumped by the window around its steps as a server
+//!   is, with a clock of its own (the link's time is wall time in ticks, not the session's
+//!   tick, which stands still until the relay says start). The window plays its character as
+//!   ever, follows a script while it has one (`Game::follow_script`), and holds at a tick
+//!   when it is asked to (`Game::hold_at`); the engine's session exchanges the records.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::Follow;
 use super::{Game, postures};
 use gamecraft_automation::{NetBackend, Remote};
 use gamecraft_engine::Session;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_net::Epoch;
-#[cfg(not(target_arch = "wasm32"))]
-use gamecraft_net::PeerSession;
 use gamecraft_net::{
-    ClientState, Exact, Hello, Link, NetClient, NetError, Plan, Pose, Predictor, Role, engine,
-    fingerprint, target,
+    ClientState, Exact, Hello, NetClient, NetError, PeerSession, Plan, Pose, Predictor, Role,
+    Script, Transport, engine, fingerprint, target,
 };
 use gamecraft_world::{EntityId, World};
 use serde_json::{Map, Value, json};
@@ -91,61 +91,13 @@ enum Step {
     Left,
 }
 
-/// What a joined window needs of its connection besides the packets: why it ended, and
-/// closing it. A socket and the page's WebSocket each are one.
-pub(crate) trait Transport: Link {
-    /// Why the connection ended, when it did: `None` while it stands.
-    fn ended(&self) -> Option<String>;
-
-    /// Closes the connection; an error says why it could not.
-    fn close(&mut self) -> Result<(), NetError>;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Transport for gamecraft_net::SocketLink {
-    fn ended(&self) -> Option<String> {
-        if !self.closed() {
-            return None;
-        }
-        Some(match self.ending() {
-            Some(gamecraft_net::Ending::Closed(Some((code, reason)))) => {
-                format!("the server closed the connection (code {code}, {reason})")
-            }
-            // As a browser reports a close frame without a status: 1005.
-            Some(gamecraft_net::Ending::Closed(None)) => {
-                "the server closed the connection (code 1005, )".to_string()
-            }
-            Some(gamecraft_net::Ending::Lost) | None => {
-                "the connection to the server was lost".to_string()
-            }
-        })
-    }
-
-    fn close(&mut self) -> Result<(), NetError> {
-        gamecraft_net::SocketLink::close(self);
-        Ok(())
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Transport for crate::web::WebLink {
-    fn ended(&self) -> Option<String> {
-        crate::web::WebLink::ended(self)
-    }
-
-    fn close(&mut self) -> Result<(), NetError> {
-        crate::web::WebLink::close(self)
-    }
-}
-
-/// The window's part in the network session: none, a server, or a client.
+/// The window's part in the network session: none, a server, a peer, or a client.
 #[derive(Default)]
 enum State {
     #[default]
     Idle,
     #[cfg(not(target_arch = "wasm32"))]
     Serving(Box<gamecraft_net::Serving>),
-    #[cfg(not(target_arch = "wasm32"))]
     Peers(Box<PeerSession>),
     Joined(Box<Joined>),
 }
@@ -159,7 +111,6 @@ pub(crate) struct Net {
     now: Rc<Cell<u64>>,
     /// The ticks of wall time since the window became a peer at a relay, a frame's worth a
     /// frame: the link's time while it is one ([`PeerSession`]).
-    #[cfg(not(target_arch = "wasm32"))]
     peer_now: Rc<Cell<u64>>,
     /// The tokens that return this window to the seats it held, by seat.
     tokens: Rc<RefCell<BTreeMap<u32, u64>>>,
@@ -247,7 +198,6 @@ impl Net {
         Net {
             state: Rc::default(),
             now: Rc::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             peer_now: Rc::default(),
             tokens: Rc::default(),
             watching: Rc::default(),
@@ -276,21 +226,14 @@ impl Net {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Peers(_) | State::Joined(_) => false,
             #[cfg(target_arch = "wasm32")]
-            State::Idle | State::Joined(_) => false,
+            State::Idle | State::Peers(_) | State::Joined(_) => false,
         }
     }
 
-    /// Whether the window is a peer of a session of peers at a relay (native only: a page's
-    /// WebSocket is no peer's end yet).
+    /// Whether the window is a peer of a session of peers at a relay (a native window over
+    /// its socket, a page over its WebSocket).
     pub(crate) fn peering(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            matches!(&*self.state.borrow(), State::Peers(_))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
+        matches!(&*self.state.borrow(), State::Peers(_))
     }
 
     /// Whether the window joined a session as a client.
@@ -316,7 +259,7 @@ impl Net {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Serving(_) | State::Peers(_) => own(),
             #[cfg(target_arch = "wasm32")]
-            State::Idle => own(),
+            State::Idle | State::Peers(_) => own(),
         }
     }
 
@@ -327,8 +270,19 @@ impl Net {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Serving(_) | State::Peers(_) => None,
             #[cfg(target_arch = "wasm32")]
-            State::Idle => None,
+            State::Idle | State::Peers(_) => None,
         }
+    }
+
+    /// What the page shows of a peer's session (`window.__gcNet`'s `peer`): what the engine's
+    /// session knows and the connection's state, as `net.state` lays them together, without
+    /// the hash (the window's brief adds it while it holds). `None` in no session of peers.
+    pub(crate) fn peer_brief(&self, session: &Session) -> Option<Value> {
+        let state = self.state.borrow();
+        let State::Peers(peer) = &*state else {
+            return None;
+        };
+        Some(peer.state_json(session))
     }
 }
 
@@ -342,7 +296,6 @@ impl NetBackend for Net {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             State::Serving(server) => Ok(server.state_json()),
-            #[cfg(not(target_arch = "wasm32"))]
             State::Peers(peer) => Ok(peer.link_json()),
             State::Joined(joined) => Ok(joined.client.state_json()),
         }
@@ -409,7 +362,6 @@ impl NetBackend for Net {
             (State::Serving(_), _) => {
                 Err("this window serves a session already; net.leave stops it first".to_string())
             }
-            #[cfg(not(target_arch = "wasm32"))]
             (State::Peers(_), _) => Err(
                 "this window is a peer of a session already; net.leave ends it first".to_string(),
             ),
@@ -467,7 +419,6 @@ impl NetBackend for Net {
         Ok(answer)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn peers(
         &mut self,
         url: &str,
@@ -482,16 +433,12 @@ impl NetBackend for Net {
                 "this window is a peer of a session already; net.leave ends it first".to_string(),
             );
         }
-        let peer = PeerSession::connect(
-            url,
-            *settings,
-            seat,
-            own,
-            name,
-            document,
-            u64::from(std::process::id()),
-        )
-        .map_err(|e| format!("cannot reach the relay at {url}: {e}"))?;
+        // The connection is the window's ([`open_link`]): a socket natively, the page's
+        // WebSocket in a browser. A socket's connect returns once the handshake is done; a
+        // page's does not wait, and what it writes goes out once the browser connected.
+        let link = open_link(url).map_err(|e| format!("cannot reach the relay at {url}: {e}"))?;
+        let peer = PeerSession::over(link, url, *settings, seat, own, name, document)
+            .map_err(|e| format!("cannot meet the relay at {url}: {e}"))?;
         let answer = json!({
             "role": "peer",
             "mode": "relay",
@@ -504,7 +451,6 @@ impl NetBackend for Net {
         Ok(answer)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn linked(&self) -> bool {
         self.peering()
     }
@@ -513,7 +459,6 @@ impl NetBackend for Net {
         let mut state = self.state.borrow_mut();
         match &mut *state {
             State::Idle => Err("this window is in no network session to leave".to_string()),
-            #[cfg(not(target_arch = "wasm32"))]
             State::Peers(peer) => {
                 peer.leave();
                 *state = State::Idle;
@@ -568,7 +513,6 @@ impl NetBackend for Net {
                     "seats": seats,
                 }))
             }
-            #[cfg(not(target_arch = "wasm32"))]
             State::Peers(peer) => Ok(peer.link_profile()),
             State::Joined(joined) => Ok(joined.profile()),
         }
@@ -1186,16 +1130,7 @@ fn client_state_name(state: ClientState) -> &'static str {
 impl Net {
     /// Whether the window takes part in a network session, as a server or as a client.
     pub(crate) fn busy(&self) -> bool {
-        self.serving() || self.joined() || {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.peering()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
-        }
+        self.serving() || self.joined() || self.peering()
     }
 
     /// Where the client shows every entity it holds, at its render tick: the proxies a
@@ -1213,7 +1148,7 @@ impl Net {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Serving(_) | State::Peers(_) => Vec::new(),
             #[cfg(target_arch = "wasm32")]
-            State::Idle => Vec::new(),
+            State::Idle | State::Peers(_) => Vec::new(),
         }
     }
 
@@ -1238,7 +1173,7 @@ impl Game {
         self.net.serving()
     }
 
-    /// Whether the window is a peer of a session of peers at a relay (native only).
+    /// Whether the window is a peer of a session of peers at a relay.
     pub(super) fn peering(&self) -> bool {
         self.net.peering()
     }
@@ -1259,7 +1194,6 @@ impl Game {
     /// replayed, the peers' packets come in) and what it said is told. `false` when nothing
     /// steps this frame: before the relay says start, or once the session ended (then
     /// `net.leave` ran and the reason was told).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn peer_frame_begin(&mut self, frame_s: f64) -> bool {
         let now = self
             .net
@@ -1276,7 +1210,7 @@ impl Game {
         };
         let mut ended = false;
         for event in &events {
-            self.told.push(event.line());
+            self.tell_peer(event.line());
             ended |= event.ends();
         }
         if ended {
@@ -1287,8 +1221,47 @@ impl Game {
         self.peer_runs()
     }
 
+    /// Whether the window is a peer at a relay whose session did not start yet: it waits for
+    /// the relay to say start (the others to come, or the relay's wait to end), and nothing
+    /// steps.
+    pub(super) fn waiting_for_relay(&self) -> bool {
+        self.peering() && !self.peer_runs()
+    }
+
+    /// Makes the window play the first character its seat plays in the session of peers, when
+    /// it follows one that is not its seat's: a window follows the first character by id, and
+    /// in a game whose second seat plays the second character that is the other player's. A
+    /// page is a peer's end too (its WebSocket, a `Transport`), so it is every target's.
+    fn follow_own(&mut self) {
+        let owns = |id: EntityId| {
+            self.session()
+                .rollback()
+                .is_some_and(|rollback| rollback.owns(id))
+        };
+        let Some(own) = self
+            .session()
+            .rollback()
+            .and_then(|rollback| rollback.own().first().copied())
+        else {
+            return;
+        };
+        if self.player().is_some_and(owns) {
+            return;
+        }
+        let Some(name) = self
+            .session()
+            .current_world()
+            .entity(own)
+            .map(|entity| entity.name.clone())
+        else {
+            return;
+        };
+        self.follow = Follow::Named(name);
+        self.player_stale = true;
+        self.refresh_player();
+    }
+
     /// Whether the peer's session runs: a tick a frame steps from here on.
-    #[cfg(not(target_arch = "wasm32"))]
     fn peer_runs(&self) -> bool {
         match &*self.net.state.borrow() {
             State::Peers(peer) => peer.running(),
@@ -1299,7 +1272,6 @@ impl Game {
     /// After a step of a peer's tick `at`: its packets go to the relay for their seats, and
     /// a late joiner's records go out a chunk a frame. A connection that ended ends the
     /// session, told why.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn peer_after_step(&mut self) {
         let now = self.net.peer_now.get();
         let after = {
@@ -1310,7 +1282,7 @@ impl Game {
             }
         };
         if let Some(why) = after {
-            self.told.push(format!(
+            self.tell_peer(format!(
                 "The connection to the relay ended ({why}); the session of peers is left \
                  here, and the world goes on as it stands"
             ));
@@ -1326,7 +1298,6 @@ impl Game {
             State::Idle => None,
             #[cfg(not(target_arch = "wasm32"))]
             State::Serving(_) => Some("server"),
-            #[cfg(not(target_arch = "wasm32"))]
             State::Peers(_) => Some("peer"),
             State::Joined(_) => Some("client"),
         }
@@ -1361,7 +1332,7 @@ impl Game {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Serving(_) | State::Peers(_) => Value::Null,
             #[cfg(target_arch = "wasm32")]
-            State::Idle => Value::Null,
+            State::Idle | State::Peers(_) => Value::Null,
         }
     }
 
@@ -1383,6 +1354,8 @@ impl Game {
         // Wrong, it is refused wherever the window is, naming its step, and kept nowhere.
         Plan::from_json(plan).map_err(|e| e.to_string())?;
         *self.net.plan.borrow_mut() = Some(plan.clone());
+        // A plan and a script are each other's alternative: the one kept is the one followed.
+        self.script = None;
         let mut state = self.net.state.borrow_mut();
         match &mut *state {
             State::Idle => Ok(()),
@@ -1395,7 +1368,6 @@ impl Game {
                         .to_string(),
                 )
             }
-            #[cfg(not(target_arch = "wasm32"))]
             State::Peers(_) => {
                 *self.net.plan.borrow_mut() = None;
                 Err(
@@ -1429,7 +1401,138 @@ impl Game {
                 .unwrap_or(Value::Null),
             #[cfg(not(target_arch = "wasm32"))]
             State::Serving(_) | State::Peers(_) => Value::Null,
+            #[cfg(target_arch = "wasm32")]
+            State::Peers(_) => Value::Null,
         }
+    }
+
+    /// Follows `script` as a peer of a session of peers at a relay: a list of `{tick, input}`
+    /// records of the character the window plays, given before the tick (`gamecraft_net::Script`,
+    /// the command line's `--script FILE`, the page's `?script=<url>`), what an agent playing
+    /// this seat does. While the window has a script its input is the script's (the keys are
+    /// not read) and its record is sent whatever it is, as a recording that plays; once it has
+    /// no record for a tick any more, or when the session is left, the keys are back. A window
+    /// in no session keeps the script until it becomes a peer (a page reads its `?script=`
+    /// before it joins, once its frames run steady), a window that serves or joined a server
+    /// refuses one, and a window with a plan follows no script ([`Game::follow_plan`]). A
+    /// script that is not one names its record and changes nothing.
+    pub fn follow_script(&mut self, script: &Value) -> Result<(), String> {
+        // Wrong, it is refused wherever the window is, naming its record, and kept nowhere.
+        Script::from_json(script).map_err(|e| e.to_string())?;
+        let state = self.net.state.borrow();
+        match &*state {
+            State::Idle | State::Peers(_) => {
+                *self.net.plan.borrow_mut() = None;
+                self.script = Some(script.clone());
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            State::Serving(_) => Err(
+                "this window serves the session and follows no script; a script is followed by \
+                 a window that is a peer of a session at a relay (net.leave, then net.open or \
+                 net.join)"
+                    .to_string(),
+            ),
+            State::Joined(_) => Err(
+                "this window joined a server and follows no script; a script is followed by a \
+                 window that is a peer of a session at a relay (net.leave, then net.open or net.\
+                 join)"
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Steps the session of peers `tick` ticks and then holds: the window's simulation stands
+    /// at the tick, its hash of the tick is read ([`Game::net_brief`]'s `peer.hash`) and its
+    /// packets keep going to the relay, so the others confirm the tick (the command line's
+    /// `--ticks N`, the page's `?ticks=N`). `None` holds at no tick. A window that is no peer
+    /// holds nothing, and a script with a record past the tick ends there anyway: the hold is
+    /// the end of a script's run. A late joiner replays past the tick without holding and
+    /// holds at it once it is reached.
+    pub fn hold_at(&mut self, tick: Option<u64>) {
+        self.hold = tick;
+    }
+
+    /// Makes the window a peer of a session of peers at the relay `url`
+    /// (`docs/design/rollback.md`, *The relay*): the page's `?relay=ws://host:port&seat=K&peers=N&
+    /// name=X`. Seat 0 opens the session (`net.open {relay: url, peers, name}`), any other
+    /// joins it (`net.join {url: relay, seat, peers, name}`); both give the window the
+    /// character `seat` of its world to play. A world that stepped starts over from tick 0, as
+    /// every peer starts the same world there (a page plays its own world while its frames
+    /// become steady). The same handshake as the command line, and the same refusals, each an
+    /// error saying what to change.
+    pub fn join_peers(&mut self, url: &str, seat: u8, peers: u8, name: &str) -> Result<(), String> {
+        let played = self.session().live().map_or(0, |sim| sim.tick());
+        if played > 0 {
+            if let Err(e) = self.session_mut().run("sim.stop", &json!({})) {
+                return Err(format!(
+                    "the world played {played} ticks and cannot start over to join the session \
+                     of peers: {e}"
+                ));
+            }
+            self.start();
+            self.told.push(format!(
+                "The world played {played} ticks on its own; it starts over from tick 0 to join \
+                 the session of peers"
+            ));
+        }
+        let joined = if seat == 0 {
+            self.run_line(&json!({
+                "id": 0,
+                "method": "engine.execute",
+                "params": {"command": "net.open", "params": {"relay": url, "peers": peers, "name": name}}
+            }))
+        } else {
+            self.run_line(&json!({
+                "id": 0,
+                "method": "engine.execute",
+                "params": {"command": "net.join", "params": {"url": url, "seat": seat, "peers": peers, "name": name}}
+            }))
+        };
+        joined.map(|_| {
+            // The seat's character is the window's player, as a server's seat gives one.
+            let own = self
+                .session()
+                .rollback()
+                .and_then(|rollback| rollback.own().first().copied());
+            if own != self.own {
+                self.own = own;
+                self.sent = None;
+                self.player_stale = true;
+            }
+        })
+    }
+
+    /// Where the script this window follows stands ([`Game::follow_script`]): `Null` when it
+    /// has none; else `{records, given, next_tick, last_tick, done}`. A record of a tick
+    /// that went by counts as given, and at the tick the window holds at the script is done:
+    /// a record is given before its tick steps, and none steps there any more.
+    pub fn script_state(&self) -> Value {
+        self.script
+            .as_ref()
+            .and_then(|script| Script::from_json(script).ok())
+            .map(|script| {
+                let tick = self.session().live().map_or(0, |sim| sim.tick());
+                let mut script = script;
+                script.seek(tick);
+                if self.hold.is_some_and(|held| tick >= held) {
+                    script.seek(tick.saturating_add(1));
+                }
+                script.state_json()
+            })
+            .unwrap_or(Value::Null)
+    }
+
+    /// The records of the script for the tick the window's simulation is about to step: an
+    /// empty list for a tick without one. `None` without a script.
+    pub(super) fn script_input(&mut self) -> Option<Vec<Value>> {
+        let script = self.script.as_ref()?;
+        let mut script = Script::from_json(script).ok()?;
+        let next = self
+            .session()
+            .live()
+            .map_or(1, |sim| sim.tick().saturating_add(1));
+        Some(script.records_for(next))
     }
 
     /// What the client of the network session this window joined holds of the moving entities,
@@ -1448,7 +1551,7 @@ impl Game {
             #[cfg(not(target_arch = "wasm32"))]
             State::Idle | State::Serving(_) | State::Peers(_) => None,
             #[cfg(target_arch = "wasm32")]
-            State::Idle => None,
+            State::Idle | State::Peers(_) => None,
         }
     }
 
@@ -1610,6 +1713,8 @@ impl Game {
             State::Idle => None,
             #[cfg(not(target_arch = "wasm32"))]
             State::Serving(_) | State::Peers(_) => None,
+            #[cfg(target_arch = "wasm32")]
+            State::Peers(_) => None,
         };
         // It returns as a window that joins: its hello promises the fingerprint of the
         // document it opened with, and the client starts from it, as one that joins does.
@@ -1781,8 +1886,6 @@ impl Game {
             self.told
                 .push("Left the session of peers; the world goes on here as it stands".to_string());
         }
-        // Only a native window is a peer at a relay (`NetBackend::peers` is native).
-        #[cfg(not(target_arch = "wasm32"))]
         if !was_peering && self.peering() {
             // A peer steps for the others, whatever menu was open: Play starts it.
             if self.menu_open() {
@@ -1792,6 +1895,7 @@ impl Game {
             if !self.session().is_playing() {
                 self.start();
             }
+            self.follow_own();
             let (seat, url) = match &*self.net.state.borrow() {
                 State::Peers(peer) => (peer.seat(), peer.url().to_string()),
                 _ => (0, String::new()),

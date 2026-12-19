@@ -1,5 +1,5 @@
-//! Menus as data, on the host's side (`docs/design/ui.md`): `ui.act` with `open`, `command`
-//! and `back` on the data menus; a rebinding through `ui.act` reaches `input.actions` and the
+//! Menus as data, on the host's side (`docs/design/ui.md`): `ui.act` with `open`, `command`,
+//! `back` and `press` on the data menus; a rebinding through `ui.act` reaches `input.actions` and the
 //! rows are named by key; `view.render` with any menu's id; a pack's menu replaces the
 //! engine's, and a `command` button the host does not have refuses the project.
 
@@ -14,7 +14,7 @@
 
 use crate::common;
 
-use common::{err, host, host_in, host_with_pictures, ok};
+use common::{TempDir, err, host, host_in, host_with_pictures, ok};
 use gamecraft_automation::Host;
 use serde_json::{Value, json};
 use std::fs;
@@ -667,4 +667,136 @@ fn gameover_screen_menu() -> gamecraft_project::menu::Catalog {
         )],
     );
     catalog
+}
+
+/// A project whose pack declares one action (`again`, Enter) and whose world has two
+/// characters on flat ground: Scout first.
+fn pressing_host(dir: &TempDir) -> Host {
+    let mut h = host_in(dir);
+    ok(&mut h, "file.new", json!({"name": "Press", "seed": 3}));
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "press", "id": "press", "name": "Press"}),
+    );
+    fs::write(
+        dir.path().join("press").join("controls.json"),
+        r#"{"gamecraft_controls": 1, "actions": [{"name": "again", "kind": "button", "label": "Again",
+        "bindings": [{"input": "Enter"}]}]}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "press"}));
+    assert_eq!(opened["warnings"], json!([]), "{opened}");
+    for (name, x) in [("Scout", 0.0), ("Guide", 3.0)] {
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": name, "position": [x, 0.0, 0.0], "components": [{"type": "character"}]}),
+        );
+    }
+    ok(&mut h, "sim.start", json!({}));
+    h
+}
+
+/// The actions on for the character `name` in `sim.state`.
+fn actions_of(h: &mut Host, name: &str) -> Value {
+    let state = ok(h, "sim.state", json!({}));
+    let some = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {state}"))
+        .clone();
+    some.get("actions").cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_press_button_turns_a_declared_action_on_in_the_record_of_the_player() {
+    let dir = TempDir::new("menu-press");
+    let mut h = pressing_host(&dir);
+    h.session_mut().set_menus(command_menu("x", "view.set"));
+    ok(&mut h, "ui.open", json!({"menu": "x"}));
+    let ids = ok(&mut h, "world.inspect", json!({"entities": true}));
+    let id = |name: &str| {
+        ids["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+    let (scout, guide) = (id("Scout"), id("Guide"));
+    // For the window's own character when the button names none: the first character of the
+    // world; the record carries the action as a tap of its key makes it.
+    let answer = act(&mut h, json!({"op": "press", "action": "again"}));
+    assert_eq!(answer["sent"][0]["command"], json!("sim.input"), "{answer}");
+    assert_eq!(
+        answer["sent"][0]["ok"],
+        json!(true),
+        "{}",
+        answer["sent"][0]["error"]
+    );
+    assert_eq!(answer["sent"][0]["params"]["entity"], scout);
+    assert_eq!(
+        answer["sent"][0]["params"]["actions"],
+        json!({"again": true})
+    );
+    assert_eq!(answer["refusal"], Value::Null, "{answer}");
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    assert_eq!(actions_of(&mut h, "Scout"), json!({"again": 1.0}));
+    assert_eq!(actions_of(&mut h, "Guide"), Value::Null);
+    // Named, by name or by id: the other character.
+    for who in [json!("Guide"), guide.clone()] {
+        let answer = act(
+            &mut h,
+            json!({"op": "press", "action": "again", "for": who}),
+        );
+        assert_eq!(answer["sent"][0]["params"]["entity"], guide, "{who}");
+        assert_eq!(answer["refusal"], Value::Null);
+    }
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    assert_eq!(actions_of(&mut h, "Guide"), json!({"again": 1.0}));
+    // The window's next record replaces the set, as every record does: its press is a tick.
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Scout", "actions": {}}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 1}));
+    assert_eq!(actions_of(&mut h, "Scout"), Value::Null);
+    assert_eq!(actions_of(&mut h, "Guide"), json!({"again": 1.0}));
+    // An action nobody declared is an error naming it; nothing is sent.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "press", "action": "nobody_declared_this"}),
+    );
+    assert!(
+        e.contains("`action`") && e.contains("unknown action `nobody_declared_this`"),
+        "{e}"
+    );
+    assert_eq!(actions_of(&mut h, "Guide"), json!({"again": 1.0}));
+    // A character that is not one, and an id that is not whole, name the parameter.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "press", "action": "again", "for": "Nobody"}),
+    );
+    assert!(e.contains("`for`") && e.contains("Nobody"), "{e}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "press", "action": "again", "for": 2.5}),
+    );
+    assert!(e.contains("`for`") && e.contains("2.5"), "{e}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "press", "action": "Rematch"}),
+    );
+    assert!(e.contains("`action` is \"Rematch\""), "{e}");
+    let e = err(&mut h, "ui.act", json!({"op": "press"}));
+    assert!(e.contains("`action` is needed"), "{e}");
 }

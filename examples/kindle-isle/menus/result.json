@@ -1,0 +1,80 @@
+{
+  "gamecraft_menu": 1,
+  "id": "result",
+  "pause": false,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 3
+  },
+  "screens": [
+    {
+      "id": "result",
+      "card": true,
+      "tint": {
+        "bind": "var.winner",
+        "colors": {
+          "Liese": [0.45, 0.78, 1.0],
+          "Senne": [1.0, 0.56, 0.36]
+        },
+        "else": [0.3, 0.31, 0.36]
+      },
+      "title": {
+        "key": "kindle_isle.result_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "score",
+              "id": "score",
+              "of": 3,
+              "lit": "icons/brazier-lit.png",
+              "dark": "icons/brazier-dark.png",
+              "sides": [
+                {"name": {"key": "kindle_isle.liese"}, "color": [0.45, 0.78, 1.0], "bind": "var.score_w"},
+                {"name": {"key": "kindle_isle.senne"}, "color": [1.0, 0.56, 0.36], "bind": "var.score_e"}
+              ]
+            },
+            {
+              "kind": "text",
+              "id": "won",
+              "when": {"var": "winner", "op": "!=", "value": "none"},
+              "text": {
+                "key": "kindle_isle.result_line",
+                "args": {
+                  "winner": {"bind": "var.winner"}
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "draw",
+              "when": {"var": "winner", "op": "==", "value": "none"},
+              "text": {
+                "key": "kindle_isle.result_draw"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "again",
+            "text": {"key": "kindle_isle.rematch"},
+            "act": {"op": "press", "action": "rematch"}
+          },
+          {
+            "kind": "button",
+            "id": "menu",
+            "text": {"key": "kindle_isle.to_menu"},
+            "act": {"op": "restart"}
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_project::menu::{MenuOp, MenuView};
+use gamecraft_world::EntityId;
 use serde_json::{Value, json};
 
 impl Host {
@@ -225,6 +226,42 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
                 sent_out.push(entry);
                 host.session_mut().menu_refusal(error);
             }
+        }
+        // A declared action pressed for the character the button names (`for`: its id or
+        // name), else the one this host plays: in its record as a tap of the action's key is
+        // (`sim.input`, `actions` on), which a session of peers carries as every record does;
+        // the window's next record turns it off. An action nobody declared is an error naming
+        // it.
+        MenuOp::Press { action, who } => {
+            // An action the controls do not have cannot be pressed; `sim.input` itself checks
+            // a name's shape only.
+            if host.controls().action(&action).is_none() {
+                return Err(format!("`action`: {}", unknown_action(&action)));
+            }
+            let bad = "`for` is {other}; it is the character's id or name, or null for the one \
+                       the window plays";
+            let who = match who {
+                None => host.session().pressed_for(),
+                Some(Value::Number(id)) => match id.as_u64() {
+                    Some(id) => Some(EntityId(id)),
+                    None => return Err(bad.replace("{other}", &id.to_string())),
+                },
+                Some(Value::String(name)) => match host.session().current_world().find(&name) {
+                    Ok(id) => Some(id),
+                    Err(why) => return Err(format!("`for`: {why}")),
+                },
+                Some(other) => return Err(bad.replace("{other}", &other.to_string())),
+            };
+            let Some(who) = who else {
+                return Err("no character to press for: the world has none".to_owned());
+            };
+            let (entry, error) = sent(
+                host,
+                "sim.input",
+                json!({"entity": who.0, "actions": {action: true}}),
+            );
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
         }
         MenuOp::Back => host.session_mut().menu_back(),
     }

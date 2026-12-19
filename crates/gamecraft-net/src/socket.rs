@@ -120,7 +120,9 @@ impl SocketLink {
         let address: Address = parse_url(url)?;
         let mut stream = TcpStream::connect(address.authority())
             .map_err(|e| NetError::Session(format!("cannot connect to {address}: {e}")))?;
-        handshake(&mut stream, &address, seed)?;
+        let first = handshake(&mut stream, &address, seed)?;
+        // Nothing is read before the stream when the answer came alone.
+        let first = (!first.is_empty()).then_some(first);
         let reader = stream.try_clone().map_err(|e| {
             NetError::Session(format!("the connection to {address} cannot be read: {e}"))
         })?;
@@ -128,7 +130,7 @@ impl SocketLink {
         let name = format!("gamecraft-net: reading {address}");
         let pong_rng = Rng::new(seed.rotate_left(23));
         spawn(name, move || {
-            read_connection(reader, false, pong_rng, notes)
+            read_connection(reader, false, pong_rng, notes, first)
         })?;
         Ok(SocketLink {
             writer: Some(stream),
@@ -259,8 +261,10 @@ impl Drop for SocketLink {
 }
 
 /// Reads a client's opening handshake off `stream` and answers it; a request that is not
-/// one is refused with an HTTP error that says why.
-fn answer_handshake(stream: &mut TcpStream) -> Result<(), String> {
+/// one is refused with an HTTP error that says why. Ok holds the frames the reads took with
+/// the request, if the client wrote them before its answer came: they are the reader's
+/// first bytes ([`read_connection`]).
+fn answer_handshake(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|e| e.to_string())?;
@@ -280,7 +284,8 @@ fn answer_handshake(stream: &mut TcpStream) -> Result<(), String> {
     match ws::read_upgrade(request) {
         Ok(upgrade) => stream
             .write_all(&ws::accept_response(&upgrade.key))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())
+            .map(|()| buffer.get(end..).unwrap_or_default().to_vec()),
         Err(error) => {
             let _ = stream.write_all(&ws::refuse_response(&error.to_string()));
             Err(error.to_string())
@@ -288,8 +293,13 @@ fn answer_handshake(stream: &mut TcpStream) -> Result<(), String> {
     }
 }
 
-/// Does a client's handshake with the server at `address`.
-fn handshake(stream: &mut TcpStream, address: &Address, seed: u64) -> Result<(), NetError> {
+/// Does a client's handshake with the server at `address`. Ok holds the frames the reads
+/// took with the server's answer, when the server wrote them before this side read it (a
+/// relay tells its card at once): they are the reader's first bytes ([`read_connection`]).
+/// They were dropped here, and a peer on a machine too busy to read the answer the moment
+/// it came lost the relay's card, never said its hello and was refused after 300 ticks
+/// (2026-12-19).
+fn handshake(stream: &mut TcpStream, address: &Address, seed: u64) -> Result<Vec<u8>, NetError> {
     let failed = |what: &str, e: std::io::Error| {
         NetError::Session(format!(
             "the handshake with {address} failed on {what}: {e}"
@@ -331,28 +341,36 @@ fn handshake(stream: &mut TcpStream, address: &Address, seed: u64) -> Result<(),
     stream
         .set_write_timeout(Some(WRITE_TIMEOUT))
         .map_err(|e| failed("a write", e))?;
-    Ok(())
+    Ok(buffer.get(end..).unwrap_or_default().to_vec())
 }
 
 /// Reads frames off a connection until it closes, handing the packets to the host through
-/// `notes`. `from_client`: the frames must be masked, else they must not be. A ping is
+/// `notes`. `from_client`: the frames must be masked, else they must not be. `first`: what
+/// the handshake read past the end of the header, when it read anything (the start of the
+/// frames the other side wrote with its handshake); it is read before the stream. A ping is
 /// answered with a pong, masked from `pongs` when this side is a client.
 fn read_connection(
     mut stream: TcpStream,
     from_client: bool,
     mut pongs: Rng,
     notes: SyncSender<Brought>,
+    first: Option<Vec<u8>>,
 ) {
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut frames = FrameReader::new(from_client);
     let mut chunk = vec![0u8; 16 * 1024];
+    let mut first = first;
     let said = 'reading: loop {
-        let n = match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break None,
-            Ok(n) => n,
-        };
-        frames.push(chunk.get(..n).unwrap_or_default());
+        if let Some(bytes) = first.take() {
+            frames.push(&bytes);
+        } else {
+            let n = match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break None,
+                Ok(n) => n,
+            };
+            frames.push(chunk.get(..n).unwrap_or_default());
+        }
         loop {
             match frames.next_frame() {
                 Ok(None) => break,
@@ -478,9 +496,10 @@ fn accept(listener: TcpListener, stopping: Arc<AtomicBool>, ready: SyncSender<Ac
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
-            if answer_handshake(&mut stream).is_err() {
+            let Ok(first) = answer_handshake(&mut stream) else {
                 return;
-            }
+            };
+            let first = (!first.is_empty()).then_some(first);
             let _ = stream.set_nodelay(true);
             let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
             let Ok(reader) = stream.try_clone() else {
@@ -490,7 +509,7 @@ fn accept(listener: TcpListener, stopping: Arc<AtomicBool>, ready: SyncSender<Ac
             let name = format!("gamecraft-net: reading {id:?}");
             let reading = std::thread::Builder::new()
                 .name(name)
-                .spawn(move || read_connection(reader, true, Rng::new(0), notes));
+                .spawn(move || read_connection(reader, true, Rng::new(0), notes, first));
             if reading.is_err() {
                 return;
             }
@@ -532,5 +551,98 @@ mod tests {
         // Port 1 on the loopback: reserved, and nothing of this test listens there.
         let error = SocketLink::connect("ws://127.0.0.1:1/", 1).expect_err("nothing listens");
         assert!(error.to_string().contains("cannot connect to"), "{error}");
+    }
+
+    /// Reads a header block off `stream`: the bytes up to and with its blank line.
+    fn read_header(stream: &mut TcpStream) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).expect("a read");
+            assert!(n > 0, "the connection closed during the handshake");
+            buffer.extend_from_slice(&chunk[..n]);
+            if let Some(end) = ws::header_end(&buffer).expect("a header block") {
+                return buffer[..end].to_vec();
+            }
+        }
+    }
+
+    /// The first packet a link read within `polls` polls five milliseconds apart.
+    fn first_packet(link: &mut SocketLink, polls: usize) -> Option<Vec<u8>> {
+        (0..polls).find_map(|_| {
+            let got = link.receive(0);
+            if got.is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            got
+        })
+    }
+
+    /// The bytes a handshake reads past the end of the header are the first frames, not
+    /// something to drop. A relay tells its card at once, so on a machine too busy to read
+    /// the answer the moment it came the answer and the card are read together. Dropped, the
+    /// card never reached the peer, it never said its hello, and the relay refused it after
+    /// 300 ticks (`no hello came within 300 ticks`: the socket suites under load, 2026-12-19).
+    #[test]
+    fn a_frame_the_server_wrote_with_its_answer_is_read_as_the_first_packet() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let url = format!("ws://{}/", listener.local_addr().expect("an address"));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a client");
+            let upgrade = ws::read_upgrade(&read_header(&mut stream)).expect("an upgrade");
+            let mut written = ws::accept_response(&upgrade.key);
+            written.extend_from_slice(&ws::frame(b"the card", None));
+            stream
+                .write_all(&written)
+                .expect("the answer and the frame in one write");
+            stream
+        });
+        let mut link = SocketLink::connect(&url, 7).expect("connected");
+        // The server's end stays open while the client reads.
+        let stream = server.join().expect("the server's thread");
+        let got = first_packet(&mut link, 400);
+        assert_eq!(
+            got.as_deref(),
+            Some(&b"the card"[..]),
+            "the frame the server wrote with its answer was lost"
+        );
+        drop(stream);
+    }
+
+    /// The same from the other side: a client may write its first frame with its request,
+    /// and the server's handshake must not drop it.
+    #[test]
+    fn a_frame_the_client_wrote_with_its_request_is_read_as_the_first_packet() {
+        let mut listener = Listener::bind("127.0.0.1:0").expect("a listener");
+        let url = listener.url();
+        let client = std::thread::spawn(move || {
+            let address = parse_url(&url).expect("an address");
+            let mut stream = TcpStream::connect(address.authority()).expect("connected");
+            let (request, _) = ws::upgrade_request(&address.authority(), &address.path, [3u8; 16]);
+            let mut written = request;
+            written.extend_from_slice(&ws::frame(b"the hello", Some([1, 2, 3, 4])));
+            stream
+                .write_all(&written)
+                .expect("the request and the frame in one write");
+            stream
+        });
+        let (_, mut link) = (0..400)
+            .find_map(|_| match listener.accept() {
+                Some(accepted) => Some(accepted),
+                None => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    None
+                }
+            })
+            .expect("the connection is accepted");
+        // The client's end stays open while the server reads.
+        let stream = client.join().expect("the client's thread");
+        let got = first_packet(&mut link, 400);
+        assert_eq!(
+            got.as_deref(),
+            Some(&b"the hello"[..]),
+            "the frame the client wrote with its request was lost"
+        );
+        drop(stream);
     }
 }
