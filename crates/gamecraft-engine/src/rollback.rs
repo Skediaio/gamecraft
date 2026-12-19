@@ -1186,6 +1186,32 @@ impl Rollback {
             .min(CATCH_UP_TICKS_PER_FRAME)
     }
 
+    /// How many ticks the peer furthest behind stands behind `tick`: over the peers that
+    /// joined and did not leave, `tick` less the newest tick the peer's packets said it
+    /// stepped to, at the least 0. A peer that joined and sent nothing yet stands at the
+    /// tick the session started from, as [`Rollback::behind_present`] counts it, unless this
+    /// peer joined late: then where it stands is not known yet, and the answer is
+    /// `u64::MAX` (infinitely behind) until its first packet says. A host paces itself with
+    /// it (`gamecraft-cli join --pace`): a peer gives no input while it is behind the
+    /// present by more than [`CATCH_UP_BEHIND_TICKS`] ([`Rollback::plays_now`]), so beside a
+    /// peer that steps on regardless of it, a page on a software adapter for one, it never
+    /// plays.
+    pub fn furthest_behind(&self, tick: u64) -> u64 {
+        let mut behind = 0;
+        for (seat, link) in self.links.iter().enumerate() {
+            if seat == self.seat || !link.joined || link.left {
+                continue;
+            }
+            let known = match link.known_tick {
+                Some(known) => known,
+                None if self.joined_late => return u64::MAX,
+                None => 0,
+            };
+            behind = behind.max(tick.saturating_sub(known));
+        }
+        behind
+    }
+
     /// Notes a comparison of this peer's hash `mine` of `tick` with `theirs` of `peer`.
     fn compared(&mut self, tick: u64, peer: usize, mine: u64, theirs: u64) {
         self.stats.hash_checks = self.stats.hash_checks.saturating_add(1);
@@ -3276,6 +3302,57 @@ mod tests {
         let e = c.rollback_catch_up(twice, head).unwrap_err();
         assert!(e.contains("after"), "{e}");
         assert_eq!(c.rollback().unwrap().tick(), 0, "nothing of it was stepped");
+    }
+
+    #[test]
+    fn the_peer_furthest_behind_is_counted_from_the_packets_that_said_where_the_others_stand() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+        };
+        // What the packets of `seat` said to `a` it stepped to, as `net.state` shows it.
+        let known = |a: &Session, seat: usize| -> u64 {
+            a.rollback().unwrap().json()["links"][seat]["known_tick"]
+                .as_u64()
+                .expect("a packet said where it stands")
+        };
+        let mut t = three(settings, true);
+        // No packet came yet: both stand at the tick the session started from.
+        assert_eq!(t.a.rollback().unwrap().furthest_behind(0), 0);
+        assert_eq!(t.a.rollback().unwrap().furthest_behind(50), 50);
+        for _ in 1..=5 {
+            frame_three(&mut t, true);
+        }
+        {
+            let a = t.a.rollback().unwrap();
+            assert_eq!(a.tick(), 5);
+            // Both stand where their packets said: none is behind that tick, both that many
+            // behind 12, and none behind a tick they stand past.
+            let rest = known(&t.a, 1).min(known(&t.a, 2));
+            assert!(rest > 0 && rest <= 5, "the packets said {rest}");
+            assert_eq!(a.furthest_behind(rest), 0);
+            assert_eq!(a.furthest_behind(12), 12 - rest);
+            assert_eq!(a.furthest_behind(rest - 1), 0);
+        }
+        // The third peer stops: the others go on, and it is the one furthest behind.
+        for _ in 1..=3 {
+            frame_three(&mut t, false);
+        }
+        assert_eq!(t.a.rollback().unwrap().tick(), 8);
+        assert!(
+            known(&t.a, 2) < known(&t.a, 1),
+            "the third peer stands behind"
+        );
+        assert_eq!(
+            t.a.rollback().unwrap().furthest_behind(8),
+            8 - known(&t.a, 2)
+        );
+        // A peer that left is not counted: the second is the furthest behind then.
+        t.a.rollback_peer_left(2).unwrap();
+        assert_eq!(
+            t.a.rollback().unwrap().furthest_behind(8),
+            8 - known(&t.a, 1)
+        );
     }
 
     #[test]
