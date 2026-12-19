@@ -1962,6 +1962,33 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    action(
+        "gm_panel_inspector",
+        "Game master: the inspector panel, open or closed",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_panel_world",
+        "Game master: the world panel, open or closed",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_panel_sides",
+        "Game master: the sides panel, open or closed",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
 ];
 
 /// The action of an id.
