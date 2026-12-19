@@ -153,11 +153,11 @@ left, up to three lines, in whole sentences (the last of them cut after a clause
 part of it fits, never a word); the panel's own hint shows only whole, so a panel whose rows
 fill it has none. Under the pointer, where the foot says what a hover would do, the rows leave
 it those three lines and the panel scrolls; the wheel and the ring scroll over that same room,
-so what they bring into view is what is drawn (2026-12-11). The keys panel has no foot: its
+so what they bring into view is what is drawn (2026-12-19). The keys panel has no foot: its
 rows want the room. At 200 % text the band of the chips shrinks its capitals so its three rows
 stay inside the window.
 
-Every word of the screen is measured with the fonts that draw it, not estimated (2026-12-11,
+Every word of the screen is measured with the fonts that draw it, not estimated (2026-12-19,
 `feat/gm-readouts`): the renderer's measure, the menu's, which the window hands the mode with
 its fonts (`Gm::set_measure`, `Game::gm_measure`), and a host that sizes a row itself asks the
 same (`panel::line_lines`, `panel::control_lines`, `panel::tile_name_lines`). So a readout
@@ -505,7 +505,7 @@ A refusal (a command's error) is the panel's **foot line** in the `warning` role
 The catalog keeps its groups, its search and its hit-tested rows
 (`feat/gm-place` `crates/gamecraft-gm/src/catalog.rs:122-267`), and its rows become **tiles**: a
 square picture of the prefab, its name under it (centred inside the picture's inset, wrapped
-over as many lines as the font needs it since 2026-12-11, a tile a line taller for each), the
+over as many lines as the font needs it since 2026-12-19, a tile a line taller for each), the
 count of its instances in a corner, four or five tiles across the 27 % panel, the
 search above, the groups as headings. With five prefabs the panel is as short as five tiles
 instead of a mostly empty column; with a hundred it scrolls. The arrows walk the tiles in reading

@@ -379,7 +379,7 @@ sides panel are segmented controls that send the command, on a running world too
 (`design/rollback.md`), and fixed what the review of the first found: a relation row is the
 pair again, each a swatch and its name, with the segmented control under it, and its chips are
 smaller than a segmented control's, so that the three share one line at 960 x 540 and at
-640 x 360. Since 2026-12-11 (`feat/gm-readouts`) no word of the screen is cut: every row is
+640 x 360. Since 2026-12-19 (`feat/gm-readouts`) no word of the screen is cut: every row is
 measured with the fonts that draw it (the renderer's measure, handed to the mode by the window
 as the menus'), so a readout wraps onto a second line, a value goes under its label where the
 two do not fit, a segmented control stacks its chips where they do not share a line, and
