@@ -22,6 +22,7 @@ use crate::model::{
 };
 use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
+use crate::sides::{Relation, Sides};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
@@ -151,6 +152,10 @@ pub struct World {
     /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
     /// none.
     pub sheets: BTreeMap<String, Sheet>,
+    /// How the sides of the world stand to each other (`sides`, [`crate::sides`]): a relation
+    /// per pair and a default for the rest. Empty: two sides are enemies and a side is its own
+    /// friend, as every world's were, and the file writes none.
+    pub sides: Sides,
     /// Shared between copies of the world: copying a world, or changing one entity of a
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
@@ -293,6 +298,11 @@ pub struct Document {
     /// (`docs/design/sprites.md`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sheets: BTreeMap<String, Sheet>,
+    /// How the sides stand to each other (`sides`, [`crate::sides`]); absent where the section
+    /// says nothing, so a world of an engine without it loads with the defaults and writes the
+    /// text it always wrote.
+    #[serde(default, skip_serializing_if = "Sides::is_empty")]
+    pub sides: Sides,
     /// Absent when the world hears as every world did before, so it writes the text it
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,6 +551,7 @@ impl World {
             surfaces: BTreeMap::new(),
             deformation: None,
             sheets: BTreeMap::new(),
+            sides: Sides::default(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
             model_bounds: BTreeMap::new(),
@@ -2565,6 +2576,9 @@ impl World {
             deformation.validate("deformation")?;
         }
         self.check_sheets()?;
+        if before.is_none_or(|b| b.sides != self.sides) {
+            self.sides.validate()?;
+        }
         self.environment.validate()?;
         self.view.validate()?;
         if let Some(sound) = &self.sound {
@@ -3287,6 +3301,29 @@ impl World {
         self.timers.iter().find(|t| t.id == id)
     }
 
+    /// How side `a` stands to side `b`, the same either way ([`Sides::relation`]): a side is
+    /// its own friend, a pair the `sides` section names as it says, any other two as its
+    /// default (`enemy` unless the world says otherwise). Two characters are enemies when
+    /// their sides stand as [`Relation::Enemy`]; a character without a side
+    /// ([`Entity::side`]) has no relation to anyone.
+    pub fn relation(&self, a: &str, b: &str) -> Relation {
+        self.sides.relation(a, b)
+    }
+
+    /// The sides the world has, by name: every side one of its entities is on
+    /// ([`Entity::side`]), and every side its `sides` section names. A walk over the entities,
+    /// for a command that names a side, not for a tick.
+    pub fn side_names(&self) -> BTreeSet<String> {
+        let mut sides = self.sides.sides();
+        sides.extend(
+            self.entities
+                .values()
+                .filter_map(Entity::side)
+                .map(str::to_owned),
+        );
+        sides
+    }
+
     /// The document as pretty-printed JSON in the `.gamecraft` format: fields in a fixed
     /// order, entities sorted by id, numbers written so they read back bit for bit.
     ///
@@ -3393,6 +3430,7 @@ impl World {
             surfaces: self.surfaces.clone(),
             deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
+            sides: self.sides.clone(),
             sound: self.sound.clone(),
             network: self.network.clone(),
             audio_environment: self.audio_environment.clone(),
@@ -3594,6 +3632,7 @@ impl World {
             surfaces: document.surfaces,
             deformation: document.deformation,
             sheets: document.sheets,
+            sides: document.sides,
             sound: document.sound,
             network: document.network,
             audio_environment: document.audio_environment,
