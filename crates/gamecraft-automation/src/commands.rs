@@ -286,8 +286,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              sent to the seats and those dropped, and the role changes. On a client: its seat \
              and role, the server's clock and how far ahead its inputs are buffered, what it \
              holds, how many messages came and how often its role was changed, and the messages \
-             that still show. A host that takes part in no session refuses it, saying so. The \
-             document does not change.",
+             that still show. On a peer of a session of peers (docs/design/rollback.md): its \
+             seat, the tick, the characters it plays, what it knows of every peer and whether \
+             it waits for one, the confirmed tick, the ticks predicted, stepped again and the \
+             rollbacks counted, the hashes checked and matched, the last desync and the packets. \
+             A host that takes part in no session refuses it, saying so. The document does not \
+             change.",
             vec![],
             "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
              connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
@@ -336,28 +340,102 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({"port": 0}),
         ),
         host_spec(
+            "net.open",
+            "Open a Session of Peers",
+            "Opens a session of peers for the world this host plays (docs/design/rollback.md): \
+             from now on this host is seat 0 of `peers` (2 to 4) peers that all simulate the \
+             whole world, exchange input records only, predict the records that are late and \
+             step again from a snapshot when they differ. This peer plays `entities` (by id or \
+             name); left out, it plays the seat's character: the seat-th one in id order that \
+             stands on its own. A record sent with sim.input is for the tick `input_delay_ticks` \
+             (0 to 8, default 2) ahead, and each peer predicts the others' until theirs arrive. \
+             The transport is the host's: net.send takes the packets to carry to each peer, \
+             net.receive hands one in, net.peer.joined and net.peer.left say who is there; a \
+             socket for this mode is a follow-up. The world plays as it did (sim.step steps one \
+             tick a frame, sim.input is for this peer's characters only); net.state and \
+             net.profile tell what the session knows. Nothing playing refuses it: sim.start \
+             first. A host already in a session (of peers, serving or joined) refuses it: \
+             net.leave first. The answer is this peer's first net.state.",
+            vec![
+                param(
+                    "peers",
+                    T::Integer,
+                    "How many peers the session has, 2 to 4. Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "input_delay_ticks",
+                    T::Integer,
+                    "The ticks a peer's own input is delayed by, 0 to 8: what a peer waits to \
+                     hide the latency of the link. Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "entities",
+                    T::Array,
+                    "The characters this peer plays, by id or name. Default: the seat's \
+                     character, the seat-th one in id order that stands on its own.",
+                ),
+            ],
+            "{role: \"peer\", seat, peers, tick, own, links: [{seat, joined, known_tick, entities}], \
+             input_delay_ticks, window_ticks, confirmed_tick, waiting_for, desync, last_rollback, \
+             frames, predicted_ticks, rollbacks, resimulated_ticks, late_inputs, hash_checks, \
+             hash_matched, hash_unverified, packets_sent, packets_received, bad_packets, \
+             stale_packets}",
+            json!({"peers": 2}),
+        ),
+        host_spec(
             "net.join",
             "Join a Session",
-            "Joins, as a client, the server at `url` that serves this host's world \
-             (docs/design/networking.md, step 5): the same world file or project, the same \
-             engine build. The client is seated, is given a character, shows the world as the \
+            "Joins a session with this host's world: a server's, as a client, or a session of \
+             peers' at a seat. With `url`: the server that serves this host's world \
+             (docs/design/networking.md, step 5), the same world file or project and the same \
+             engine build; the client is seated, is given a character, shows the world as the \
              server has it and plays its character; from then on the world's commands sent to \
              this host go to the server as requests (their answer comes back as a line that \
              names the request), and none runs here: the world is the server's. A seat this \
-             client held before it dropped is returned to with `seat`. A host that serves or \
-             joined already refuses it: net.leave first. The answer is the client's first \
-             net.state; net.profile shows what its link and prediction counted. The world \
-             here does not change.",
+             client held before it dropped is returned to with `seat`. Without `url`, with \
+             `seat` 1 or more: the session of peers net.open describes (docs/design/rollback.md), \
+             which that peer opened, at that seat; `peers`, `input_delay_ticks` and `entities` \
+             are net.open's. A host that serves or joined already refuses it: net.leave first. \
+             The answer is the first net.state; net.profile shows what the link counted. The \
+             world here does not change.",
             vec![
-                param("url", T::String, "The server's address: ws://HOST:PORT/.").required(),
+                param(
+                    "url",
+                    T::String,
+                    "The server's address: ws://HOST:PORT/. Left out: a session of peers is \
+                     joined at `seat`.",
+                ),
                 param(
                     "seat",
                     T::Integer,
-                    "The seat to return to, as net.state listed it when this client held it. \
-                     Default: a new seat.",
+                    "The seat: of a server, the one to return to, as net.state listed it when \
+                     this client held it (default: a new seat); of a session of peers, the one \
+                     to take, 1 or more (required).",
+                ),
+                param(
+                    "peers",
+                    T::Integer,
+                    "Of a session of peers: how many peers it has, 2 to 4. Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "input_delay_ticks",
+                    T::Integer,
+                    "Of a session of peers: the ticks a peer's own input is delayed by, 0 to 8 \
+                     (net.open). Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "entities",
+                    T::Array,
+                    "Of a session of peers: the characters this peer plays, by id or name. \
+                     Default: the seat's character (net.open).",
                 ),
             ],
-            "{role: \"client\", state, seat, url}",
+            "{role: \"client\", state, seat, url} or {role: \"peer\", seat, peers, tick, ...} \
+             (net.open's answer)",
             json!({"url": "ws://127.0.0.1:7000/"}),
         ),
         host_spec(
@@ -365,11 +443,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Leave the Session",
             "Leaves the network session: a server stops serving and lets its seats go (their \
              clients are told the connection closed), a client closes its connection and its \
-             seat goes absent. The world goes on here as it was: a client's window plays its \
+             seat goes absent, a peer of a session of peers leaves it (its character keeps \
+             its records). The world goes on here as it was: a client's window plays its \
              own again from its document. A host in no session refuses it. The document does \
              not change.",
             vec![],
-            "{left: \"server\" | \"client\"}",
+            "{left: \"server\" | \"client\" | \"peers\"}",
             json!({}),
         ),
         host_spec(
@@ -380,8 +459,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              trip in milliseconds as the echo packets measure it, how far ahead its inputs \
              are stamped and how far behind the newest state it shows the others, and the \
              prediction (ticks predicted, server states that matched it, corrections and the \
-             ticks stepped again after one); on a server the same per seat. A host in no \
-             session refuses it. The document does not change.",
+             ticks stepped again after one); on a server the same per seat; on a peer of a \
+             session of peers what it counted: frames, ticks predicted, rollbacks, ticks \
+             stepped again, late records, hashes checked, matched and unverified, and the \
+             packets sent, received, stale and bad. A host in no session refuses it. The \
+             document does not change.",
             vec![],
             "{role, url, bytes: {sent, received}, packets: {sent, received}, rtt_ms, ...} on a \
              client with {seat, state, lead_ticks, interp_ticks, render_tick, server_tick, \
@@ -389,6 +471,72 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              echoes: {sent, measured, answered}}; on a server with {seats: [{seat, state, \
              rtt_ms, bytes, packets}]}",
             json!({}),
+        ),
+        host_spec(
+            "net.peer.joined",
+            "Peer Joined",
+            "Says of the session of peers this host is in that the peer at `seat` joined, as \
+             the host's transport heard its handshake (docs/design/rollback.md): it plays \
+             `entities`, or else the seat's character, as net.open says. From then on its \
+             packets are net.receive's and its records count. A host in no session of peers \
+             refuses it. The document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat the peer takes, 1 or more.").required(),
+                param(
+                    "entities",
+                    T::Array,
+                    "The characters it plays, by id or name. Default: the seat's character.",
+                ),
+            ],
+            "{seat, entities}",
+            json!({"seat": 1, "entities": ["Walker"]}),
+        ),
+        host_spec(
+            "net.peer.left",
+            "Peer Left",
+            "Says of the session of peers this host is in that the peer at `seat` left, as the \
+             host's transport heard it: its characters keep the records they have, nothing \
+             waits for it and its seat is free for a peer that joins again. A host in no \
+             session of peers refuses it. The document does not change.",
+            vec![param("seat", T::Integer, "The seat that left.").required()],
+            "{seat, left: true}",
+            json!({"seat": 1}),
+        ),
+        host_spec(
+            "net.send",
+            "Packets to Send",
+            "Takes the packets the session of peers made for its peers since the last call, \
+             one per peer per frame (docs/design/rollback.md): the tick this peer stepped to, \
+             what it acknowledges of the peer's records, the records the peer is not known to \
+             hold, and the hash of the newest confirmed tick. The host's transport carries \
+             each to its peer, that hands it in with net.receive. A host in no session of \
+             peers refuses it. The document does not change.",
+            vec![],
+            "{packets: [{seat, packet: {tick, ack, inputs: [{tick, records: [{entity, input}]}], \
+             confirmed: {tick, hash} | null}}]}",
+            json!({}),
+        ),
+        host_spec(
+            "net.receive",
+            "Packet Received",
+            "Hands the session of peers a packet that came from the peer at `seat`, as the \
+             host's transport received it (net.send's shape). It is read before the next step: \
+             a packet of a tick a newer one covered is stale, one that is not a peer's packet \
+             is bad, both counted in net.state and never a panic; a record for a tick already \
+             stepped on a prediction makes this peer step again from its snapshot. A packet \
+             that is not one is refused here. A host in no session of peers refuses it. The \
+             document does not change.",
+            vec![
+                param("seat", T::Integer, "The seat the packet came from.").required(),
+                param(
+                    "packet",
+                    T::Object,
+                    "The packet as the peer sent it: {tick, ack, inputs, confirmed}.",
+                )
+                .required(),
+            ],
+            "{seat, queued: true}",
+            json!({"seat": 1, "packet": {"tick": 0, "ack": 0, "inputs": [], "confirmed": null}}),
         ),
         host_spec(
             "net.role",
@@ -939,12 +1087,44 @@ impl Host {
             {
                 Err("this host has no renderer that poses a body, and posing needs one".into())
             }
-            "net.state" | "net.role" | "net.kick" | "net.save" if self.net.is_none() => Err(
+            "net.role" | "net.kick" | "net.save" if self.net.is_none() => Err(
                 "this host takes part in no network session: it serves no world to clients and \
                  joined none"
                     .into(),
             ),
-            "net.host" | "net.join" | "net.leave" | "net.profile" => match &self.net {
+            "net.state"
+                if self.net.is_none() && self.session.rollback().is_none() =>
+            {
+                Err(
+                    "this host takes part in no network session: it serves no world to clients, \
+                     joined none and is in no session of peers"
+                        .into(),
+                )
+            }
+            "net.open" | "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive"
+                if !playing =>
+            {
+                Err("no simulation is running; start one with sim.start".into())
+            }
+            "net.open" if self.session.rollback().is_some() => Err(
+                "already in a session of peers: net.leave ends it before another opens".into(),
+            ),
+            "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive"
+                if self.session.rollback().is_none() =>
+            {
+                Err("this host is in no session of peers; net.open first".into())
+            }
+            // A session of peers is the host's transport's: it needs no socket (net.send and
+            // net.receive carry the packets).
+            "net.leave" | "net.profile" if self.session.rollback().is_some() => Ok(()),
+            "net.host" | "net.leave" | "net.profile" => match &self.net {
+                None => Err(NO_SOCKET.to_string()),
+                Some(net) => net.can(id),
+            },
+            // net.join without a socket joins a session of peers at a seat, which needs a
+            // world that plays; with a socket it is the backend's to say.
+            "net.join" => match &self.net {
+                None if playing => Ok(()),
                 None => Err(NO_SOCKET.to_string()),
                 Some(net) => net.can(id),
             },
@@ -1010,6 +1190,96 @@ impl Host {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Opens a session of peers at `seat` (`net.open`, or `net.join` without a url): 0 opens
+    /// it, another joins it. The answer is the peer's first `net.state`.
+    fn net_open(&mut self, p: &Fields, seat: u64) -> Result<Value, String> {
+        if !self.session.is_playing() {
+            return Err("nothing plays: sim.start the world first".to_string());
+        }
+        let peers = match p.raw("peers") {
+            None => Some(2_u64),
+            Some(peers) => peers.as_u64(),
+        }
+        .ok_or_else(|| {
+            format!(
+                "`peers` is {}, and a session has 2 to 4 peers",
+                describe(p.raw("peers").unwrap_or(&Value::Null))
+            )
+        })?;
+        let peers = u8::try_from(peers)
+            .map_err(|_| format!("`peers` is {peers}, and a session has 2 to 4 peers"))?;
+        let delay = match p.raw("input_delay_ticks") {
+            None => Some(2_u64),
+            Some(delay) => delay.as_u64(),
+        }
+        .ok_or_else(|| {
+            format!(
+                "`input_delay_ticks` is {}, and a delay is 0 to 8 ticks",
+                describe(p.raw("input_delay_ticks").unwrap_or(&Value::Null))
+            )
+        })?;
+        let delay = u8::try_from(delay)
+            .map_err(|_| format!("`input_delay_ticks` is {delay}, and a delay is 0 to 8 ticks"))?;
+        let settings = gamecraft_engine::rollback::RollbackSettings {
+            peers,
+            input_delay_ticks: delay,
+        };
+        let entities = self.entities_of(p, "entities")?;
+        let seat = usize::try_from(seat)
+            .map_err(|_| format!("`seat` is {seat}, and a seat is a number"))?;
+        if seat == 0 {
+            self.session
+                .open_rollback(settings, entities)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.session
+                .join_rollback(settings, seat, entities)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut state = self
+            .session
+            .rollback_json()
+            .ok_or_else(|| "the session of peers did not open".to_string())?;
+        if let Some(object) = state.as_object_mut() {
+            object.insert("role".into(), json!("peer"));
+        }
+        Ok(state)
+    }
+
+    /// The entities a command's `entities` names, by id or by name, on the playing world:
+    /// `None` when the parameter is left out.
+    fn entities_of(&self, p: &Fields, key: &str) -> Result<Option<Vec<EntityId>>, String> {
+        let Some(list) = p.array(key)? else {
+            return Ok(None);
+        };
+        let world = self
+            .session
+            .live()
+            .map(gamecraft_sim::Sim::world)
+            .ok_or_else(|| "nothing plays: no entity can be named".to_string())?;
+        let mut ids = Vec::with_capacity(list.len());
+        for item in list {
+            let id = match item {
+                Value::Number(number) => number
+                    .as_u64()
+                    .filter(|id| world.entity(EntityId(*id)).is_some())
+                    .map(EntityId)
+                    .ok_or_else(|| {
+                        format!("`{key}` names the entity {number}, and the world has no such one")
+                    })?,
+                Value::String(name) => world.find(name).map_err(|e| format!("`{key}`: {e}"))?,
+                other => {
+                    return Err(format!(
+                        "`{key}` holds {}, and an entity is an id or a name",
+                        describe(other)
+                    ));
+                }
+            };
+            ids.push(id);
+        }
+        Ok(Some(ids))
     }
 
     /// `{"commands": [...]}`, as `engine.commands` and `command_list` give it. An `id` that
@@ -1215,35 +1485,118 @@ impl Host {
                     .host(port, play, &document)
                     .map_err(|why| format!("{command}: {why}"))
             }
-            "net.join" => {
-                let url = p.required_str("url")?;
-                let seat = seat_of(p)?;
-                let document = self.session.document().clone();
+            "net.open" => self.net_open(p, 0),
+            "net.join" => match p.raw("url") {
+                // Without a server's address, a session of peers is joined at a seat.
+                None => {
+                    let seat = p
+                        .raw("seat")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            "`seat` is missing: give the server's `url`, or the seat (1 or more) of a session of peers to join"
+                                .to_string()
+                        })?;
+                    self.net_open(p, seat)
+                }
+                Some(_) => {
+                    let url = p.required_str("url")?;
+                    let seat = seat_of(p)?;
+                    let document = self.session.document().clone();
+                    self.net
+                        .as_mut()
+                        .ok_or_else(|| NO_SOCKET.to_string())?
+                        .join(url, seat, &document)
+                        .map_err(|why| format!("{command}: {why}"))
+                }
+            },
+            "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive"
+                if !self.session.is_playing() =>
+            {
+                Err("no simulation is running; start one with sim.start".to_string())
+            }
+            "net.peer.joined" | "net.peer.left" => {
+                let seat = peer_seat_of(p)?;
+                if command == "net.peer.joined" {
+                    let entities = self.entities_of(p, "entities")?;
+                    let plays = self
+                        .session
+                        .rollback_peer_joined(seat, entities)
+                        .map_err(|why| why.to_string())?;
+                    let entities: Vec<Value> = plays.into_iter().map(|id| json!(id.0)).collect();
+                    Ok(json!({"seat": seat, "entities": entities}))
+                } else {
+                    self.session
+                        .rollback_peer_left(seat)
+                        .map_err(|why| why.to_string())?;
+                    Ok(json!({"seat": seat, "left": true}))
+                }
+            }
+            "net.send" => {
+                if self.session.rollback().is_none() {
+                    return Err("this host is in no session of peers; net.open first".to_string());
+                }
+                let packets: Vec<Value> = self
+                    .session
+                    .rollback_take_outbox()
+                    .into_iter()
+                    .map(|(seat, packet)| {
+                        json!({"seat": seat, "packet": serde_json::to_value(packet).unwrap_or(Value::Null)})
+                    })
+                    .collect();
+                Ok(json!({"packets": packets}))
+            }
+            "net.receive" => {
+                let seat = peer_seat_of(p)?;
+                let packet = p.object("packet")?;
+                let packet: gamecraft_engine::rollback::PeerPacket =
+                    serde_json::from_value(packet.clone())
+                        .map_err(|e| format!("`packet` is not a peer's packet: {e}"))?;
+                if self.session.rollback().is_none() {
+                    return Err("this host is in no session of peers; net.open first".to_string());
+                }
+                self.session.rollback_deliver(seat, packet);
+                Ok(json!({"seat": seat, "queued": true}))
+            }
+            "net.leave" => {
+                if self.session.leave_rollback() {
+                    return Ok(json!({"left": "peers"}));
+                }
                 self.net
                     .as_mut()
                     .ok_or_else(|| NO_SOCKET.to_string())?
-                    .join(url, seat, &document)
-                    .map_err(|why| format!("{command}: {why}"))
+                    .leave()
             }
-            "net.leave" => self
-                .net
-                .as_mut()
-                .ok_or_else(|| NO_SOCKET.to_string())?
-                .leave(),
-            "net.profile" => self
-                .net
-                .as_mut()
-                .ok_or_else(|| NO_SOCKET.to_string())?
-                .profile(),
-            "net.state" => self
-                .net
-                .as_mut()
-                .ok_or_else(|| {
-                    "this host takes part in no network session: it serves no world to clients \
-                     and joined none"
-                        .to_string()
-                })?
-                .state(),
+            "net.profile" => {
+                if let Some(rollback) = self.session.rollback() {
+                    let mut profile =
+                        serde_json::to_value(rollback.stats()).unwrap_or_else(|_| json!({}));
+                    if let Some(object) = profile.as_object_mut() {
+                        object.insert("role".into(), json!("peer"));
+                        object.insert("seat".into(), json!(rollback.seat()));
+                    }
+                    return Ok(profile);
+                }
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| NO_SOCKET.to_string())?
+                    .profile()
+            }
+            "net.state" => {
+                if let Some(mut state) = self.session.rollback_json() {
+                    if let Some(object) = state.as_object_mut() {
+                        object.insert("role".into(), json!("peer"));
+                    }
+                    return Ok(state);
+                }
+                self.net
+                    .as_mut()
+                    .ok_or_else(|| {
+                        "this host takes part in no network session: it serves no world to clients \
+                         and joined none"
+                            .to_string()
+                    })?
+                    .state()
+            }
             "attachment.posed" => self.attachment_posed(p),
             "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -3229,6 +3582,21 @@ fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
 /// Why a host without a socket refuses `net.host`, `net.join`, `net.leave` and `net.profile`.
 const NO_SOCKET: &str =
     "this host has no socket: it can neither serve a world to clients nor join a server";
+
+/// The `seat` of a peer command: 0 to 4 (a session has at most [`gamecraft_engine::rollback::MAX_PEERS`]).
+fn peer_seat_of(p: &Fields) -> Result<usize, String> {
+    let max = gamecraft_engine::rollback::MAX_PEERS;
+    p.raw("seat")
+        .and_then(Value::as_u64)
+        .filter(|seat| *seat <= max as u64)
+        .and_then(|seat| usize::try_from(seat).ok())
+        .ok_or_else(|| {
+            format!(
+                "`seat` is {}, and a seat of a session of peers is 0 to {max}",
+                describe(p.raw("seat").unwrap_or(&Value::Null))
+            )
+        })
+}
 
 /// The `port` of `net.host`: 0 (any free port) to 65535.
 fn port_of(p: &Fields) -> Result<u16, String> {

@@ -14,6 +14,7 @@ use crate::journal::{
 };
 use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
+use crate::rollback::{PeerPacket, Rollback, RollbackSettings};
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
 use crate::walk;
@@ -21,8 +22,8 @@ use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider, ModelDecomposition,
-    ModelHulls, ModelMeshes, Socket, World, WorldError,
+    EntityId, Ground, HeightField, Heightmap, ModelBounds, ModelBox, ModelCollider,
+    ModelDecomposition, ModelHulls, ModelMeshes, Socket, World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -409,6 +410,12 @@ pub struct Session {
     /// world that steps by the clock. Shared with the copies a transaction keeps of the
     /// session ([`Session::transaction`]), copied only when one of them changes it.
     turns: Arc<VecDeque<Sim>>,
+    /// The state of this host as a peer of a session of peers (`crate::rollback`,
+    /// `docs/design/rollback.md`): the snapshots of its last ticks, the input records by tick
+    /// and what it knows of the other peers. `None` while editing, while playing alone and
+    /// once `sim.stop` ends the run. Outside the world, the state hash and the journal: a
+    /// snapshot is derived state, never a document.
+    pub(crate) rollback: Option<crate::rollback::Rollback>,
     /// The journal of the current simulation, or of the last one until the next `sim.start`.
     journal: Option<Journal>,
     /// Whether the journal records the state hash after each entry (default). Off, an entry
@@ -513,6 +520,7 @@ impl Session {
             play: PlayLog::new(),
             message_seq: 0,
             turns: Arc::default(),
+            rollback: None,
             journal: None,
             journal_hashes: true,
             journal_cap: MAX_JOURNAL_ENTRIES,
@@ -921,6 +929,15 @@ impl Session {
             .map_err(|why| CommandError::BadParams(why).for_command(command))?;
         let recorded = crate::journal::records(command, entry.spec.scope);
         let handler = entry.handler;
+        // A session of peers carries input records only: a command that would change the
+        // world or act on the moment here, and not on the other peers, is refused at the
+        // outermost level (`crate::rollback::gate`); a trigger's or a script's commands run
+        // inside a tick, which every peer runs alike.
+        if self.depth == 0
+            && let Some(rollback) = self.rollback.as_ref()
+        {
+            crate::rollback::gate(command, entry.spec.scope, rollback)?;
+        }
         let outer = self.depth == 0;
         let tick = self.live.as_ref().map(Sim::tick);
         self.depth = self.depth.saturating_add(1);
@@ -1151,6 +1168,7 @@ impl Session {
         self.live = Some(sim);
         self.play = PlayLog::new();
         self.turns = Arc::default();
+        self.rollback = None;
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
@@ -1231,6 +1249,7 @@ impl Session {
         }
         self.play = PlayLog::new();
         self.turns = Arc::default();
+        self.rollback = None;
         sim
     }
 
@@ -1287,6 +1306,145 @@ impl Session {
         self.view_revision = self.view_revision.saturating_add(1);
         self.nav_stale();
         self.live.as_ref()
+    }
+
+    /// Opens a session of peers over the running simulation (`docs/design/rollback.md`):
+    /// this host is peer 0 of `settings.peers` and plays `own`, or else the first character
+    /// in id order that is a character standing on its own. Every peer starts the same world
+    /// at tick 0 and steps it a tick a frame (`sim.step {ticks: 1}`); the host carries the
+    /// packets the peers exchange ([`Session::rollback_take_outbox`],
+    /// [`Session::rollback_deliver`]). `Err` when this host is in a session already, when
+    /// nothing plays, when the run is not at tick 0 or when the world steps on its input.
+    pub fn open_rollback(
+        &mut self,
+        settings: RollbackSettings,
+        own: Option<Vec<EntityId>>,
+    ) -> Result<(), String> {
+        self.begin_rollback(|world, sim, pending| {
+            Rollback::open(settings, world, own, sim, pending)
+        })
+    }
+
+    /// Joins a session of peers as its peer `seat` (1 to `peers − 1`), playing `own` or else
+    /// the `seat`-th character in id order ([`Session::open_rollback`]).
+    pub fn join_rollback(
+        &mut self,
+        settings: RollbackSettings,
+        seat: usize,
+        own: Option<Vec<EntityId>>,
+    ) -> Result<(), String> {
+        self.begin_rollback(|world, sim, pending| {
+            Rollback::join(settings, seat, world, own, sim, pending)
+        })
+    }
+
+    fn begin_rollback(
+        &mut self,
+        make: impl FnOnce(&World, &Sim, Vec<String>) -> Result<Rollback, String>,
+    ) -> Result<(), String> {
+        if self.rollback.is_some() {
+            return Err(
+                "this host is in a session of peers already: net.leave ends it before another                  opens"
+                    .into(),
+            );
+        }
+        let Some(sim) = self.live.as_ref() else {
+            return Err(
+                "nothing plays: sim.start the world first; every peer of a session starts from                  the same world at tick 0"
+                    .into(),
+            );
+        };
+        if sim.tick() != 0 {
+            return Err(format!(
+                "the simulation is at tick {}: a session of peers starts at tick 0, every peer \
+                 from the same world; sim.stop, then sim.start, then net.open or net.join",
+                sim.tick()
+            ));
+        }
+        if sim.world().view.turn_based {
+            return Err(
+                "this world steps on its input (`view.turn_based`), so its ticks are moves, not \
+                 frames: a session of peers steps a tick a frame (docs/design/rollback.md)"
+                    .into(),
+            );
+        }
+        let pending_vars = self.play.pending_vars.clone();
+        self.rollback = Some(make(sim.world(), sim, pending_vars)?);
+        Ok(())
+    }
+
+    /// Ends the session of peers ([`Session::open_rollback`]): the simulation goes on from
+    /// where it stands, alone. Whether there was one.
+    pub fn leave_rollback(&mut self) -> bool {
+        self.rollback.take().is_some()
+    }
+
+    /// The state of this host as a peer of a session of peers, while it is in one.
+    pub fn rollback(&self) -> Option<&Rollback> {
+        self.rollback.as_ref()
+    }
+
+    pub(crate) fn rollback_mut(&mut self) -> Option<&mut Rollback> {
+        self.rollback.as_mut()
+    }
+
+    /// Another peer joined the session, as the host heard its handshake: seat `seat` plays
+    /// `entities`, or else the `seat`-th character in id order ([`Rollback::peer_joined`]);
+    /// the answer is what it plays.
+    pub fn rollback_peer_joined(
+        &mut self,
+        seat: usize,
+        entities: Option<Vec<EntityId>>,
+    ) -> Result<Vec<EntityId>, String> {
+        if self.rollback.is_none() {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        }
+        let world = self.live.as_ref().map(Sim::world);
+        let Some(world) = world else {
+            return Err("nothing plays: no session of peers is open".into());
+        };
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.peer_joined(seat, entities, world)
+    }
+
+    /// Another peer left the session, as the host heard it ([`Rollback::peer_left`]).
+    pub fn rollback_peer_left(&mut self, seat: usize) -> Result<(), String> {
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.peer_left(seat)
+    }
+
+    /// A packet of the peer `peer` arrived over the host's link: it is read at the next frame.
+    /// Nothing happens outside a session.
+    pub fn rollback_deliver(&mut self, peer: usize, packet: PeerPacket) {
+        if let Some(rollback) = self.rollback.as_mut() {
+            rollback.push_inbox(peer, packet);
+        }
+    }
+
+    /// Bytes came off a link that were not a peer's packet: counted as a bad one
+    /// ([`Rollback::refuse_packet`]). Nothing happens outside a session.
+    pub fn rollback_refuse_packet(&mut self) {
+        if let Some(rollback) = self.rollback.as_mut() {
+            rollback.refuse_packet();
+        }
+    }
+
+    /// The packets to send since the last look, each with the peer it is for; empty outside a
+    /// session.
+    pub fn rollback_take_outbox(&mut self) -> Vec<(usize, PeerPacket)> {
+        self.rollback
+            .as_mut()
+            .map(Rollback::take_outbox)
+            .unwrap_or_default()
+    }
+
+    /// What this peer knows and counted, as `sim.state` shows it under `rollback`.
+    pub fn rollback_json(&self) -> Option<Value> {
+        self.rollback.as_ref().map(Rollback::json)
     }
 
     /// Puts back a running simulation saved before (a trigger that failed). Nothing happens
