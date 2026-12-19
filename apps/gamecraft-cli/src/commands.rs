@@ -768,7 +768,6 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--role",
             "--ticks",
             "--epoch-dir",
-            "--relay",
             "--seats",
             "--start-wait",
             "--delay",
@@ -776,14 +775,14 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--loss",
             "--dup",
         ],
-        &[],
+        &["--relay"],
     )?;
     if a.help() {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
     }
     // The server process as a relay of a session of peers: no world of its own, nothing
     // simulated (`docs/design/rollback.md`, *The relay*).
-    if a.value("--relay")?.is_some() {
+    if a.has("--relay") {
         return net::relay(&a);
     }
     let net = a.value("--net")?;
