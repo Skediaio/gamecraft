@@ -205,7 +205,7 @@ Options:
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]
                         [--file FILE [--pack DIR]] [--net ADDR [--ticks N] [--epoch-dir DIR]]
-       gamecraft-cli serve --relay [--net ADDR] [--seats N] [--start-wait N]
+       gamecraft-cli serve --relay --world WORLD [--net ADDR] [--seats N] [--start-wait N]
                         [--delay N] [--jitter N] [--loss P] [--dup P] [--ticks N]
 
 The JSON-lines protocol on stdin and stdout: one request per line, one reply per line
@@ -248,6 +248,10 @@ printed on stderr as ws://HOST:PORT/, then one line per event; with --ticks its 
 printed as JSON when it stops.
 
   --relay                      Be the relay, not a server of clients (no --file)
+  --world WORLD                With --relay: the world the session plays, the file every peer
+                               opens (--file, a page's ?world=); the relay reads its fingerprint
+                               and refuses a peer of another world before it is seated, whichever
+                               hello comes first. It simulates nothing
   --seats N                    How many peers the session has, 2 to 4 (default 2)
   --start-wait N               Start with the peers present once N ticks passed after the first
                                hello, instead of waiting for every seat (default 600: ten

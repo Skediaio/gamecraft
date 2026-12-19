@@ -249,7 +249,9 @@ mod session {
         CatchingUp,
         /// The session runs: a tick a frame steps and the packets travel.
         Running,
-        /// The relay refused the hello, saying why; the connection is closed.
+        /// The relay refused the hello, or its card said a session this peer is not of
+        /// (another world, delay or peers count) and the peer ended before it said hello,
+        /// saying why; the connection is closed.
         Refused(String),
         /// The connection ended, or the handshake got no answer; the session is over.
         Failed(String),
@@ -515,8 +517,8 @@ mod session {
                 Phase::Connecting | Phase::Helloed if waited >= HELLO_WAIT_TICKS => {
                     let why = format!(
                         "the relay at {} said nothing within {HELLO_WAIT_TICKS} ticks: is it a \
-                         relay (`gamecraft-cli serve --relay`)? A server's address is joined \
-                         with net.join {{url}} without `peers`",
+                         relay (`gamecraft-cli serve --relay --world WORLD`)? A server's address \
+                         is joined with net.join {{url}} without `peers`",
                         self.url
                     );
                     self.fail(why, &mut events);
@@ -652,7 +654,7 @@ mod session {
                         None
                     };
                     if let Some(why) = differs {
-                        self.fail(why, events);
+                        self.refused(why, events);
                         return;
                     }
                     let hello = Message::Hello {
@@ -873,13 +875,17 @@ mod session {
                         }
                     }
                 }
-                Message::Refused { reason } => {
-                    self.phase = Phase::Refused(reason.clone());
-                    self.link.close();
-                    events.push(PeerEvent::Refused(reason));
-                }
+                Message::Refused { reason } => self.refused(reason, events),
                 _ => self.bad_frames = self.bad_frames.saturating_add(1),
             }
+        }
+
+        /// Refused, saying why: the relay refused the hello, or its card said a session this
+        /// peer is not of. The connection is closed.
+        fn refused(&mut self, reason: String, events: &mut Vec<PeerEvent>) {
+            self.phase = Phase::Refused(reason.clone());
+            self.link.close();
+            events.push(PeerEvent::Refused(reason));
         }
 
         /// The session is over, saying why.

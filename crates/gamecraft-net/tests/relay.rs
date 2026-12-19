@@ -182,7 +182,7 @@ impl End {
 #[test]
 fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joiner() {
     let world = walkers();
-    let mut relay = Relay::bind("127.0.0.1:0", 3).unwrap();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
     relay.faults(Profile {
         latency_ticks: 2,
         jitter_ticks: 1,
@@ -353,19 +353,53 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
     let world = walkers();
     let mut other = walkers();
     other.name = "another-world".into();
-    let mut relay = Relay::bind("127.0.0.1:0", 3).unwrap();
+    // The relay is told the world, so the stranger is refused whichever of the hellos the
+    // relay takes first (the other order is made certain in
+    // `a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated`).
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
     // The session starts twenty frames after the first hello with whoever is left: the
     // one peer that is right.
     relay.start_wait(20);
+    let mut said = Vec::new();
+    let mut now = 1;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // The right peer is seated first, and the test waits for it: which of two peers asking
+    // seat 0 the relay hears first is not kept by a loaded machine (5 of 50 runs pinned to
+    // two cores under load, 2026-12-19), and nothing of what follows may depend on it.
     let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    while !a
+        .events
+        .iter()
+        .any(|event| matches!(event, PeerEvent::Welcomed { .. }))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the right peer was not seated within 30 s: {}",
+            a.state()
+        );
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        a.frame(now);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        now += 1;
+    }
     let mut stranger = End::connect(&relay, &other, 1, "ben", 2);
     let mut taken = End::connect(&relay, &world, 0, "cyd", 3);
     // A connection whose first frame is not a message.
     let mut noise = SocketLink::connect(&relay.url(), 4).unwrap();
-    let _ = noise.send(1, vec![0xff, 0x00, 0x7f, 0x80, 0x01]);
-    let mut said = Vec::new();
-    // The frames cross real sockets: every tick gives them a moment to arrive.
-    for now in 1..=400 {
+    let _ = noise.send(now, vec![0xff, 0x00, 0x7f, 0x80, 0x01]);
+    // The frames cross real sockets: every tick gives them a moment to arrive. The test
+    // waits on the events and gives up after thirty seconds of wall time (on a slow, loaded
+    // runner a tick takes longer: CI run 50486896804, 2026-12-19), saying where each stands.
+    while !(stranger.ended_refused() && taken.ended_refused() && a.tick() >= 10) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not done within 30 s: a {}, stranger {}, taken {}",
+            a.state(),
+            stranger.state(),
+            taken.state()
+        );
         for event in relay.pump(now) {
             said.push(event.line());
         }
@@ -374,9 +408,7 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         }
         let _ = noise.receive(now);
         std::thread::sleep(std::time::Duration::from_millis(1));
-        if stranger.ended_refused() && taken.ended_refused() && a.tick() >= 10 {
-            break;
-        }
+        now += 1;
     }
     for (end, what) in [
         (&stranger, "the world differs"),
@@ -402,6 +434,49 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         "{}",
         stranger.state()["reason"]
     );
+    // The stranger ended on the relay's card, before it said hello; a hello of another
+    // world said all the same is the relay's own check (a peer that ignores the card).
+    assert!(
+        said.iter()
+            .any(|line| line.contains("was refused: it left before its hello")),
+        "{said:?}"
+    );
+    let mut rogue = SocketLink::connect(&relay.url(), 6).unwrap();
+    let _ = rogue.receive(now);
+    rogue
+        .send(
+            now,
+            gamecraft_net::relay::Message::Hello {
+                engine: gamecraft_net::engine(),
+                fingerprint: gamecraft_net::fingerprint(&other),
+                seat: 1,
+                peers: 3,
+                input_delay_ticks: 2,
+                entities: None,
+                name: "rogue".into(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        // The end of the connection is seen once its last frame is taken.
+        let _ = rogue.receive(now);
+        if rogue.closed() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        now += 1;
+    }
+    assert!(
+        rogue.closed(),
+        "the relay closed the rogue's connection: relay {}, said {:?}",
+        relay.state_json(),
+        said
+    );
     assert!(
         said.iter()
             .any(|line| line.contains("was refused: the world differs")),
@@ -418,13 +493,167 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         "{said:?}"
     );
     let state = relay.state_json();
-    assert_eq!(state["refused"], 3, "{state}");
+    // The stranger that left on the card, the one of the taken seat, the noise and the rogue.
+    assert_eq!(state["refused"], 4, "{state}");
     assert!(state["bad_packets"].as_u64().unwrap() >= 1, "{state}");
     // The refused connections ended; the relay goes on with the one peer that is right:
     // it starts alone, the absent seats told left, and steps.
     a.refused_nothing("a");
     assert_eq!(a.state()["phase"], "running", "{}", a.state());
     assert!(a.tick() >= 10, "{}", a.state());
+    assert!(
+        said.iter()
+            .any(|line| line.contains("The session starts with peer 0")),
+        "{said:?}"
+    );
+}
+
+/// The race of CI run 50486896804 (2026-12-19), made certain: the stranger's hello is the
+/// first the relay takes. Before, the first hello taken was the session's: on a slow,
+/// loaded runner the stranger's hello (seat 1, another world) reached the relay before the
+/// right world's, it opened the session, the right peers were refused and the stranger ran
+/// to tick 300. The relay is told the world the session plays: its fingerprint is compared
+/// with every hello before it is seated, the first too, so whatever order the hellos come
+/// in, a peer of another world is refused and never steps; and the world's peer that comes
+/// after it is seated as the one the session started with.
+#[test]
+fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated() {
+    use gamecraft_net::fingerprint;
+    use std::time::{Duration, Instant};
+
+    let world = walkers();
+    let mut other = walkers();
+    other.name = "another-world".into();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
+    // The session starts with whoever is there sixty ticks after the first hello.
+    relay.start_wait(60);
+    // The stranger is the only connection while its hello is taken.
+    let mut stranger = End::connect(&relay, &other, 1, "ben", 2);
+    let mut said = Vec::new();
+    let mut now = 1;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !stranger.ended_refused()
+        && !stranger
+            .events
+            .iter()
+            .any(|event| matches!(event, PeerEvent::Welcomed { .. }))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the stranger was neither refused nor welcomed within 30 s: {}",
+            stranger.state()
+        );
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        stranger.frame(now);
+        std::thread::sleep(Duration::from_millis(1));
+        now += 1;
+    }
+    let state = stranger.state();
+    assert_eq!(
+        state["phase"], "refused",
+        "a peer of another world was welcomed: {state}"
+    );
+    // The relay sees the connection go without a hello, and says so.
+    while relay.state_json()["pending"] != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the relay did not take the stranger's connection within 30 s: {}",
+            relay.state_json()
+        );
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        now += 1;
+    }
+    assert!(
+        state["reason"]
+            .as_str()
+            .unwrap()
+            .contains("the world differs"),
+        "{state}"
+    );
+    assert_eq!(stranger.tick(), 0, "the stranger never stepped: {state}");
+    assert!(stranger.peer.ended().is_some(), "{state}");
+    let state = relay.state_json();
+    assert_eq!(
+        state["fingerprint"],
+        format!("{:016x}", fingerprint(&world)),
+        "the relay's session is the world's, told when it was bound: {state}"
+    );
+    // The stranger ended on the card, without a hello. The relay's own check is tried with a
+    // hello of another world said all the same: it is refused before it is seated.
+    assert!(
+        said.iter()
+            .any(|line| line.contains("was refused: it left before its hello")),
+        "{said:?}"
+    );
+    let mut rogue = SocketLink::connect(&relay.url(), 6).unwrap();
+    let _ = rogue.receive(now);
+    rogue
+        .send(
+            now,
+            gamecraft_net::relay::Message::Hello {
+                engine: gamecraft_net::engine(),
+                fingerprint: fingerprint(&other),
+                seat: 1,
+                peers: 3,
+                input_delay_ticks: 2,
+                entities: None,
+                name: "rogue".into(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        // The end of the connection is seen once its last frame is taken.
+        let _ = rogue.receive(now);
+        if rogue.closed() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        now += 1;
+    }
+    assert!(
+        rogue.closed(),
+        "the relay closed the rogue's connection: relay {}, said {:?}",
+        relay.state_json(),
+        said
+    );
+    assert!(
+        said.iter()
+            .any(|line| line.contains("was refused: the world differs: the session's fingerprint")),
+        "{said:?}"
+    );
+    let state = relay.state_json();
+    assert_eq!(state["refused"], 2, "the stranger and the rogue: {state}");
+    assert_eq!(state["peers"][1]["state"], "absent", "{state}");
+    // The world's peer comes after it and is the session's first: it starts alone, the
+    // absent seats told left, and steps.
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while a.tick() < 10 {
+        assert!(
+            Instant::now() < deadline,
+            "the world's peer did not play within 30 s: {}",
+            a.state()
+        );
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        a.frame(now);
+        std::thread::sleep(Duration::from_millis(1));
+        now += 1;
+    }
+    a.refused_nothing("a");
+    assert_eq!(a.state()["phase"], "running", "{}", a.state());
+    assert_eq!(a.state()["seat"], 0, "{}", a.state());
     assert!(
         said.iter()
             .any(|line| line.contains("The session starts with peer 0")),
@@ -445,7 +674,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
     use gamecraft_net::{MAX_PACKET_BYTES, engine, fingerprint};
 
     let world = walkers();
-    let mut relay = Relay::bind("127.0.0.1:0", 3).unwrap();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
     relay.start_wait(20);
     let mut a = End::connect(&relay, &world, 0, "ana", 1);
     let mut rogue = SocketLink::connect(&relay.url(), 5).unwrap();
