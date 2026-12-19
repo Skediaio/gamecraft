@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::Follow;
 use super::{Game, postures};
 use gamecraft_automation::{NetBackend, Remote};
 use gamecraft_engine::Session;
@@ -1287,6 +1289,54 @@ impl Game {
         self.peer_runs()
     }
 
+    /// Whether the window is a peer at a relay whose session did not start yet: it waits for
+    /// the relay to say start (the others to come, or the relay's wait to end), and nothing
+    /// steps.
+    pub(super) fn waiting_for_relay(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.peering() && !self.peer_runs()
+        }
+        // A page is no peer's end yet (`peering`): it never waits for a relay.
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Makes the window play the first character its seat plays in the session of peers, when
+    /// it follows one that is not its seat's: a window follows the first character by id, and
+    /// in a game whose second seat plays the second character that is the other player's.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_own(&mut self) {
+        let owns = |id: EntityId| {
+            self.session()
+                .rollback()
+                .is_some_and(|rollback| rollback.owns(id))
+        };
+        let Some(own) = self
+            .session()
+            .rollback()
+            .and_then(|rollback| rollback.own().first().copied())
+        else {
+            return;
+        };
+        if self.player().is_some_and(owns) {
+            return;
+        }
+        let Some(name) = self
+            .session()
+            .current_world()
+            .entity(own)
+            .map(|entity| entity.name.clone())
+        else {
+            return;
+        };
+        self.follow = Follow::Named(name);
+        self.player_stale = true;
+        self.refresh_player();
+    }
+
     /// Whether the peer's session runs: a tick a frame steps from here on.
     #[cfg(not(target_arch = "wasm32"))]
     fn peer_runs(&self) -> bool {
@@ -1792,6 +1842,7 @@ impl Game {
             if !self.session().is_playing() {
                 self.start();
             }
+            self.follow_own();
             let (seat, url) = match &*self.net.state.borrow() {
                 State::Peers(peer) => (peer.seat(), peer.url().to_string()),
                 _ => (0, String::new()),
