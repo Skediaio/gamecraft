@@ -54,6 +54,46 @@ fn decode_rgba(bytes: &[u8]) -> Picture {
     (info.width, info.height, rgba)
 }
 
+/// The icon widgets of the HUD, a brazier of each side.
+const ICONS: [&str; 6] = [
+    "var.lit_w1",
+    "var.lit_w2",
+    "var.lit_w3",
+    "var.lit_e1",
+    "var.lit_e2",
+    "var.lit_e3",
+];
+
+/// The image a profile's icon widget shows for a binding.
+fn image(state: &Value, bind: &str) -> String {
+    widget(state, bind)["image"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Where the result card is in a 1280 by 720 still: 0.8 times the picture's height wide,
+/// centred, from a fifth of the height down to the foot of the card's buttons.
+const CARD: (u32, u32, u32, u32) = (352, 200, 928, 520);
+
+/// Pixels of a rectangle in the winner's colour as the menu's `tint` names it (Liese's blue,
+/// `[0.45, 0.78, 1.0]`: 115, 199, 255), each channel within a small distance.
+fn tinted(a: &Picture, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> usize {
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * a.0 + x) * 4) as usize;
+            if (i32::from(a.2[i]) - 115).abs() < 14
+                && (i32::from(a.2[i + 1]) - 199).abs() < 14
+                && (i32::from(a.2[i + 2]) - 255).abs() < 10
+            {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Pixels of a rectangle that differ between two pictures.
 fn differing(a: &Picture, b: &Picture, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> usize {
     let mut n = 0;
@@ -224,12 +264,33 @@ fn island() -> Value {
     })
 }
 
-/// Where things are in a 1280 by 720 still from the island's south: the three west braziers,
-/// the three east ones and the stone between them, and the band of the HUD at the top.
+/// Where things are in a 1280 by 720 still from the island's south: the west braziers and the
+/// stone between them, and the band of the HUD at the top. A brazier's rectangle is its bowl
+/// and the air over it: a lit one's flame and its pool are near white there, a dark one shows
+/// the dusk through (the west ones north, middle, south; the east ones the same).
 const WEST: (u32, u32, u32, u32) = (300, 260, 520, 450);
 const EAST: (u32, u32, u32, u32) = (800, 260, 960, 440);
+const WEST_BOWLS: [(u32, u32, u32, u32); 3] = [
+    (403, 268, 447, 312),
+    (383, 318, 427, 362),
+    (358, 373, 402, 417),
+];
+const EAST_BOWLS: [(u32, u32, u32, u32); 3] = [
+    (828, 271, 872, 315),
+    (851, 318, 895, 362),
+    (875, 378, 919, 422),
+];
 const STONE: (u32, u32, u32, u32) = (560, 300, 720, 420);
 const HUD: (u32, u32, u32, u32) = (0, 0, 1280, 60);
+
+/// Pixels near white in each of three rectangles.
+fn bright_each(a: &Picture, rects: &[(u32, u32, u32, u32); 3]) -> [usize; 3] {
+    let mut out = [0; 3];
+    for (i, rect) in rects.iter().enumerate() {
+        out[i] = bright(a, *rect);
+    }
+    out
+}
 
 #[test]
 fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
@@ -249,13 +310,19 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
     assert_eq!(widgets(&state, "var.time_text"), json!("2:54"), "{state}");
     assert_eq!(widgets(&state, "var.score_w"), json!(0.0), "{state}");
     assert_eq!(widgets(&state, "var.score_e"), json!(0.0), "{state}");
-    // The time bar, the clock and the two scores; nothing of a throw.
-    assert_eq!(drawn_count(&state), 4, "{state}");
-    assert_eq!(before["result"]["hud"]["drawn"], json!(4), "{before}");
+    // The time bar, the clock, the two scores and the six braziers, dark; nothing of a throw.
+    assert_eq!(drawn_count(&state), 10, "{state}");
+    assert_eq!(before["result"]["hud"]["drawn"], json!(10), "{before}");
     assert!(
         !drawn(&state, "held.body") && !drawn(&state, "throw.arc"),
         "{state}"
     );
+    for bind in ICONS {
+        assert!(
+            drawn(&state, bind) && image(&state, bind) == "icons/brazier-dark.png",
+            "{bind}: {state}"
+        );
+    }
 
     // The agents' playthrough, command by command: the round is over, 3 to 1, and the result
     // menu opens by itself.
@@ -284,6 +351,19 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
     assert_eq!(widgets(&state, "var.score_w"), json!(3.0), "{state}");
     assert_eq!(widgets(&state, "var.score_e"), json!(1.0), "{state}");
     assert_eq!(after["hud"]["drawn"], json!(drawn_count(&state)), "{after}");
+    // The HUD lights a brazier a point: Liese's three and Senne's middle one.
+    for bind in ["var.lit_w1", "var.lit_w2", "var.lit_w3", "var.lit_e2"] {
+        assert!(
+            image(&state, bind) == "icons/brazier-lit.png",
+            "{bind}: {state}"
+        );
+    }
+    for bind in ["var.lit_e1", "var.lit_e3"] {
+        assert!(
+            image(&state, bind) == "icons/brazier-dark.png",
+            "{bind}: {state}"
+        );
+    }
     assert!(s.finish());
 
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
@@ -291,9 +371,16 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
     let (stone_before, stone_after) = (warm(&before, STONE), warm(&after, STONE));
     let (west_before, west_after) = (warm(&before, WEST), warm(&after, WEST));
     let (east_before, east_after) = (warm(&before, EAST), warm(&after, EAST));
+    let west_lit = bright_each(&after, &WEST_BOWLS);
+    let east_lit = bright_each(&after, &EAST_BOWLS);
+    let dark_before: usize = WEST_BOWLS
+        .iter()
+        .chain(&EAST_BOWLS)
+        .map(|rect| bright(&before, *rect))
+        .sum();
     let hud = differing(&before, &after, HUD);
     println!(
-        "stills: warm on the stone before {stone_before}, after {stone_after}; west braziers before {west_before}, after {west_after}; east before {east_before}, after {east_after}; HUD pixels changed {hud}"
+        "stills: warm on the stone before {stone_before}, after {stone_after}; west braziers before {west_before}, after {west_after}; east before {east_before}, after {east_after}; near white at the bowls before {dark_before}, after west {west_lit:?}, east {east_lit:?}; HUD pixels changed {hud}"
     );
     assert!(
         stone_before > 2000,
@@ -315,14 +402,40 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
         west_after > 8000,
         "the west braziers are not lit: {west_after}"
     );
+    assert!(east_after > 4000, "no east brazier is lit: {east_after}");
+    assert_eq!(dark_before, 0, "a bowl is not dark before the round");
+    // Three west braziers against one east (its middle one): at each lit bowl the flame and
+    // its pool are near white, at a dark one nothing is. (Until 2026-12-19 one east pool was
+    // counted against the three west ones, three to one; the braziers are bowls on posts now,
+    // with the light higher and the pools wider, so each bowl is told apart on its own.)
     assert!(
-        east_after > 4000 && east_after < west_after * 3 / 4,
-        "one east brazier against three west ones: {east_after} against {west_after}"
+        west_lit.iter().all(|&n| n > 1000),
+        "a west brazier is not lit: {west_lit:?}"
+    );
+    assert!(
+        east_lit[1] > 1000 && east_lit[0] < 300 && east_lit[2] < 300,
+        "one east brazier lit against two dark: {east_lit:?}"
     );
     assert!(
         hud > 20000,
-        "the scores and the clock did not change: {hud}"
+        "the scores, the icons and the clock did not change: {hud}"
     );
+    // The result is a card: its title band in the winner's colour (Liese's blue, as the menu's
+    // `tint` gives it) over the dimmed island, the card no taller than half the picture.
+    let result = pic("result.png");
+    let band = tinted(&result, CARD);
+    println!("result: pixels in the winner's colour over the card {band}");
+    assert!(
+        band > 8000,
+        "the card's title band is not in the winner's colour: {band}"
+    );
+    for y in [60, 150, 600, 700] {
+        assert_eq!(
+            tinted(&result, (0, y, 1280, (y + 40).min(720))),
+            0,
+            "the winner's colour outside the card, at y {y}"
+        );
+    }
 }
 
 /// From the south, beside the stone: Liese, the lantern she dropped and Senne who ran into

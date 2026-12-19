@@ -11,7 +11,7 @@
     {
       "id": "start",
       "title": {
-        "key": "lanterns.title"
+        "key": "kindle_isle.title"
       },
       "columns": [
         {
@@ -21,42 +21,42 @@
               "kind": "text",
               "id": "rules1",
               "text": {
-                "key": "lanterns.rules1"
+                "key": "kindle_isle.rules1"
               }
             },
             {
               "kind": "text",
               "id": "rules2",
               "text": {
-                "key": "lanterns.rules2"
+                "key": "kindle_isle.rules2"
               }
             },
             {
               "kind": "text",
               "id": "rules3",
               "text": {
-                "key": "lanterns.rules3"
+                "key": "kindle_isle.rules3"
               }
             },
             {
               "kind": "text",
               "id": "rules4",
               "text": {
-                "key": "lanterns.rules4"
+                "key": "kindle_isle.rules4"
               }
             },
             {
               "kind": "text",
               "id": "keys1",
               "text": {
-                "key": "lanterns.keys1"
+                "key": "kindle_isle.keys1"
               }
             },
             {
               "kind": "text",
               "id": "keys2",
               "text": {
-                "key": "lanterns.keys2"
+                "key": "kindle_isle.keys2"
               }
             },
             {
@@ -79,7 +79,7 @@
               "kind": "button",
               "id": "host",
               "text": {
-                "key": "lanterns.host"
+                "key": "kindle_isle.host"
               },
               "act": {
                 "op": "command",
@@ -98,7 +98,7 @@
               "kind": "button",
               "id": "join",
               "text": {
-                "key": "lanterns.join"
+                "key": "kindle_isle.join"
               },
               "act": {
                 "op": "command",
@@ -118,7 +118,7 @@
               "kind": "button",
               "id": "two",
               "text": {
-                "key": "lanterns.two"
+                "key": "kindle_isle.two"
               },
               "act": {
                 "op": "open",
@@ -159,7 +159,7 @@
     {
       "id": "two",
       "title": {
-        "key": "lanterns.two_title"
+        "key": "kindle_isle.two_title"
       },
       "columns": [
         {
@@ -169,28 +169,28 @@
               "kind": "text",
               "id": "two1",
               "text": {
-                "key": "lanterns.two1"
+                "key": "kindle_isle.two1"
               }
             },
             {
               "kind": "text",
               "id": "two2",
               "text": {
-                "key": "lanterns.two2"
+                "key": "kindle_isle.two2"
               }
             },
             {
               "kind": "text",
               "id": "two3",
               "text": {
-                "key": "lanterns.two3"
+                "key": "kindle_isle.two3"
               }
             },
             {
               "kind": "button",
               "id": "host",
               "text": {
-                "key": "lanterns.host"
+                "key": "kindle_isle.host"
               },
               "act": {
                 "op": "command",
@@ -209,7 +209,7 @@
               "kind": "button",
               "id": "join",
               "text": {
-                "key": "lanterns.join"
+                "key": "kindle_isle.join"
               },
               "act": {
                 "op": "command",

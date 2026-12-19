@@ -3,13 +3,336 @@
   "id": "kindle-isle",
   "name": "Kindle Isle",
   "widgets": [
-    {"kind": "bar", "anchor": "top", "offset": [0.0, 0.03], "size": 0.016, "bind": "var.time_left", "range": [0, 180], "length": 0.4, "color": [1.0, 0.72, 0.3, 0.95], "back_color": [0.0, 0.0, 0.0, 0.45], "when": {"bind": "var.phase", "op": "==", "value": 1}},
-    {"kind": "text", "anchor": "top", "offset": [-0.21, 0.052], "size": 0.03, "bind": "var.score_w", "format": {"key": "lanterns.hud_score_w"}, "when": {"bind": "var.phase", "op": "==", "value": 1}, "color": [0.92, 0.9, 0.84, 0.95], "backing": [0.0, 0.0, 0.0, 0.45]},
-    {"kind": "text", "anchor": "top", "offset": [0.0, 0.052], "size": 0.03, "bind": "var.time_text", "format": {"key": "lanterns.hud_time"}, "when": {"bind": "var.phase", "op": "==", "value": 1}, "color": [0.92, 0.9, 0.84, 0.95], "backing": [0.0, 0.0, 0.0, 0.45]},
-    {"kind": "text", "anchor": "top", "offset": [0.21, 0.052], "size": 0.03, "bind": "var.score_e", "format": {"key": "lanterns.hud_score_e"}, "when": {"bind": "var.phase", "op": "==", "value": 1}, "color": [0.92, 0.9, 0.84, 0.95], "backing": [0.0, 0.0, 0.0, 0.45]},
-    {"kind": "text", "anchor": "bottom", "offset": [0.0, -0.05], "size": 0.024, "bind": "held.body", "format": {"key": "lanterns.hud_held"}, "when": {"bind": "var.phase", "op": "==", "value": 1}, "color": [0.92, 0.9, 0.84, 0.95], "backing": [0.0, 0.0, 0.0, 0.45]},
-    {"kind": "bar", "anchor": "bottom", "offset": [0.0, -0.1], "size": 0.02, "bind": "throw.charge", "range": [0, 1], "length": 0.25, "color": [1.0, 0.72, 0.3, 0.95], "back_color": [0.0, 0.0, 0.0, 0.45], "when": {"bind": "var.phase", "op": "==", "value": 1}},
-    {"kind": "arc", "bind": "throw.arc", "size": 0.008, "color": [1.0, 0.45, 0.15, 0.95], "when": {"bind": "var.phase", "op": "==", "value": 1}},
-    {"kind": "notices", "anchor": "top", "offset": [0.0, 0.1], "size": 0.03, "lines": 3, "fade_s": 0.5, "backing": [0.08, 0.1, 0.16, 0.55]}
+    {
+      "kind": "bar",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.03
+      ],
+      "size": 0.016,
+      "bind": "var.time_left",
+      "range": [
+        0,
+        180
+      ],
+      "length": 0.4,
+      "color": [
+        1.0,
+        0.72,
+        0.3,
+        0.95
+      ],
+      "back_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ],
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.052
+      ],
+      "size": 0.03,
+      "bind": "var.time_text",
+      "format": {
+        "key": "kindle_isle.hud_time"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.92,
+        0.9,
+        0.84,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_left",
+      "offset": [
+        0.012,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_w1",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_left",
+      "offset": [
+        0.057999999999999996,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_w2",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_left",
+      "offset": [
+        0.104,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_w3",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.15800000000000003,
+        0.018
+      ],
+      "size": 0.02,
+      "bind": "var.score_w",
+      "format": {
+        "key": "kindle_isle.hud_score_w"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.45,
+        0.78,
+        1.0,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_right",
+      "offset": [
+        -0.104,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_e1",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_right",
+      "offset": [
+        -0.057999999999999996,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_e2",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "icon",
+      "anchor": "top_right",
+      "offset": [
+        -0.012,
+        0.012
+      ],
+      "size": 0.04,
+      "bind": "var.lit_e3",
+      "images": {
+        "0": "icons/brazier-dark.png",
+        "1": "icons/brazier-lit.png"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.15800000000000003,
+        0.018
+      ],
+      "size": 0.02,
+      "bind": "var.score_e",
+      "format": {
+        "key": "kindle_isle.hud_score_e"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1.0,
+        0.56,
+        0.36,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.05
+      ],
+      "size": 0.024,
+      "bind": "held.body",
+      "format": {
+        "key": "kindle_isle.hud_held"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.92,
+        0.9,
+        0.84,
+        0.95
+      ],
+      "backing": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "kind": "bar",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.1
+      ],
+      "size": 0.02,
+      "bind": "throw.charge",
+      "range": [
+        0,
+        1
+      ],
+      "length": 0.25,
+      "color": [
+        1.0,
+        0.72,
+        0.3,
+        0.95
+      ],
+      "back_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.45
+      ],
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "arc",
+      "bind": "throw.arc",
+      "size": 0.008,
+      "color": [
+        1.0,
+        0.45,
+        0.15,
+        0.95
+      ],
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      }
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.1
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.55
+      ]
+    }
   ]
 }

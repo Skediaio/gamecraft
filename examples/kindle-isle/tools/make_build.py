@@ -36,7 +36,14 @@ WEST = -11.0
 EAST = 11.0
 ZS = [-4.0, 0.0, 4.0]
 # Facing is yaw in degrees counter-clockwise from north: 270 looks east, 90 looks west.
-PLAYERS = [("Liese", [-7.0, TOP, 0.0], 270.0), ("Senne", [7.0, TOP, 0.0], 90.0)]
+# The players are the engine's mannequin (`examples/characters/mannequin.glb`) in the colour of
+# their side (tools/make_players.py writes the two files): posed by its stance clips and its
+# locomotion clips, so they stand, walk and run. The character's capsule is what collides; the
+# model is drawn only.
+PLAYERS = [
+    ("Liese", [-7.0, TOP, 0.0], 270.0, "characters/liese.glb"),
+    ("Senne", [7.0, TOP, 0.0], 90.0, "characters/senne.glb"),
+]
 BRAZIERS = (
     [("West Brazier %d" % (i + 1), [WEST, TOP, z]) for i, z in enumerate(ZS)]
     + [("East Brazier %d" % (i + 1), [EAST, TOP, z]) for i, z in enumerate(ZS)]
@@ -58,8 +65,17 @@ THROW = {
     "drop_on_bump_mps": 3.0,
 }
 
-# A brazier's light, off until a lantern is set in it.
-LIGHT = {"type": "light", "color": [1.0, 0.55, 0.2], "intensity_cd": 450.0, "range_m": 13.0}
+# Iron, for the frame of a lantern and the post of a brazier.
+IRON = [0.13, 0.12, 0.11]
+
+# A brazier: an iron post 0.95 m high (the entity, standing on the ground), a bronze bowl on
+# it (a child entity), and the light over the bowl, off until a lantern is set in it. Nothing
+# of it collides: a runner passes a brazier as over the old disc.
+POST = {"type": "shape", "kind": "cylinder", "size": [0.14, 0.95, 0.14], "color": IRON, "solid": False}
+BOWL = {"type": "shape", "kind": "cylinder", "size": [0.8, 0.2, 0.8], "color": [0.24, 0.2, 0.16], "solid": False}
+BOWL_Y = 0.95
+LIGHT = {"type": "light", "color": [1.0, 0.55, 0.2], "intensity_cd": 450.0, "range_m": 13.0,
+         "offset_m": [0.0, 1.25, 0.0]}
 
 # The flame over a lit brazier: a small glowing shape, hidden until a trigger shows it and
 # gives it its embers (an effect emits from the moment it is on an entity, visible or not).
@@ -87,12 +103,35 @@ EMBERS = {
     "lit": False,
 }
 
-# The lantern the judge sets down in the middle: a small amber box of 2 kg that glows.
-LANTERN = """#{type: "shape", kind: "box", size: [0.22, 0.32, 0.22], color: [1.0, 0.78, 0.42]},
-  #{type: "body", mass_kg: 2.0, friction: 0.8, restitution: 0.15},
-  #{type: "light", color: [1.0, 0.62, 0.25], intensity_cd: 110.0, range_m: 10.0, on: true},
-  #{type: "glow", size_m: [0.3, 0.3], color: [1.0, 0.78, 0.42], strength: 5.0, two_sided: true},
-  #{type: "tags", tags: ["lantern"]}"""
+# The lantern the judge sets down in the middle: a small amber glass box of 2 kg that glows
+# and lights the ground round it. It is a prefab: the box is the body (what collides), and the
+# frame (a square ring of four posts, a base and a top, of iron) and the handle over it are its
+# children, drawn with it and carried by it wherever it goes.
+GLASS = {"type": "shape", "kind": "box", "size": [0.22, 0.32, 0.22], "color": [1.0, 0.78, 0.42]}
+
+
+def ring(outer: float, inner: float, height: float) -> dict:
+    """A square ring standing on the entity's position, as a prism with a hole (four posts)."""
+    o, i = outer / 2, inner / 2
+    return {"type": "shape", "kind": "prism", "height_m": height, "color": IRON, "solid": False,
+            "outline": [[-o, -o], [o, -o], [o, o], [-o, o]],
+            "holes": [[[-i, -i], [-i, i], [i, i], [i, -i]]]}
+
+
+def bar(name: str, size: list, at: list) -> dict:
+    """A child of iron: a box standing on `at`, in the parent's frame."""
+    return {"name": name, "offset": at,
+            "components": [{"type": "shape", "kind": "box", "size": size, "color": IRON, "solid": False}]}
+
+
+LANTERN_PARTS = [
+    {"name": "Frame", "offset": [0.0, 0.0, 0.0], "components": [ring(0.27, 0.23, 0.33)]},
+    bar("Base", [0.28, 0.03, 0.28], [0.0, 0.0, 0.0]),
+    bar("Top", [0.28, 0.03, 0.28], [0.0, 0.30, 0.0]),
+    bar("Handle West", [0.02, 0.10, 0.02], [-0.09, 0.33, 0.0]),
+    bar("Handle East", [0.02, 0.10, 0.02], [0.09, 0.33, 0.0]),
+    bar("Handle Top", [0.20, 0.02, 0.02], [0.0, 0.42, 0.0]),
+]
 
 # The rules, as scripts that run every sixth tick, in id order (a script holds at most 2000
 # characters, so the judge is five). `emit` queues a command; the session commits what a script
@@ -124,37 +163,35 @@ if phase == 0.0 {
 }
 """
 
-SCRIPT_SPAWN = f"""// The lantern in play and the next one. One that goes over the wall and into the sea is lost:
+SCRIPT_SPAWN = """// The lantern in play and the next one. One that goes over the wall and into the sea is lost:
 // another comes two seconds on. Two seconds after the last one was set or lost, the next
 // appears over the stone in the middle and drops on it.
 let live = variable("lantern");
-if variable("phase") == 1.0 {{
+if variable("phase") == 1.0 {
     let name = "Lantern " + text(whole(live));
-    if live > 0.0 {{
+    if live > 0.0 {
         let p = position(name);
-        if p[1] < 0.9 || abs(p[0]) > 15.5 || abs(p[2]) > 15.5 {{
-            emit("entity.remove", #{{id: name}});
-            emit("var.set", #{{name: "lantern", value: 0.0}});
-            emit("var.set", #{{name: "quiet", value: 0.0}});
-            emit("message.show", #{{text: #{{key: "lanterns.msg_lost"}}, seconds: 4, role: "warning"}});
+        if p[1] < 0.9 || abs(p[0]) > 15.5 || abs(p[2]) > 15.5 {
+            emit("entity.remove", #{id: name});
+            emit("var.set", #{name: "lantern", value: 0.0});
+            emit("var.set", #{name: "quiet", value: 0.0});
+            emit("message.show", #{text: #{key: "kindle_isle.msg_lost"}, seconds: 4, role: "warning"});
             live = 0.0;
-        }}
-    }}
-    if live == 0.0 {{
+        }
+    }
+    if live == 0.0 {
         let quiet = variable("quiet") + 6.0;
-        if quiet >= 120.0 {{
+        if quiet >= 120.0 {
             let n = variable("spawned") + 1.0;
-            emit("var.set", #{{name: "spawned", value: n}});
-            emit("var.set", #{{name: "lantern", value: n}});
-            emit("var.set", #{{name: "quiet", value: 0.0}});
-            emit("entity.add", #{{name: "Lantern " + text(whole(n)), position: [0.0, 2.6, 0.0],
-                components: [
-  {LANTERN}]}});
-        }} else {{
-            emit("var.set", #{{name: "quiet", value: quiet}});
-        }}
-    }}
-}}
+            emit("var.set", #{name: "spawned", value: n});
+            emit("var.set", #{name: "lantern", value: n});
+            emit("var.set", #{name: "quiet", value: 0.0});
+            emit("prefab.spawn", #{prefab: "lantern", name: "Lantern " + text(whole(n)), position: [0.0, 2.6, 0.0]});
+        } else {
+            emit("var.set", #{name: "quiet", value: quiet});
+        }
+    }
+}
 """
 
 SCRIPT_LIGHT = f"""// A lantern at rest on a dark brazier's disc lights it (the variable says so; a trigger shows
@@ -186,7 +223,7 @@ if variable("phase") == 1.0 && live > 0.0 {{
             emit("entity.remove", #{{id: name}});
             emit("var.set", #{{name: "lantern", value: 0.0}});
             emit("var.set", #{{name: "quiet", value: 0.0}});
-            emit("message.show", #{{text: #{{key: "lanterns.msg_score", args: #{{who: who, w: w, e: e}}}}, seconds: 4, role: "objective"}});
+            emit("message.show", #{{text: #{{key: "kindle_isle.msg_score", args: #{{who: who, w: w, e: e}}}}, seconds: 4, role: "objective"}});
         }}
     }}
 }}
@@ -212,22 +249,23 @@ if variable("phase") == 1.0 {
         emit("var.set", #{name: "phase", value: 3.0});
         emit("objective.set", #{id: "match", status: if winner == "none" { "failed" } else { "done" }});
         emit("sound.emit", #{entity: "Lantern Stone", level_db: 100.0,
-            event: if w >= 3.0 || e >= 3.0 { "lanterns.won" } else if winner == "none" { "lanterns.draw" } else { "lanterns.lost" }});
-        emit("message.show", #{text: #{key: "lanterns.msg_" + (if w >= 3.0 || e >= 3.0 { "win" } else if winner == "none" { "draw" } else { "time" }),
+            event: if w >= 3.0 || e >= 3.0 { "kindle_isle.won" } else if winner == "none" { "kindle_isle.draw" } else { "kindle_isle.lost" }});
+        emit("message.show", #{text: #{key: "kindle_isle.msg_" + (if w >= 3.0 || e >= 3.0 { "win" } else if winner == "none" { "draw" } else { "time" }),
             args: #{winner: winner}}, seconds: 10, role: "objective"});
     }
 }
 """
 
-SCRIPT_REMATCH = f"""// Ten seconds after the end of a round the island is as it was, and the next round begins.
+SCRIPT_REMATCH = f"""// Ten seconds after the round, or when a player asks (the pack's `rematch` action, in a
+// record: every peer sees it), the braziers go out and the round begins again.
 if variable("phase") == 3.0 {{
     let t = variable("result_ticks") + 6.0;
-    if t >= 600.0 {{
+    let again = action("Liese", "rematch") + action("Senne", "rematch");
+    if t >= 600.0 || again > 0.0 {{
         for brazier in ["West Brazier 1", "West Brazier 2", "West Brazier 3", "East Brazier 1", "East Brazier 2", "East Brazier 3"] {{
             emit("entity.set_component", #{{id: brazier, component: #{{type: "light",
-                color: [1.0, 0.55, 0.2], intensity_cd: 450.0, range_m: 13.0, on: false}}}});
+                color: [1.0, 0.55, 0.2], intensity_cd: 450.0, range_m: 13.0, offset_m: [0.0, 1.25, 0.0], on: false}}}});
             emit("entity.set", #{{id: brazier + " Flame", visible: false}});
-            emit("entity.remove_component", #{{id: brazier + " Flame", type: "effect"}});
         }}
         for key in ["lit_w1", "lit_w2", "lit_w3", "lit_e1", "lit_e2", "lit_e3"] {{
             emit("var.set", #{{name: key, value: 0.0}});
@@ -243,7 +281,7 @@ if variable("phase") == 3.0 {{
         emit("var.set", #{{name: "round", add: 1}});
         emit("objective.set", #{{id: "match", status: "open"}});
         emit("var.set", #{{name: "phase", value: 1.0}});
-        emit("message.show", #{{text: #{{key: "lanterns.msg_round", args: #{{round: variable("round") + 1.0}}}}, seconds: 4, role: "objective"}});
+        emit("message.show", #{{text: #{{key: "kindle_isle.msg_round", args: #{{round: variable("round") + 1.0}}}}, seconds: 4, role: "objective"}});
     }} else {{
         emit("var.set", #{{name: "result_ticks", value: t}});
     }}
@@ -290,15 +328,23 @@ def main() -> None:
     # steps onto.
     add("Lantern Stone", [0.0, TOP, 0.0], [
         {"type": "shape", "kind": "cylinder", "size": [1.4, 0.08, 1.4], "color": [0.56, 0.54, 0.5], "solid": True}])
-    # Six braziers: a dark disc with a light that is off, and a flame that is hidden.
+    # Six braziers: an iron post with a light that is off, a bronze bowl on it, and a flame
+    # over the bowl (its glow and embers with it) that is hidden until the judge lights it.
     for name, position in BRAZIERS:
-        add(name, position, [
-            {"type": "shape", "kind": "cylinder", "size": [1.4, 0.14, 1.4], "color": [0.2, 0.19, 0.18], "solid": False},
-            dict(LIGHT, on=False)])
-        add(name + " Flame", [position[0], TOP + 0.14, position[2]], [FLAME["shape"], FLAME["glow"]])
+        add(name, position, [POST, dict(LIGHT, on=False)])
+        add(name + " Bowl", [position[0], TOP + BOWL_Y, position[2]], [BOWL])
+        add(name + " Flame", [position[0], TOP + 1.08, position[2]], [FLAME["shape"], FLAME["glow"], EMBERS])
         b.append(step("entity.set", {"id": name + " Flame", "visible": False}))
-    # A brazier lit (the judge sets its variable): the light goes on, the flame shows with its
-    # embers, and it sounds.
+    # The lantern, once, as a prefab: the judge spawns it with its frame and handle.
+    b.append(step("prefab.add", {"id": "lantern", "name": "Lantern", "components": [
+        GLASS,
+        {"type": "body", "mass_kg": 2.0, "friction": 0.8, "restitution": 0.15},
+        {"type": "light", "color": [1.0, 0.62, 0.25], "intensity_cd": 110.0, "range_m": 10.0, "on": True},
+        {"type": "glow", "size_m": [0.2, 0.26], "color": [1.0, 0.78, 0.42], "strength": 0.8, "two_sided": True},
+        {"type": "tags", "tags": ["lantern"]},
+    ], "children": LANTERN_PARTS}))
+    # A brazier lit (the judge sets its variable): the light goes on, the flame shows (shape,
+    # glow and embers together), and it sounds.
     for tag, side in (("w", "West"), ("e", "East")):
         for i, z in enumerate(ZS):
             name = f"{side} Brazier {i + 1}"
@@ -309,13 +355,15 @@ def main() -> None:
                 "do": [
                     step("entity.set_component", {"id": name, "component": dict(LIGHT, on=True)}),
                     step("entity.set", {"id": name + " Flame", "visible": True}),
-                    step("entity.set_component", {"id": name + " Flame", "component": EMBERS}),
-                    step("sound.emit", {"entity": name, "event": "lanterns.lit", "level_db": 96.0}),
+                    step("sound.emit", {"entity": name, "event": "kindle_isle.lit", "level_db": 96.0}),
                 ]}))
-    # The two players: Liese in the west facing east, Senne in the east facing west.
-    for name, position, facing in PLAYERS:
-        add(name, position, [{"type": "character", "throw": THROW}, {"type": "tags", "tags": ["player"]}],
-            rotation_y_deg=facing)
+    # The two players: Liese in the west facing east, Senne in the east facing west, each the
+    # mannequin in the colour of her or his side.
+    for name, position, facing, model in PLAYERS:
+        add(name, position, [
+            {"type": "character", "throw": THROW},
+            {"type": "model", "asset": model, "collider": "none"},
+            {"type": "tags", "tags": ["player"]}], rotation_y_deg=facing)
     # The rules' state.
     for name, value in [
         ("phase", 0), ("count", 0), ("score_w", 0), ("score_e", 0),
@@ -331,19 +379,19 @@ def main() -> None:
     message = lambda key, seconds, role=None: step("message.show", {
         "text": {"key": key}, "seconds": seconds, **({"role": role} if role else {})})
     b.append(step("trigger.add", {"id": "welcome", "once": True, "when": {"event": "start"},
-                                  "do": [message("lanterns.msg_welcome", 6)]}))
+                                  "do": [message("kindle_isle.msg_welcome", 6)]}))
     b.append(step("trigger.add", {"id": "go", "when": {"event": "var", "name": "phase"},
                                   "if": {"var": "phase", "op": "==", "value": 1},
-                                  "do": [message("lanterns.msg_go", 4, "objective")]}))
+                                  "do": [message("kindle_isle.msg_go", 4, "objective")]}))
     # The lantern's sounds, as it is taken, set down or dropped, thrown, and as it lands: the
     # body events say who handled it (`who`) and the body (`$target`).
     sound = lambda entity, event_id, level: step("sound.emit", {
         "entity": entity, "event": event_id, "level_db": level})
     for tid, when, entity, event_id, level in [
-        ("taken", {"event": "picked_up", "who": "tag:player"}, "$target", "lanterns.take", 80.0),
-        ("dropped", {"event": "put_down", "who": "tag:player"}, "$target", "lanterns.drop", 86.0),
-        ("thrown", {"event": "thrown", "who": "tag:player"}, "$who", "lanterns.throw", 84.0),
-        ("landed", {"event": "item_landed", "item": "tag:lantern"}, "$target", "lanterns.land", 92.0),
+        ("taken", {"event": "picked_up", "who": "tag:player"}, "$target", "kindle_isle.take", 80.0),
+        ("dropped", {"event": "put_down", "who": "tag:player"}, "$target", "kindle_isle.drop", 86.0),
+        ("thrown", {"event": "thrown", "who": "tag:player"}, "$who", "kindle_isle.throw", 84.0),
+        ("landed", {"event": "item_landed", "item": "tag:lantern"}, "$target", "kindle_isle.land", 92.0),
     ]:
         b.append(step("trigger.add", {"id": tid, "once": False, "when": when,
                                       "do": [sound(entity, event_id, level)]}))

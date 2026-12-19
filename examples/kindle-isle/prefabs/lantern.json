@@ -1,0 +1,256 @@
+{
+  "gamecraft_prefab": 1,
+  "id": "lantern",
+  "name": "Lantern",
+  "components": [
+    {
+      "type": "shape",
+      "kind": "box",
+      "size": [
+        0.22,
+        0.32,
+        0.22
+      ],
+      "color": [
+        1.0,
+        0.78,
+        0.42
+      ],
+      "solid": true
+    },
+    {
+      "type": "body",
+      "mass_kg": 2.0,
+      "friction": 0.8,
+      "restitution": 0.15
+    },
+    {
+      "type": "light",
+      "color": [
+        1.0,
+        0.62,
+        0.25
+      ],
+      "intensity_cd": 110.0,
+      "range_m": 10.0,
+      "on": true
+    },
+    {
+      "type": "glow",
+      "size_m": [
+        0.2,
+        0.26
+      ],
+      "color": [
+        1.0,
+        0.78,
+        0.42
+      ],
+      "strength": 0.8,
+      "two_sided": true
+    },
+    {
+      "type": "tags",
+      "tags": [
+        "lantern"
+      ]
+    }
+  ],
+  "children": [
+    {
+      "name": "Frame",
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "prism",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false,
+          "outline": [
+            [
+              -0.135,
+              -0.135
+            ],
+            [
+              0.135,
+              -0.135
+            ],
+            [
+              0.135,
+              0.135
+            ],
+            [
+              -0.135,
+              0.135
+            ]
+          ],
+          "holes": [
+            [
+              [
+                -0.115,
+                -0.115
+              ],
+              [
+                -0.115,
+                0.115
+              ],
+              [
+                0.115,
+                0.115
+              ],
+              [
+                0.115,
+                -0.115
+              ]
+            ]
+          ],
+          "height_m": 0.33
+        }
+      ]
+    },
+    {
+      "name": "Base",
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.28,
+            0.03,
+            0.28
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "name": "Top",
+      "offset": [
+        0.0,
+        0.3,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.28,
+            0.03,
+            0.28
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "name": "Handle West",
+      "offset": [
+        -0.09,
+        0.33,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.02,
+            0.1,
+            0.02
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "name": "Handle East",
+      "offset": [
+        0.09,
+        0.33,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.02,
+            0.1,
+            0.02
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "name": "Handle Top",
+      "offset": [
+        0.0,
+        0.42,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.2,
+            0.02,
+            0.02
+          ],
+          "color": [
+            0.13,
+            0.12,
+            0.11
+          ],
+          "solid": false
+        }
+      ]
+    }
+  ]
+}

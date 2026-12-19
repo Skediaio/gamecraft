@@ -15,7 +15,7 @@
   },
   "sounds": {
     "events": {
-      "lanterns.take": {
+      "kindle_isle.take": {
         "loudness_db": 80.0,
         "layers": [
           {
@@ -32,7 +32,7 @@
           }
         ]
       },
-      "lanterns.drop": {
+      "kindle_isle.drop": {
         "loudness_db": 86.0,
         "layers": [
           {
@@ -49,7 +49,7 @@
           }
         ]
       },
-      "lanterns.land": {
+      "kindle_isle.land": {
         "loudness_db": 92.0,
         "layers": [
           {
@@ -66,7 +66,7 @@
           }
         ]
       },
-      "lanterns.throw": {
+      "kindle_isle.throw": {
         "loudness_db": 84.0,
         "layers": [
           {
@@ -83,7 +83,7 @@
           }
         ]
       },
-      "lanterns.lit": {
+      "kindle_isle.lit": {
         "loudness_db": 96.0,
         "layers": [
           {
@@ -100,7 +100,7 @@
           }
         ]
       },
-      "lanterns.won": {
+      "kindle_isle.won": {
         "loudness_db": 100.0,
         "layers": [
           {
@@ -117,7 +117,7 @@
           }
         ]
       },
-      "lanterns.lost": {
+      "kindle_isle.lost": {
         "loudness_db": 96.0,
         "layers": [
           {
@@ -134,7 +134,7 @@
           }
         ]
       },
-      "lanterns.draw": {
+      "kindle_isle.draw": {
         "loudness_db": 96.0,
         "layers": [
           {

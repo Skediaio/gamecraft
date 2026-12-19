@@ -1,6 +1,6 @@
 {
   "gamecraft": 1,
-  "name": "Lanterns",
+  "name": "Kindle Isle",
   "seed": 11,
   "terrain": {
     "size_m": 128.0,
@@ -120,7 +120,264 @@
       "fov_deg": 70.0
     }
   },
-  "next_entity_id": 21,
+  "prefabs": [
+    {
+      "id": "lantern",
+      "name": "Lantern",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.22,
+            0.32,
+            0.22
+          ],
+          "color": [
+            1.0,
+            0.78,
+            0.42
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 2.0,
+          "friction": 0.8,
+          "restitution": 0.15
+        },
+        {
+          "type": "light",
+          "color": [
+            1.0,
+            0.62,
+            0.25
+          ],
+          "intensity_cd": 110.0,
+          "range_m": 10.0,
+          "on": true
+        },
+        {
+          "type": "glow",
+          "size_m": [
+            0.2,
+            0.26
+          ],
+          "color": [
+            1.0,
+            0.78,
+            0.42
+          ],
+          "strength": 0.8,
+          "two_sided": true
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "lantern"
+          ]
+        }
+      ],
+      "children": [
+        {
+          "name": "Frame",
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "prism",
+              "size": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false,
+              "outline": [
+                [
+                  -0.135,
+                  -0.135
+                ],
+                [
+                  0.135,
+                  -0.135
+                ],
+                [
+                  0.135,
+                  0.135
+                ],
+                [
+                  -0.135,
+                  0.135
+                ]
+              ],
+              "holes": [
+                [
+                  [
+                    -0.115,
+                    -0.115
+                  ],
+                  [
+                    -0.115,
+                    0.115
+                  ],
+                  [
+                    0.115,
+                    0.115
+                  ],
+                  [
+                    0.115,
+                    -0.115
+                  ]
+                ]
+              ],
+              "height_m": 0.33
+            }
+          ]
+        },
+        {
+          "name": "Base",
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                0.28,
+                0.03,
+                0.28
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false
+            }
+          ]
+        },
+        {
+          "name": "Top",
+          "offset": [
+            0.0,
+            0.3,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                0.28,
+                0.03,
+                0.28
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false
+            }
+          ]
+        },
+        {
+          "name": "Handle West",
+          "offset": [
+            -0.09,
+            0.33,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                0.02,
+                0.1,
+                0.02
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false
+            }
+          ]
+        },
+        {
+          "name": "Handle East",
+          "offset": [
+            0.09,
+            0.33,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                0.02,
+                0.1,
+                0.02
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false
+            }
+          ]
+        },
+        {
+          "name": "Handle Top",
+          "offset": [
+            0.0,
+            0.42,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                0.2,
+                0.02,
+                0.02
+              ],
+              "color": [
+                0.13,
+                0.12,
+                0.11
+              ],
+              "solid": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "next_entity_id": 27,
   "entities": [
     {
       "id": 1,
@@ -293,14 +550,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -313,16 +570,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
       "id": 8,
+      "name": "West Brazier 1 Bowl",
+      "position": [
+        -11.0,
+        2.15,
+        -4.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 9,
       "name": "West Brazier 1 Flame",
       "position": [
         -11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         -4.0
       ],
       "rotation_y_deg": 0.0,
@@ -358,11 +648,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 9,
+      "id": 10,
       "name": "West Brazier 2",
       "position": [
         -11.0,
@@ -376,14 +700,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -396,16 +720,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
-      "id": 10,
+      "id": 11,
+      "name": "West Brazier 2 Bowl",
+      "position": [
+        -11.0,
+        2.15,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 12,
       "name": "West Brazier 2 Flame",
       "position": [
         -11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -441,11 +798,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 11,
+      "id": 13,
       "name": "West Brazier 3",
       "position": [
         -11.0,
@@ -459,14 +850,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -479,16 +870,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
-      "id": 12,
+      "id": 14,
+      "name": "West Brazier 3 Bowl",
+      "position": [
+        -11.0,
+        2.15,
+        4.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 15,
       "name": "West Brazier 3 Flame",
       "position": [
         -11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         4.0
       ],
       "rotation_y_deg": 0.0,
@@ -524,11 +948,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 13,
+      "id": 16,
       "name": "East Brazier 1",
       "position": [
         11.0,
@@ -542,14 +1000,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -562,16 +1020,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
-      "id": 14,
+      "id": 17,
+      "name": "East Brazier 1 Bowl",
+      "position": [
+        11.0,
+        2.15,
+        -4.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 18,
       "name": "East Brazier 1 Flame",
       "position": [
         11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         -4.0
       ],
       "rotation_y_deg": 0.0,
@@ -607,11 +1098,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 15,
+      "id": 19,
       "name": "East Brazier 2",
       "position": [
         11.0,
@@ -625,14 +1150,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -645,16 +1170,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
-      "id": 16,
+      "id": 20,
+      "name": "East Brazier 2 Bowl",
+      "position": [
+        11.0,
+        2.15,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 21,
       "name": "East Brazier 2 Flame",
       "position": [
         11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -690,11 +1248,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 17,
+      "id": 22,
       "name": "East Brazier 3",
       "position": [
         11.0,
@@ -708,14 +1300,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            1.4,
             0.14,
-            1.4
+            0.95,
+            0.14
           ],
           "color": [
-            0.2,
-            0.19,
-            0.18
+            0.13,
+            0.12,
+            0.11
           ],
           "solid": false
         },
@@ -728,16 +1320,49 @@
           ],
           "intensity_cd": 450.0,
           "range_m": 13.0,
-          "on": false
+          "on": false,
+          "offset_m": [
+            0.0,
+            1.25,
+            0.0
+          ]
         }
       ]
     },
     {
-      "id": 18,
+      "id": 23,
+      "name": "East Brazier 3 Bowl",
+      "position": [
+        11.0,
+        2.15,
+        4.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            0.8,
+            0.2,
+            0.8
+          ],
+          "color": [
+            0.24,
+            0.2,
+            0.16
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 24,
       "name": "East Brazier 3 Flame",
       "position": [
         11.0,
-        1.3399999999999999,
+        2.2800000000000002,
         4.0
       ],
       "rotation_y_deg": 0.0,
@@ -773,11 +1398,45 @@
           "strength": 25.0,
           "two_sided": true,
           "visible": false
+        },
+        {
+          "type": "effect",
+          "preset": "sparks",
+          "per_s": 36.0,
+          "lifetime_s": [
+            0.5,
+            1.0
+          ],
+          "speed_mps": [
+            0.8,
+            1.8
+          ],
+          "spread_deg": 20.0,
+          "gravity": -1.5,
+          "size_m": [
+            0.035,
+            0.01
+          ],
+          "color": [
+            [
+              1.0,
+              0.72,
+              0.28,
+              0.9
+            ],
+            [
+              1.0,
+              0.36,
+              0.06,
+              0.0
+            ]
+          ],
+          "lit": false
         }
       ]
     },
     {
-      "id": 19,
+      "id": 25,
       "name": "Liese",
       "position": [
         -7.0,
@@ -807,6 +1466,13 @@
           }
         },
         {
+          "type": "model",
+          "asset": "characters/liese.glb",
+          "scale": 1.0,
+          "solid": false,
+          "collider": "none"
+        },
+        {
           "type": "tags",
           "tags": [
             "player"
@@ -815,7 +1481,7 @@
       ]
     },
     {
-      "id": 20,
+      "id": 26,
       "name": "Senne",
       "position": [
         7.0,
@@ -843,6 +1509,13 @@
             "drop_on_jump": true,
             "drop_on_bump_mps": 3.0
           }
+        },
+        {
+          "type": "model",
+          "asset": "characters/senne.glb",
+          "scale": 1.0,
+          "solid": false,
+          "collider": "none"
         },
         {
           "type": "tags",
@@ -905,6 +1578,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -920,50 +1598,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "West Brazier 1 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "West Brazier 1",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -993,6 +1631,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -1008,50 +1651,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "West Brazier 2 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "West Brazier 2",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -1081,6 +1684,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -1096,50 +1704,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "West Brazier 3 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "West Brazier 3",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -1169,6 +1737,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -1184,50 +1757,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "East Brazier 1 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "East Brazier 1",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -1257,6 +1790,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -1272,50 +1810,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "East Brazier 2 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "East Brazier 2",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -1345,6 +1843,11 @@
                 0.2
               ],
               "intensity_cd": 450.0,
+              "offset_m": [
+                0.0,
+                1.25,
+                0.0
+              ],
               "on": true,
               "range_m": 13.0,
               "type": "light"
@@ -1360,50 +1863,10 @@
           }
         },
         {
-          "command": "entity.set_component",
-          "params": {
-            "component": {
-              "color": [
-                [
-                  1.0,
-                  0.72,
-                  0.28,
-                  0.9
-                ],
-                [
-                  1.0,
-                  0.36,
-                  0.06,
-                  0.0
-                ]
-              ],
-              "gravity": -1.5,
-              "lifetime_s": [
-                0.5,
-                1.0
-              ],
-              "lit": false,
-              "per_s": 36.0,
-              "preset": "sparks",
-              "size_m": [
-                0.035,
-                0.01
-              ],
-              "speed_mps": [
-                0.8,
-                1.8
-              ],
-              "spread_deg": 20.0,
-              "type": "effect"
-            },
-            "id": "East Brazier 3 Flame"
-          }
-        },
-        {
           "command": "sound.emit",
           "params": {
             "entity": "East Brazier 3",
-            "event": "lanterns.lit",
+            "event": "kindle_isle.lit",
             "level_db": 96.0
           }
         }
@@ -1422,7 +1885,7 @@
           "params": {
             "seconds": 6,
             "text": {
-              "key": "lanterns.msg_welcome"
+              "key": "kindle_isle.msg_welcome"
             }
           }
         }
@@ -1448,7 +1911,7 @@
             "role": "objective",
             "seconds": 4,
             "text": {
-              "key": "lanterns.msg_go"
+              "key": "kindle_isle.msg_go"
             }
           }
         }
@@ -1467,7 +1930,7 @@
           "command": "sound.emit",
           "params": {
             "entity": "$target",
-            "event": "lanterns.take",
+            "event": "kindle_isle.take",
             "level_db": 80.0
           }
         }
@@ -1486,7 +1949,7 @@
           "command": "sound.emit",
           "params": {
             "entity": "$target",
-            "event": "lanterns.drop",
+            "event": "kindle_isle.drop",
             "level_db": 86.0
           }
         }
@@ -1505,7 +1968,7 @@
           "command": "sound.emit",
           "params": {
             "entity": "$who",
-            "event": "lanterns.throw",
+            "event": "kindle_isle.throw",
             "level_db": 84.0
           }
         }
@@ -1524,7 +1987,7 @@
           "command": "sound.emit",
           "params": {
             "entity": "$target",
-            "event": "lanterns.land",
+            "event": "kindle_isle.land",
             "level_db": 92.0
           }
         }
@@ -1548,7 +2011,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// The lantern in play and the next one. One that goes over the wall and into the sea is lost:\n// another comes two seconds on. Two seconds after the last one was set or lost, the next\n// appears over the stone in the middle and drops on it.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 {\n    let name = \"Lantern \" + text(whole(live));\n    if live > 0.0 {\n        let p = position(name);\n        if p[1] < 0.9 || abs(p[0]) > 15.5 || abs(p[2]) > 15.5 {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"lanterns.msg_lost\"}, seconds: 4, role: \"warning\"});\n            live = 0.0;\n        }\n    }\n    if live == 0.0 {\n        let quiet = variable(\"quiet\") + 6.0;\n        if quiet >= 120.0 {\n            let n = variable(\"spawned\") + 1.0;\n            emit(\"var.set\", #{name: \"spawned\", value: n});\n            emit(\"var.set\", #{name: \"lantern\", value: n});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"entity.add\", #{name: \"Lantern \" + text(whole(n)), position: [0.0, 2.6, 0.0],\n                components: [\n  #{type: \"shape\", kind: \"box\", size: [0.22, 0.32, 0.22], color: [1.0, 0.78, 0.42]},\n  #{type: \"body\", mass_kg: 2.0, friction: 0.8, restitution: 0.15},\n  #{type: \"light\", color: [1.0, 0.62, 0.25], intensity_cd: 110.0, range_m: 10.0, on: true},\n  #{type: \"glow\", size_m: [0.3, 0.3], color: [1.0, 0.78, 0.42], strength: 5.0, two_sided: true},\n  #{type: \"tags\", tags: [\"lantern\"]}]});\n        } else {\n            emit(\"var.set\", #{name: \"quiet\", value: quiet});\n        }\n    }\n}\n"
+      "source": "// The lantern in play and the next one. One that goes over the wall and into the sea is lost:\n// another comes two seconds on. Two seconds after the last one was set or lost, the next\n// appears over the stone in the middle and drops on it.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 {\n    let name = \"Lantern \" + text(whole(live));\n    if live > 0.0 {\n        let p = position(name);\n        if p[1] < 0.9 || abs(p[0]) > 15.5 || abs(p[2]) > 15.5 {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"kindle_isle.msg_lost\"}, seconds: 4, role: \"warning\"});\n            live = 0.0;\n        }\n    }\n    if live == 0.0 {\n        let quiet = variable(\"quiet\") + 6.0;\n        if quiet >= 120.0 {\n            let n = variable(\"spawned\") + 1.0;\n            emit(\"var.set\", #{name: \"spawned\", value: n});\n            emit(\"var.set\", #{name: \"lantern\", value: n});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"prefab.spawn\", #{prefab: \"lantern\", name: \"Lantern \" + text(whole(n)), position: [0.0, 2.6, 0.0]});\n        } else {\n            emit(\"var.set\", #{name: \"quiet\", value: quiet});\n        }\n    }\n}\n"
     },
     {
       "id": "judge-3-light",
@@ -1556,7 +2019,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// A lantern at rest on a dark brazier's disc lights it (the variable says so; a trigger shows\n// the flame and the light); the lantern is gone. What this run queues is not committed yet,\n// so the score it says counts the lighting by hand.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 && live > 0.0 {\n    let name = \"Lantern \" + text(whole(live));\n    let p = position(name);\n    if held(\"Liese\") != id(name) && held(\"Senne\") != id(name) && speed(name) < 1.0 {\n        let lit = \"\";\n        let who = \"\";\n        let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n        let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n        for side in [\"West\", \"East\"] {\n            let west = side == \"West\";\n            for i in 0..3 {\n                let key = \"lit_\" + (if west { \"w\" } else { \"e\" }) + text(i + 1);\n                if lit == \"\" && variable(key) == 0.0\n                    && distance(p, [if west { -11.0 } else { 11.0 }, 1.35, (i - 1) * 4.0]) < 0.8 {\n                    lit = key;\n                    who = if west { \"Liese\" } else { \"Senne\" };\n                    if west { w += 1.0; } else { e += 1.0; }\n                    emit(\"var.set\", #{name: key, value: 1.0});\n                }\n            }\n        }\n        if lit != \"\" {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"lanterns.msg_score\", args: #{who: who, w: w, e: e}}, seconds: 4, role: \"objective\"});\n        }\n    }\n}\n"
+      "source": "// A lantern at rest on a dark brazier's disc lights it (the variable says so; a trigger shows\n// the flame and the light); the lantern is gone. What this run queues is not committed yet,\n// so the score it says counts the lighting by hand.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 && live > 0.0 {\n    let name = \"Lantern \" + text(whole(live));\n    let p = position(name);\n    if held(\"Liese\") != id(name) && held(\"Senne\") != id(name) && speed(name) < 1.0 {\n        let lit = \"\";\n        let who = \"\";\n        let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n        let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n        for side in [\"West\", \"East\"] {\n            let west = side == \"West\";\n            for i in 0..3 {\n                let key = \"lit_\" + (if west { \"w\" } else { \"e\" }) + text(i + 1);\n                if lit == \"\" && variable(key) == 0.0\n                    && distance(p, [if west { -11.0 } else { 11.0 }, 1.35, (i - 1) * 4.0]) < 0.8 {\n                    lit = key;\n                    who = if west { \"Liese\" } else { \"Senne\" };\n                    if west { w += 1.0; } else { e += 1.0; }\n                    emit(\"var.set\", #{name: key, value: 1.0});\n                }\n            }\n        }\n        if lit != \"\" {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"kindle_isle.msg_score\", args: #{who: who, w: w, e: e}}, seconds: 4, role: \"objective\"});\n        }\n    }\n}\n"
     },
     {
       "id": "judge-4-end",
@@ -1564,7 +2027,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// The end of the round: three lit on a side, or the three minutes gone. The result stands\n// ten seconds (the judge's last script makes the next round then).\nif variable(\"phase\") == 1.0 {\n    let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n    let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n    emit(\"var.set\", #{name: \"score_w\", value: w});\n    emit(\"var.set\", #{name: \"score_e\", value: e});\n    let ticks = variable(\"round_ticks\");\n    if w >= 3.0 || e >= 3.0 || ticks >= 10800.0 {\n        let winner = \"none\";\n        if w >= 3.0 || (ticks >= 10800.0 && w > e) { winner = \"Liese\"; }\n        else if e >= 3.0 || (ticks >= 10800.0 && e > w) { winner = \"Senne\"; }\n        // A lantern still in play goes with the round.\n        let live = variable(\"lantern\");\n        if live > 0.0 { emit(\"entity.remove\", #{id: \"Lantern \" + text(whole(live))}); }\n        emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n        emit(\"var.set\", #{name: \"winner\", value: winner});\n        emit(\"var.set\", #{name: \"phase\", value: 3.0});\n        emit(\"objective.set\", #{id: \"match\", status: if winner == \"none\" { \"failed\" } else { \"done\" }});\n        emit(\"sound.emit\", #{entity: \"Lantern Stone\", level_db: 100.0,\n            event: if w >= 3.0 || e >= 3.0 { \"lanterns.won\" } else if winner == \"none\" { \"lanterns.draw\" } else { \"lanterns.lost\" }});\n        emit(\"message.show\", #{text: #{key: \"lanterns.msg_\" + (if w >= 3.0 || e >= 3.0 { \"win\" } else if winner == \"none\" { \"draw\" } else { \"time\" }),\n            args: #{winner: winner}}, seconds: 10, role: \"objective\"});\n    }\n}\n"
+      "source": "// The end of the round: three lit on a side, or the three minutes gone. The result stands\n// ten seconds (the judge's last script makes the next round then).\nif variable(\"phase\") == 1.0 {\n    let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n    let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n    emit(\"var.set\", #{name: \"score_w\", value: w});\n    emit(\"var.set\", #{name: \"score_e\", value: e});\n    let ticks = variable(\"round_ticks\");\n    if w >= 3.0 || e >= 3.0 || ticks >= 10800.0 {\n        let winner = \"none\";\n        if w >= 3.0 || (ticks >= 10800.0 && w > e) { winner = \"Liese\"; }\n        else if e >= 3.0 || (ticks >= 10800.0 && e > w) { winner = \"Senne\"; }\n        // A lantern still in play goes with the round.\n        let live = variable(\"lantern\");\n        if live > 0.0 { emit(\"entity.remove\", #{id: \"Lantern \" + text(whole(live))}); }\n        emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n        emit(\"var.set\", #{name: \"winner\", value: winner});\n        emit(\"var.set\", #{name: \"phase\", value: 3.0});\n        emit(\"objective.set\", #{id: \"match\", status: if winner == \"none\" { \"failed\" } else { \"done\" }});\n        emit(\"sound.emit\", #{entity: \"Lantern Stone\", level_db: 100.0,\n            event: if w >= 3.0 || e >= 3.0 { \"kindle_isle.won\" } else if winner == \"none\" { \"kindle_isle.draw\" } else { \"kindle_isle.lost\" }});\n        emit(\"message.show\", #{text: #{key: \"kindle_isle.msg_\" + (if w >= 3.0 || e >= 3.0 { \"win\" } else if winner == \"none\" { \"draw\" } else { \"time\" }),\n            args: #{winner: winner}}, seconds: 10, role: \"objective\"});\n    }\n}\n"
     },
     {
       "id": "judge-5-rematch",
@@ -1572,7 +2035,7 @@
         "event": "tick",
         "period_ticks": 6
       },
-      "source": "// Ten seconds after the end of a round the island is as it was, and the next round begins.\nif variable(\"phase\") == 3.0 {\n    let t = variable(\"result_ticks\") + 6.0;\n    if t >= 600.0 {\n        for brazier in [\"West Brazier 1\", \"West Brazier 2\", \"West Brazier 3\", \"East Brazier 1\", \"East Brazier 2\", \"East Brazier 3\"] {\n            emit(\"entity.set_component\", #{id: brazier, component: #{type: \"light\",\n                color: [1.0, 0.55, 0.2], intensity_cd: 450.0, range_m: 13.0, on: false}});\n            emit(\"entity.set\", #{id: brazier + \" Flame\", visible: false});\n            emit(\"entity.remove_component\", #{id: brazier + \" Flame\", type: \"effect\"});\n        }\n        for key in [\"lit_w1\", \"lit_w2\", \"lit_w3\", \"lit_e1\", \"lit_e2\", \"lit_e3\"] {\n            emit(\"var.set\", #{name: key, value: 0.0});\n        }\n        emit(\"entity.set\", #{id: \"Liese\", position: [-7.0, 1.2, 0.0], rotation_y_deg: 270.0});\n        emit(\"entity.set\", #{id: \"Senne\", position: [7.0, 1.2, 0.0], rotation_y_deg: 90.0});\n        for pair in [[\"score_w\", 0.0], [\"score_e\", 0.0], [\"lantern\", 0.0], [\"spawned\", 0.0], [\"quiet\", 0.0],\n            [\"round_ticks\", 0.0], [\"time_left\", 180.0], [\"result_ticks\", 0.0]] {\n            emit(\"var.set\", #{name: pair[0], value: pair[1]});\n        }\n        emit(\"var.set\", #{name: \"time_text\", value: \"3:00\"});\n        emit(\"var.set\", #{name: \"winner\", value: \"none\"});\n        emit(\"var.set\", #{name: \"round\", add: 1});\n        emit(\"objective.set\", #{id: \"match\", status: \"open\"});\n        emit(\"var.set\", #{name: \"phase\", value: 1.0});\n        emit(\"message.show\", #{text: #{key: \"lanterns.msg_round\", args: #{round: variable(\"round\") + 1.0}}, seconds: 4, role: \"objective\"});\n    } else {\n        emit(\"var.set\", #{name: \"result_ticks\", value: t});\n    }\n}\n"
+      "source": "// Ten seconds after the round, or when a player asks (the pack's `rematch` action, in a\n// record: every peer sees it), the braziers go out and the round begins again.\nif variable(\"phase\") == 3.0 {\n    let t = variable(\"result_ticks\") + 6.0;\n    let again = action(\"Liese\", \"rematch\") + action(\"Senne\", \"rematch\");\n    if t >= 600.0 || again > 0.0 {\n        for brazier in [\"West Brazier 1\", \"West Brazier 2\", \"West Brazier 3\", \"East Brazier 1\", \"East Brazier 2\", \"East Brazier 3\"] {\n            emit(\"entity.set_component\", #{id: brazier, component: #{type: \"light\",\n                color: [1.0, 0.55, 0.2], intensity_cd: 450.0, range_m: 13.0, offset_m: [0.0, 1.25, 0.0], on: false}});\n            emit(\"entity.set\", #{id: brazier + \" Flame\", visible: false});\n        }\n        for key in [\"lit_w1\", \"lit_w2\", \"lit_w3\", \"lit_e1\", \"lit_e2\", \"lit_e3\"] {\n            emit(\"var.set\", #{name: key, value: 0.0});\n        }\n        emit(\"entity.set\", #{id: \"Liese\", position: [-7.0, 1.2, 0.0], rotation_y_deg: 270.0});\n        emit(\"entity.set\", #{id: \"Senne\", position: [7.0, 1.2, 0.0], rotation_y_deg: 90.0});\n        for pair in [[\"score_w\", 0.0], [\"score_e\", 0.0], [\"lantern\", 0.0], [\"spawned\", 0.0], [\"quiet\", 0.0],\n            [\"round_ticks\", 0.0], [\"time_left\", 180.0], [\"result_ticks\", 0.0]] {\n            emit(\"var.set\", #{name: pair[0], value: pair[1]});\n        }\n        emit(\"var.set\", #{name: \"time_text\", value: \"3:00\"});\n        emit(\"var.set\", #{name: \"winner\", value: \"none\"});\n        emit(\"var.set\", #{name: \"round\", add: 1});\n        emit(\"objective.set\", #{id: \"match\", status: \"open\"});\n        emit(\"var.set\", #{name: \"phase\", value: 1.0});\n        emit(\"message.show\", #{text: #{key: \"kindle_isle.msg_round\", args: #{round: variable(\"round\") + 1.0}}, seconds: 4, role: \"objective\"});\n    } else {\n        emit(\"var.set\", #{name: \"result_ticks\", value: t});\n    }\n}\n"
     }
   ],
   "sound": {}
