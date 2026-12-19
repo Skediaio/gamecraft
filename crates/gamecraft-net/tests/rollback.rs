@@ -156,7 +156,8 @@ fn pair(profile: Profile, delay: u8, seed: u64) -> Pair {
 
 /// The record the scout's peer sends at frame `at`, and that of the walker's peer (`None`
 /// before frame 5): the scout walks north and runs every seventh frame, the walker walks
-/// north-west from frame 5 and jumps at frame 10.
+/// north-west from frame 5, changing its footing every frame (a record that changes is the
+/// only one a peer sends), and jumps at frame 10.
 fn records(at: u64) -> (Value, Option<Value>) {
     let a = json!({"forward": 1, "run": at.is_multiple_of(7)});
     let b = if at < 5 {
@@ -164,7 +165,7 @@ fn records(at: u64) -> (Value, Option<Value>) {
     } else if at == 10 {
         Some(json!({"forward": 1, "right": -1, "jump": true}))
     } else {
-        Some(json!({"forward": 0.5, "right": -1}))
+        Some(json!({"forward": 0.5, "right": if at.is_multiple_of(2) { -1.0 } else { -0.75 }}))
     };
     (a, b)
 }
@@ -366,14 +367,16 @@ fn two_peers_over_a_loopback_end_on_the_hash_of_one_session_playing_both() {
                 assert_eq!(counted(&p.a, "predicted_ticks"), 1, "{name}, seed {seed}");
                 assert_eq!(counted(&p.b, "predicted_ticks"), 0, "{name}, seed {seed}");
             } else {
-                // Seven ticks of latency against two of delay: most ticks are stepped on a
-                // prediction and stepped again, and lost packets lose nothing.
-                assert!(counted(&p.a, "rollbacks") > 20, "{name}, seed {seed}: a");
+                // Seven ticks of latency against two of delay: the walker's peer's every
+                // record is late on the scout's (114 of 120), most frames are stepped on a
+                // prediction and stepped again, and lost packets lose nothing. The scout's
+                // records change every seventh frame only: fewer are late on the walker's.
+                assert!(counted(&p.a, "rollbacks") > 60, "{name}, seed {seed}: a");
                 assert!(counted(&p.b, "rollbacks") > 20, "{name}, seed {seed}: b");
-                assert!(counted(&p.a, "late_inputs") > 20, "{name}, seed {seed}: a");
+                assert!(counted(&p.a, "late_inputs") > 100, "{name}, seed {seed}: a");
                 assert!(counted(&p.b, "late_inputs") > 20, "{name}, seed {seed}: b");
                 assert!(
-                    counted(&p.a, "resimulated_ticks") > 100,
+                    counted(&p.a, "resimulated_ticks") > 300,
                     "{name}, seed {seed}: a"
                 );
                 assert!(

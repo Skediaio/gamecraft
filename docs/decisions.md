@@ -8,6 +8,42 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-19: Small sessions play peer to peer with rollback; the server stays for the large world
+
+The engine has a second network mode beside the authoritative server of `design/networking.md`
+(2026-12-09): **for small sessions (2 to 4 peers, a world small enough that each peer simulates
+all of it) a session can be a session of peers that exchange inputs only.** Each peer predicts
+the others' missing inputs (the record of the tick before), keeps a ring of snapshots, and on a
+late input rolls back to that tick and steps again; the state hash of a confirmed tick is
+compared between the peers to detect a desync (`design/rollback.md`). The server model stays
+the one for the large world (64 to 128 players, tens of kilometres): a session chooses one mode,
+and nothing of the server's changes.
+
+- **Why.** The server was chosen over an input journal with rollback *for that target*: the
+  cost of a rollback grows with the work of a tick, and a world of that size cannot be stepped
+  again several times a frame. A board, an arena or an island can: every player's own input acts
+  in the next tick whatever the latency, nobody waits for the slowest, and what the others do
+  arrives a round trip late and is corrected, not waited for. The public record documents the
+  model at 2 to 8 players (GGPO was made for two; Fiedler counts on 2 to 4; Cannon: "2-4 players
+  at most"). It is the capability behind the ninth example, **Tidecourt** (`roadmap.md`): two
+  players drop weighted blocks on a see-saw island, over the engine's determinism, with physics.
+- **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
+  oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
+  goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
+  whole, physics solver included, in a ring of ten.
+- **The transport is the host's.** The engine (L3) holds the session of peers and the packets;
+  no socket is below L4. As built the host commands carry the packets (`net.send`,
+  `net.receive`) and `gamecraft-net` has the `Peer` over a `Link` (the loopback of the tests);
+  a socket for the mode, the browsers and the Tidecourt pack are follow-ups.
+- **Not chosen:** one mode for every size (the server does not give every player the next tick;
+  rollback does not scale to the large world); a rollback of a part of the world (the state hash
+  is the oracle of the whole, and a part would need its own); repairing a desync (between
+  equals there is no authority to repair from: it is reported, and the session ends).
+- **Proved** by the oracles of `design/rollback.md` (*As built*): two peers over the loopback at
+  0 ms and at 120 ms with jitter and 5 % loss end on the hash of one session that plays both
+  characters; a forced late input rolls back and still ends on it; a lying hash is a desync at
+  the tick it names; the seesaw scenario `rollback-seesaw` pins the hashes natively and as wasm.
+
 ### 2026-12-18: A badge stays out of the game master's screen: the strips and the open panel are in its way, and what finds no room is counted
 
 Card 1 of the game master's screen (the frame: the strips, the chips, the left panels) and

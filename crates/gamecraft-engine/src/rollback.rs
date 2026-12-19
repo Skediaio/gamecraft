@@ -1678,7 +1678,10 @@ mod tests {
                 .map(|last| last.to_tick),
             Some(3)
         );
-        assert!(counted(&p.b, "late_inputs") >= 6);
+        // Only the scout's records that differ from the one before are sent (one a change,
+        // the rest "the same as the tick before"): the first is the late one, and it is the
+        // one that rolls back.
+        assert_eq!(counted(&p.b, "late_inputs"), 1);
         to_a(&mut p);
         // Then both go on; b is three ticks behind and catches up within the window.
         for at in 13..=30 {

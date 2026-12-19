@@ -105,8 +105,9 @@ fn seesaw_world() -> Result<(World, EntityId, EntityId, EntityId), String> {
 }
 
 /// The record of a character sent at frame `at`: `Ann` walks east (forward 1, a run every
-/// thirteenth frame) and jumps at frame 30; `Bob` walks sideways (right 1, forward 0.5)
-/// from frame 20 and jumps at frames 45 and 100.
+/// thirteenth frame) and jumps at frame 30; `Bob` walks sideways (forward 0.5, his footing
+/// changing every frame, for a record that changes is the only one a peer sends) from frame
+/// 20 and jumps at frames 45 and 100.
 fn record(who: char, at: u64) -> Option<Value> {
     match who {
         'a' => Some(if at == 30 {
@@ -120,7 +121,9 @@ fn record(who: char, at: u64) -> Option<Value> {
             } else if at == 45 || at == 100 {
                 Some(json!({"forward": 0.5, "right": 1, "jump": true}))
             } else {
-                Some(json!({"forward": 0.5, "right": 1}))
+                Some(
+                    json!({"forward": 0.5, "right": if at.is_multiple_of(2) { 1.0 } else { 0.75 }}),
+                )
             }
         }
     }

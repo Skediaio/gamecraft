@@ -33,7 +33,8 @@ fn playing() -> Host {
 const DELAY: u64 = 2;
 
 /// A record of the scout's peer (`a`) and of the walker's (`b`) at frame `at`: `a` walks
-/// and runs every seventh frame, `b` walks sideways from frame 5 and jumps at frame 10.
+/// and runs every seventh frame, `b` walks sideways from frame 5, changing its footing every
+/// frame (a record that changes is the only one a peer sends), and jumps at frame 10.
 fn records(at: u64) -> (Value, Option<Value>) {
     let a = json!({"forward": 1, "run": at.is_multiple_of(7)});
     let b = if at < 5 {
@@ -41,7 +42,7 @@ fn records(at: u64) -> (Value, Option<Value>) {
     } else if at == 10 {
         Some(json!({"forward": 1, "right": -1, "jump": true}))
     } else {
-        Some(json!({"forward": 0.5, "right": -1}))
+        Some(json!({"forward": 0.5, "right": if at.is_multiple_of(2) { -1.0 } else { -0.75 }}))
     };
     (a, b)
 }

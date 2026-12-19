@@ -3999,7 +3999,7 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
 }
 
 /// The rollback scene's checkpoints (`rollback_scene.rs`): every 60 ticks of peer `a`.
-const ROLLBACK_HASHES: [&str; 3] = ["8c81e06020dbaf1e", "27f5848324c3a4ce", "1eb655f29824c1cd"];
+const ROLLBACK_HASHES: [&str; 3] = ["7b128e694a24401b", "56a29b8084282867", "11598db2d9b559ed"];
 
 #[test]
 fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks() {
@@ -4024,10 +4024,11 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(&got[..3], &ROLLBACK_HASHES, "golden hash changed");
     // The oracle: both peers, one of them after stepping again from snapshots with the
-    // ball on the plank, and one session playing both characters, end on one hash.
-    assert_eq!(got[3], got[2], "{got:?}");
-    assert_eq!(got[4], got[2], "{got:?}");
-    assert_eq!(got[5], got[2], "{got:?}");
+    // ball on the plank, and one session playing both characters, end on one hash (the
+    // `tick 180` checkpoint is peer `a`'s the moment it stepped it, its last ticks on a
+    // prediction; the settle brings the late records and the rollback corrects them).
+    assert_eq!(got[4], got[3], "{got:?}");
+    assert_eq!(got[5], got[3], "{got:?}");
     // The seesaw moved: the plank is off level at the end (the ball fell on its far end).
     let angle: i64 = got[6].parse().unwrap();
     assert!(angle.abs() >= 1_000, "{angle}");
