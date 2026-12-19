@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-11. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-19. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -358,7 +358,13 @@ commands (above): every take-back of the window, Z, Y and the chips, sends them 
 play once the mode's own edits are gone, where the engine refuses them and the journal line says
 in the player's words that a control's change is not taken back while the world plays
 (`gm.take_back.playing`); while the order bar is open its keys are the bar's before the panels',
-and while the catalog is shown its search takes them.
+and while the catalog is shown its search takes them. batch19 (2026-12-19) merged the rest of
+card 4 (`feat/gm-panels`: the head of the left panel, the queue rows, the sides panel, the
+quick moves and the foot line) and fixed what its review found: the left panel scrolls when its
+rows do not fit, by the wheel over it and with the focus ring, so that an inspector with a
+queue keeps Stance and Group reachable; the head's buttons are as tall as the band's chips and
+stand apart; and a relation of two sides names both with their swatches, shortly where the
+pair is long, and is never cut.
 
 Scenarios, and the game master who steers them.
 
