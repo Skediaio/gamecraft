@@ -1,4 +1,4 @@
-//! Lanterns, the two-player game of `examples/lanterns`, through the built binary: the
+//! Kindle Isle, the two-player game of `examples/kindle-isle`, through the built binary: the
 //! world is what its `build.json` builds, its `playthrough.json` (two agents: Senne lights
 //! his middle brazier, Liese her three) ends the round 3 to 1 on a pinned state hash that a
 //! second run repeats, the project folder plays to the same hash, the HUD shows the clock,
@@ -25,7 +25,7 @@ use std::time::Duration;
 fn game() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().and_then(|p| p.parent()).unwrap();
-    root.join("examples").join("lanterns")
+    root.join("examples").join("kindle-isle")
 }
 
 fn text(path: &Path) -> String {
@@ -68,15 +68,15 @@ fn status(state: &Value, id: &str) -> String {
 /// fourth brazier is lit at 23 s, and the result stands from then (ten seconds).
 const END_TICKS: &str = "1440";
 
-/// The state hash after the Lanterns round (Senne's middle brazier, Liese's three) and 1440
+/// The state hash after the Kindle Isle round (Senne's middle brazier, Liese's three) and 1440
 /// ticks in all. A change means the simulation, the judge's scripts or the world of the
 /// example changed.
-const LANTERNS_HASH: &str = "89dc7a18364c3f6f";
+const KINDLE_ISLE_HASH: &str = "89dc7a18364c3f6f";
 
 #[test]
-fn lanterns_world_is_what_its_build_script_builds() {
+fn kindle_isle_world_is_what_its_build_script_builds() {
     let dir = game();
-    let temp = Temp::new("lanterns-build");
+    let temp = Temp::new("kindle-isle-build");
     let built = temp.path("world.gamecraft");
     let ran = run(&[
         "run",
@@ -94,13 +94,13 @@ fn lanterns_world_is_what_its_build_script_builds() {
     assert_eq!(committed.code, 0, "{}", committed.err);
     assert!(
         fresh.out == committed.out,
-        "lanterns: world.gamecraft is not what build.json builds; rebuild it with \
+        "kindle-isle: world.gamecraft is not what build.json builds; rebuild it with \
          tools/make_project.sh (the README says how)"
     );
 }
 
 #[test]
-fn lanterns_is_won_3_to_1_by_the_playthrough_and_replays_to_the_same_hash() {
+fn kindle_isle_is_won_3_to_1_by_the_playthrough_and_replays_to_the_same_hash() {
     let script = text(&game().join("playthrough.json"));
     let first = json_of(&[
         "play",
@@ -114,7 +114,7 @@ fn lanterns_is_won_3_to_1_by_the_playthrough_and_replays_to_the_same_hash() {
     assert_eq!(status(&first, "match"), "done", "{first}");
     assert_eq!(first["trigger_errors"], json!([]), "{first}");
     assert_eq!(first["problems"], json!([]), "{first}");
-    assert_eq!(first["hash"], LANTERNS_HASH, "golden hash changed");
+    assert_eq!(first["hash"], KINDLE_ISLE_HASH, "golden hash changed");
     let second = json_of(&[
         "play",
         &text(&game().join("world.gamecraft")),
@@ -128,7 +128,7 @@ fn lanterns_is_won_3_to_1_by_the_playthrough_and_replays_to_the_same_hash() {
 
 /// The project folder is the same world as the file: it plays to the same hash.
 #[test]
-fn lanterns_as_a_project_plays_to_the_same_hash() {
+fn kindle_isle_as_a_project_plays_to_the_same_hash() {
     let state = json_of(&[
         "play",
         &text(&game()),
@@ -138,12 +138,12 @@ fn lanterns_as_a_project_plays_to_the_same_hash() {
         END_TICKS,
     ]);
     assert_eq!(status(&state, "match"), "done", "{state}");
-    assert_eq!(state["hash"], LANTERNS_HASH, "{state}");
+    assert_eq!(state["hash"], KINDLE_ISLE_HASH, "{state}");
 }
 
 /// A variable of the world after the playthrough, over the control channel.
 fn var_after_playthrough(name: &str) -> Value {
-    let dir = Temp::new("lanterns-vars");
+    let dir = Temp::new("kindle-isle-vars");
     let mut s = Server::start(
         "serve",
         &["--file", &text(&game().join("world.gamecraft"))],
@@ -158,13 +158,13 @@ fn var_after_playthrough(name: &str) -> Value {
     }
     let world = s.ok("world.inspect", json!({"entities": false}));
     let state = s.ok("sim.state", json!({}));
-    assert_eq!(state["hash"], LANTERNS_HASH, "{state}");
+    assert_eq!(state["hash"], KINDLE_ISLE_HASH, "{state}");
     assert!(s.finish(), "serve did not end well");
     world["vars"][name].clone()
 }
 
 #[test]
-fn lanterns_round_ends_on_the_result_with_the_scores_and_the_winner() {
+fn kindle_isle_round_ends_on_the_result_with_the_scores_and_the_winner() {
     assert_eq!(var_after_playthrough("phase"), json!(3.0));
     assert_eq!(var_after_playthrough("score_w"), json!(3.0));
     assert_eq!(var_after_playthrough("score_e"), json!(1.0));
@@ -212,8 +212,8 @@ fn drawn(state: &Value, bind: &str) -> bool {
 }
 
 #[test]
-fn lanterns_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
-    let dir = Temp::new("lanterns-hud");
+fn kindle_isle_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
+    let dir = Temp::new("kindle-isle-hud");
     let root = dir.0.display().to_string();
     let mut s = Server::start(
         "serve",
@@ -225,10 +225,10 @@ fn lanterns_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
         ],
         &dir.0,
     );
-    copy_tree(&game(), &dir.path("lanterns"));
-    s.ok("project.open", json!({"path": "lanterns"}));
+    copy_tree(&game(), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
     // The start menu is open (`phase` is 0): nothing of the game is drawn over it.
-    let before = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let before = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     for bind in [
         "var.time_left",
         "var.time_text",
@@ -255,7 +255,7 @@ fn lanterns_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
     assert_eq!(plan[press + 1]["input"]["interact"], json!(false));
     give_records(&mut s, &plan[..2]);
     s.ok("sim.step", json!({"ticks": 111}));
-    let playing = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let playing = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     for bind in [
         "var.time_left",
         "var.time_text",
@@ -288,7 +288,7 @@ fn lanterns_hud_shows_the_clock_the_scores_and_the_lantern_in_hands() {
     // and the charge with it.
     give_records(&mut s, &plan[2..=press + 1]);
     s.ok("sim.step", json!({"ticks": 2}));
-    let held = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let held = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let (value, _) = widget(&held, "held.body");
     assert_eq!(value, "Lantern 1", "{held}");
     assert!(
@@ -403,7 +403,7 @@ fn two_agents_play_the_round_over_a_lossy_relay_to_the_hash_of_one_session() {
         assert_eq!(report["ended"], Value::Null, "{who}: {report}");
         assert_eq!(report["ticks"], 1440, "{who}: {report}");
         assert_eq!(
-            report["hash"], LANTERNS_HASH,
+            report["hash"], KINDLE_ISLE_HASH,
             "{who} ended on another hash than one session of the same records"
         );
         let net = &report["net"];

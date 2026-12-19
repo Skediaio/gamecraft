@@ -70,7 +70,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "courier-playthrough",
             "tumble-playthrough",
             "tumble-person",
-            "lanterns-round",
+            "kindle-isle-round",
             "stackfall-playthrough",
             "skyllop-playthrough",
             "burrow-keeper-playthrough",
@@ -1906,17 +1906,17 @@ fn the_tumble_playthrough_is_won() {
     assert_eq!(won, "done");
 }
 
-/// The state hash after the Lanterns round (Senne's middle brazier, Liese's three) and 24 s in
-/// all, as the CLI test of the example pins it (`apps/gamecraft-cli/tests/lanterns.rs`), and
+/// The state hash after the Kindle Isle round (Senne's middle brazier, Liese's three) and 24 s in
+/// all, as the CLI test of the example pins it (`apps/gamecraft-cli/tests/kindle_isle.rs`), and
 /// its two peers over the relay with it: both hosts step the same world.
-const LANTERNS_END_HASH: &str = "89dc7a18364c3f6f";
+const KINDLE_ISLE_END_HASH: &str = "89dc7a18364c3f6f";
 
 #[test]
-fn the_lanterns_round_is_won() {
-    let o = outcome("lanterns-round");
+fn the_kindle_isle_round_is_won() {
+    let o = outcome("kindle-isle-round");
     assert_eq!(o.hashes.len(), 24 + 1 + 1, "{:?}", labels(&o));
     assert_eq!(o.hashes[24].0, "tick 1440");
-    assert_eq!(o.hashes[24].1, LANTERNS_END_HASH, "golden hash changed");
+    assert_eq!(o.hashes[24].1, KINDLE_ISLE_END_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective match");
     assert_eq!(won, "done");

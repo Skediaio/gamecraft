@@ -114,7 +114,7 @@ binary_id(=gamecraft-cli::skyllop_pictures) |
 binary_id(=gamecraft-cli::sights) |
 binary_id(=gamecraft-cli::stackfall_pictures) |
 binary_id(=gamecraft-cli::tumble_pictures) |
-binary_id(=gamecraft-cli::lanterns_pictures) |
+binary_id(=gamecraft-cli::kindle_isle_pictures) |
 binary_id(=gamecraft-cli::world_file_pack)
 '''
 test-group = 'gpu'

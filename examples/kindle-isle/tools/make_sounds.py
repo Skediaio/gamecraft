@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Makes the sounds of the Lanterns pack: PCM WAV files, standard library only.
+"""Makes the sounds of the Kindle Isle pack: PCM WAV files, standard library only.
 
-    python3 examples/lanterns/tools/make_sounds.py
+    python3 examples/kindle-isle/tools/make_sounds.py
 
 Writes assets/audio/*.wav (and their licence records, CC0) under the pack's root. Every sound
 is summed from sines and a seeded noise, so the same bytes come out every time: a lantern
@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "assets", "audio")
 RATE = 44100
 SOURCE = ("https://github.com/Skediaio/gamecraft/tree/main/"
-          "examples/lanterns/tools/make_sounds.py")
+          "examples/kindle-isle/tools/make_sounds.py")
 
 
 def note(name):

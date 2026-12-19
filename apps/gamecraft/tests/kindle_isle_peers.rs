@@ -1,8 +1,8 @@
-//! Lanterns in two windows that are peers at a relay, without a GPU (`src/game/net.rs`,
+//! Kindle Isle in two windows that are peers at a relay, without a GPU (`src/game/net.rs`,
 //! `src/game/menu.rs`): the window's own code path stands in for two native windows on one
 //! machine. Each opens the example's project on its start menu, and the menu's own buttons
 //! make them peers: *Host at a relay* (`net.open`, seat 0) and *Join a relay* (`net.join`,
-//! seat 1), read from `examples/lanterns/menus/start.json` as the window draws them.
+//! seat 1), read from `examples/kindle-isle/menus/start.json` as the window draws them.
 //!
 //! The oracles: the button starts the world at tick 0 and the window is a peer that plays,
 //! with no menu over the wait for the other; while the relay has not said start nothing steps
@@ -29,10 +29,10 @@ use gamecraft_sim::DT;
 use serde_json::{Value, json};
 
 fn example() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lanterns")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/kindle-isle")
 }
 
-/// A window of Lanterns' project, on its start menu.
+/// A window of Kindle Isle's project, on its start menu.
 fn window() -> Game {
     let dir = std::fs::canonicalize(example()).expect("the example");
     Game::from_project(
@@ -42,10 +42,10 @@ fn window() -> Game {
             ..Start::default()
         },
     )
-    .expect("the window opens Lanterns")
+    .expect("the window opens Kindle Isle")
 }
 
-/// What pressing the button `id` of the start menu's `screen` does, as `examples/lanterns/menus/start.json`
+/// What pressing the button `id` of the start menu's `screen` does, as `examples/kindle-isle/menus/start.json`
 /// says: its `act` as the operation the window sends the host.
 fn start_button(screen: &str, id: &str) -> MenuOp {
     let text = std::fs::read_to_string(example().join("menus/start.json")).expect("the start menu");

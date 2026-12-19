@@ -1,7 +1,7 @@
 {
   "gamecraft_hud": 1,
-  "id": "lanterns",
-  "name": "Lanterns",
+  "id": "kindle-isle",
+  "name": "Kindle Isle",
   "widgets": [
     {"kind": "bar", "anchor": "top", "offset": [0.0, 0.03], "size": 0.016, "bind": "var.time_left", "range": [0, 180], "length": 0.4, "color": [1.0, 0.72, 0.3, 0.95], "back_color": [0.0, 0.0, 0.0, 0.45], "when": {"bind": "var.phase", "op": "==", "value": 1}},
     {"kind": "text", "anchor": "top", "offset": [-0.21, 0.052], "size": 0.03, "bind": "var.score_w", "format": {"key": "lanterns.hud_score_w"}, "when": {"bind": "var.phase", "op": "==", "value": 1}, "color": [0.92, 0.9, 0.84, 0.95], "backing": [0.0, 0.0, 0.0, 0.45]},

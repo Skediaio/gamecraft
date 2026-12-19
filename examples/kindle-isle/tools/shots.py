@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Renders the pictures of Lanterns over its pack (so its HUD, menus and language are used):
+"""Renders the pictures of Kindle Isle over its pack (so its HUD, menus and language are used):
 the start screen in English and in Flemish Dutch, the island before the first lantern is
 taken, a lantern in Liese's hands with the aim arc and the charge climbing, the lantern she
 drops when Senne runs into her, the island after the round with both scores, and the result
 screen in both languages. Needs a built CLI and a GPU.
 
-    python3 examples/lanterns/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
+    python3 examples/kindle-isle/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
 
-(default: examples/lanterns/shots, the checkout's CLI, the checkout's pack folder). With
+(default: examples/kindle-isle/shots, the checkout's CLI, the checkout's pack folder). With
 `GAMECRAFT_CLI` the `AppRun` of an exported bundle and `--file` the game's folder in that
 bundle, the pictures prove the exported game. They land in OUT_DIR as start.png,
 start-nl-BE.png, island-before.png, carrying.png, aiming.png, aiming-nl-BE.png, bump.png, island-after.png,
@@ -67,7 +67,7 @@ class Cli:
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    project = os.path.join("examples", "lanterns")
+    project = os.path.join("examples", "kindle-isle")
     for i, a in enumerate(sys.argv):
         if a == "--file":
             project = sys.argv[i + 1]
@@ -88,7 +88,7 @@ def main():
         if ui:
             params["ui"] = ui
         if hud:
-            params["hud"] = "lanterns"
+            params["hud"] = "kindle-isle"
         if camera:
             params["camera"] = camera
         r = cli.ask("view.render", **params)
@@ -138,7 +138,7 @@ def main():
         held = "Lantern 3"
         for _ in range(150):
             cli.ask("sim.step", ticks=1)
-            state = cli.ask("hud.state", profile="lanterns")["result"]
+            state = cli.ask("hud.state", profile="kindle-isle")["result"]
             held = next(w["value"] for w in state["widgets"] if w["bind"] == "held.body")
             if held is None:
                 break

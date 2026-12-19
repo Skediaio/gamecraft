@@ -476,7 +476,7 @@ and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`, `--scr
 
 ## A game on the peer mode (2026-12-19)
 
-**Lanterns** (`examples/lanterns`, its README; `decisions.md`, 2026-12-19) is the first game
+**Kindle Isle** (`examples/kindle-isle`, its README; `decisions.md`, 2026-12-19) is the first game
 played in the peer mode: two players on an island at dusk, each carrying lanterns to the three
 braziers of their side; a fumble (a jump, a bump at a run) is a capability of the `throw` block
 (`design/physics.md`, *A fumble*). What it proves of the mode:
@@ -492,13 +492,13 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   input delay). One session ends on the hash `89dc7a18364c3f6f` at tick 1440, 3 to 1; two
   headless peers over a relay with three to five ticks of delay, a tenth of loss and a
   fiftieth of duplication end on it too, the one with 7 rollbacks, the other with 20
-  (`apps/gamecraft-cli/tests/lanterns.rs`); the wasm scenario `lanterns-round` pins it natively
+  (`apps/gamecraft-cli/tests/kindle_isle.rs`); the wasm scenario `kindle-isle-round` pins it natively
   and as wasm.
 - **Two windows by the game's own buttons.** The start menu's *Host at a relay* (`net.open
   {relay, peers: 2, name: Liese, entities: ["Liese"]}`) and *Join a relay* (`net.join {url,
   seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
   follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
-  the world's rules (`apps/gamecraft/tests/lanterns_peers.rs`, without a GPU).
+  the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU).
 - **The relay's address is the game's.** The start menu names `ws://127.0.0.1:7100/`, the
   address `gamecraft-cli serve --relay --net 127.0.0.1:7100` listens on (until this day the
   relay ignored `--net`).

@@ -1,4 +1,4 @@
-# Lanterns
+# Kindle Isle
 
 A walled arena on an island at dusk, the sea round it. Six braziers stand along the west and
 the east wall, three each, all dark. In the middle lies a stone, and on it a lantern appears,
@@ -20,7 +20,7 @@ and the sounds.
 | `build.json` | The `gamecraft-cli run` script that builds the whole world from nothing (`tools/make_build.py` writes it): the island, the sea, the walls, the stone, the six braziers with their hidden flames, the two players (characters with a `throw` block that makes them drop the lantern on a jump or a bump), nineteen variables, the objective `match`, the judge's five scripts, the triggers that light a brazier and play the sounds, and the messages |
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `worlds/island/` | The same world as the project's (`project.new`; `tools/make_project.sh` writes it) |
-| `pack.json`, `hud/lanterns.json` | The pack: eight sound events, the HUD profile (the clock and its bar, both scores, what is held, the charge bar, the aim arc, the notices) |
+| `pack.json`, `hud/kindle-isle.json` | The pack: eight sound events, the HUD profile (the clock and its bar, both scores, what is held, the charge bar, the aim arc, the notices) |
 | `menus/start.json`, `menus/result.json` | The start menu (the rules, the keys, **Play**, **Host at a relay**, **Join a relay**, **Two seats on this machine**, Settings, Quit) and the menu that opens when the round is over (the score, who wins, and the next round by itself). The pause menu is the engine's own (Escape) |
 | `lang/en.json`, `lang/nl-BE.json` | Every word of the menus, the HUD and the messages, in English and in Flemish Dutch |
 | `assets/audio/*.wav` | Eight sounds, made by `tools/make_sounds.py` (CC0; a licence record beside each) |
@@ -31,7 +31,7 @@ and the sounds.
 ## Play in the window
 
 ```sh
-gamecraft examples/lanterns
+gamecraft examples/kindle-isle
 ```
 
 The game opens on its start menu. **Play** closes it, the simulation starts and the round
@@ -81,7 +81,7 @@ they exchange input records only, and the hash of every confirmed tick is compar
 gamecraft-cli serve --relay --net 127.0.0.1:7100
 ```
 
-Open the game twice (`gamecraft examples/lanterns`). In the first window choose **Host at a
+Open the game twice (`gamecraft examples/kindle-isle`). In the first window choose **Host at a
 relay**: it opens the session as seat 0 and plays Liese. In the second choose **Join a relay**:
 seat 1, Senne. Once both said hello the relay starts the session; each window follows its own
 character, and the round begins by itself. Close the relay with Ctrl-C.
@@ -94,10 +94,10 @@ are `ws://127.0.0.1:7100/` as shipped.
 
 ```sh
 gamecraft-cli serve --relay --net 127.0.0.1:7100 &
-gamecraft-cli join ws://127.0.0.1:7100/ --file examples/lanterns/world.gamecraft \
-    --peers 2 --seat 0 --name Liese --ticks 1440 --settle 60 --script examples/lanterns/plans/seat0.json &
-gamecraft-cli join ws://127.0.0.1:7100/ --file examples/lanterns/world.gamecraft \
-    --peers 2 --seat 1 --name Senne --ticks 1440 --settle 60 --script examples/lanterns/plans/seat1.json
+gamecraft-cli join ws://127.0.0.1:7100/ --file examples/kindle-isle/world.gamecraft \
+    --peers 2 --seat 0 --name Liese --ticks 1440 --settle 60 --script examples/kindle-isle/plans/seat0.json &
+gamecraft-cli join ws://127.0.0.1:7100/ --file examples/kindle-isle/world.gamecraft \
+    --peers 2 --seat 1 --name Senne --ticks 1440 --settle 60 --script examples/kindle-isle/plans/seat1.json
 ```
 
 Each prints its end: `hash`, and `net` with the rollbacks, the hashes that matched and no
@@ -106,26 +106,26 @@ desync. The hash is the one a single session of the same inputs ends on (below).
 ## Build
 
 ```sh
-python3 examples/lanterns/tools/make_build.py        # writes build.json
-bash examples/lanterns/tools/make_project.sh         # world.gamecraft from it, and worlds/island/
-python3 examples/lanterns/tools/make_sounds.py       # the eight sounds (rarely)
-python3 examples/lanterns/tools/make_playthrough.py  # playthrough.json and the two seats' records
+python3 examples/kindle-isle/tools/make_build.py        # writes build.json
+bash examples/kindle-isle/tools/make_project.sh         # world.gamecraft from it, and worlds/island/
+python3 examples/kindle-isle/tools/make_sounds.py       # the eight sounds (rarely)
+python3 examples/kindle-isle/tools/make_playthrough.py  # playthrough.json and the two seats' records
 ```
 
 `make_project.sh` runs `gamecraft-cli run --new '{"name": "Lanterns", "seed": 11}' --script
-examples/lanterns/build.json --out examples/lanterns/world.gamecraft`, then makes the project's
+examples/kindle-isle/build.json --out examples/kindle-isle/world.gamecraft`, then makes the project's
 world files over the control protocol. Run it on a build server: it builds with cargo.
 
 ## Play in the CLI
 
 ```sh
 # One session, both characters: the round ends 3 to 1 and the objective "match" is "done".
-gamecraft-cli play examples/lanterns/world.gamecraft \
-    --script examples/lanterns/playthrough.json --ticks 1440
+gamecraft-cli play examples/kindle-isle/world.gamecraft \
+    --script examples/kindle-isle/playthrough.json --ticks 1440
 ```
 
 The state hash at tick 1440 is `89dc7a18364c3f6f`, the same on every run, every machine and in
-the browser (`apps/gamecraft-cli/tests/lanterns.rs`, the `lanterns-round` scenario of
+the browser (`apps/gamecraft-cli/tests/kindle_isle.rs`, the `kindle-isle-round` scenario of
 `gamecraft-wasmcheck`), and the same for the two peers over the relay. It is taken over the
 world's text too, so any change to the world, even a comment in a script, moves it.
 
@@ -138,9 +138,9 @@ lit at 23 s: the round is over.
 
 ## What an agent does
 
-Start `gamecraft-cli serve --file examples/lanterns/world.gamecraft` (or `gamecraft-cli mcp`),
+Start `gamecraft-cli serve --file examples/kindle-isle/world.gamecraft` (or `gamecraft-cli mcp`),
 send `sim.start`, and play with `sim.input`. For the pack with its HUD, start `gamecraft-cli
-serve` in the repository's root and send `project.open {"path": "examples/lanterns"}` first.
+serve` in the repository's root and send `project.open {"path": "examples/kindle-isle"}` first.
 
 ```json
 {"command": "sim.input", "params": {"entity": "Liese", "forward": 1, "run": true, "face": [0, 0]}}
@@ -154,7 +154,7 @@ serve` in the repository's root and send `project.open {"path": "examples/lanter
 takes the nearest lantern it reaches and faces, and the primary action (`fire`) held with a
 lantern in the hands charges a throw. Then step (`sim.step {"ticks": 60}`), read `world.inspect`
 for the variables (`phase`, `score_w`, `score_e`, `lit_w1` to `lit_e3`, `lantern`, `time_left`,
-`winner`), `sim.state` for the state hash and `hud.state {"profile": "lanterns"}` for what the
+`winner`), `sim.state` for the state hash and `hud.state {"profile": "kindle-isle"}` for what the
 HUD shows.
 
 A seat of a session of peers does the same over the relay: `sim.start`, then
@@ -221,22 +221,22 @@ on the 290th day at 50.85 degrees north.
 
 ## Tests
 
-- `apps/gamecraft-cli/tests/lanterns.rs`: the world is what `build.json` builds; the playthrough
+- `apps/gamecraft-cli/tests/kindle_isle.rs`: the world is what `build.json` builds; the playthrough
   ends the round 3 to 1 on the pinned hash, twice, and the project folder too; the variables of
   the end; the HUD; and two headless peers over a relay with delay, jitter, loss and
   duplication end on that hash (`net.relay`).
-- `apps/gamecraft-cli/tests/lanterns_pictures.rs`: the stills with the HUD, before and after
+- `apps/gamecraft-cli/tests/kindle_isle_pictures.rs`: the stills with the HUD, before and after
   the round, the result menu, a lantern in the hands with the arc and the charge, and the
   fumble (Senne runs into Liese at a run: she lets go 91 ticks after he starts, the lantern
   lies on the ground a step before her, and the HUD no longer says she holds it).
-- `apps/gamecraft/tests/lanterns_peers.rs`: two windows that become peers by the start menu's
+- `apps/gamecraft/tests/kindle_isle_peers.rs`: two windows that become peers by the start menu's
   own buttons, play their own characters and see the round begin.
-- `crates/gamecraft-wasmcheck`: the scenario `lanterns-round`, the same hash natively and as
+- `crates/gamecraft-wasmcheck`: the scenario `kindle-isle-round`, the same hash natively and as
   wasm.
 
-The stills, to look at: `python3 examples/lanterns/tools/shots.py` renders ten into
-`examples/lanterns/shots/` (the start menu in English and in Flemish Dutch, the island before,
+The stills, to look at: `python3 examples/kindle-isle/tools/shots.py` renders ten into
+`examples/kindle-isle/shots/` (the start menu in English and in Flemish Dutch, the island before,
 a lantern in the hands, the charge climbing, the fumble, the island with both scores, the
 result menu in both languages); it needs a built CLI and a GPU. From an exported bundle, with
-the command line inside it, `bash examples/lanterns/tools/bundle_shots.sh <AppImage>` renders
+the command line inside it, `bash examples/kindle-isle/tools/bundle_shots.sh <AppImage>` renders
 the same pictures and so proves the exported game opens its own world.

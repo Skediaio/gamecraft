@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Writes examples/lanterns/build.json: the `gamecraft-cli run` script that builds the
-world of Lanterns from nothing, with engine commands only.
+"""Writes examples/kindle-isle/build.json: the `gamecraft-cli run` script that builds the
+world of Kindle Isle from nothing, with engine commands only.
 
 The world is small enough to read here and tedious to write by hand (six braziers, six
 flames, a judge with the rules in Rhai), so this script is the source and `build.json` the
 artifact, as Skyllop's `tools/generate.py` is. Run it after a change, then
 `tools/make_project.sh`.
 
-    python3 examples/lanterns/tools/make_build.py
+    python3 examples/kindle-isle/tools/make_build.py
 """
 import json
 import os

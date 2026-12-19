@@ -1,4 +1,4 @@
-//! Lanterns' stills, each with the game's own HUD profile over it, from the island's south
+//! Kindle Isle's stills, each with the game's own HUD profile over it, from the island's south
 //! above: the arena at dusk before the first lantern is taken and after the round (Liese's
 //! three braziers and Senne's one lit, the result menu open by itself), and from behind Liese
 //! a lantern in her hands with the aim arc and the charge climbing, then let go. They need a
@@ -209,8 +209,8 @@ fn open(dir: &Temp) -> Server {
         ],
         &dir.0,
     );
-    copy_tree(&example("lanterns"), &dir.path("lanterns"));
-    s.ok("project.open", json!({"path": "lanterns"}));
+    copy_tree(&example("kindle-isle"), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
     s.ok("sim.start", json!({}));
     s
 }
@@ -233,13 +233,13 @@ const HUD: (u32, u32, u32, u32) = (0, 0, 1280, 60);
 
 #[test]
 fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
-    let dir = Temp::new("lanterns-stills");
+    let dir = Temp::new("kindle-isle-stills");
     let mut s = open(&dir);
-    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "lanterns", "camera": island()});
+    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "kindle-isle", "camera": island()});
     // Eight seconds in: the round runs by the world's own clock, the first lantern lies on the
     // stone and the welcome messages are gone.
     s.ok("sim.step", json!({"ticks": 480}));
-    let state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let before = s.reply("view.render", still("before.png"));
     if before["ok"] != true && !has_gpu(before["error"].as_str().unwrap_or("")) {
         return;
@@ -260,7 +260,7 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
     // The agents' playthrough, command by command: the round is over, 3 to 1, and the result
     // menu opens by itself.
     let script: Value = serde_json::from_str(
-        &std::fs::read_to_string(example("lanterns").join("playthrough.json")).unwrap(),
+        &std::fs::read_to_string(example("kindle-isle").join("playthrough.json")).unwrap(),
     )
     .unwrap();
     for step in script.as_array().unwrap() {
@@ -278,7 +278,7 @@ fn the_stills_show_the_dark_island_the_lit_braziers_and_the_result() {
     // The scores over the arena after the round. The game says it is over, so the HUD's
     // widgets need the round to show.
     s.ok("var.set", json!({"name": "phase", "value": 1}));
-    let state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let after = s.ok("view.render", still("after.png"));
     assert_eq!(after["problems"], json!([]), "{after}");
     assert_eq!(widgets(&state, "var.score_w"), json!(3.0), "{state}");
@@ -357,7 +357,7 @@ fn white(a: &Picture, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> usize {
 /// to the press that takes it and its release, and stands holding it.
 fn take_the_lantern(s: &mut Server) {
     let plan: Vec<Value> = serde_json::from_str(
-        &std::fs::read_to_string(example("lanterns").join("plans").join("seat0.json")).unwrap(),
+        &std::fs::read_to_string(example("kindle-isle").join("plans").join("seat0.json")).unwrap(),
     )
     .unwrap();
     let press = plan
@@ -395,13 +395,13 @@ const CHARGE: (u32, u32, u32, u32) = (470, 626, 810, 654);
 /// climbing, then the lantern let go and the arc gone.
 #[test]
 fn a_lantern_in_the_hands_shows_the_arc_and_the_charge_then_flies() {
-    let dir = Temp::new("lanterns-arc");
+    let dir = Temp::new("kindle-isle-arc");
     let mut s = open(&dir);
-    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "lanterns", "camera": shoulder()});
+    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "kindle-isle", "camera": shoulder()});
     // Liese runs to the stone and takes the first lantern where it lies (Senne waits: the
     // records of her seat up to her first press).
     take_the_lantern(&mut s);
-    let idle_state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let idle_state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let idle = s.reply("view.render", still("idle.png"));
     if idle["ok"] != true && !has_gpu(idle["error"].as_str().unwrap_or("")) {
         return;
@@ -436,7 +436,7 @@ fn a_lantern_in_the_hands_shows_the_arc_and_the_charge_then_flies() {
     // reaches further.
     s.ok("sim.input", json!({"entity": "Liese", "fire": true}));
     s.ok("sim.step", json!({"ticks": 30}));
-    let aiming_state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let aiming_state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let aiming = s.ok("view.render", still("aiming.png"));
     assert_eq!(aiming["problems"], json!([]), "{aiming}");
     let charge = widgets(&aiming_state, "throw.charge").as_f64().unwrap();
@@ -453,7 +453,7 @@ fn a_lantern_in_the_hands_shows_the_arc_and_the_charge_then_flies() {
     // Let go: two ticks for the release, ten for the lantern to leave the hands.
     s.ok("sim.input", json!({"entity": "Liese", "fire": false}));
     s.ok("sim.step", json!({"ticks": 12}));
-    let flown_state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let flown_state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     let flown = s.ok("view.render", still("flown.png"));
     assert_eq!(flown["problems"], json!([]), "{flown}");
     assert!(
@@ -506,11 +506,11 @@ fn a_lantern_in_the_hands_shows_the_arc_and_the_charge_then_flies() {
 /// her.
 #[test]
 fn a_bump_at_a_run_makes_the_carrier_drop_the_lantern() {
-    let dir = Temp::new("lanterns-bump");
+    let dir = Temp::new("kindle-isle-bump");
     let mut s = open(&dir);
-    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "lanterns", "camera": beside()});
+    let still = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "kindle-isle", "camera": beside()});
     take_the_lantern(&mut s);
-    let carrying_state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let carrying_state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     assert_eq!(
         widgets(&carrying_state, "held.body"),
         json!("Lantern 1"),
@@ -551,7 +551,7 @@ fn a_bump_at_a_run_makes_the_carrier_drop_the_lantern() {
     let mut dropped = None;
     for _ in 0..150 {
         s.ok("sim.step", json!({"ticks": 1}));
-        let state = s.ok("hud.state", json!({"profile": "lanterns"}));
+        let state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
         if widget(&state, "held.body")["value"].is_null() {
             dropped = Some(s.ok("sim.state", json!({}))["tick"].as_u64().unwrap());
             break;
@@ -580,7 +580,7 @@ fn a_bump_at_a_run_makes_the_carrier_drop_the_lantern() {
         json!({"entity": "Senne", "forward": 0, "run": false, "face": [-1.2, 0.0]}),
     );
     s.ok("sim.step", json!({"ticks": 36}));
-    let after_state = s.ok("hud.state", json!({"profile": "lanterns"}));
+    let after_state = s.ok("hud.state", json!({"profile": "kindle-isle"}));
     assert!(
         widget(&after_state, "held.body")["value"].is_null(),
         "the lantern is back in her hands: {after_state}"

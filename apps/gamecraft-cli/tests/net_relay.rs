@@ -412,7 +412,7 @@ fn a_relay_that_stops_prints_its_state() {
     assert!(ran.err.contains("ws://127.0.0.1:"), "{}", ran.err);
 }
 
-/// `--net ADDR` is the address the relay listens on. A game's start menu names it (Lanterns'
+/// `--net ADDR` is the address the relay listens on. A game's start menu names it (Kindle Isle's
 /// says `ws://127.0.0.1:7100/`), so a relay given an address is found there, and one given an
 /// address somebody listens on says so instead of relaying elsewhere. (`--relay` was parsed
 /// as a flag with a value until 2026-12-19, and it swallowed `--net`: every relay listened on

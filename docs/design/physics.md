@@ -1584,7 +1584,7 @@ charger's motion counts, so a carrier that runs into somebody keeps what it hold
 carriers that run into each other both let go. Either way the body is put down where it is, as
 `body.put_down` does, and the `put_down` event says so. The speed is the game's: the engine's
 own walk is 1.6 m/s and its run 5, so 3 makes every run a charge and no walk one
-(`examples/lanterns`). Left out, nothing changes.
+(`examples/kindle-isle`). Left out, nothing changes.
 
 **State and hash**: what is held is simulation state, hashed only while any character holds a
 body (`HASH_MARK_HOLDING`: who, the body, the ticks, whether it charges): a world in which

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the round two agents play in Lanterns, from one list of inputs:
+"""Writes the round two agents play in Kindle Isle, from one list of inputs:
 
-    playthrough.json     one session: `gamecraft-cli play examples/lanterns/world.gamecraft
-                         --script examples/lanterns/playthrough.json --seconds 24`
+    playthrough.json     one session: `gamecraft-cli play examples/kindle-isle/world.gamecraft
+                         --script examples/kindle-isle/playthrough.json --seconds 24`
     plans/seat0.json     the records of seat 0 (Liese) and of seat 1 (Senne), each with the
     plans/seat1.json     character it plays: `gamecraft-cli join RELAY --file WORLD --peers 2
-                         --seat S --script examples/lanterns/plans/seatS.json`
+                         --seat S --script examples/kindle-isle/plans/seatS.json`
 
 Liese (seat 0, west) wins 3 to 1: Senne (seat 1, east) takes the first lantern to his middle
 brazier and then waits; Liese takes the second, third and fourth to her middle, north and
@@ -18,7 +18,7 @@ every peer's own input has (`INPUT_DELAY_TICKS`, `docs/design/rollback.md`), so 
 names the frame two ticks before the tick the input is for. The ticks come from the geometry
 and the engine's run (5 m/s at 60 ticks a second: a twelfth of a metre a tick).
 
-    python3 examples/lanterns/tools/make_playthrough.py [--probe FILE]
+    python3 examples/kindle-isle/tools/make_playthrough.py [--probe FILE]
 """
 import json
 import math
