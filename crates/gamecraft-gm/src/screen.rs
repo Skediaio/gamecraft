@@ -56,11 +56,20 @@ const PANEL_MAX_H: f64 = 0.86;
 /// A line of a control row: [`panel::CONTROL_LINE`] capitals (a row is as many lines as its
 /// control needs).
 const CONTROL_LINE: f64 = panel::CONTROL_LINE as f64;
-/// The keys panel's rows: the strip's capitals and a denser row, so the mode's twenty-odd
-/// actions fit at 540 lines.
-const KEY_ROW: f64 = 1.6;
-const TITLE_BAND: f64 = 3.2;
+/// The keys panel's rows and the foot line of a panel: [`panel::WRAP_LINE`] capitals a
+/// line, denser than a control's, so the mode's twenty-odd actions fit at 540 lines with
+/// their words whole.
+const KEY_ROW: f64 = panel::WRAP_LINE as f64;
 const ROW_PAD: f64 = 0.7;
+/// A breath between the head of the left panel, its rows and its foot line, in capitals; and
+/// how many lines the foot is given.
+const BREATH: f64 = 0.6;
+const FOOT_LINES: usize = panel::FOOT_LINES;
+/// The lines of the foot line the rows of the left panel leave room for: one. A longer foot
+/// (a refusal, a text twice as tall) takes the room the last row left under itself, up to
+/// [`FOOT_LINES`], and is cut on its last line when that is not enough (the journal line says
+/// a refusal whole too).
+const FOOT_RESERVED: f64 = 1.0;
 /// Most rows the keys panel lists: the game master's group has a few over twenty.
 const MAX_KEY_ROWS: usize = 64;
 
@@ -153,6 +162,36 @@ pub(crate) struct Unplaced {
     pub(crate) x: f64,
     pub(crate) width: f64,
     pub(crate) inner: f32,
+    /// The segments of its head, and how tall it is.
+    pub(crate) head: Vec<panel::HeadSegment>,
+    pub(crate) head_h: f64,
+    /// How tall its foot line is (the keys panel has none).
+    pub(crate) foot_h: f64,
+}
+
+/// Takes from every label the prefix they all start with when it names a group
+/// (`Game master: `): in a panel of that group's actions the words alone say more, and wrap.
+pub(crate) fn without_shared_prefix(labels: &mut [String]) {
+    if labels.len() < 2 {
+        return;
+    }
+    let Some(first) = labels.first().cloned() else {
+        return;
+    };
+    let mut shared = first;
+    for label in labels.get(1..).unwrap_or(&[]) {
+        shared = shared
+            .chars()
+            .zip(label.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a)
+            .collect();
+    }
+    if let Some(at) = shared.rfind(": ").map(|at| at + 2) {
+        for label in labels.iter_mut() {
+            label.replace_range(..at, "");
+        }
+    }
 }
 
 /// How many rows fit from `from` within `max_h` (one at least), and how tall they are
@@ -356,7 +395,29 @@ pub fn journal_sentence(command: &str, params: &Value, texts: &dyn Translate) ->
             "gm.journal.entity.remove_many",
             &[("count", len(arg("ids")).unwrap_or(Value::Null))],
         ),
-        "entity.set" => said("gm.journal.entity.set", &[]),
+        // What changed names itself: renamed, moved, turned; a move with a turn keeps the
+        // sentence the command always had, and anything else (scale, layer, visible) or
+        // several of these at once is several things (2026-12-19).
+        "entity.set" => {
+            let given = |names: &[&str]| {
+                names
+                    .iter()
+                    .any(|name| arg(name).is_some_and(|v| !v.is_null()))
+            };
+            let (renamed, moved, turned) = (
+                given(&["name"]),
+                given(&["position", "at", "offset"]),
+                given(&["rotation_y_deg", "pitch_deg", "roll_deg"]),
+            );
+            let key = match (renamed, moved, turned) {
+                (true, false, false) => "gm.journal.entity.set.name",
+                (false, true, false) => "gm.journal.entity.set.moved",
+                (false, false, true) => "gm.journal.entity.set.turned",
+                (false, true, true) => "gm.journal.entity.set",
+                _ => "gm.journal.entity.set.several",
+            };
+            said(key, &[("name", arg("name").unwrap_or(Value::Null))])
+        }
         "entity.set_component" => said(
             "gm.journal.entity.set_component",
             &[(
@@ -482,7 +543,7 @@ impl Gm {
                 h,
                 x0: beside,
                 y: h - band_h,
-                caps,
+                caps: self.band_caps(h),
             },
             texts,
             &mut frame.panels,
@@ -878,18 +939,73 @@ impl Gm {
         });
     }
 
+    /// The capitals of the bottom band's chips: the strip's, but never so tall that the
+    /// band's three rows take more of the picture's height than [`KEEP_CLEAR`] keeps clear.
+    /// At 200 % text the chips are a little smaller than the strip's words rather than the
+    /// band's rows leaving the window (2026-12-19).
+    fn band_caps(&self, h: f64) -> f64 {
+        let strip = caps(h, STRIP_CAPS, self.screen.scale);
+        let room = h * KEEP_CLEAR[1] / (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0);
+        strip.min(room).max(MIN_CAPS_PX.min(strip))
+    }
+
     /// The heights of the top strip and the bottom band for a picture of height `h`.
     fn bands(&self, h: f64) -> (f64, f64) {
-        let caps = caps(h, STRIP_CAPS, self.screen.scale);
         (
-            (caps * STRIP_ROW).min(h * KEEP_CLEAR[1] * 0.5),
-            (caps * (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0)).min(h * KEEP_CLEAR[1]),
+            (caps(h, STRIP_CAPS, self.screen.scale) * STRIP_ROW).min(h * KEEP_CLEAR[1] * 0.5),
+            (self.band_caps(h) * (BAND_ROW * BAND_ROWS + BAND_PAD * 2.0)).min(h * KEEP_CLEAR[1]),
         )
     }
 
-    /// The measures of the left panel in a picture of height `h`: its capitals, the height of
-    /// one line of a row, the padding at its sides, and the height its rows may take in all.
-    fn left_measures(&self, h: f64) -> (f64, f64, f64, f64) {
+    /// The segments of the left panel's head, in its order: the inspector, the world, the
+    /// sides and the keys, each with the key the host binds its action (`I` for the
+    /// inspector; unbound: none), and its word in the language in use.
+    fn head(&self, texts: &dyn Translate) -> Vec<panel::HeadSegment> {
+        [
+            (Command::PanelInspector, "gm.panel.inspector"),
+            (Command::PanelWorld, "gm.panel.world"),
+            (Command::PanelSides, "gm.panel.sides"),
+            (Command::Help, "gm.panel.keys"),
+        ]
+        .into_iter()
+        .map(|(command, key)| panel::HeadSegment {
+            key: self.screen.keys.get(command.id()).unwrap_or_default(),
+            word: texts.text(key, &[]),
+        })
+        .collect()
+    }
+
+    /// The segment of the head that is lit: the panel that is open, the keys panel's last.
+    fn head_lit(&self) -> Option<usize> {
+        match (self.screen.help, self.panel()) {
+            (true, _) => Some(3),
+            (false, crate::Panel::Inspector) => Some(0),
+            (false, crate::Panel::World) => Some(1),
+            (false, crate::Panel::Sides) => Some(2),
+            (false, crate::Panel::Closed) => None,
+        }
+    }
+
+    /// The capitals of the left panel's head in a picture of height `h`: the strip's (the
+    /// head is the panel's chrome, its words a little smaller than the rows').
+    fn head_caps(&self, h: f64) -> f64 {
+        caps(h, STRIP_CAPS, self.screen.scale)
+    }
+
+    /// How tall the head is in a panel of `caps` capitals whose rows are `inner` pixels wide:
+    /// as many lines of [`panel::HEAD_LINE`] as its segments take, one at least.
+    fn head_height(&self, caps: f64, inner: f64, head: &[panel::HeadSegment]) -> f64 {
+        let ends = panel::ROW_END as f64 * caps * 2.0;
+        let lines = panel::head_lines(((inner - ends).max(0.0)) as f32, caps as f32, head);
+        caps * panel::HEAD_LINE as f64 * lines.max(1) as f64
+    }
+
+    /// The measures of the left panel in a picture of `size`: its capitals, the height of
+    /// one line of a row, the padding at its sides, and the height its rows may take in all,
+    /// under its head and over its foot line. The keys panel has no foot: nothing a hover
+    /// does there, and its rows want the room.
+    fn left_measures(&self, size: [f64; 2], texts: &dyn Translate) -> (f64, f64, f64, f64) {
+        let [w, h] = size;
         let keys = self.screen.help;
         let strip_caps = caps(h, STRIP_CAPS, self.screen.scale);
         let caps = caps(
@@ -900,7 +1016,25 @@ impl Gm {
         let (strip_h, band_h) = self.bands(h);
         let top = strip_h + strip_caps * 0.6;
         let bottom = h - band_h - strip_caps * 0.6;
-        let room = (bottom - top).min(h * PANEL_MAX_H) - caps * TITLE_BAND - caps * ROW_PAD;
+        let x = w * LEFT_X;
+        let width = (w * KEEP_CLEAR[0] - x - caps * 0.8).max(caps);
+        let inner = (width - caps * ROW_PAD * 2.0).max(0.0);
+        let head = self.head_height(self.head_caps(h), inner, &self.head(texts));
+        let foot = if keys || self.panel() == crate::Panel::Closed {
+            0.0
+        } else {
+            caps * KEY_ROW * FOOT_RESERVED
+        };
+        let breaths = caps
+            * BREATH
+            * if keys || self.panel() == crate::Panel::Closed {
+                2.0
+            } else {
+                4.0
+            };
+        // A line of a row at least, whatever the head and the foot take.
+        let room =
+            ((bottom - top).min(h * PANEL_MAX_H) - head - foot - breaths).max(caps * CONTROL_LINE);
         (
             caps,
             caps * if keys { KEY_ROW } else { CONTROL_LINE },
@@ -909,14 +1043,16 @@ impl Gm {
         )
     }
 
-    /// How tall the rows of the left panel may be, all together, in a picture of height `h`.
-    pub(crate) fn left_room(&self, h: f64) -> f64 {
-        self.left_measures(h).3
+    /// How tall the rows of the left panel may be, all together, in a picture of `size`.
+    pub(crate) fn left_room(&self, size: [f64; 2], texts: &dyn Translate) -> f64 {
+        self.left_measures(size, texts).3
     }
 
-    /// The title and the rows of the left panel, unplaced: the keys panel's, or the open
-    /// panel's rows as controls (a label and its value; the chosen row wearing the ring), as
-    /// they are at rest: a slider's knob where its value is, a field's text as it stands.
+    /// The title and the scrolling rows of the left panel, unplaced: the keys panel's (each
+    /// action's label whole, its words wrapped, with its key), or the open panel's rows as
+    /// controls (a label and its value; the chosen row wearing the ring), as they are at
+    /// rest: a slider's knob where its value is, a field's text as it stands. With no panel
+    /// and no keys panel there is no left panel: the picture is clear but for the strips.
     fn left_rows(&self, world: &World, texts: &dyn Translate) -> Option<(String, Vec<PanelRow>)> {
         let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
         let unplaced = |id: String, text: String, detail: String, kind: PanelRowKind| PanelRow {
@@ -927,26 +1063,39 @@ impl Gm {
             kind,
         };
         if self.screen.help {
-            let rows = gamecraft_engine::controls::ACTIONS
+            let actions: Vec<&gamecraft_engine::controls::Action> =
+                gamecraft_engine::controls::ACTIONS
+                    .iter()
+                    .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
+                    .take(MAX_KEY_ROWS)
+                    .collect();
+            let mut labels: Vec<String> = actions
                 .iter()
-                .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
-                .take(MAX_KEY_ROWS)
                 .map(|a| {
+                    // Its label as the menus show it: the language's `action.<id>`, else the
+                    // action's own.
+                    let key = format!("action.{}", a.id);
+                    let label = t(&key, &[]);
+                    if label == key {
+                        a.label.to_string()
+                    } else {
+                        label
+                    }
+                })
+                .collect();
+            // Every row is one of the mode's: the group's name before each (`Game master: `)
+            // is not said, and the words alone wrap whole at any text size.
+            without_shared_prefix(&mut labels);
+            let rows = actions
+                .iter()
+                .zip(labels)
+                .map(|(a, label)| {
                     let bound = self
                         .screen
                         .keys
                         .get(a.id.as_ref())
                         .unwrap_or_else(|| t("menu.not_bound", &[]));
-                    // Its label as the menus show it: the language's `action.<id>`, else the
-                    // action's own.
-                    let key = format!("action.{}", a.id);
-                    let label = t(&key, &[]);
-                    let label = if label == key {
-                        a.label.to_string()
-                    } else {
-                        label
-                    };
-                    unplaced(format!("key:{}", a.id), label, bound, PanelRowKind::Line)
+                    unplaced(format!("key:{}", a.id), label, bound, PanelRowKind::Wrapped)
                 })
                 .collect();
             return Some((t("gm.panel.keys", &[]), rows));
@@ -955,11 +1104,12 @@ impl Gm {
             crate::Panel::Closed => return None,
             crate::Panel::Inspector => t("gm.panel.inspector", &[]),
             crate::Panel::World => t("gm.panel.world", &[]),
+            crate::Panel::Sides => t("gm.panel.sides", &[]),
         };
         let typed = self.panel_controls(world, texts);
         if typed.is_empty() {
             if self.panel() != crate::Panel::Inspector {
-                return None;
+                return Some((title, Vec::new()));
             }
             return Some((
                 title,
@@ -1013,6 +1163,11 @@ impl Gm {
             },
             Some(Typed::Step(_)) => panel::Control::Step,
             Some(Typed::Button { .. }) => panel::Control::Button,
+            Some(Typed::Cross { .. }) => panel::Control::Cross,
+            Some(Typed::Side { hue, outline, .. }) => panel::Control::Side {
+                hue: *hue,
+                outline: *outline,
+            },
             Some(Typed::Field { .. }) => panel::Control::Field {
                 caret: match &self.screen.editing {
                     Some(editing) if editing.row == at => Some(editing.caret),
@@ -1063,9 +1218,10 @@ impl Gm {
         panel::control_lines(width, caps, &row.text, &detail, control).max(1)
     }
 
-    /// The left panel for a picture of `size`, unplaced: its title, its rows (their ids,
-    /// not their places), the typed rows they show, and the height of each row's slot. The
-    /// rows are as many lines as their controls need ([`panel::control_lines`]).
+    /// The left panel for a picture of `size`, unplaced: its title, its head, the rows that
+    /// scroll (their ids, not their places), the typed rows they show, the height of each
+    /// row's slot, and its measures. The rows are as many lines as their controls need
+    /// ([`panel::control_lines`]) or as their words wrap ([`panel::wrapped_lines`]).
     pub(crate) fn left_unplaced(
         &self,
         world: &World,
@@ -1073,18 +1229,25 @@ impl Gm {
         texts: &dyn Translate,
     ) -> Option<Unplaced> {
         let [w, h] = size;
+        let head = self.head(texts);
         let (title, rows) = self.left_rows(world, texts)?;
         let typed = if self.screen.help {
             Vec::new()
         } else {
             self.panel_controls(world, texts)
         };
-        let (caps, line_h, pad, _) = self.left_measures(h);
+        let (caps, line_h, pad, _) = self.left_measures(size, texts);
         let x = w * LEFT_X;
         // It ends a breath before the middle of the picture, never on its line (a sum that
         // rounds could step over it).
         let width = (w * KEEP_CLEAR[0] - x - caps * 0.8).max(caps);
         let inner = (width - pad * 2.0) as f32;
+        let head_h = self.head_height(self.head_caps(h), f64::from(inner), &head);
+        let foot_h = if self.screen.help || self.panel() == crate::Panel::Closed {
+            0.0
+        } else {
+            caps * KEY_ROW * FOOT_RESERVED
+        };
         let heights: Vec<f64> = rows
             .iter()
             .enumerate()
@@ -1092,6 +1255,18 @@ impl Gm {
                 let lines = match (&row.kind, typed.get(i)) {
                     (PanelRowKind::Control { control, .. }, typed) => {
                         self.lines_of(row, typed, control, inner, caps as f32, texts)
+                    }
+                    (PanelRowKind::Wrapped, _) => {
+                        let area = Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: inner,
+                            h: 0.0,
+                        };
+                        panel::wrapped_lines(&area, caps as f32, &row.text, &row.detail)
+                            .0
+                            .len()
+                            .max(1)
                     }
                     _ => 1,
                 };
@@ -1108,12 +1283,18 @@ impl Gm {
             x,
             width,
             inner,
+            head,
+            head_h,
+            foot_h,
         })
     }
 
-    /// The left panel between the top strip and the bottom band, as tall as the rows that
-    /// fit from the first one shown ([`Gm::keep_in_view` scrolls it]): a panel whose rows
-    /// do not all fit is scrolled, never cut with a count of the hidden.
+    /// The left panel between the top strip and the bottom band: its head (the panels as
+    /// segments, the open one lit), then as many rows as fit from the first one shown
+    /// ([`Gm::keep_in_view`] scrolls them: a panel whose rows do not all fit is scrolled,
+    /// never cut with a count of the hidden), then its foot line, saying what a hover would
+    /// do: as many lines as its text needs, in the room left under the rows. The keys panel
+    /// has no foot, and with no panel open there is none to speak of.
     fn left_panel(
         &self,
         world: &World,
@@ -1123,8 +1304,10 @@ impl Gm {
     ) {
         let [_, h] = size;
         let strip_caps = caps(h, STRIP_CAPS, self.screen.scale);
-        let top = self.bands(h).0 + strip_caps * 0.6;
-        let room = self.left_room(h);
+        let (strip_h, band_h) = self.bands(h);
+        let top = strip_h + strip_caps * 0.6;
+        let bottom = h - band_h - strip_caps * 0.6;
+        let room = self.left_room(size, texts);
         let Some(unplaced) = self.left_unplaced(world, size, texts) else {
             return;
         };
@@ -1134,28 +1317,86 @@ impl Gm {
         let n = unplaced.rows.len();
         let scroll = self.screen.scroll.min(n.saturating_sub(1));
         let (shown, rows_h) = fit(&unplaced.heights, scroll, room);
-        let title_h = unplaced.caps * TITLE_BAND;
-        // A breath between two rows.
+        // A breath between the parts, and a hair between two rows.
+        let breath = unplaced.caps * BREATH;
         let gap = unplaced.caps * 0.08;
-        let mut y = top + title_h;
-        let mut rows: Vec<PanelRow> = Vec::with_capacity(shown);
+        let x = (unplaced.x + unplaced.pad) as f32;
+        let mut y = top + breath + unplaced.head_h + breath;
+        let rows_bottom = y + rows_h.min(room);
+        let mut rows: Vec<PanelRow> = Vec::with_capacity(shown + 2);
+        rows.push(PanelRow {
+            id: "head".into(),
+            area: Area {
+                x,
+                y: (top + breath) as f32,
+                w: unplaced.inner,
+                h: unplaced.head_h as f32,
+            },
+            text: String::new(),
+            detail: String::new(),
+            kind: PanelRowKind::Head {
+                segments: unplaced.head.clone(),
+                lit: self.head_lit(),
+                caps: self.head_caps(h) as f32,
+            },
+        });
         for (i, row) in unplaced.rows.iter().enumerate().skip(scroll).take(shown) {
             let Some(height) = unplaced.heights.get(i) else {
                 continue;
             };
+            // A row taller than what is left of the room (a dial at 200 % in a short window)
+            // is cut to it, not dropped with the panel.
+            let end = y + height.min((rows_bottom - y).max(0.0));
+            let shown_h = end - y;
+            if shown_h <= 0.0 {
+                break;
+            }
             rows.push(PanelRow {
                 id: row.id.clone(),
                 area: Area {
-                    x: (unplaced.x + unplaced.pad) as f32,
+                    x,
                     y: y as f32,
                     w: unplaced.inner,
-                    h: (height - gap) as f32,
+                    h: (shown_h - gap.min(shown_h * 0.25)) as f32,
                 },
                 text: row.text.clone(),
                 detail: row.detail.clone(),
                 kind: row.kind.clone(),
             });
-            y += height;
+            y = end;
+        }
+        let mut foot_h = 0.0;
+        if unplaced.foot_h > 0.0 {
+            let (text, warning, must) = self.foot_text(&unplaced, &rows, texts);
+            // Its lines: what the text needs, at most [`FOOT_LINES`], and no more than fit
+            // between its top and the panel's end (one always does: the rows left it).
+            let line_h = unplaced.caps * KEY_ROW;
+            let foot_top = y + breath;
+            let end = top + (bottom - top).min(h * PANEL_MAX_H);
+            let fits = ((end - foot_top).max(0.0) / line_h + 1e-6) as usize;
+            let text_w = f64::from(unplaced.inner) - panel::ROW_END as f64 * unplaced.caps * 2.0;
+            let needs = panel::wrap_lines(&text, text_w as f32, unplaced.caps as f32, FOOT_LINES)
+                .len()
+                .max(1);
+            let lines = needs.min(FOOT_LINES).min(fits.max(1)).max(1);
+            // What a hover says or a refusal is shown, cut on its last line where it must be;
+            // the panel's own hint only whole (nothing rather than a cut sentence): its line
+            // stays, for a hover's words.
+            let shown = must || lines >= needs;
+            let text = if shown { text } else { String::new() };
+            foot_h = line_h * if shown { lines } else { 1 } as f64;
+            rows.push(PanelRow {
+                id: "foot".into(),
+                area: Area {
+                    x,
+                    y: foot_top as f32,
+                    w: unplaced.inner,
+                    h: foot_h as f32,
+                },
+                text,
+                detail: String::new(),
+                kind: PanelRowKind::Foot { warning },
+            });
         }
         // A control the pointer holds shows the value where the pointer is.
         let held = self.screen.press.and_then(|press| {
@@ -1186,12 +1427,73 @@ impl Gm {
                 x: unplaced.x as f32,
                 y: top as f32,
                 w: unplaced.width as f32,
-                h: (title_h + rows_h + unplaced.pad) as f32,
+                h: (y + breath + foot_h - top) as f32,
             },
             title: unplaced.title,
             caps: unplaced.caps as f32,
             rows,
         });
+    }
+
+    /// What the foot line says, whether it is a refusal, and whether it must be shown (a
+    /// hover's or a refusal's words, cut where they do not fit): what a hover over the head
+    /// or over one of the panel's rows would do, else the last refusal while it stands, else
+    /// the panel's own hint, which shows only whole.
+    fn foot_text(
+        &self,
+        unplaced: &Unplaced,
+        rows: &[PanelRow],
+        texts: &dyn Translate,
+    ) -> (String, bool, bool) {
+        let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
+        if let Some(at) = self.pointer.map(|[x, y]| [x as f32, y as f32])
+            && let Some(row) = rows.iter().find(|row| row.area.contains(at))
+        {
+            if row.id == "head" {
+                return (t("gm.foot.head", &[]), false, true);
+            }
+            if let Some(index) = crate::panels::row_index(row)
+                && let Some(typed) = unplaced.typed.get(index)
+            {
+                return (typed.hint(texts), false, true);
+            }
+        }
+        if let Some(line) = self.screen.journal.as_ref().filter(|line| line.warning) {
+            return (line.text.clone(), true, true);
+        }
+        (t("gm.foot.default", &[]), false, false)
+    }
+
+    /// A click on the head of the left panel: the segment under the pointer is its panel's
+    /// key, opening that panel or closing it when it is the one open (the keys panel for the
+    /// last). Whether the pointer was on one of them.
+    fn head_click(
+        &mut self,
+        row: &PanelRow,
+        ctx: &mut Ctx<'_>,
+        effects: &mut Vec<crate::Effect>,
+    ) -> bool {
+        let PanelRowKind::Head { segments, .. } = &row.kind else {
+            return false;
+        };
+        let Some(at) = self.pointer.map(|[x, y]| [x as f32, y as f32]) else {
+            return false;
+        };
+        let caps = self.head_caps(self.size[1]) as f32;
+        let Some(segment) = panel::head_segments(&row.area, caps, segments)
+            .iter()
+            .position(|area| area.contains(at))
+        else {
+            return false;
+        };
+        let command = match segment {
+            0 => Command::PanelInspector,
+            1 => Command::PanelWorld,
+            2 => Command::PanelSides,
+            _ => Command::Help,
+        };
+        self.command(command, ctx, effects);
+        true
     }
 
     /// After every event: the journal line (the last command the event sent, as the journal
@@ -1282,6 +1584,9 @@ impl Gm {
         row: &PanelRow,
         effects: &mut Vec<crate::Effect>,
     ) -> bool {
+        if row.id == "head" {
+            return self.head_click(row, ctx, effects);
+        }
         let Some((kind, id)) = row.id.split_once(':') else {
             return false;
         };
@@ -1969,30 +2274,95 @@ mod tests {
         let at = centre(&gm, &session, "chip:gm_help");
         click(&mut gm, &mut session, at);
         assert!(gm.help_open());
-        let frame = screen(&gm, &session);
-        let keys = frame
-            .panels
-            .iter()
-            .find(|p| p.title == "keys")
-            .expect("the keys panel");
-        let listed: Vec<&str> = keys
-            .rows
-            .iter()
-            .map(|r| r.id.trim_start_matches("key:"))
-            .collect();
+        let page = |gm: &Gm, session: &Session| -> Vec<String> {
+            screen(gm, session)
+                .panels
+                .iter()
+                .find(|p| p.title == "keys")
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|r| r.id.starts_with("key:"))
+                .map(|r| r.id.trim_start_matches("key:").to_string())
+                .collect()
+        };
+        let first_page = page(&gm, &session);
         let actions: Vec<&str> = gamecraft_engine::controls::ACTIONS
             .iter()
             .filter(|a| a.group == gamecraft_engine::controls::Group::GameMaster)
             .map(|a| a.id.as_ref())
             .collect();
+        // Its rows are every action of the group, once each and in the registry's order; the
+        // words wrap whole, so at this size some pages hold fewer rows than the first.
+        let [x, y] = {
+            let panel = screen(&gm, &session)
+                .panels
+                .into_iter()
+                .find(|p| p.title == "keys")
+                .unwrap();
+            [
+                f64::from(panel.area.x + panel.area.w * 0.5),
+                f64::from(panel.area.y + panel.area.h * 0.5),
+            ]
+        };
+        cursor(&mut gm, &mut session, [x, y]);
+        let mut listed = first_page.clone();
+        let mut last_page = Vec::new();
+        for _ in 0..actions.len() {
+            let before = page(&gm, &session);
+            send(&mut gm, &mut session, Event::Wheel(false));
+            let after = page(&gm, &session);
+            if after == before {
+                break;
+            }
+            last_page = after.clone();
+            for id in after {
+                if !listed.contains(&id) {
+                    listed.push(id);
+                }
+            }
+        }
         assert_eq!(listed, actions, "every action of the group, once");
+        let keys = |gm: &Gm, session: &Session| -> gamecraft_render::panel::Panel {
+            screen(gm, session)
+                .panels
+                .into_iter()
+                .find(|p| p.title == "keys")
+                .unwrap()
+        };
+        // The last page is full to the end, and the wheel up goes back to the first.
+        let last = keys(&gm, &session);
+        assert!(
+            last_page.len() >= 2 && last_page.last().is_some_and(|id| id == "gm_panel_sides"),
+            "{last_page:?}"
+        );
+        assert!(
+            last.rows.iter().any(|r| r.id == "key:gm_help"),
+            "the last actions are shown: {:?}",
+            last.rows
+        );
+        for _ in 0..actions.len() {
+            let before = page(&gm, &session);
+            send(&mut gm, &mut session, Event::Wheel(true));
+            if page(&gm, &session) == before {
+                break;
+            }
+        }
+        assert_eq!(page(&gm, &session), first_page, "back at the first page");
+        let keys = keys(&gm, &session);
         let hold = keys.rows.iter().find(|r| r.id == "key:gm_hold").unwrap();
-        assert_eq!(hold.text, "Game master: hold where they stand");
+        // The group's name before every action is not said in a panel of that group's: the
+        // words alone wrap whole. The head is over them, with the keys lit.
+        assert_eq!(hold.text, "hold where they stand");
         assert_eq!(hold.detail, "H");
-        let help = keys.rows.iter().find(|r| r.id == "key:gm_help").unwrap();
-        assert_eq!(help.detail, "not bound");
-        assert!(matches!(hold.kind, PanelRowKind::Line));
-        // Opening the inspector closes it, and the other way round.
+        let help = keys.rows.iter().find(|r| r.id == "key:gm_help");
+        assert!(help.is_none(), "not on the first page: {help:?}");
+        assert!(matches!(hold.kind, PanelRowKind::Wrapped));
+        assert!(keys.rows.iter().any(|r| r.id == "head"));
+        // Opening the inspector closes it, and the other way round. (The pointer leaves the
+        // panel: the pages start at the first row again.)
+        let [x, y] = [SIZE[0] * 0.6, SIZE[1] * 0.5];
+        cursor(&mut gm, &mut session, [x, y]);
         key(&mut gm, &mut session, Command::Panel);
         assert!(!gm.help_open());
         assert!(ids(&gm, &session).iter().any(|id| id.starts_with("row:")));
@@ -2003,10 +2373,29 @@ mod tests {
         select_scout(&mut gm, &mut session);
         key(&mut gm, &mut session, Command::Panel);
         assert!(!gm.help_open() && ids(&gm, &session).iter().any(|id| id.starts_with("row:")));
-        // The host's bindings are the keys panel's.
+        // The host's bindings are the keys panel's (on its last page).
         gm.set_key_labels(KeyCaps::of(&rebound()));
         key(&mut gm, &mut session, Command::Panel);
         key(&mut gm, &mut session, Command::Help);
+        let [x, y] = {
+            let panel = screen(&gm, &session)
+                .panels
+                .into_iter()
+                .find(|p| p.title == "keys")
+                .unwrap();
+            [
+                f64::from(panel.area.x + panel.area.w * 0.5),
+                f64::from(panel.area.y + panel.area.h * 0.5),
+            ]
+        };
+        cursor(&mut gm, &mut session, [x, y]);
+        for _ in 0..actions.len() {
+            let before = page(&gm, &session);
+            send(&mut gm, &mut session, Event::Wheel(false));
+            if page(&gm, &session) == before {
+                break;
+            }
+        }
         let frame = screen(&gm, &session);
         let help = frame
             .panels
@@ -2028,10 +2417,18 @@ mod tests {
             .iter()
             .find(|p| p.title == "inspector")
             .unwrap();
-        assert_eq!(panel.rows.len(), 1);
-        assert_eq!(panel.rows[0].id, "row:none");
-        assert_eq!(panel.rows[0].text, "Select something to inspect it.");
+        let own: Vec<&PanelRow> = panel
+            .rows
+            .iter()
+            .filter(|r| r.id.starts_with("row:"))
+            .collect();
+        assert_eq!(own.len(), 1, "{:?}", panel.rows);
+        assert_eq!(own[0].id, "row:none");
+        assert_eq!(own[0].text, "Select something to inspect it.");
         assert!(layout.row("row:none").is_some());
+        // The head is over that row and the foot line under it.
+        assert_eq!(panel.rows[0].id, "head");
+        assert_eq!(panel.rows.last().unwrap().id, "foot");
         key(&mut gm, &mut session, Command::Panel);
         key(&mut gm, &mut session, Command::Panel);
         // A character selected: its attributes as controls, the chosen row marked.
@@ -2088,9 +2485,14 @@ mod tests {
         let layout = screen(&gm, &session);
         let world = layout.panels.iter().find(|p| p.title == "world").unwrap();
         assert!(!world.rows.is_empty());
+        // (The head is over the rows and the foot line under them: the panel's own rows are
+        // the ones named `row:`.)
+        assert_eq!(world.rows[0].id, "head");
+        assert_eq!(world.rows.last().unwrap().id, "foot");
         let chosen: Vec<usize> = world
             .rows
             .iter()
+            .filter(|r| r.id.starts_with("row:"))
             .enumerate()
             .filter_map(|(i, r)| match &r.kind {
                 PanelRowKind::Control { focused: true, .. } => Some(i),
@@ -2211,7 +2613,7 @@ mod tests {
         let hold = keys.rows.iter().find(|r| r.id == "key:gm_hold").unwrap();
         assert_eq!(
             (hold.text.as_str(), hold.detail.as_str()),
-            ("Spelleider: ter plaatse houden", "H")
+            ("ter plaatse houden", "H")
         );
         key(&mut gm, &mut session, Command::Help);
         assert_eq!(chip_said(&gm, &session, "chip:gm_hold").0, "vasthouden");
@@ -2230,7 +2632,10 @@ mod tests {
             .iter()
             .flat_map(|p| p.rows.iter())
         {
-            assert!(!row.text.contains('.'), "a key leaked: {:?}", row.text);
+            // (The foot line ends its sentences with a dot.)
+            if row.id != "foot" {
+                assert!(!row.text.contains('.'), "a key leaked: {:?}", row.text);
+            }
         }
     }
 
@@ -2390,7 +2795,7 @@ mod tests {
         let layout = screen(&gm, &session);
         let world = layout.panels.iter().find(|p| p.title == "world").unwrap();
         let caps = world.caps;
-        for row in &world.rows {
+        for row in world.rows.iter().filter(|r| r.id.starts_with("row:")) {
             let (_, _, control, _) = control_of(&gm, &session, &row.id);
             let lines = panel::lines_in(&row.area, caps);
             let shown = panel::control_lines(row.area.w, caps, &row.text, &row.detail, &control);
@@ -2819,7 +3224,10 @@ mod tests {
                 .iter()
                 .find(|p| p.title == "keys")
                 .unwrap()
-                .rows[0]
+                .rows
+                .iter()
+                .find(|r| r.id.starts_with("key:"))
+                .expect("a key's row")
                 .id
                 .clone()
         };
@@ -2829,7 +3237,7 @@ mod tests {
         assert_ne!(first(&gm, &session), at);
         key(&mut gm, &mut session, Command::ListUp);
         assert_eq!(first(&gm, &session), at);
-        // The wheel scrolls; the last page is full.
+        // The wheel scrolls to the last action; the last page holds what fits of it.
         let keys = |gm: &Gm, session: &Session| -> Vec<String> {
             screen(gm, session)
                 .panels
@@ -2868,7 +3276,7 @@ mod tests {
             last.last().unwrap().starts_with("key:gm_"),
             "the last action is shown"
         );
-        assert_eq!(last.len(), page.len(), "the last page is full");
+        assert!(last.len() >= 2, "the last page holds rows: {last:?}");
         // The inspector: the ring stays in view, and nothing says how many rows are hidden.
         gm.set_text_scale(1.0);
         select_scout(&mut gm, &mut session);
@@ -2953,8 +3361,8 @@ mod tests {
                 p.area
             );
         }
-        // The wheel scrolls to the end: the last action is shown, the last page is full, and
-        // nothing says how many rows are hidden.
+        // The wheel scrolls to the end: the last action is shown, and nothing says how many
+        // rows are hidden.
         let [x, y] = {
             let panel = layout(&gm, &session)
                 .panels
@@ -2984,7 +3392,7 @@ mod tests {
             last.last().is_some_and(|id| id.starts_with("key:gm_")),
             "{last:?}"
         );
-        assert_eq!(last.len(), first.len(), "the last page is full: {last:?}");
+        assert!(last.len() >= 2, "the last page holds rows: {last:?}");
         assert!(!last.iter().any(|id| id == "row:more"), "{last:?}");
         // The arrows scroll it too.
         key(&mut gm, &mut session, Command::ListUp);
@@ -3029,6 +3437,764 @@ mod tests {
             ring(&gm, &session),
             vec!["row:2".to_string()],
             "the ring is on the side"
+        );
+    }
+
+    // ---- the panels: the head, the queue, the sides, the foot line (the rest of §4) ----
+
+    /// The head of the left panel: its segments as `(word, key)`, and the one lit.
+    fn head(gm: &Gm, session: &Session) -> (Vec<(String, String)>, Option<usize>) {
+        match &screen(gm, session).row("head").expect("the head").kind {
+            PanelRowKind::Head { segments, lit, .. } => (
+                segments
+                    .iter()
+                    .map(|s| (s.word.clone(), s.key.clone()))
+                    .collect(),
+                *lit,
+            ),
+            other => panic!("the head is not a head: {other:?}"),
+        }
+    }
+
+    /// A click on the `n`th segment of the head, where the screen laid it out.
+    fn click_head(gm: &mut Gm, session: &mut Session, n: usize) {
+        let frame = screen(gm, session);
+        let row = frame.row("head").expect("the head").clone();
+        let PanelRowKind::Head { segments, caps, .. } = &row.kind else {
+            panic!("the head");
+        };
+        let caps = *caps;
+        let places = panel::head_segments(&row.area, caps, segments);
+        let [x, y] = places.get(n).expect("a segment").centre();
+        click(gm, session, [f64::from(x), f64::from(y)]);
+    }
+
+    /// The ids of the rows of the left panel, in its order.
+    fn left_ids(gm: &Gm, session: &Session) -> Vec<String> {
+        screen(gm, session)
+            .panels
+            .iter()
+            .find(|p| !p.title.is_empty())
+            .expect("the left panel")
+            .rows
+            .iter()
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// The text of the foot line.
+    fn foot(gm: &Gm, session: &Session) -> (String, bool) {
+        let row = screen(gm, session).row("foot").expect("the foot").clone();
+        match row.kind {
+            PanelRowKind::Foot { warning } => (row.text, warning),
+            other => panic!("the foot is not a foot: {other:?}"),
+        }
+    }
+
+    /// The rows of the queue in the inspector: the label of each row with a cross.
+    fn queue(gm: &Gm, session: &Session) -> Vec<String> {
+        gm.panel_rows(session.current_world())
+            .iter()
+            .filter(|row| matches!(row.control, Some(crate::attributes::Control::Cross { .. })))
+            .map(|row| row.label.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_head_of_the_left_panel_opens_and_closes_its_panels_and_shows_the_host_s_keys() {
+        let (mut gm, mut session) = directing();
+        let before = entries(&session);
+        // With nothing open there is no left panel (the picture is clear but for the strips);
+        // the `I` key opens the inspector: its head over its one row and its foot, nothing
+        // lit where... the inspector lit, and no key where the host binds none.
+        assert!(
+            screen(&gm, &session)
+                .panels
+                .iter()
+                .all(|p| p.title.is_empty()),
+            "no left panel with nothing open: {:?}",
+            screen(&gm, &session).panels
+        );
+        key(&mut gm, &mut session, Command::Panel);
+        let (segments, lit) = head(&gm, &session);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|(word, _)| word.as_str())
+                .collect::<Vec<_>>(),
+            ["inspector", "world", "sides", "keys"]
+        );
+        assert!(
+            segments.iter().all(|(_, key)| key.is_empty()),
+            "{segments:?}"
+        );
+        assert_eq!(lit, Some(0));
+        assert_eq!(
+            left_ids(&gm, &session),
+            ["head", "row:none", "foot"],
+            "the head over the panel's rows and its foot under them"
+        );
+        let left = screen(&gm, &session)
+            .panels
+            .iter()
+            .find(|p| !p.title.is_empty())
+            .cloned()
+            .expect("the left panel");
+        assert_eq!(left.title, "inspector");
+        assert!(left.area.y >= 0.0 && left.area.y + left.area.h <= SIZE[1] as f32);
+        // A click on a segment opens its panel, lit; the same click closes it.
+        click_head(&mut gm, &mut session, 1);
+        assert_eq!(gm.panel(), crate::Panel::World);
+        assert_eq!(head(&gm, &session).1, Some(1));
+        // (The world is read at the first frame.)
+        frame(&mut gm, &mut session, 0.1);
+        assert!(screen(&gm, &session).row("row:0").is_some());
+        let ids = left_ids(&gm, &session);
+        assert_eq!(ids.first().map(String::as_str), Some("head"));
+        assert_eq!(ids.last().map(String::as_str), Some("foot"));
+        click_head(&mut gm, &mut session, 1);
+        assert_eq!(gm.panel(), crate::Panel::Closed);
+        assert!(screen(&gm, &session).row("head").is_none());
+        // The sides panel, then the keys panel from the last segment; a panel gives way to it.
+        // (With nothing open there is no head: the inspector opens with `I` first.)
+        key(&mut gm, &mut session, Command::Panel);
+        click_head(&mut gm, &mut session, 2);
+        assert_eq!(gm.panel(), crate::Panel::Sides);
+        click_head(&mut gm, &mut session, 3);
+        assert!(gm.help_open() && gm.panel() == crate::Panel::Closed);
+        assert_eq!(head(&gm, &session).1, Some(3));
+        // The keys panel has the head over its rows and no foot: nothing a hover does there.
+        let ids = left_ids(&gm, &session);
+        assert_eq!(ids.first().map(String::as_str), Some("head"));
+        assert!(ids.iter().any(|id| id.starts_with("key:")) && !ids.iter().any(|id| id == "foot"));
+        // The inspector from the first segment; the I key still cycles the panels.
+        click_head(&mut gm, &mut session, 0);
+        assert_eq!(gm.panel(), crate::Panel::Inspector);
+        key(&mut gm, &mut session, Command::Panel);
+        assert_eq!(gm.panel(), crate::Panel::World);
+        key(&mut gm, &mut session, Command::Panel);
+        assert_eq!(gm.panel(), crate::Panel::Closed);
+        // The host's bindings are the head's keys; the mode binds none of the three itself.
+        let mut map = gamecraft_engine::controls::ActionMap::defaults();
+        crate::install(&mut map, true);
+        let _ = map.bind(
+            actions::PANEL_WORLD,
+            gamecraft_engine::controls::Binding::press(Input::F3),
+            true,
+        );
+        let _ = map.bind(
+            actions::HELP,
+            gamecraft_engine::controls::Binding::press(Input::F2),
+            true,
+        );
+        gm.set_key_labels(KeyCaps::of(&map));
+        // (With nothing open there is no head: the inspector is opened first.)
+        key(&mut gm, &mut session, Command::Panel);
+        let (segments, _) = head(&gm, &session);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|(_, key)| key.as_str())
+                .collect::<Vec<_>>(),
+            ["", "F3", "", "F2"]
+        );
+        for id in [
+            actions::PANEL_INSPECTOR,
+            actions::PANEL_WORLD,
+            actions::PANEL_SIDES,
+        ] {
+            assert_eq!(Command::of(id).map(Command::id), Some(id));
+            assert!(crate::layer().get(id).is_none(), "{id} is bound");
+        }
+        // A key of one of them is the host's binding of its action: the command it sends is
+        // the panel's.
+        assert_eq!(Command::of(actions::PANEL_WORLD), Some(Command::PanelWorld));
+        send(&mut gm, &mut session, Event::Command(Command::PanelWorld));
+        assert_eq!(gm.panel(), crate::Panel::World);
+        // Opening a panel sends nothing.
+        assert!(
+            changes(&session, before).is_empty(),
+            "{:?}",
+            changes(&session, before)
+        );
+    }
+
+    #[test]
+    fn the_queue_of_the_selection_is_rows_and_a_cross_takes_an_order_off() {
+        let (mut gm, mut session) = directing();
+        let sentry = session
+            .current_world()
+            .entities()
+            .find(|e| e.name == "Sentry")
+            .unwrap()
+            .id;
+        // A move under way, then two waiting behind it (nothing waits behind a hold).
+        session
+            .run(
+                "gm.order",
+                &json!({"entity": sentry.0, "order": "move", "point": [1.0, 1.0]}),
+            )
+            .unwrap();
+        for point in [[3.0, 2.0], [-4.0, 6.0]] {
+            session
+                .run(
+                    "gm.order",
+                    &json!({"entity": sentry.0, "order": "move", "point": point, "queue": true}),
+                )
+                .unwrap();
+        }
+        click_world(
+            &mut gm,
+            &mut session,
+            gamecraft_math::DVec3::new(5.0, 0.9, 0.0),
+        );
+        assert_eq!(gm.selection().as_slice(), [sentry]);
+        key(&mut gm, &mut session, Command::Panel);
+        let rows = gm.panel_rows(session.current_world());
+        assert_eq!(
+            rows.iter().find(|r| r.label == "Order").unwrap().value,
+            "move, 2 waiting"
+        );
+        let queued: Vec<&crate::Row> = rows
+            .iter()
+            .filter(|row| matches!(row.control, Some(crate::attributes::Control::Cross { .. })))
+            .collect();
+        assert_eq!(queued.len(), 2, "{rows:?}");
+        for (i, (row, label)) in queued
+            .iter()
+            .zip(["1. move to (3, 2)", "2. move to (-4, 6)"])
+            .enumerate()
+        {
+            let Some(crate::attributes::Control::Cross { act }) = &row.control else {
+                panic!("a cross");
+            };
+            assert_eq!(row.label, label);
+            assert_eq!(act.command, "gm.waypoint");
+            assert_eq!(
+                act.params,
+                json!({"entity": [sentry.0], "index": i + 1, "remove": true})
+            );
+            assert_eq!(row.act.as_ref(), Some(act), "Enter is the cross");
+            assert_eq!(row.line(true), format!("> {label}  [Enter]"));
+        }
+        // The cross of the second takes it off: the journal has `gm.waypoint` with its index,
+        // the sentence says so, and the first keeps its number.
+        let before = entries(&session);
+        let frame = screen(&gm, &session);
+        let row = frame
+            .row(&id_of(&gm, &session, "2. move to (-4, 6)"))
+            .cloned()
+            .expect("the second order's row");
+        let caps = caps_of(&gm, &session, "inspector");
+        let [x, y] = panel::cross_box(&row.area, caps).centre();
+        click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
+        assert_eq!(
+            changes(&session, before),
+            [format!(
+                "gm.waypoint {}",
+                json!({"entity": [sentry.0], "index": 2, "remove": true})
+            )]
+        );
+        assert_eq!(gm.journal_line().unwrap().text, "order 2 taken off");
+        assert_eq!(queue(&gm, &session), ["1. move to (3, 2)"]);
+        assert_eq!(
+            gm.panel_rows(session.current_world())
+                .iter()
+                .find(|r| r.label == "Order")
+                .unwrap()
+                .value,
+            "move, 1 waiting"
+        );
+        // Enter on the row is its cross: the queue is empty and no row is left for it.
+        let before = entries(&session);
+        let id = id_of(&gm, &session, "1. move to (3, 2)");
+        let index: usize = id
+            .trim_start_matches("row:")
+            .parse()
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+        gm.choose_row(index);
+        key(&mut gm, &mut session, Command::Confirm);
+        assert_eq!(
+            changes(&session, before),
+            [format!(
+                "gm.waypoint {}",
+                json!({"entity": [sentry.0], "index": 1, "remove": true})
+            )]
+        );
+        assert!(queue(&gm, &session).is_empty());
+        assert_eq!(
+            gm.panel_rows(session.current_world())
+                .iter()
+                .find(|r| r.label == "Order")
+                .unwrap()
+                .value,
+            "move"
+        );
+    }
+
+    #[test]
+    fn the_sides_panel_lists_the_sides_with_the_badges_colours_their_counts_and_how_they_stand() {
+        let (mut gm, mut session) = directing();
+        let of = |session: &Session, name: &str| {
+            session
+                .current_world()
+                .entities()
+                .find(|e| e.name == name)
+                .unwrap()
+                .id
+        };
+        let (scout, sentry) = (of(&session, "Scout"), of(&session, "Sentry"));
+        for (id, team) in [(scout, "blue"), (sentry, "red")] {
+            session
+                .run(
+                    "entity.set_component",
+                    &json!({"id": id.0, "component": {"type": "behaviour", "mode": "idle", "team": team}}),
+                )
+                .unwrap();
+        }
+        // A character without a side, and a second of blue.
+        let mut ids = Vec::new();
+        for (name, x, team) in [("Wanderer", 9.0, ""), ("Alpha 2", 12.0, "blue")] {
+            let components = if team.is_empty() {
+                json!([{"type": "character"}])
+            } else {
+                json!([{"type": "character"}, {"type": "behaviour", "mode": "idle", "team": team}])
+            };
+            let added = session
+                .run(
+                    "entity.add",
+                    &json!({"name": name, "at": [x, 0.0], "components": components}),
+                )
+                .unwrap();
+            ids.push(added["id"].as_u64().unwrap());
+        }
+        // The window plays Scout: its side comes first, with the player's colour.
+        gm.set_players_side(Some(scout));
+        key(&mut gm, &mut session, Command::PanelSides);
+        assert_eq!(gm.panel(), crate::Panel::Sides);
+        frame(&mut gm, &mut session, 0.1);
+        let before = entries(&session);
+        let rows = gm.panel_rows(session.current_world());
+        let said: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("blue", "2 up · 0 down"),
+                ("red", "1 up · 0 down"),
+                ("no side", "1 up · 0 down"),
+                ("Relations", ""),
+                ("blue and red", "enemies"),
+                ("blue and no side", "neutral"),
+                ("red and no side", "neutral"),
+            ]
+        );
+        use crate::attributes::Control as Typed;
+        use gamecraft_render::overlay::{Hue, Outline};
+        let drawn = |gm: &Gm, session: &Session, label: &str| {
+            control_of(gm, session, &id_of(gm, session, label)).2
+        };
+        assert_eq!(
+            drawn(&gm, &session, "blue"),
+            panel::Control::Side {
+                hue: Hue::Friend,
+                outline: Outline::Round
+            }
+        );
+        assert_eq!(
+            drawn(&gm, &session, "red"),
+            panel::Control::Side {
+                hue: Hue::Foe,
+                outline: Outline::Lozenge
+            }
+        );
+        assert_eq!(
+            drawn(&gm, &session, "no side"),
+            panel::Control::Side {
+                hue: Hue::Objective,
+                outline: Outline::Triangle
+            }
+        );
+        assert!(matches!(
+            &rows.iter().find(|r| r.label == "blue").unwrap().control,
+            Some(Typed::Side { side, .. }) if side.as_deref() == Some("blue")
+        ));
+        assert_eq!(
+            drawn(&gm, &session, "blue and red"),
+            panel::Control::Readout
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.label == "blue and red")
+                .unwrap()
+                .hint(&session.texts()),
+            "blue and red: a rule of the simulation; no command changes it yet."
+        );
+        // A click on a side selects the characters of it that are up: the window's, then
+        // the other, then those without a side. Nothing is sent.
+        let at = centre(&gm, &session, &id_of(&gm, &session, "red"));
+        click(&mut gm, &mut session, at);
+        assert_eq!(gm.selection().as_slice(), [sentry]);
+        let at = centre(&gm, &session, &id_of(&gm, &session, "no side"));
+        click(&mut gm, &mut session, at);
+        assert_eq!(
+            gm.selection()
+                .as_slice()
+                .iter()
+                .map(|id| session.current_world().entity(*id).unwrap().name.as_str())
+                .collect::<Vec<_>>(),
+            ["Wanderer"]
+        );
+        let at = centre(&gm, &session, &id_of(&gm, &session, "blue"));
+        click(&mut gm, &mut session, at);
+        let names: Vec<&str> = gm
+            .selection()
+            .entities(session.current_world())
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["Scout", "Alpha 2"]);
+        assert!(changes(&session, before).is_empty());
+        // The console's lines name the panel.
+        let mut lines = Vec::new();
+        gm.direct_lines(session.current_world(), &mut lines);
+        assert!(
+            lines.iter().any(|line| line.starts_with("Sides (")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_foot_line_says_what_a_hover_would_do_and_the_last_refusal() {
+        let (mut gm, mut session) = directing();
+        // Nothing open: the head alone, no foot (a refusal is the journal line's then).
+        assert!(screen(&gm, &session).row("foot").is_none());
+        // (Scout with health, for a slider's hint.)
+        session
+            .run(
+                "entity.set_component",
+                &json!({"id": scout(&session).0, "component": {"type": "health", "max": 100, "current": 100}}),
+            )
+            .unwrap();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        assert_eq!(
+            foot(&gm, &session),
+            ("Arrows choose and change; Enter acts.".to_string(), false)
+        );
+        // The pointer on a row: what its control does, in words; on the head: its own.
+        for (label, hint) in [
+            ("Name", "Name: Enter to type; Enter sends, Esc keeps."),
+            ("Side", "Side: click a choice, or step with the arrows."),
+            (
+                "Health",
+                "Health: drag the knob, or the arrows; one command when let go.",
+            ),
+            ("Entity", "Entity only says something; nothing to change."),
+        ] {
+            let at = centre(&gm, &session, &id_of(&gm, &session, label));
+            cursor(&mut gm, &mut session, at);
+            assert_eq!(foot(&gm, &session), (hint.to_string(), false), "{label}");
+        }
+        let at = centre(&gm, &session, "head");
+        cursor(&mut gm, &mut session, at);
+        assert!(foot(&gm, &session).0.starts_with("The panels:"));
+        // A refusal is the foot line, a warning, while nothing is hovered; the journal line
+        // says the same.
+        let [x, y] = [SIZE[0] * 0.6, SIZE[1] * 0.5];
+        cursor(&mut gm, &mut session, [x, y]);
+        session.run("sim.stop", &json!({})).unwrap();
+        key(&mut gm, &mut session, Command::Redo);
+        let (text, warning) = foot(&gm, &session);
+        assert!(warning && text.contains("nothing to redo"), "{text}");
+        assert_eq!(text, gm.journal_line().unwrap().text);
+        // Hovering a row says what it does, not the refusal.
+        let at = centre(&gm, &session, &id_of(&gm, &session, "Order"));
+        cursor(&mut gm, &mut session, at);
+        assert_eq!(
+            foot(&gm, &session),
+            (
+                "Order: click a choice, or step with the arrows.".to_string(),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn the_foot_line_shows_the_panel_s_own_hint_only_whole() {
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        cursor(&mut gm, &mut session, [SIZE[0] * 0.6, SIZE[1] * 0.5]);
+        // At the text's own size the hint takes the two lines it needs.
+        let own = screen(&gm, &session).row("foot").expect("the foot").clone();
+        assert_eq!(own.text, "Arrows choose and change; Enter acts.");
+        let line = caps(SIZE[1], PANEL_CAPS, 1.0) * KEY_ROW;
+        assert!(
+            (f64::from(own.area.h) - line * 2.0).abs() < 0.5,
+            "{}",
+            own.area.h
+        );
+        // At twice the size it needs more lines than the foot has: nothing, not a cut
+        // sentence, and the one line a hover's words or a refusal take is kept.
+        gm.set_text_scale(2.0);
+        let own = screen(&gm, &session).row("foot").expect("the foot").clone();
+        assert_eq!(own.text, "");
+        let big_line = caps(SIZE[1], PANEL_CAPS, 2.0) * KEY_ROW;
+        assert!(
+            (f64::from(own.area.h) - big_line).abs() < 0.5,
+            "{}",
+            own.area.h
+        );
+        // What a hover says is shown, cut on its last line where it must be.
+        let at = centre(&gm, &session, &id_of(&gm, &session, "Name"));
+        cursor(&mut gm, &mut session, at);
+        let hovered = screen(&gm, &session).row("foot").expect("the foot").clone();
+        assert!(hovered.text.starts_with("Name:"), "{}", hovered.text);
+        assert!(f64::from(hovered.area.h) >= big_line - 0.5);
+    }
+
+    #[test]
+    fn entity_set_s_sentence_names_what_changed() {
+        let (catalog, lang) = crate::attributes::english();
+        let texts = gamecraft_project::locale::CatalogTexts {
+            catalog: catalog.clone(),
+            lang,
+        };
+        let said = |params: Value| journal_sentence("entity.set", &params, &texts);
+        assert_eq!(said(json!({"id": 1, "at": [1.0, 2.0]})), "moved");
+        assert_eq!(said(json!({"id": 1, "rotation_y_deg": 45.0})), "turned");
+        // A move with a turn keeps the sentence the command always had.
+        assert_eq!(
+            said(json!({"id": 1, "at": [1.0, 2.0], "rotation_y_deg": 45.0})),
+            "moved or turned"
+        );
+        assert_eq!(said(json!({"id": 1, "name": "Scout"})), "renamed `Scout`");
+        assert_eq!(
+            said(json!({"id": 1, "name": "Scout", "at": [1.0, 2.0]})),
+            "several things changed"
+        );
+        assert_eq!(
+            said(json!({"id": 1, "scale": 2.0})),
+            "several things changed"
+        );
+        assert_eq!(
+            said(json!({"id": 1, "layer": "far"})),
+            "several things changed"
+        );
+        // In the window: the rename's journal line says so, a move's as before.
+        let (mut gm, mut session) = directing();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        let index: usize = id_of(&gm, &session, "Name")
+            .trim_start_matches("row:")
+            .parse()
+            .unwrap();
+        gm.choose_row(index);
+        key(&mut gm, &mut session, Command::Confirm);
+        send(&mut gm, &mut session, Event::Text("ScoutX".to_string()));
+        key(&mut gm, &mut session, Command::Confirm);
+        // (The field opens on the name as it stands; typing adds to it.)
+        assert_eq!(gm.journal_line().unwrap().text, "renamed `ScoutScoutX`");
+        // A turn of the selection is said as it always was.
+        key(&mut gm, &mut session, Command::Rotate);
+        assert_eq!(gm.journal_line().unwrap().text, "turned");
+    }
+
+    #[test]
+    fn at_two_hundred_percent_the_keys_panel_keeps_its_labels_and_the_chip_band_stays_in_the_window()
+     {
+        for scale in [1.0, 2.0] {
+            let (mut gm, mut session) = directing();
+            gm.set_text_scale(scale);
+            select_scout(&mut gm, &mut session);
+            key(&mut gm, &mut session, Command::Help);
+            let frame = screen(&gm, &session);
+            // Every panel and every row lies inside the window.
+            for p in &frame.panels {
+                assert!(
+                    p.area.y >= 0.0 && p.area.y + p.area.h <= SIZE[1] as f32 + 0.01,
+                    "{scale}: {:?}",
+                    p.area
+                );
+                for row in &p.rows {
+                    assert!(
+                        row.area.y >= 0.0 && row.area.y + row.area.h <= SIZE[1] as f32 + 0.01,
+                        "{scale}: {:?}",
+                        row
+                    );
+                }
+            }
+            // Every label of the keys panel that is shown is whole: its words wrap into its
+            // row, none lost, and none cut by the estimate.
+            let left = frame
+                .panels
+                .iter()
+                .find(|p| p.title == "keys")
+                .expect("the keys panel");
+            assert!(left.rows.iter().any(|r| r.id == "head"));
+            let shown: Vec<&PanelRow> = left
+                .rows
+                .iter()
+                .filter(|r| r.id.starts_with("key:"))
+                .collect();
+            assert!(!shown.is_empty());
+            for row in &shown {
+                assert!(matches!(row.kind, PanelRowKind::Wrapped));
+                let (lines, _) = panel::wrapped_lines(&row.area, left.caps, &row.text, &row.detail);
+                assert_eq!(lines.join(" ").trim(), row.text, "{}", row.id);
+                assert!(!row.text.contains("Game master:"), "{}", row.text);
+                assert!(
+                    row.area.h >= panel::WRAP_LINE * left.caps * 0.9,
+                    "{:?}",
+                    row.area
+                );
+            }
+            // The band holds its three rows inside the window: its chips are a little smaller
+            // than the strip's words at 200 %, never under nine pixels.
+            let band = frame
+                .panels
+                .iter()
+                .find(|p| p.title.is_empty() && p.rows.iter().any(|r| r.id.starts_with("chip:")))
+                .expect("the band");
+            for row in &band.rows {
+                assert!(
+                    row.area.y >= band.area.y && row.area.y + row.area.h <= SIZE[1] as f32 + 0.01,
+                    "{scale}: {:?}",
+                    row.area
+                );
+            }
+            assert!(
+                band.caps >= MIN_CAPS_PX as f32 && band.caps <= 9.72 * 2.0 * scale as f32 + 0.01
+            );
+            if scale == 2.0 {
+                assert!(band.caps < 9.72 * 2.0, "{}", band.caps);
+            }
+            // With the wheel over the panel it scrolls to its last row, inside the window.
+            let at = centre(&gm, &session, "head");
+            cursor(&mut gm, &mut session, at);
+            let last = format!("key:{}", actions::PANEL_SIDES);
+            for _ in 0..64 {
+                if screen(&gm, &session).row(&last).is_some() {
+                    break;
+                }
+                send(&mut gm, &mut session, Event::Wheel(false));
+            }
+            let last_row = screen(&gm, &session)
+                .row(&last)
+                .cloned()
+                .expect("scrolled to the last");
+            assert!(
+                last_row.area.y + last_row.area.h <= SIZE[1] as f32 + 0.01,
+                "{:?}",
+                last_row.area
+            );
+        }
+    }
+
+    #[test]
+    fn the_inspector_s_values_and_the_head_are_words_of_the_language_in_use() {
+        let (mut gm, mut session) = directing();
+        let scout = scout(&session);
+        session
+            .run(
+                "entity.set_component",
+                &json!({"id": scout.0, "component": {"type": "behaviour", "mode": "idle", "team": "blue"}}),
+            )
+            .unwrap();
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        select_scout(&mut gm, &mut session);
+        key(&mut gm, &mut session, Command::Panel);
+        // A side's name is the world's own (a team is called what its file says); everything
+        // else the panel says is the language's.
+        for (label, value) in [
+            ("Kant", "blue"),
+            ("Order", "houden"),
+            ("Alertheid", "veilig"),
+            ("Houding", "staand"),
+            ("Groep", "geen"),
+            ("Formatie", "geen"),
+        ] {
+            let (_, said, _, _) = control_of(&gm, &session, &id_of(&gm, &session, label));
+            assert_eq!(said, value, "{label}");
+        }
+        assert_eq!(
+            foot(&gm, &session).0,
+            "Kies met de pijltjes, bevestig met Enter."
+        );
+        let (segments, lit) = head(&gm, &session);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|(word, _)| word.as_str())
+                .collect::<Vec<_>>(),
+            ["info", "wereld", "kanten", "toetsen"]
+        );
+        assert_eq!(lit, Some(0));
+        // Without a side the row says so in the language, in the caption and the segment.
+        let none = {
+            let mut other = directing();
+            other
+                .1
+                .run(
+                    "ui.setting",
+                    &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+                )
+                .unwrap();
+            select_scout(&mut other.0, &mut other.1);
+            key(&mut other.0, &mut other.1, Command::Panel);
+            let (_, said, control, _) =
+                control_of(&other.0, &other.1, &id_of(&other.0, &other.1, "Kant"));
+            assert_eq!(said, "geen kant");
+            match control {
+                panel::Control::Segmented { segments, .. } => segments,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(none.iter().any(|word| word == "geen kant"), "{none:?}");
+        // Two waiting orders behind a move, said in the language.
+        key(&mut gm, &mut session, Command::Panel);
+        key(&mut gm, &mut session, Command::Panel);
+        session
+            .run(
+                "gm.order",
+                &json!({"entity": scout.0, "order": "move", "point": [1.0, 1.0]}),
+            )
+            .unwrap();
+        for point in [[2.0, 3.0], [4.0, 5.0]] {
+            session
+                .run(
+                    "gm.order",
+                    &json!({"entity": scout.0, "order": "move", "point": point, "queue": true}),
+                )
+                .unwrap();
+        }
+        key(&mut gm, &mut session, Command::Panel);
+        // (The screen's rows say them in the language; `panel_rows` is the console's English.)
+        let waiting: Vec<String> = screen(&gm, &session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .filter(|r| {
+                matches!(
+                    &r.kind,
+                    PanelRowKind::Control {
+                        control: panel::Control::Cross,
+                        ..
+                    }
+                )
+            })
+            .map(|r| r.text.clone())
+            .collect();
+        assert_eq!(
+            waiting,
+            ["1. verplaatsen naar (2, 3)", "2. verplaatsen naar (4, 5)"]
         );
     }
 }

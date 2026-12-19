@@ -64,6 +64,12 @@ pub mod actions {
     pub const GROUP: &str = "gm_group";
     /// The keys panel: every action of the mode and its key.
     pub const HELP: &str = "gm_help";
+    /// The inspector panel, open or closed.
+    pub const PANEL_INSPECTOR: &str = "gm_panel_inspector";
+    /// The world panel, open or closed.
+    pub const PANEL_WORLD: &str = "gm_panel_world";
+    /// The sides panel, open or closed.
+    pub const PANEL_SIDES: &str = "gm_panel_sides";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -110,6 +116,12 @@ pub enum Command {
     Group,
     /// The keys panel, open or closed.
     Help,
+    /// The inspector panel, open or closed.
+    PanelInspector,
+    /// The world panel, open or closed.
+    PanelWorld,
+    /// The sides panel, open or closed.
+    PanelSides,
 }
 
 impl Command {
@@ -135,6 +147,9 @@ impl Command {
         Command::More,
         Command::Group,
         Command::Help,
+        Command::PanelInspector,
+        Command::PanelWorld,
+        Command::PanelSides,
     ];
 
     /// The id of the action that fires this command.
@@ -160,6 +175,9 @@ impl Command {
             Command::More => actions::MORE,
             Command::Group => actions::GROUP,
             Command::Help => actions::HELP,
+            Command::PanelInspector => actions::PANEL_INSPECTOR,
+            Command::PanelWorld => actions::PANEL_WORLD,
+            Command::PanelSides => actions::PANEL_SIDES,
         }
     }
 
@@ -194,6 +212,7 @@ impl Command {
 /// | `gm_less`, `gm_more` | `ArrowLeft`, `ArrowRight` |
 /// | `gm_group` | `KeyC` |
 /// | `gm_help` | nothing by default: the chips' last chip opens the keys panel |
+/// | `gm_panel_inspector`, `gm_panel_world`, `gm_panel_sides` | nothing by default: a segment of the left panel's head opens each |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the

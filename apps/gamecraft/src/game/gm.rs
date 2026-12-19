@@ -107,9 +107,11 @@ impl Game {
         let settings = self.host.session().settings();
         self.gm.gm.set_text_scale(settings.ui_scale);
         self.gm.gm.set_paused(self.paused);
-        // The badges draw the side of the character the window plays as the player's.
+        // The badges draw the side of the character the window plays as the player's, and
+        // the sides panel lists that side first.
         let player = self.gm_driven().or_else(|| self.player());
         self.gm.gm.set_player(player);
+        self.gm.gm.set_players_side(player);
         let flight = Flight {
             dt_s: frame_s,
             // The camera reuses the walking keys: whoever moved the character flies it.
