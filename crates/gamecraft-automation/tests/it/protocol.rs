@@ -99,6 +99,8 @@ struct Socket {
     calls: Rc<RefCell<Vec<String>>>,
     /// A page's socket serves nothing: it only joins.
     page: bool,
+    /// Whether it is a peer's transport at a relay (`peers` was asked, `leave` not yet).
+    linked: bool,
 }
 
 impl Socket {
@@ -108,6 +110,7 @@ impl Socket {
             Socket {
                 calls: calls.clone(),
                 page,
+                linked: false,
             },
             calls,
         )
@@ -120,7 +123,39 @@ impl Socket {
 
 impl gamecraft_automation::NetBackend for Socket {
     fn state(&mut self) -> Result<Value, String> {
+        if self.linked {
+            return Ok(json!({"phase": "connecting", "url": "ws://127.0.0.1:7000/"}));
+        }
         Ok(json!({"role": "none"}))
+    }
+
+    fn peers(
+        &mut self,
+        url: &str,
+        settings: &gamecraft_engine::rollback::RollbackSettings,
+        seat: u8,
+        own: Option<Vec<gamecraft_world::EntityId>>,
+        name: &str,
+        document: &gamecraft_world::World,
+    ) -> Result<Value, String> {
+        self.note(format!(
+            "peers {url} {seat} {} {name} {} {}",
+            settings.peers,
+            own.map(|own| own.len()).unwrap_or(0),
+            document.entity_count()
+        ));
+        self.linked = true;
+        Ok(json!({
+            "role": "peer",
+            "mode": "relay",
+            "phase": "connecting",
+            "url": url,
+            "seat": seat,
+        }))
+    }
+
+    fn linked(&self) -> bool {
+        self.linked
     }
 
     fn can(&self, id: &str) -> Result<(), String> {
@@ -164,13 +199,136 @@ impl gamecraft_automation::NetBackend for Socket {
 
     fn leave(&mut self) -> Result<Value, String> {
         self.note("leave".to_string());
+        if self.linked {
+            self.linked = false;
+            return Ok(json!({"left": "peers"}));
+        }
         Ok(json!({"left": "client"}))
     }
 
     fn profile(&mut self) -> Result<Value, String> {
         self.note("profile".to_string());
+        if self.linked {
+            return Ok(
+                json!({"phase": "connecting", "counted": {"packets": {"sent": 0, "received": 0}}}),
+            );
+        }
         Ok(json!({"role": "client", "rtt_ms": 16}))
     }
+}
+
+#[test]
+fn a_relay_is_the_backend_of_a_session_of_peers_and_the_hand_carried_commands_are_refused() {
+    let mut h = host();
+    // Two characters, for two seats.
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Walker", "position": [2, 0, 0], "components": [{"type": "character"}]}),
+    );
+    ok(&mut h, "sim.start", json!({}));
+    let (socket, asked) = Socket::new(false);
+    h.set_net(Some(Box::new(socket)));
+    let entities = h.session().document().entity_count();
+    // Without a relay the transport is the host's own: the backend is not asked.
+    let own = ok(&mut h, "net.open", json!({"peers": 2}));
+    assert_eq!(own["mode"], "loopback", "{own}");
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    assert_eq!(ok(&mut h, "net.leave", json!({})), json!({"left": "peers"}));
+    // With a relay the backend is the transport from the first answer on.
+    let opened = ok(
+        &mut h,
+        "net.open",
+        json!({"relay": "ws://127.0.0.1:7000/", "name": "window"}),
+    );
+    assert_eq!(opened["mode"], "relay", "{opened}");
+    assert_eq!(opened["phase"], "connecting", "{opened}");
+    assert_eq!(opened["seat"], 0, "{opened}");
+    assert_eq!(opened["url"], "ws://127.0.0.1:7000/", "{opened}");
+    assert_eq!(
+        asked.borrow().last().unwrap().clone(),
+        format!("peers ws://127.0.0.1:7000/ 0 2 window 0 {entities}")
+    );
+    let state = ok(&mut h, "net.state", json!({}));
+    assert_eq!(state["role"], "peer", "{state}");
+    assert_eq!(state["mode"], "relay", "{state}");
+    assert_eq!(state["peers"], 2, "{state}");
+    assert_eq!(state["seat"], 0, "{state}");
+    assert_eq!(state["rollbacks"], 0, "{state}");
+    assert_eq!(state["confirmed_tick"], Value::Null, "{state}");
+    assert_eq!(state["phase"], "connecting", "{state}");
+    let profile = ok(&mut h, "net.profile", json!({}));
+    assert_eq!(profile["role"], "peer", "{profile}");
+    assert_eq!(profile["mode"], "relay", "{profile}");
+    assert_eq!(profile["seat"], 0, "{profile}");
+    assert_eq!(profile["phase"], "connecting", "{profile}");
+    assert_eq!(profile["rollbacks"], 0, "{profile}");
+    // The commands of a hand-carried transport are refused, saying why.
+    for (id, params) in [
+        ("net.send", json!({})),
+        (
+            "net.receive",
+            json!({"seat": 1, "packet": {"tick": 0, "ack": 0, "inputs": [], "confirmed": null}}),
+        ),
+        ("net.peer.joined", json!({"seat": 1})),
+        ("net.peer.left", json!({"seat": 1})),
+    ] {
+        let error = err(&mut h, id, params);
+        assert!(error.contains("transport is a relay's"), "{id}: {error}");
+        let listed = commands(&mut h, json!({"id": id}));
+        assert_eq!(listed[0]["enabled"], false, "{}", listed[0]);
+    }
+    // Another session is refused until this one is left; leaving ends both the engine's
+    // session and the backend's.
+    let error = err(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 1, "peers": 2}),
+    );
+    assert!(
+        error.contains("in a session of peers") && error.contains("net.leave"),
+        "{error}"
+    );
+    assert_eq!(ok(&mut h, "net.leave", json!({})), json!({"left": "peers"}));
+    assert!(h.session().rollback().is_none());
+    assert_eq!(ok(&mut h, "net.state", json!({})), json!({"role": "none"}));
+    // A joiner meets the relay with `url` and `peers`; seat 0 is net.open's.
+    let error = err(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 0, "peers": 2}),
+    );
+    assert!(error.contains("`seat` is 0"), "{error}");
+    let joined = ok(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 1, "peers": 2, "name": "late"}),
+    );
+    assert_eq!(joined["mode"], "relay", "{joined}");
+    assert_eq!(joined["seat"], 1, "{joined}");
+    assert_eq!(
+        asked.borrow().last().unwrap().clone(),
+        format!("peers ws://127.0.0.1:7000/ 1 2 late 0 {entities}")
+    );
+    // A name that is no name is refused before anything is opened.
+    ok(&mut h, "net.leave", json!({}));
+    let error = err(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 1, "peers": 2, "name": "  "}),
+    );
+    assert!(error.contains("`name`"), "{error}");
+    assert!(h.session().rollback().is_none(), "{error}");
+    // Without `peers`, a url is a server's, as ever.
+    ok(
+        &mut h,
+        "net.join",
+        json!({"url": "ws://127.0.0.1:7000/", "seat": 2}),
+    );
+    assert_eq!(
+        asked.borrow().last().unwrap().clone(),
+        format!("join ws://127.0.0.1:7000/ 2 {entities}")
+    );
 }
 
 /// A network session this host joined as a client: it gives no roles.
