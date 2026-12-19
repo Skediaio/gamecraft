@@ -22,12 +22,15 @@
     #gc-keys { position: absolute; left: 12px; bottom: 10px; color: rgba(255,255,255,.75); font-size: 12px; text-shadow: 0 1px 2px #000; pointer-events: none; }
     #gc-hud { position: absolute; left: 12px; top: 10px; margin: 0; max-width: min(680px, 70vw); padding: 8px 12px; background: rgba(12, 17, 25, .72); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #e8edf3; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; z-index: 5; }
     #gc-hud[hidden] { display: none; }
+    #gc-note { position: absolute; right: 12px; bottom: 34px; margin: 0; max-width: min(520px, 60vw); padding: 8px 12px; background: rgba(12, 17, 25, .8); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #e8edf3; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; z-index: 5; transition: opacity 1s; }
+    #gc-note[hidden] { display: none; }
   </style>
 </head>
 <body>
   <canvas id="gamecraft_canvas" tabindex="0"></canvas>
   <div id="gc-status"><div id="gc-card"><h1>Loading GameCraft…</h1></div></div>
   <pre id="gc-hud" hidden></pre>
+  <pre id="gc-note" hidden></pre>
   <div id="gc-keys">Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 save · F9 load · F6 restart · P pause · Esc frees the mouse</div>
   <script>
     // All texts together so they can be translated.
@@ -63,6 +66,15 @@
     window.gcHud = text => { const hud = document.getElementById('gc-hud'); hud.hidden = !text; hud.textContent = text; };
     // Called by the wasm (src/web.rs): what the game is in the network session (`?net=`), as JSON text.
     window.gcNet = text => { window.__gcNet = text; };
+    // Called by the wasm (src/web.rs): what the network session said (a session of peers joined with `?relay=`), plain text; it fades out after twenty seconds.
+    let gcNoteTimer = 0;
+    window.gcNote = text => {
+      const note = document.getElementById('gc-note');
+      window.__gcNote = text;
+      note.textContent = text; note.hidden = false; note.style.opacity = '1';
+      clearTimeout(gcNoteTimer);
+      gcNoteTimer = setTimeout(() => { note.style.opacity = '0'; }, 20000);
+    };
     // Called by the wasm (src/web.rs): how the page streams its cells within its memory budget, as JSON text.
     window.gcStream = text => { window.__gcStream = text; };
     // Called by the wasm (src/web.rs): the world runs without its ground, and the card stays over it, saying why.
