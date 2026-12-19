@@ -40,13 +40,14 @@ fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/kindle-isle")
 }
 
-/// A window of Kindle Isle's project, on its start menu.
-fn window() -> Game {
+/// A window of Kindle Isle's project: on its start menu, or playing from tick 0 as a page
+/// opened with `?relay=` is (`--play`).
+fn window(menu: bool) -> Game {
     let dir = std::fs::canonicalize(example()).expect("the example");
     Game::from_project(
         &dir,
         &Start {
-            menu: true,
+            menu,
             ..Start::default()
         },
     )
@@ -108,7 +109,7 @@ fn follows(game: &Game, name: &str) -> bool {
 #[test]
 fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own_character() {
     // The first window hosts: its button starts the world at tick 0 and makes it seat 0.
-    let mut host = window();
+    let mut host = window(true);
     assert!(host.at_start_menu());
     // The relay is told the world the windows open, the document of the project as the window
     // opens it (`serve --relay --world WORLD`, main since 2026-12-19): it refuses a peer of
@@ -175,7 +176,7 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
 
     // The second window joins at seat 1: the same start, and it plays Senne, the character
     // its seat plays, not the first by id.
-    let mut guest = window();
+    let mut guest = window(true);
     assert!(guest.at_start_menu());
     let MenuOp::Command { command, .. } = start_button("start", "join") else {
         panic!("a button's command")
@@ -387,14 +388,14 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     let url = relay.url.clone();
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
 
-    let mut host = window();
+    let mut host = window(true);
     press(&mut host, "start", "host", &url);
     assert_eq!(
         host.net_role(),
         Some("peer"),
         "the host is a peer at the relay"
     );
-    let mut guest = window();
+    let mut guest = window(true);
     press(&mut guest, "two", "join", &url);
     assert_eq!(
         guest.net_role(),
@@ -445,4 +446,68 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     assert!(log.contains("Peer 1 (`Senne`) is seated"), "{log}");
     assert!(log.contains("The session starts with peers 0, 1"), "{log}");
     assert!(!log.contains("was refused"), "{log}");
+}
+
+/// A window that joins the way a page does (`Game::join_peers`, the page's `?relay=`): the
+/// same `PeerSession` over a `Transport`, made by the window's own code and not by a button.
+/// The page plays from the start, the start menu open by its condition while it is alone; the
+/// join closes it, the window plays its seat's character, and while it waits for the relay's
+/// start nothing steps and the world is shown: the start menu, whose condition still holds,
+/// does not come back over the wait. A page is a peer's end since 2026-12-19, so this code is
+/// every target's; natively the same test covers it for both.
+#[test]
+fn a_window_that_joins_as_a_page_does_waits_for_the_relay_with_the_world_shown() {
+    let mut page = window(false);
+    assert!(
+        page.session().is_playing(),
+        "a page opened with ?relay= plays from the start and joins once its frames run steady"
+    );
+    page.frame(DT);
+    assert!(
+        page.menu_open(),
+        "the start menu opened by its condition while the page is alone"
+    );
+    assert_eq!(
+        page.session().live().map(|sim| sim.tick()),
+        Some(0),
+        "a start menu that waits for Play keeps the world at tick 0"
+    );
+    let mut relay =
+        Relay::bind("127.0.0.1:0", 2, page.session().document()).expect("the relay binds");
+    page.join_peers(&relay.url(), 1, 2, "Senne")
+        .expect("the window joins the session of peers");
+    assert_eq!(page.net_role(), Some("peer"));
+    assert_eq!(
+        page.session().live().map(|sim| sim.tick()),
+        Some(0),
+        "every peer starts from tick 0 of the same world"
+    );
+    assert!(
+        !page.menu_open(),
+        "the start menu closed to play in the session"
+    );
+    assert!(
+        follows(&page, "Senne"),
+        "it plays its seat's character: {:?}",
+        page.follows()
+    );
+    let mut now = 0u64;
+    for _ in 0..120 {
+        now += 1;
+        relay.pump(now);
+        assert_eq!(
+            page.frame(DT),
+            0,
+            "nothing steps before the relay says start"
+        );
+        assert!(
+            !page.menu_open(),
+            "the wait shows the world, not the start menu"
+        );
+    }
+    assert!(
+        relay.present().iter().any(|(_, name)| *name == "Senne"),
+        "the relay knows the joiner: {:?}",
+        relay.present()
+    );
 }

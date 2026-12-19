@@ -26,7 +26,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::Follow;
 use super::{Game, postures};
 use gamecraft_automation::{NetBackend, Remote};
@@ -1226,21 +1225,13 @@ impl Game {
     /// the relay to say start (the others to come, or the relay's wait to end), and nothing
     /// steps.
     pub(super) fn waiting_for_relay(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.peering() && !self.peer_runs()
-        }
-        // A page is no peer's end yet (`peering`): it never waits for a relay.
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
+        self.peering() && !self.peer_runs()
     }
 
     /// Makes the window play the first character its seat plays in the session of peers, when
     /// it follows one that is not its seat's: a window follows the first character by id, and
-    /// in a game whose second seat plays the second character that is the other player's.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// in a game whose second seat plays the second character that is the other player's. A
+    /// page is a peer's end too (its WebSocket, a `Transport`), so it is every target's.
     fn follow_own(&mut self) {
         let owns = |id: EntityId| {
             self.session()

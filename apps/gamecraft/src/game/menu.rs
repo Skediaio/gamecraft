@@ -294,10 +294,7 @@ impl Game {
         }
         let was_serving = self.serving();
         let was_joined = self.net.joined();
-        #[cfg(not(target_arch = "wasm32"))]
         let was_peering = self.peering();
-        #[cfg(target_arch = "wasm32")]
-        let was_peering = false;
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
         // What the network commands did to the window itself (`game/net.rs`), as a control
         // line's do: a peer steps for the others, whatever menu was open.
