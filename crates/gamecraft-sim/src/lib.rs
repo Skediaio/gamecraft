@@ -250,7 +250,7 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
-    LoadFactors, Part, PartRole, PartStates, Task, WalkStyle, World,
+    LoadFactors, Part, PartRole, PartStates, Relation, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -4520,7 +4520,7 @@ impl Sim {
                     | SoundKind::Echo
                     | SoundKind::Splash,
                 ) => false,
-                Some(SoundKind::Footstep) => !self.same_team(*who, *target),
+                Some(SoundKind::Footstep) => !self.are_friends(*who, *target),
                 Some(SoundKind::Signal) => *who != *target,
                 _ => true,
             }
@@ -4529,13 +4529,12 @@ impl Sim {
         }
     }
 
-    /// Whether two characters are on the same, set, team ([`behaviour::team_of`]).
-    fn same_team(&self, a: EntityId, b: EntityId) -> bool {
+    /// Whether two characters are friends by their sides: of the same side, or of two that
+    /// stand to each other as `friend` ([`behaviour::stand_of`]). A character without a side
+    /// is nobody's friend.
+    fn are_friends(&self, a: EntityId, b: EntityId) -> bool {
         match (self.world.entity(a), self.world.entity(b)) {
-            (Some(a), Some(b)) => match (behaviour::team_of(a), behaviour::team_of(b)) {
-                (Some(x), Some(y)) => x == y,
-                _ => false,
-            },
+            (Some(a), Some(b)) => behaviour::stand_of(&self.world, a, b) == Relation::Friend,
             _ => false,
         }
     }
@@ -6291,7 +6290,6 @@ impl Sim {
             let floor = me
                 .behaviour()
                 .map_or(gamecraft_world::Alertness::Safe, |b| b.alertness);
-            let mine = behaviour::team_of(me);
             let mut stress = Vec::new();
             let mut shooters = Vec::new();
             for stretch in stretches {
@@ -6317,8 +6315,7 @@ impl Sim {
                 };
                 if enemy.character().is_none()
                     || enemy.is_down()
-                    || mine.is_none()
-                    || behaviour::team_of(enemy) == mine
+                    || !behaviour::near_miss_is_known(&self.world, me, enemy)
                 {
                     continue;
                 }
@@ -7051,6 +7048,56 @@ impl Sim {
         }
     }
 
+    /// After the sides' relations changed ([`Sim::replace_world`] with another `sides`
+    /// section): what a behaviour knew of those who are no enemy of its side any more is
+    /// dropped at once, with the aim it was settling on them. Else it would fade over
+    /// `calm_s` like a lost enemy's, and a friend or a neutral is nobody to be alarmed about:
+    /// a character that was fighting them searches where they were, as after any lost enemy,
+    /// and returns. Nothing changes for a character without a side: it knew nobody.
+    fn forget_non_enemies(&mut self, world: &World) {
+        for (id, brain) in &mut self.brains {
+            let entity = world.entity(*id);
+            let side = entity.and_then(behaviour::team_of).map(str::to_owned);
+            let still_enemy = |other: EntityId| {
+                side.as_deref().is_some_and(|mine| {
+                    world
+                        .entity(other)
+                        .is_some_and(|e| behaviour::enemy_of(world, mine, e))
+                })
+            };
+            // A fight with a side it no longer fights ends as a lost enemy's does: it searches
+            // where the other was for its behaviour's `search_s`, and returns. Without the
+            // skill numbers too: the state machine is every character's.
+            let fighting = match brain.state {
+                behaviour::BrainState::Alert { target, .. }
+                | behaviour::BrainState::Engage { target } => Some(target),
+                _ => None,
+            };
+            if let Some(target) = fighting.filter(|target| !still_enemy(*target)) {
+                let point = brain
+                    .last_seen
+                    .map(|p| [p[0], p[2]])
+                    .or_else(|| world.entity(target).map(|e| [e.position[0], e.position[2]]))
+                    .unwrap_or([brain.post[0], brain.post[2]]);
+                brain.state = behaviour::BrainState::Search {
+                    point,
+                    left_s: entity
+                        .and_then(gamecraft_world::Entity::behaviour)
+                        .map_or(0.0, |b| b.search_s),
+                };
+                brain.graph.enter(behaviour::Doing::Search);
+            }
+            let Some(ai) = brain.ai.as_mut() else {
+                continue;
+            };
+            ai.knowledge.retain(|other, _| still_enemy(*other));
+            if ai.aim_target.is_some_and(|target| !still_enemy(target)) {
+                ai.aim_target = None;
+                ai.aim_settled_s = 0.0;
+            }
+        }
+    }
+
     /// [`Sim::replace_world`] keeping nothing of the take-over before: every entity is looked
     /// at, the text of the static hash is written again, and the ground is rebuilt as the
     /// terrain, the roads that flatten it and the assets demand. What [`Sim::replace_world`]
@@ -7511,6 +7558,11 @@ impl Sim {
         let mut index = std::mem::take(&mut self.index);
         index.update(index_from, &world);
         self.sync_clock(&world.environment);
+        // How the sides stand to each other changed (a `side.relation` while the world plays):
+        // a behaviour forgets at once whom it knew who is no enemy of its side any more.
+        if world.sides != running.sides {
+            self.forget_non_enemies(&world);
+        }
         self.world = world;
         let touched_for_loads = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_loads(touched_for_loads.as_deref());
