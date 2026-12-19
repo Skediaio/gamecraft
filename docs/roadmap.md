@@ -325,7 +325,7 @@ a hold for a time and "get in the vehicle" as queued orders, the live round coun
 Designed 2026-12-18, the visual half of the same wish (`design/game-master-ui.md`; of its five
 cards, all five are built: 1, the frame, and 2, the badges, 2026-12-18: the strips, the chips,
 the journal line and the left panels as rows, and the badges over the characters in view that
-stay out of the screen's rectangles; 3, the orders, is built, 2026-12-11: `query.plan` answers
+stay out of the screen's rectangles; 3, the orders, is built, 2026-12-18: `query.plan` answers
 what an order would do without doing it, the order bar springs from a held right button, the
 preview draws the places and the ways with a refused place in the warning role and its reason at
 the cursor, waypoints carry numbers and chevrons, the cursor card names a character under its
@@ -353,7 +353,7 @@ and content hash), the catalog as tiles with those pictures and the glyph of a k
 are there, the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the
 height and the heading in a cursor card, and from the moment the ghost is red the reason at the
 cursor (`gm.place.blocked`) with the blocker's footprint ringed; stills in `gm_placing_pictures`.
-The five cards met in batch18 (2026-12-11) with `edit.undo` and `edit.redo` as the engine's own
+The five cards met in batch18 (2026-12-18) with `edit.undo` and `edit.redo` as the engine's own
 commands (above): every take-back of the window, Z, Y and the chips, sends them by id, also in
 play once the mode's own edits are gone, where the engine refuses them and the journal line says
 in the player's words that a control's change is not taken back while the world plays
