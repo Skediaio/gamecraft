@@ -692,6 +692,33 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The side example names two sides the example world has not (as the engine's
+        // tests/examples.rs gives it), which would change its hash: the session gets Scout
+        // of blue and a Raider of red first.
+        if id == "side.relation" {
+            use gamecraft_world::{Character, Component, EntityDraft, EntityId, Tags};
+            let mut world = fresh.session().document().clone();
+            world
+                .entity_mut(EntityId(3))
+                .unwrap()
+                .set_component(Component::Tags(Tags {
+                    tags: vec!["team:blue".into()],
+                }));
+            world
+                .add_entity(EntityDraft {
+                    name: "Raider".into(),
+                    position: [4.0, 0.0, -3.0],
+                    components: vec![
+                        Component::Character(Character::default()),
+                        Component::Tags(Tags {
+                            tags: vec!["team:red".into()],
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            fresh.session_mut().replace_document(world);
+        }
         // The material commands' examples but `material.set`'s name the material `drywall`
         // (as the engine's tests/examples.rs gives it), which the example world has not (giving
         // it one would change its hash): the session gets one first.

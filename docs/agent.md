@@ -856,6 +856,14 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a new enemy never waits.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
+- **Who fights whom** is data: `side.relation {a, b, relation}` says how two sides stand to
+  each other, `friend`, `neutral` or `enemy`, the same both ways, from then on. A side is a
+  behaviour's `team` or a `team:<name>` tag; two sides nobody named are enemies, as they always
+  were, and the document's `sides` section holds the pairs (`world.inspect` shows it, and
+  `gm.overview` every pair as `relations`). The command works while the world plays: from the
+  next tick a character that sees an enemy reacts, and what it knew of a side it no longer
+  fights is gone, so a game master turns an ally into a foe, or ends a battle, with one command
+  (`design/ai.md`, *Sides*).
 - **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
   long one work takes, whether it repeats, how many may do it at once), `worker.set` gives a
   character the kinds of work it takes, and the simulation brings each worker to the nearest open
