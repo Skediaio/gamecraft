@@ -872,3 +872,49 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
         );
     }
 }
+
+/// A page that reaches the tick it holds at stands on it, whatever the length of its frame:
+/// a long frame (a machine too busy to frame for a while) and a catch-up step are up to four
+/// ticks, and the loop used to run over the hold with them, so the hash of the tick was never
+/// read while the page stood (a run of the socket suites under load, 2026-12-19). The page
+/// holds at the tick before first, so that it stands there exactly; then the hold moves one
+/// tick on and one frame of a quarter of a second is given: it must stand on the hold.
+#[test]
+fn a_page_that_reaches_the_tick_it_holds_at_stands_on_it_whatever_the_length_of_its_frame() {
+    let temp = Temp::new("hold");
+    let (world, ann, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let script_a = temp.write("a.json", &script('a', Some(ann)).to_string());
+    let relay = Relay::start(file.to_str().unwrap(), &["--start-wait", "36000"]);
+    let native = peer(
+        &relay,
+        file.to_str().unwrap(),
+        "0",
+        &[
+            "--ticks",
+            "300",
+            "--settle",
+            "600",
+            "--wait",
+            "36000",
+            "--script",
+            script_a.to_str().unwrap(),
+        ],
+    );
+    let hold = 60;
+    // The page holds just before the tick first, so that it stands there exactly.
+    let mut page = page(world, &relay, 1, Some(script('b', None)), hold - 1);
+    let (state, told) = play_until(&mut page, hold - 1);
+    assert_eq!(state["tick"], hold - 1, "{state}\n  {}", told.join("\n  "));
+    // The hold moves one tick on and one frame of a quarter of a second is given: the most a
+    // frame runs is four ticks.
+    page.hold_at(Some(hold));
+    page.frame(0.25);
+    let state = run(&mut page, "net.state", json!({}));
+    println!("after the long frame: {state}\n  {}", told.join("\n  "));
+    assert_eq!(
+        state["tick"], hold,
+        "the page ran over the tick it holds at: {state}"
+    );
+    drop(native);
+}

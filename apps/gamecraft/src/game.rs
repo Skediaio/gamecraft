@@ -2931,6 +2931,10 @@ impl Game {
                     .session()
                     .rollback()
                     .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
+            // The hold is met tick by tick: a long frame or a catch-up step ends on the tick
+            // the window holds at, not over it (`Game::hold_at`), and the ticks left in the
+            // frame read what came and send the packets all the same.
+            let holding = holding || (self.peering() && self.hold.is_some_and(|tick| at >= tick));
             match self.session_mut().run(
                 "sim.step",
                 &json!({"ticks": u64::from(!waiting && !holding), "hash": false}),
