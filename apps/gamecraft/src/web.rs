@@ -177,6 +177,15 @@ pub fn net_state(text: &str) {
     });
 }
 
+/// Shows what the network session said on the page, in a note over the game (a session of
+/// peers the page joins with `?relay=`: a refusal at the handshake, a peer that comes or
+/// goes, a session that ends), as plain text a line each: what a native window prints. The
+/// note fades after a while; `window.__gcNote` holds the last text, for a test or a tool
+/// that reads the page.
+pub fn note(text: &str) {
+    call("gcNote", &[text]);
+}
+
 /// Tells the page how the window streams its cells: `window.__gcStream` holds the last text,
 /// what `view.streaming` answers as JSON, for a test or a tool that reads the page. The page
 /// is told again only when the text changed.
@@ -209,9 +218,11 @@ pub fn ground_missing(detail: &str) {
     call("gcGround", &[detail]);
 }
 
-/// The page's connection to a server of the network session: a WebSocket behind the `Link`
-/// the sockets and the loopback are (`crates/gamecraft-net/src/link.rs`), so the same packets
-/// travel. What comes in is queued between two frames: nothing waits on the socket.
+/// The page's connection to a server or a relay of the network session: a WebSocket behind
+/// the `Link` the sockets and the loopback are (`crates/gamecraft-net/src/link.rs`) and the
+/// [`Transport`] a joined window and a peer ask why it ended (`crates/gamecraft-net/src/
+/// transport.rs`), so the same client and the same peer's end run over it. What comes in is
+/// queued between two frames: nothing waits on the socket.
 pub(crate) struct WebLink {
     socket: web_sys::WebSocket,
     /// The packets that came, in the order they came.
@@ -221,8 +232,13 @@ pub(crate) struct WebLink {
     outbox: Packets,
     /// Set when the connection ended, from either side, with why.
     ended: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// What the connection counted, packets and bytes both ways.
+    counters: std::rc::Rc<std::cell::RefCell<gamecraft_net::link::Counters>>,
     /// Kept so the browser keeps calling them; dropped, the socket calls none of them.
     handlers: Vec<wasm_bindgen::closure::Closure<dyn FnMut(JsValue)>>,
+    /// A peer's hello at a relay ([`gamecraft_net::Transport::greet`]): it goes out as soon
+    /// as the relay's first frame, its card, came, without a frame of the page's.
+    hello: std::rc::Rc<std::cell::RefCell<Option<Vec<u8>>>>,
 }
 
 impl WebLink {
@@ -243,7 +259,9 @@ impl WebLink {
             inbox: Default::default(),
             outbox: Default::default(),
             ended: Default::default(),
+            counters: Default::default(),
             handlers: Vec::new(),
+            hello: Default::default(),
         };
         link.listen();
         Ok(link)
@@ -264,10 +282,11 @@ impl WebLink {
     fn listen(&mut self) {
         let outbox = self.outbox.clone();
         let ended = self.ended.clone();
+        let counters = self.counters.clone();
         let socket = self.socket.clone();
         let on_open =
             wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
-                flush(&socket, &outbox, &ended);
+                flush(&socket, &outbox, &ended, &counters);
             });
         self.socket
             .set_onopen(Some(on_open.as_ref().unchecked_ref()));
@@ -275,6 +294,9 @@ impl WebLink {
 
         let inbox = self.inbox.clone();
         let ended = self.ended.clone();
+        let counters = self.counters.clone();
+        let hello = self.hello.clone();
+        let hello_socket = self.socket.clone();
         let on_message =
             wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
                 let data = event.unchecked_into::<web_sys::MessageEvent>().data();
@@ -284,6 +306,9 @@ impl WebLink {
                     data.dyn_ref::<js_sys::Uint8Array>()
                         .map(js_sys::Uint8Array::to_vec)
                 };
+                if let Some(len) = bytes.as_ref().map(Vec::len) {
+                    counters.borrow_mut().received(len);
+                }
                 let mut queue = inbox.borrow_mut();
                 // A page that shows no frame reads nothing: the connection ends there, as a
                 // socket's reader waits, instead of memory growing without end. What is
@@ -295,6 +320,21 @@ impl WebLink {
                     });
                 } else if let Some(bytes) = bytes {
                     queue.push_back(bytes);
+                }
+                drop(queue);
+                // The relay's card came: a peer's hello goes out now, not on the page's next
+                // frame, which a software adapter draws seconds later.
+                let pending = hello.borrow_mut().take();
+                if let Some(frame) = pending {
+                    match hello_socket.send_with_u8_array(&frame) {
+                        Ok(()) => counters.borrow_mut().sent(frame.len()),
+                        Err(e) => {
+                            *hello.borrow_mut() = Some(frame);
+                            ended.borrow_mut().get_or_insert_with(|| {
+                                format!("the connection was lost on a write: {}", describe(&e))
+                            });
+                        }
+                    }
                 }
             });
         self.socket
@@ -352,6 +392,7 @@ impl WebLink {
             .borrow_mut()
             .get_or_insert_with(|| "closed by the window".to_string());
         self.outbox.borrow_mut().clear();
+        self.hello.borrow_mut().take();
         let _ = self.socket.close();
         self.detach();
         Ok(())
@@ -364,6 +405,7 @@ fn flush(
     socket: &web_sys::WebSocket,
     outbox: &Packets,
     ended: &std::cell::RefCell<Option<String>>,
+    counters: &std::cell::RefCell<gamecraft_net::link::Counters>,
 ) {
     while let Some(frame) = outbox.borrow_mut().pop_front() {
         if let Err(e) = socket.send_with_u8_array(&frame) {
@@ -372,6 +414,8 @@ fn flush(
                 describe(&e)
             ));
             outbox.borrow_mut().clear();
+        } else {
+            counters.borrow_mut().sent(frame.len());
         }
     }
 }
@@ -406,18 +450,42 @@ impl gamecraft_net::Link for WebLink {
             outbox.push_back(frame);
             return Ok(());
         }
-        self.socket.send_with_u8_array(&frame).map_err(|e| {
-            self.ended.borrow_mut().get_or_insert_with(|| {
-                format!("the connection was lost on a write: {}", describe(&e))
-            });
-            gamecraft_net::NetError::Session(
-                "the connection to the server was lost on a write".to_string(),
-            )
-        })
+        self.socket
+            .send_with_u8_array(&frame)
+            .inspect(|_| self.counters.borrow_mut().sent(frame.len()))
+            .map_err(|e| {
+                self.ended.borrow_mut().get_or_insert_with(|| {
+                    format!("the connection was lost on a write: {}", describe(&e))
+                });
+                gamecraft_net::NetError::Session(
+                    "the connection to the server was lost on a write".to_string(),
+                )
+            })
     }
 
     fn receive(&mut self, _now: u64) -> Option<Vec<u8>> {
         self.inbox.borrow_mut().pop_front()
+    }
+}
+
+/// What a joined window and a peer ask the connection besides its packets
+/// (`crates/gamecraft-net/src/transport.rs`).
+impl gamecraft_net::Transport for WebLink {
+    fn ended(&self) -> Option<String> {
+        WebLink::ended(self)
+    }
+
+    fn close(&mut self) -> Result<(), gamecraft_net::NetError> {
+        WebLink::close(self)
+    }
+
+    fn counters(&self) -> gamecraft_net::link::Counters {
+        *self.counters.borrow()
+    }
+
+    fn greet(&mut self, hello: Vec<u8>) -> bool {
+        *self.hello.borrow_mut() = Some(hello);
+        true
     }
 }
 

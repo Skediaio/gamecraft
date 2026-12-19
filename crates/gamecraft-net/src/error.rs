@@ -53,6 +53,9 @@ pub enum NetError {
     Predict(String),
     /// No seat has this number.
     UnknownSeat(u32),
+    /// A peer's script (`script::Script`) is not one: the sentence says which record and what
+    /// is wrong with it.
+    Script(String),
     /// The session cannot do what was asked: the sentence says why and what to do.
     Session(String),
 }
@@ -95,6 +98,7 @@ impl fmt::Display for NetError {
                     "no seat {seat}; net.state lists the seats of the session"
                 )
             }
+            NetError::Script(why) => write!(f, "{why}"),
             NetError::Session(why) => write!(f, "{why}"),
         }
     }

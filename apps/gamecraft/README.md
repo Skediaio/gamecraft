@@ -292,15 +292,36 @@ a GPU Chrome offers WebGPU on SwiftShader only, never on lavapipe, and it shows 
 only when compositing and GL run on SwiftShader too; but it needs one Vulkan device to start
 with, which CI gives it through `mesa-vulkan-drivers`.
 
+Two more smoke checks play the page in a network session, with the same flags:
+
+- `net-smoke.mjs` (`--cli target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft`):
+  a page with `?world=` and `?net=` joins a served world, is given a seat and walks its
+  character (`docs/design/networking.md`).
+- `relay-smoke.mjs` (`--cli target/debug/gamecraft-cli --dir out/relay-page`): a page with
+  `?relay=` is a peer of a session of peers beside a native peer of the command line, over a
+  lossy relay; the seesaw scene must end on its pinned hash on both, and a page that joins late
+  on the native peer's hash (`docs/design/rollback.md`, *As built: the page as a peer*). It
+  takes the scene files that `cargo test -p gamecraft --test relay_page` keeps in
+  `out/relay-page/`: run that test first. The native peer runs with `--pace 2`: a peer that is
+  behind the present by more than two ticks gives no input, and a software adapter draws a
+  frame every two seconds. The page joins at its twelfth frame and the seesaw's 180 ticks
+  take some minutes: `--timeout 900`. For the late join the page joins at its thirtieth frame
+  (`?join-at=30`) and the native peer starts at its twenty-sixth.
+
+Both write their pictures as `out/window-browser-*.png`.
+
 ## Tests
 
 ```sh
 cargo test -p gamecraft                                   # input, step, interpolation, cameras, the game loop
 GAMECRAFT_REQUIRE_GPU=1 cargo test -p gamecraft --test offscreen
+cargo build -p gamecraft-cli && cargo test -p gamecraft --test relay_page   # a page as a peer at a relay
 ```
 
 The offscreen test plays the example valley for 120 frames with W held through the window's
 frame path into a texture, and writes `out/window-third.png`, `out/window-first.png` and a
 night walk with a lantern, `out/window-night.png`. Without a GPU it skips, unless
 `GAMECRAFT_REQUIRE_GPU=1`. Its three tests share one device and run one at a time, as every
-test file with a GPU does (`docs/development.md`, Checks).
+test file with a GPU does (`docs/development.md`, Checks). The `relay_page` tests need no GPU:
+they run the window's own frame loop as the page's stand-in with a native peer of the command
+line over a real relay, and keep the scene files of the browser smoke in `out/relay-page/`.

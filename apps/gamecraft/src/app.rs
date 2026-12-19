@@ -319,6 +319,103 @@ struct Started {
     /// ([`LateJoin`]). Read once, here: the address is not asked of the page's URL again
     /// after the join, or a page would join again each frame.
     net: Option<String>,
+    /// The session of peers at a relay the page names with `?relay=` ([`PeerJoin`]), which it
+    /// joins once its frames run steady, the same way.
+    peer: Option<PeerJoin>,
+    /// The frame the page joins at instead, `?join-at=K` ([`join_frame_from_query`]).
+    join_at: Option<u32>,
+}
+
+/// A session of peers at a relay the page names with
+/// `?relay=ws://host:port&seat=K&peers=N&name=X` (`docs/design/rollback.md`, *As built: the
+/// page as a peer*): it plays the character `seat` of its world there, once its frames run
+/// steady ([`LateJoin`], [`Game::join_peers`]). Seat 0 opens the session, any other joins it.
+#[derive(Clone, Debug, PartialEq)]
+struct PeerJoin {
+    seat: u8,
+    peers: u8,
+    name: String,
+}
+
+/// The most a page's `?join-at=` names: the frame it joins its session at.
+#[cfg(any(target_arch = "wasm32", test))]
+const LATEST_NAMED_JOIN_FRAME: u32 = 100_000;
+
+/// The page's `?join-at=K`: the frame it joins its session at, instead of when its frames
+/// run steady, for a test that must have the other peers in place first. `None` without
+/// it; what is wrong with a value is said, naming the parameter.
+#[cfg(any(target_arch = "wasm32", test))]
+fn join_frame_from_query(query: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, String> {
+    let Some(value) = query("join-at") else {
+        return Ok(None);
+    };
+    match value.trim().parse::<u32>() {
+        Ok(frame) if (1..=LATEST_NAMED_JOIN_FRAME).contains(&frame) => Ok(Some(frame)),
+        Ok(_) => Err(format!(
+            "?join-at={value}: a frame to join at is 1 to {LATEST_NAMED_JOIN_FRAME}"
+        )),
+        Err(_) => Err(format!("?join-at={value}: not a whole number")),
+    }
+}
+
+/// The page's `?relay=`, `?seat=`, `?peers=` and `?name=` as a join of a session of peers
+/// ([`PeerJoin`]): `None` when the page names no relay. What is wrong with a value is said,
+/// naming the parameter; the relay and the engine refuse what they refuse with their own
+/// sentences at the handshake.
+#[cfg(any(target_arch = "wasm32", test))]
+fn peer_join_from_query(
+    query: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<PeerJoin>, String> {
+    let Some(url) = query("relay") else {
+        return Ok(None);
+    };
+    if !url.trim().starts_with("ws://") {
+        return Err(format!(
+            "?relay={url}: a relay's address starts with ws:// (ws://host:port)"
+        ));
+    }
+    let whole = |name: &str, text: &str| {
+        text.trim()
+            .parse::<u64>()
+            .map_err(|_| format!("?{name}={text}: not a whole number"))
+    };
+    let peers = match query("peers") {
+        None => 2,
+        Some(text) => {
+            let peers = whole("peers", &text)?;
+            if !(2..=4).contains(&peers) {
+                return Err(format!("?peers={peers}: a session has 2 to 4 peers"));
+            }
+            u8::try_from(peers)
+                .map_err(|_| format!("?peers={peers}: a session has 2 to 4 peers"))?
+        }
+    };
+    let seat = query("seat").ok_or_else(|| {
+        "?relay=..: `seat` is missing; give the seat this page plays (?seat=0 to ?seat=3)"
+            .to_string()
+    })?;
+    let seat = whole("seat", &seat)?;
+    if seat >= u64::from(peers) {
+        return Err(format!(
+            "?seat={seat}: a seat of a session of {peers} peers is 0 to {}",
+            peers - 1
+        ));
+    }
+    let seat = u8::try_from(seat).map_err(|_| format!("?seat={seat}: a seat is 0 to 3"))?;
+    let name = match query("name") {
+        None => "page".to_string(),
+        Some(text) if text.trim().is_empty() => {
+            return Err("?name=: a peer has a name at the relay, 1 to 64 characters".to_string());
+        }
+        Some(text) if text.trim().chars().count() > 64 => {
+            return Err(format!(
+                "?name={}: a peer has a name at the relay, 1 to 64 characters",
+                text.trim()
+            ));
+        }
+        Some(text) => text.trim().to_string(),
+    };
+    Ok(Some(PeerJoin { seat, peers, name }))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -330,27 +427,37 @@ const STEADY_FRAMES: u32 = 3;
 /// The frame by which a page joins its session, however slow its frames are.
 const LATEST_JOIN_FRAME: u32 = 12;
 
-/// A session a page names with `?net=` and joins once its frames run steady
+/// A session a page names with `?net=` or `?relay=` and joins once its frames run steady
 /// ([`App::frame`]). The first frames of a page compile the pipelines it draws with, in one
 /// frame of 55 to 150 seconds on a software adapter, and a seat that sends nothing for
 /// `timeout_ticks` (ten seconds) is let go: a page that joins at once is out of the round
 /// before it drew one. Three frames in a row under half a second, or the twelfth frame: a
 /// slow machine joins too, and returns to its seat when the server lets it go
-/// ([`Game::join_returning`]).
+/// ([`Game::join_returning`]), or plays its character in the session of peers
+/// ([`Game::join_peers`]). With `?join-at=K` it joins at frame `K` instead, whatever its
+/// frames' pace.
 #[derive(Default)]
 struct LateJoin {
     /// The session's address, until the page joined it.
     url: Option<String>,
+    /// Set when the session is one of peers at a relay ([`PeerJoin`]): then `url` is the
+    /// relay's address.
+    peer: Option<PeerJoin>,
+    /// The frame the page joins at, `?join-at=K`: then the frames' pace is not looked at.
+    at: Option<u32>,
     frames: u32,
     fast: u32,
 }
 
 impl LateJoin {
     /// Counts a frame that took `frame_s` seconds: the address to join, once the frames run
-    /// steady; `None` while they do not, and once joined.
+    /// steady or the frame `?join-at=` names came; `None` while neither, and once joined.
     fn wants(&mut self, frame_s: f64) -> Option<&str> {
         self.url.as_deref().filter(|_| {
             self.frames = self.frames.saturating_add(1);
+            if let Some(at) = self.at {
+                return self.frames >= at;
+            }
             self.fast = if frame_s.is_finite() && frame_s <= STEADY_FRAME_S {
                 self.fast.saturating_add(1)
             } else {
@@ -363,6 +470,27 @@ impl LateJoin {
     /// The page joined: nothing is asked again.
     fn joined(&mut self) {
         self.url = None;
+    }
+
+    /// What a page that started with `net` (`?net=`), or a session of peers `peer` at the
+    /// relay `relay` (`?relay=`, read by [`peer_join_from_query`]), joins once its frames run
+    /// steady: the address is the server's, or else the relay's when the page named one it
+    /// can join. A page that named neither, or a relay it cannot join (said on the page
+    /// already), joins nothing.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn for_page(
+        net: Option<String>,
+        peer: Option<PeerJoin>,
+        relay: Option<String>,
+        at: Option<u32>,
+    ) -> LateJoin {
+        let relay = relay.filter(|_| peer.is_some());
+        LateJoin {
+            url: net.or(relay),
+            peer,
+            at,
+            ..LateJoin::default()
+        }
     }
 }
 
@@ -424,7 +552,7 @@ struct App {
     control: Option<Control>,
     #[cfg(target_arch = "wasm32")]
     pending: Pending,
-    /// The session the page joins once its frames run steady (`?net=`).
+    /// The session the page joins once its frames run steady (`?net=`, `?relay=`).
     late_join: LateJoin,
 }
 
@@ -500,14 +628,34 @@ impl App {
         self.last_frame = Some(now);
         let Some(game) = &mut self.game else { return };
         // `?net=`: the page joins once its frames run steady ([`LateJoin`]), and returns to
-        // its seat when the server lets it go.
+        // its seat when the server lets it go. `?relay=`: it becomes a peer of the session of
+        // peers at the relay, the same way.
         if let Some(url) = self.late_join.wants(frame_s).map(str::to_string) {
+            let peer = self.late_join.peer.take();
             self.late_join.joined();
-            tell(&format!(
-                "The page's frames run steady; it joins the session at {url}"
-            ));
-            if let Err(e) = game.join_returning(&url) {
-                tell(&format!("?net={e}"));
+            match peer {
+                None => {
+                    tell(&format!(
+                        "The page's frames run steady; it joins the session at {url}"
+                    ));
+                    if let Err(e) = game.join_returning(&url) {
+                        tell(&format!("?net={e}"));
+                    }
+                }
+                Some(peer) => {
+                    tell(&format!(
+                        "The page's frames run steady; it joins the session of peers at {url} \
+                         as seat {} ({})",
+                        peer.seat, peer.name
+                    ));
+                    if let Err(e) = game.join_peers(&url, peer.seat, peer.peers, &peer.name) {
+                        tell(&format!("?relay={e}"));
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::note(&format!(
+                            "The page could not join the session of peers: {e}"
+                        ));
+                    }
+                }
             }
         }
         // Opened on the first frame: the browser reports pads only once the page is running.
@@ -523,9 +671,18 @@ impl App {
         for line in game.take_notices() {
             tell(&line);
         }
-        // The page's network session, for a test or a tool that reads the page.
+        // What the network session said since the last frame is shown on the page (a refusal
+        // at the handshake, a peer that comes or goes, a session that ends), for a test or a
+        // tool that reads the page too; and the session's state.
         #[cfg(target_arch = "wasm32")]
-        crate::web::net_state(&game.net_brief().to_string());
+        {
+            let mut lines = game.take_net_lines();
+            lines.extend(game.take_peer_lines());
+            if !lines.is_empty() {
+                crate::web::note(&lines.join("\n"));
+            }
+            crate::web::net_state(&game.net_brief().to_string());
+        }
         // Quit on the pause menu: the window closes as when its own close button is used.
         if game.take_quit() {
             self.closing = true;
@@ -642,8 +799,10 @@ impl App {
                 gpu,
                 ground,
                 net,
+                peer,
+                join_at,
             }) => {
-                self.late_join.url = net;
+                self.late_join = LateJoin::for_page(net, peer, crate::web::query("relay"), join_at);
                 self.game = Some(game);
                 self.screen.set(gpu);
                 crate::web::ready();
@@ -752,10 +911,11 @@ impl ApplicationHandler for App {
                     // The start menu first, the simulation waiting for Play; `?play=` starts
                     // at once. A bundled game (`web::bundled_world`): the page is titled with
                     // its name.
-                    // `?net=` joins a session, which plays at once too.
+                    // `?net=` or `?relay=` joins a session, which plays at once too.
                     let start = crate::game::Start {
                         menu: crate::web::query("play").is_none()
-                            && crate::web::query("net").is_none(),
+                            && crate::web::query("net").is_none()
+                            && crate::web::query("relay").is_none(),
                         ..crate::game::Start::default()
                     };
                     let mut game = match game_name {
@@ -798,6 +958,80 @@ impl ApplicationHandler for App {
                         tell(&format!(
                             "The page joins the session at {url} once its frames run steady"
                         ));
+                    }
+                    // `?relay=ws://host:port&seat=K&peers=N&name=X`: the page becomes a peer
+                    // of the session of peers at the relay (`gamecraft-cli serve --relay`),
+                    // the character `seat` of its world to play, once its frames run steady
+                    // (`App::frame`, [`LateJoin`], `Game::join_peers`): the same handshake as
+                    // the command line's, and the same refusals, shown on the page
+                    // (`web::note`). `?script=<url>` gives its input by tick
+                    // (`Game::follow_script`) and `?ticks=N` the tick it holds at
+                    // (`Game::hold_at`), as the command line's `--script` and `--ticks`.
+                    let peer = match peer_join_from_query(&|name| crate::web::query(name)) {
+                        Ok(peer) => peer,
+                        Err(e) => {
+                            tell(&e);
+                            crate::web::note(&e);
+                            None
+                        }
+                    };
+                    // `?join-at=K`: the page joins at its K-th frame instead of when its
+                    // frames run steady.
+                    let join_at = match join_frame_from_query(&|name| crate::web::query(name)) {
+                        Ok(frame) => frame,
+                        Err(e) => {
+                            tell(&e);
+                            crate::web::note(&e);
+                            None
+                        }
+                    };
+                    if let Some(join) = &peer {
+                        tell(&format!(
+                            "The page joins the session of peers at {} as seat {} ({}) {}",
+                            crate::web::query("relay").unwrap_or_default(),
+                            join.seat,
+                            join.name,
+                            match join_at {
+                                Some(frame) => format!("at frame {frame}"),
+                                None => "once its frames run steady".to_string(),
+                            }
+                        ));
+                        if let Some(url) = crate::web::query("script") {
+                            match crate::web::fetch_text(&url).await {
+                                Ok(text) => {
+                                    match serde_json::from_str::<serde_json::Value>(&text) {
+                                        Ok(script) => {
+                                            if let Err(e) = game.follow_script(&script) {
+                                                tell(&format!("?script={e}"));
+                                                crate::web::note(&e);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let e = format!("?script={url}: it is not JSON: {e}");
+                                            tell(&e);
+                                            crate::web::note(&e);
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    tell(&format!("?script={e}"));
+                                    crate::web::note(&format!("?script={e}"));
+                                }
+                            }
+                        }
+                        match crate::web::query("ticks").map(|text| text.trim().parse::<u64>()) {
+                            None => {}
+                            Some(Ok(tick)) => game.hold_at(Some(tick)),
+                            Some(Err(_)) => {
+                                let e = format!(
+                                    "?ticks={}: not a whole number of ticks; the page holds at \
+                                     no tick",
+                                    crate::web::query("ticks").unwrap_or_default()
+                                );
+                                tell(&e);
+                                crate::web::note(&e);
+                            }
+                        }
                     }
                     // `?plan=<url>`: with `?net=`, the seat's plan the page follows once it is
                     // seated (`Game::follow_plan`, as `--plan` natively).
@@ -866,6 +1100,8 @@ impl ApplicationHandler for App {
                         gpu,
                         ground,
                         net,
+                        peer,
+                        join_at,
                     })
                 }
                 .await;
@@ -1358,10 +1594,17 @@ mod late_join_tests {
 
     /// The first frame of `frames` at which a page with a session to join joins it.
     fn joins_at(frames: &[f64]) -> Option<usize> {
-        let mut late = LateJoin {
-            url: Some("ws://127.0.0.1:1/".to_string()),
-            ..LateJoin::default()
-        };
+        joins_at_with(
+            LateJoin {
+                url: Some("ws://127.0.0.1:1/".to_string()),
+                ..LateJoin::default()
+            },
+            frames,
+        )
+    }
+
+    /// The first frame of `frames` at which the page `late` joins its session.
+    fn joins_at_with(mut late: LateJoin, frames: &[f64]) -> Option<usize> {
         frames
             .iter()
             .position(|frame_s| late.wants(*frame_s).is_some())
@@ -1391,5 +1634,160 @@ mod late_join_tests {
         assert_eq!(late.wants(0.1), Some("ws://127.0.0.1:1/"));
         late.joined();
         assert!(late.wants(0.1).is_none() && late.url.is_none());
+    }
+
+    /// A page that names a frame with `?join-at=K` joins at that frame, however quick or slow
+    /// its frames are: a test that must have the other peers in place first counts on it.
+    #[test]
+    fn a_page_that_names_a_frame_joins_at_it_however_quick_its_frames_are() {
+        let join = Some(PeerJoin {
+            seat: 1,
+            peers: 2,
+            name: "page".into(),
+        });
+        let relay = Some("ws://127.0.0.1:2/".to_string());
+        for frames in [[0.0; 40], [1.2; 40], [f64::NAN; 40]] {
+            let page = LateJoin::for_page(None, join.clone(), relay.clone(), Some(30));
+            assert_eq!(joins_at_with(page, &frames), Some(29));
+        }
+        // The first frame is frame 1.
+        let first = LateJoin::for_page(None, join, relay, Some(1));
+        assert_eq!(joins_at_with(first, &[0.0; 3]), Some(0));
+        let none = |_: &str| None;
+        assert_eq!(join_frame_from_query(&none), Ok(None));
+        let of =
+            |value: &'static str| move |name: &str| (name == "join-at").then(|| value.to_string());
+        assert_eq!(join_frame_from_query(&of("30")), Ok(Some(30)));
+        assert_eq!(join_frame_from_query(&of(" 30 ")), Ok(Some(30)));
+        for (value, said) in [
+            ("0", "?join-at=0: a frame to join at is 1 to 100000"),
+            (
+                "100001",
+                "?join-at=100001: a frame to join at is 1 to 100000",
+            ),
+            ("soon", "?join-at=soon: not a whole number"),
+        ] {
+            assert_eq!(join_frame_from_query(&of(value)), Err(said.to_string()));
+        }
+    }
+
+    /// A page that names a relay joins its session of peers from the same frame on as a page
+    /// that names a server: the frames are counted for the relay's address too. Until
+    /// 2026-12-19 they were not, and a page with `?relay=` alone never joined (the browser
+    /// smoke `relay-smoke.mjs` found it: `window.__gcNet` stayed `null` for 600 frames).
+    #[test]
+    fn a_page_that_names_a_relay_joins_its_session_once_its_frames_run_steady() {
+        let join = |seat| PeerJoin {
+            seat,
+            peers: 2,
+            name: "page".into(),
+        };
+        let relay = Some("ws://127.0.0.1:2/".to_string());
+        let server = Some("ws://127.0.0.1:1/".to_string());
+        // A relay alone: its address is the one joined, in a page that names no server.
+        let page = LateJoin::for_page(None, Some(join(1)), relay.clone(), None);
+        assert_eq!(page.url.as_deref(), Some("ws://127.0.0.1:2/"));
+        assert!(page.peer.is_some());
+        assert_eq!(joins_at_with(page, &[1.2; 20]), Some(11));
+        // The server's address comes first when the page names both.
+        let both = LateJoin::for_page(server.clone(), Some(join(1)), relay.clone(), None);
+        assert_eq!(both.url.as_deref(), Some("ws://127.0.0.1:1/"));
+        assert!(both.peer.is_some());
+        // No server and no relay the page can join: nothing is joined, whatever the address
+        // says (a bad `?relay=` was said on the page).
+        for mut neither in [
+            LateJoin::for_page(None, None, None, None),
+            LateJoin::for_page(None, None, relay.clone(), None),
+        ] {
+            assert!(neither.url.is_none() && neither.peer.is_none());
+            assert!(neither.wants(0.1).is_none());
+        }
+    }
+
+    /// The page's `?relay=`, `?seat=`, `?peers=` and `?name=`: defaults where they are left
+    /// out, and what is wrong with a value named.
+    #[test]
+    fn a_relay_in_the_address_is_read_with_its_seat_peers_and_name() {
+        let none = |_: &str| None;
+        assert_eq!(peer_join_from_query(&none), Ok(None));
+        let of = |pairs: Vec<(&str, &str)>| {
+            let pairs: Vec<(String, String)> = pairs
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            }
+        };
+        assert_eq!(
+            peer_join_from_query(&of(vec![("relay", "ws://127.0.0.1:8080"), ("seat", "1")])),
+            Ok(Some(PeerJoin {
+                seat: 1,
+                peers: 2,
+                name: "page".to_string(),
+            }))
+        );
+        assert_eq!(
+            peer_join_from_query(&of(vec![
+                ("relay", "ws://relay.example:443/"),
+                ("seat", "0"),
+                ("peers", "4"),
+                ("name", "Ann"),
+            ])),
+            Ok(Some(PeerJoin {
+                seat: 0,
+                peers: 4,
+                name: "Ann".to_string(),
+            }))
+        );
+        for (pairs, said) in [
+            (
+                vec![("relay", "http://127.0.0.1:8080")],
+                "starts with ws://",
+            ),
+            (vec![("relay", "ws://r:1")], "`seat` is missing"),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "one")],
+                "?seat=one: not a whole number",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "300")],
+                "?seat=300: a seat of a session of 2 peers is 0 to 1",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "3"), ("peers", "3")],
+                "?seat=3: a seat of a session of 3 peers is 0 to 2",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "1"), ("peers", "1")],
+                "?peers=1: a session has 2 to 4 peers",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "1"), ("peers", "9")],
+                "?peers=9: a session has 2 to 4 peers",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "1"), ("peers", "many")],
+                "?peers=many: not a whole number",
+            ),
+            (
+                vec![("relay", "ws://r:1"), ("seat", "1"), ("name", " ")],
+                "?name=: a peer has a name",
+            ),
+            (
+                vec![
+                    ("relay", "ws://r:1"),
+                    ("seat", "1"),
+                    ("name", "Ann".repeat(25).as_str()),
+                ],
+                "a peer has a name at the relay, 1 to 64 characters",
+            ),
+        ] {
+            let e = peer_join_from_query(&of(pairs)).unwrap_err();
+            assert!(e.contains(said), "{e}");
+        }
     }
 }

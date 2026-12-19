@@ -269,7 +269,7 @@ Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
                        [--role player|spectator|game_master] [--ticks N]
                        [--walk YAW | --plan FILE]
        gamecraft-cli join ws://RELAY:PORT/ --file FILE --peers N --seat S [--pack DIR]
-                       [--name NAME] [--ticks N] [--settle N] [--walk YAW | --script FILE]
+                       [--name NAME] [--ticks N] [--settle N] [--pace N] [--walk YAW | --script FILE]
 
 A headless client of a server started with `serve --net`: it opens the same world file (the
 server refuses another world or another engine build, saying so), takes a seat, plays for
@@ -304,6 +304,11 @@ Options:
   --peers N        Of a peer at a relay: how many peers the session has, 2 to 4
   --seat S         Of a peer at a relay: its seat, 0 (the peer that opens the session) or more
   --settle N       Of a peer: frames the link is pumped after the last tick (default 12)
+  --pace N         Of a peer: step only while no peer stands more than N ticks behind it, for a
+                   session with a slow peer, a page on a software adapter: a peer that is behind
+                   the present by more than two ticks gives no input, so this one waits (2 keeps
+                   both giving input; 0 is never ahead of the slowest, which then catches up
+                   without input itself)
   --wait N         Of a peer: frames to wait for the relay to start the session (default 1800:
                    half a minute); a peer that is not started by then ends, saying so
   --script FILE    Of a peer: the records it gives its characters, a JSON list of

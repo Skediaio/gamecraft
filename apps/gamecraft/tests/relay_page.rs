@@ -1,0 +1,874 @@
+//! A page as a rollback peer at a relay (`docs/design/rollback.md`, *As built: the page as a
+//! peer*), with the window's own code path standing in for the page, as `hearthward_pages`
+//! stands in for two pages: the same join (`net.join {url, seat, peers, name}`), the same
+//! script (`?script=`), the same hold at a tick (`?ticks=`) and the same frame loop a page in
+//! Chromium runs (`game/net.rs`, `game.rs`). A native peer of the command line plays the other
+//! seat over a real relay with delay, jitter and loss.
+//!
+//! The oracles: the rollback-seesaw scene ends on its pinned hash `138825fe3854d3c8` at tick 180
+//! on both peers, the page's confirmed through 180 (its hash of the tick was told to the other
+//! and matched); and a page that joins a running session late replays the confirmed ticks,
+//! catches up with the present and ends on the native peer's hash at tick 300. The page in
+//! headless Chromium plays the same two scenes in `browser-smoke/relay-smoke.mjs`, from the
+//! scene files these tests keep in `out/relay-page/`: the two worlds and the two scripts.
+
+// Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
+// test allowances do not reach them.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gamecraft::game::Game;
+use gamecraft_world::EntityId;
+use gamecraft_world::joint::{Joint, JointKind, Revolute};
+use gamecraft_world::{
+    Body, Character, Component, EntityDraft, Shape, ShapeKind, Terrain, TerrainSource, World,
+};
+use serde_json::{Value, json};
+
+/// The hash every peer and one session of the seesaw end on at tick 180.
+const SEESAW_HASH: &str = "138825fe3854d3c8";
+
+/// How long a page stands in for before the test gives up, saying where it stands: many
+/// times what the scenes need (the seesaw's 180 ticks are three seconds, the late join's 300
+/// ticks five, the native peer settles ten seconds more).
+const MOST_S: u64 = 90;
+
+/// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
+/// for the command line's tests; alone, `cargo build --locked -p gamecraft-cli` first), or
+/// where `GAMECRAFT_CLI` said at compile time.
+fn cli() -> PathBuf {
+    if let Some(cli) = option_env!("GAMECRAFT_CLI") {
+        return PathBuf::from(cli);
+    }
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_gamecraft"))
+        .parent()
+        .expect("the folder of the window's binary")
+        .join("gamecraft-cli");
+    assert!(
+        cli.is_file(),
+        "`{}` is not there: build the command line first (`cargo build --locked -p \
+         gamecraft-cli`)",
+        cli.display()
+    );
+    cli
+}
+
+/// Keeps a scene's file for the browser smoke (`browser-smoke/relay-smoke.mjs --dir`), at
+/// the workspace's `out/relay-page/`.
+fn keep(name: &str, text: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../out/relay-page")
+        .join(name);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("`{}` was not kept: {e}", path.display());
+    }
+}
+
+/// A temporary folder, removed when it goes out of scope.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        let dir =
+            std::env::temp_dir().join(format!("gamecraft-relay-page-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What a process said on its standard error, drained on its own thread (a pipe nobody
+/// reads would end the process on its next line).
+#[derive(Clone)]
+struct Log(Arc<Mutex<String>>);
+
+impl Log {
+    fn drain(stderr: impl Read + Send + 'static) -> Log {
+        let text = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&text);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                kept.lock().unwrap().push_str(&line);
+                line.clear();
+            }
+        });
+        Log(text)
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A relay that runs (`gamecraft-cli serve --relay`), and what it says.
+struct Relay {
+    child: Child,
+    url: String,
+    log: Log,
+}
+
+impl Relay {
+    /// Starts `serve --relay --world FILE` for the world in `file`, with `args`, on any free
+    /// port, and reads its address.
+    fn start(file: &str, args: &[&str]) -> Relay {
+        let mut child = Command::new(cli())
+            .args(["serve", "--relay", "--world", file, "--net", "127.0.0.1:0"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        errors.read_line(&mut line).unwrap();
+        let url = line
+            .split_whitespace()
+            .find(|word| word.starts_with("ws://"))
+            .unwrap_or_else(|| panic!("no address in `{line}`"))
+            .to_string();
+        let log = Log::drain(errors);
+        Relay { child, url, log }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A headless peer of the command line at the relay.
+fn peer(relay: &Relay, file: &str, seat: &str, args: &[&str]) -> Child {
+    Command::new(cli())
+        .args([
+            "join",
+            &relay.url,
+            "--file",
+            file,
+            "--peers",
+            "2",
+            "--seat",
+            seat,
+            "--name",
+            &format!("peer{seat}"),
+        ])
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// What a peer printed and said, and how it ended.
+fn report(child: Child) -> (Value, String, bool) {
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "a peer printed `{}`: {e}\n{said}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    (report, said, out.status.success())
+}
+
+/// The command `command` with `params` on the window's own session, as a line of its control
+/// channel; must succeed.
+fn run(window: &mut Game, command: &str, params: Value) -> Value {
+    let line = json!({"id": 0, "method": "engine.execute", "params": {"command": command, "params": params}});
+    let reply: Value = serde_json::from_str(&window.control(&line.to_string()).expect("a reply"))
+        .expect("the reply is JSON");
+    assert_eq!(reply["ok"], true, "{command}: {reply}");
+    reply["result"].clone()
+}
+
+/// The scene's world (`gamecraft-wasmcheck`'s `rollback-seesaw`, copied: the hash proves the
+/// copy true): two characters, `Ann` facing east and `Bob` two metres south of her, a seesaw
+/// four metres east of them and a ball of 30 kg two metres above its far end, on flat ground.
+fn seesaw_world() -> (World, u64, u64) {
+    let mut world = World::new("rollback-seesaw", 0xbb67_ae85_84ca_a73b);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let character = |name: &str, position: [f64; 3], rotation_y_deg: f64| EntityDraft {
+        name: name.into(),
+        position,
+        rotation_y_deg,
+        components: vec![Component::Character(Character::default())],
+        ..EntityDraft::default()
+    };
+    let ann = world.add_entity(character("Ann", [0.0; 3], 90.0)).unwrap();
+    let bob = world
+        .add_entity(character("Bob", [0.0, 0.0, 2.0], 0.0))
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Plank".into(),
+            position: [6.0, 0.3, 0.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [4.0, 0.1, 0.6],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(20.0)),
+                Component::Joint(Joint::to_world(JointKind::Revolute(Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    limits_deg: Some([-25.0, 25.0]),
+                    motor: None,
+                }))),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Ball".into(),
+            position: [7.6, 2.0, 0.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Sphere,
+                    size: [0.3; 3],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(30.0)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.validate().unwrap();
+    (world, ann.0, bob.0)
+}
+
+/// The scene's record of a character before frame `at`: `Ann` walks east (forward 1, a run
+/// every thirteenth frame) and jumps at frame 30; `Bob` walks sideways (forward 0.5, his
+/// footing changing every frame) from frame 20 and jumps at frames 45 and 100.
+fn record(who: char, at: u64) -> Option<Value> {
+    match who {
+        'a' => Some(if at == 30 {
+            json!({"forward": 1, "jump": true})
+        } else {
+            json!({"forward": 1, "run": at.is_multiple_of(13)})
+        }),
+        _ => {
+            if at < 20 {
+                None
+            } else if at == 45 || at == 100 {
+                Some(json!({"forward": 0.5, "right": 1, "jump": true}))
+            } else {
+                Some(
+                    json!({"forward": 0.5, "right": if at.is_multiple_of(2) { 1.0 } else { 0.75 }}),
+                )
+            }
+        }
+    }
+}
+
+/// The script of a peer as the page and the command line read it: the scene's records, each
+/// with the tick it is given before. The command line's peer names its character in every
+/// record (`entity`); the page's script names none: the window plays its own.
+fn script(who: char, entity: Option<u64>) -> Value {
+    Value::Array(
+        (1..=180)
+            .filter_map(|at| {
+                record(who, at).map(|mut input| {
+                    if let Some(entity) = entity {
+                        input["entity"] = json!(entity);
+                    }
+                    json!({"tick": at, "input": input})
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Flat land and two players, for a session a page joins late.
+fn walkers_world() -> World {
+    walkers_world_at(60.0, 66.0)
+}
+
+/// [`walkers_world`] with `ana` at `ana_x` and `ben` at `ben_x`: both inside the terrain
+/// (128 metres, so 64 from its middle), where the simulation keeps a character.
+fn walkers_world_at(ana_x: f64, ben_x: f64) -> World {
+    let mut world = World::new("two-walkers", 9);
+    world.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    for (name, x) in [("ana", ana_x), ("ben", ben_x)] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: [x, 0.0, 60.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world.validate().unwrap();
+    world
+}
+
+/// The page's stand-in at the relay: the window over `world`, playing at once, following
+/// `script` and holding at `tick`, joined as `seat` of `peers` peers named `name`.
+fn page(world: World, relay: &Relay, seat: u8, script: Option<Value>, tick: u64) -> Game {
+    let mut page = Game::new(world);
+    if let Some(script) = script {
+        page.follow_script(&script)
+            .expect("the window follows the script");
+    }
+    page.hold_at(Some(tick));
+    page.join_peers(&relay.url, seat, 2, "page")
+        .expect("the window joins the relay");
+    page
+}
+
+/// Frames the page as a browser does, until its session of peers says it stepped `tick`
+/// ticks and confirmed them, or ended: the frame's time is the wall time that passed since
+/// the frame before (the link's clock is wall time in ticks, so a page that frames without
+/// waiting would run ahead of the relay), a millisecond of sleep between two, as a fast
+/// browser's frames. Returns the `net.state` it ended on and the lines it told.
+fn play_until(page: &mut Game, tick: u64) -> (Value, Vec<String>) {
+    let mut told = Vec::new();
+    let started = Instant::now();
+    let mut last = 0.0;
+    let mut last_told = 0;
+    loop {
+        let now = started.elapsed().as_secs_f64();
+        page.frame(now - last);
+        last = now;
+        told.extend(page.take_notices());
+        let state = match page.net_role() {
+            Some(_) => run(page, "net.state", json!({})),
+            None => panic!(
+                "the page is in no session after a frame (it was refused or left):\n  {}",
+                told.join("\n  ")
+            ),
+        };
+        let phase = state["phase"].as_str().unwrap_or("");
+        if matches!(phase, "refused" | "failed" | "left") {
+            panic!(
+                "the page's session ended at phase {phase} ({}) after tick {}:\n  {}",
+                state["reason"],
+                state["tick"],
+                told.join("\n  ")
+            );
+        }
+        if phase == "running"
+            && state["tick"].as_u64() == Some(tick)
+            && state["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|confirmed| confirmed >= tick)
+        {
+            return (state, told);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(MOST_S),
+            "the page did not reach tick {tick} with it confirmed in {MOST_S} s: {state}\n  {}",
+            told.join("\n  ")
+        );
+        // A line a second, for the log: where the page stands.
+        if started.elapsed().as_secs() > last_told {
+            last_told = started.elapsed().as_secs();
+            println!(
+                "  [{last_told:>3} s] tick {}, confirmed {}, catch-up {}, waiting {:?}, phase \
+                 {phase}",
+                state["tick"],
+                state["confirmed_tick"],
+                state["catch_up_ticks"],
+                state["waiting_for"]
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The page as a peer, the window's code path standing in for the browser's page, and a
+/// native peer play the seesaw over a lossy relay to the hash one session of the scene ends
+/// on: the page follows the scene's script and holds at tick 180, so its hash of the tick is
+/// read while it stands. Nothing is told on the way but what the session says.
+#[test]
+fn a_page_and_a_cli_peer_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
+    let temp = Temp::new("seesaw");
+    let (world, ann, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let script_a = script('a', Some(ann));
+    keep("seesaw.gamecraft", &world.to_json().unwrap());
+    keep("a.json", &script_a.to_string());
+    keep("b.json", &script('b', None).to_string());
+    let script_a = temp.write("a.json", &script_a.to_string());
+    let script_b = script('b', None);
+    // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
+    // twice. The session waits for the page: it says hello once its frames run steady, a
+    // minute or two into a software adapter's first frame.
+    let relay = Relay::start(
+        file.to_str().unwrap(),
+        &[
+            "--delay",
+            "3",
+            "--jitter",
+            "2",
+            "--loss",
+            "100",
+            "--dup",
+            "20",
+            "--start-wait",
+            "36000",
+        ],
+    );
+    let native = peer(
+        &relay,
+        file.to_str().unwrap(),
+        "0",
+        &[
+            "--ticks",
+            "180",
+            "--settle",
+            "600",
+            "--wait",
+            "36000",
+            "--script",
+            script_a.to_str().unwrap(),
+        ],
+    );
+    let mut page = page(world, &relay, 1, Some(script_b), 180);
+    assert_eq!(page.net_role(), Some("peer"));
+    let (state, told) = play_until(&mut page, 180);
+    println!("page: {state}\n  {}", told.join("\n  "));
+    assert!(
+        told.iter().all(|line| !line.starts_with("Error")),
+        "{}",
+        told.join("\n  ")
+    );
+    let brief = page.net_brief();
+    println!("brief: {brief}");
+    let (native, said, ok) = report(native);
+    println!("native: {native}\n  {said}\nrelay: {}", relay.log.text());
+    assert!(ok, "the native peer did not end well: {said}");
+    assert_eq!(native["ended"], Value::Null, "{native}");
+    assert_eq!(native["hash"], SEESAW_HASH, "{native}");
+    assert_eq!(native["net"]["confirmed_tick"], 180, "{native}");
+    assert_eq!(native["net"]["desync"], Value::Null, "{native}");
+    assert!(
+        native["net"]["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["seat"] == 1 && link["joined"] == true),
+        "the native peer did not know the page: {}",
+        native["net"]
+    );
+    // The page: running, at 180, confirmed through 180 (its hash of the tick was told and
+    // matched), the rollbacks of a link of three to five ticks, and the pinned hash while it
+    // holds.
+    assert_eq!(state["role"], "peer", "{state}");
+    assert_eq!(state["mode"], "relay", "{state}");
+    assert_eq!(state["tick"], 180, "{state}");
+    assert_eq!(state["confirmed_tick"], 180, "{state}");
+    assert_eq!(state["desync"], Value::Null, "{state}");
+    assert!(
+        state["rollbacks"].as_u64().unwrap_or(0) >= 1,
+        "the page stepped nothing again over a link of three to five ticks: {state}"
+    );
+    assert!(
+        state["packets_received"].as_u64().unwrap_or(0) > 100,
+        "the page received too few packets: {state}"
+    );
+    assert_eq!(brief["role"], "peer", "{brief}");
+    assert_eq!(brief["peer"]["phase"], "running", "{brief}");
+    assert_eq!(brief["peer"]["tick"], 180, "{brief}");
+    assert_eq!(brief["peer"]["holding"], true, "{brief}");
+    assert_eq!(brief["peer"]["hash"], SEESAW_HASH, "{brief}");
+    assert_eq!(brief["script"]["done"], true, "{brief}");
+    assert_eq!(
+        page.session()
+            .live()
+            .map(|sim| format!("{:016x}", sim.state_hash())),
+        Some(SEESAW_HASH.to_string()),
+        "the hash of the world the page shows while it holds"
+    );
+    let log = relay.log.text();
+    assert!(
+        log.contains("Peer 0 (`peer0`) is seated") && log.contains("Peer 1 (`page`) is seated"),
+        "{log}"
+    );
+    assert!(log.contains("The session starts with peers 0, 1"), "{log}");
+}
+
+/// A page that joins a running session late: its world stepped before it joined, so it starts
+/// over from tick 0, replays the confirmed ticks to the relay's head, catches up with the
+/// present without input, and ends on the native peer's hash at tick 300.
+#[test]
+fn a_page_that_joins_late_catches_up_to_the_head_and_ends_on_the_native_peers_hash() {
+    let temp = Temp::new("late");
+    let world = walkers_world();
+    keep("walkers.gamecraft", &world.to_json().unwrap());
+    let file = temp.write("walkers.gamecraft", &world.to_json().unwrap());
+    // The session starts a second and a half after the first hello with whoever is there.
+    let relay = Relay::start(
+        file.to_str().unwrap(),
+        &[
+            "--start-wait",
+            "90",
+            "--delay",
+            "2",
+            "--jitter",
+            "1",
+            "--loss",
+            "50",
+        ],
+    );
+    let native = peer(
+        &relay,
+        file.to_str().unwrap(),
+        "0",
+        &["--ticks", "300", "--settle", "600", "--walk", "90"],
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut page = Game::new(world);
+    // The page played its own world for a moment before it joined, as a page does while its
+    // frames run steady: the join starts it over from tick 0.
+    for _ in 0..10 {
+        page.frame(1.0 / 60.0);
+    }
+    let before = page.session().live().map_or(0, |sim| sim.tick());
+    assert!(before > 0, "the page's world stepped before it joined");
+    page.hold_at(Some(300));
+    page.join_peers(&relay.url, 1, 2, "page")
+        .expect("the window joins the relay");
+    assert_eq!(
+        page.session().live().map_or(0, |sim| sim.tick()),
+        0,
+        "the join started the world over from tick 0"
+    );
+    let (state, told) = play_until(&mut page, 300);
+    println!("page: {state}\n  {}", told.join("\n  "));
+    assert!(
+        told.iter().all(|line| !line.starts_with("Error")),
+        "{}",
+        told.join("\n  ")
+    );
+    let brief = page.net_brief();
+    let (native, said, ok) = report(native);
+    println!("native: {native}\n  {said}\nrelay: {}", relay.log.text());
+    assert!(ok, "the native peer did not end well: {said}");
+    assert_eq!(native["ended"], Value::Null, "{native}");
+    assert_eq!(native["net"]["tick"], 300, "{native}");
+    assert_eq!(native["net"]["desync"], Value::Null, "{native}");
+    assert_ne!(native["hash"], Value::Null);
+    assert_eq!(state["tick"], 300, "{state}");
+    assert_eq!(state["confirmed_tick"], 300, "{state}");
+    assert_eq!(state["desync"], Value::Null, "{state}");
+    let start = state["start_tick"].as_u64().unwrap_or(0);
+    let caught_up = state["catch_up_ticks"].as_u64().unwrap_or(0);
+    assert!(start > 0, "the page was not welcomed late: {state}");
+    assert!(
+        caught_up >= start,
+        "the page replayed {caught_up} ticks where its head was {start}: {state}"
+    );
+    assert_eq!(brief["peer"]["hash"], native["hash"], "{brief} vs {native}");
+    assert!(
+        told.iter()
+            .any(|line| line.contains("were replayed to tick")),
+        "{}",
+        told.join("\n  ")
+    );
+    let log = relay.log.text();
+    assert!(log.contains("The session starts with peer 0"), "{log}");
+    assert!(
+        log.contains("Peer 1 joined late and stands at tick"),
+        "{log}"
+    );
+}
+
+/// A script is a peer's: the window keeps it from before it is one, as a plan is kept for a
+/// client, refuses one that is not a script naming what is wrong, and refuses one while it
+/// serves a server (a script says every record of the window's player, and a server plays it).
+#[test]
+fn a_script_is_kept_until_the_window_is_a_peer_and_refused_while_it_serves() {
+    let mut window = Game::new(walkers_world());
+    let script = json!([{"tick": 1, "input": {"forward": 1}}]);
+    window
+        .follow_script(&script)
+        .expect("kept until the window is a peer");
+    for (bad, said) in [
+        (json!({"tick": 1}), "not a JSON list of {tick, input}"),
+        (
+            json!([{"tick": 1, "input": "walk"}]),
+            "has no `input` object",
+        ),
+    ] {
+        let e = window.follow_script(&bad).unwrap_err();
+        assert!(e.contains(said), "{bad}: {e}");
+    }
+    window.serve(0).expect("the window serves its world");
+    let e = window.follow_script(&script).unwrap_err();
+    assert!(e.contains("serves"), "{e}");
+    window.leave().expect("net.leave");
+    window
+        .follow_script(&script)
+        .expect("kept again once the window is in no session");
+}
+
+/// Frames a page that asks a relay until it is refused, saying why on the page and on the
+/// console: the lines kept for the page (`take_peer_lines`, what `?relay=`'s page shows) and
+/// those told (`take_notices`). Panics with what was said when no refusal came in time.
+fn refuse(page: &mut Game) -> (Vec<String>, Vec<String>) {
+    let started = Instant::now();
+    let mut last = 0.0;
+    let (mut told, mut shown) = (Vec::<String>::new(), Vec::<String>::new());
+    while !shown.iter().any(|line| line.contains("refused")) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the relay refused nothing in 30 s:\n  {}",
+            told.join("\n  ")
+        );
+        let now = started.elapsed().as_secs_f64();
+        page.frame(now - last);
+        last = now;
+        told.extend(page.take_notices());
+        shown.extend(page.take_peer_lines());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (shown, told)
+}
+
+/// A page of another world ends on the relay's card, before it says hello: the page is told
+/// why, in a line kept for the page, and goes on playing its own world in no session.
+#[test]
+fn a_page_of_another_world_is_refused_by_the_relays_card_and_shows_why() {
+    let temp = Temp::new("another-world");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let relay = Relay::start(file.to_str().unwrap(), &[]);
+    let mut page = Game::new(walkers_world());
+    page.join_peers(&relay.url, 1, 2, "page")
+        .expect("the window opens its link to the relay");
+    let (shown, told) = refuse(&mut page);
+    let line = shown
+        .iter()
+        .find(|line| line.contains("refused"))
+        .expect("the refusal");
+    assert!(
+        line.starts_with("The relay refused this window: the world differs"),
+        "{line}"
+    );
+    assert!(
+        told.iter().any(|said| said == line),
+        "the console was not told:\n  {}",
+        told.join("\n  ")
+    );
+    assert_eq!(page.net_role(), None, "the page is in no session");
+    assert_eq!(
+        page.net_brief()["peer"],
+        Value::Null,
+        "{:?}",
+        page.net_brief()
+    );
+    let relay_log = relay.log.text();
+    assert!(
+        !relay_log.contains("(`page`) is seated"),
+        "the stranger was seated:\n{relay_log}"
+    );
+    // The world goes on as it stands: the page plays its own world.
+    let tick = run(&mut page, "sim.state", json!({}))["tick"]
+        .as_u64()
+        .expect("a tick");
+    page.frame(0.1);
+    let after = run(&mut page, "sim.state", json!({}))["tick"]
+        .as_u64()
+        .expect("a tick");
+    assert!(after > tick, "{tick} then {after}");
+}
+
+/// A page that asks a seat that is taken is refused at its hello, with the sentence of the
+/// relay, and the page shows it.
+#[test]
+fn a_page_that_asks_a_taken_seat_is_refused_and_shows_why() {
+    let temp = Temp::new("taken-seat");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let relay = Relay::start(file.to_str().unwrap(), &["--start-wait", "36000"]);
+    let mut native = peer(
+        &relay,
+        file.to_str().unwrap(),
+        "1",
+        &["--ticks", "1", "--settle", "600"],
+    );
+    let seated = Instant::now();
+    while !relay.log.text().contains("Peer 1 (`peer1`) is seated") {
+        assert!(
+            seated.elapsed() < Duration::from_secs(30),
+            "the native peer was not seated:\n{}",
+            relay.log.text()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut page = Game::new(world);
+    page.join_peers(&relay.url, 1, 2, "page")
+        .expect("the window opens its link to the relay");
+    let (shown, _) = refuse(&mut page);
+    let line = shown
+        .iter()
+        .find(|line| line.contains("refused"))
+        .expect("the refusal");
+    assert!(
+        line.contains("seat 1 is taken") && line.contains("peer1"),
+        "{line}"
+    );
+    assert_eq!(page.net_role(), None, "the page is in no session");
+    let _ = native.kill();
+    let _ = native.wait();
+}
+
+/// Where the character `id` stands in the window's simulation.
+fn shown(game: &Game, id: EntityId) -> [f64; 3] {
+    game.session()
+        .live()
+        .and_then(|sim| sim.character_state(id))
+        .expect("the character is simulated")
+        .position
+}
+
+/// How far `a` stands from `b`, on the ground.
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// A peer gives no input while it is behind the present of the others, and catches up first:
+/// a native peer that steps on regardless keeps a slow page there for good, and the engine
+/// keeps the last record the page gave, so its character goes on with it. The page's script
+/// walks north for forty ticks, then turns (`yaw_deg` 90). `join --pace 2` makes the native
+/// peer step only while the page stands no more than two ticks behind it: the session plays
+/// at the page's pace, every record is given for its tick, and the page's character ends
+/// where it does in a session of fast frames. Beside a peer that does not pace itself the page's character walks north the
+/// whole session and never turns.
+#[test]
+fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
+    let start = [46.0, 0.0, 60.0];
+    let script = Value::Array(
+        (1..=120)
+            .map(|tick| {
+                json!({
+                    "tick": tick,
+                    "input": {"forward": 1.0, "yaw_deg": if tick <= 40 { 0.0 } else { 90.0 }}
+                })
+            })
+            .collect(),
+    );
+    // The oracle: the same seat in a session of frames at sixty a second, every record on
+    // time. The other seat stands.
+    let reference = {
+        let temp = Temp::new("reference");
+        let world = walkers_world_at(40.0, 46.0);
+        let file = temp.write("walkers.gamecraft", &world.to_json().unwrap());
+        let relay = Relay::start(file.to_str().unwrap(), &[]);
+        let mut opener = page(world.clone(), &relay, 0, None, u64::MAX);
+        let mut joiner = page(world, &relay, 1, Some(script.clone()), u64::MAX);
+        loop {
+            opener.frame(1.0 / 60.0);
+            joiner.frame(1.0 / 60.0);
+            if run(&mut joiner, "net.state", json!({}))["tick"].as_u64() >= Some(125) {
+                break;
+            }
+        }
+        let ended = shown(&joiner, joiner.player().expect("a character"));
+        assert!(
+            ended[0] < start[0] - 1.0 && ended[2] < start[2] - 0.5,
+            "in the reference the character turned after its walk north: {ended:?}"
+        );
+        ended
+    };
+
+    for paced in [true, false] {
+        let temp = Temp::new(if paced { "paced" } else { "unpaced" });
+        let world = walkers_world_at(40.0, 46.0);
+        let file = temp.write("walkers.gamecraft", &world.to_json().unwrap());
+        let relay = Relay::start(file.to_str().unwrap(), &[]);
+        let mut args = vec!["--ticks", "120", "--settle", "240", "--walk", "90"];
+        if paced {
+            // Two: the threshold at which a peer that is behind gives no input. Neither peer
+            // is ever behind it, and both give every record for its tick.
+            args.extend(["--pace", "2"]);
+        }
+        let mut native = peer(&relay, file.to_str().unwrap(), "0", &args);
+        let mut page = page(world, &relay, 1, Some(script.clone()), u64::MAX);
+        let own = page.player().expect("the page plays its seat's character");
+        // Frames of half a second, the wall time slept between two, until the native ended.
+        let began = Instant::now();
+        let mut last = 0.0;
+        let mut told = Vec::new();
+        // A frame a line: the page's tick, the native peer's as its packets said, and where
+        // the character stands.
+        let mut frames = Vec::new();
+        while native.try_wait().unwrap().is_none() {
+            assert!(
+                began.elapsed() < Duration::from_secs(MOST_S),
+                "the native peer did not end in {MOST_S} s:\n  {}",
+                told.join("\n  ")
+            );
+            let now = began.elapsed().as_secs_f64();
+            page.frame(now - last);
+            last = now;
+            told.extend(page.take_notices());
+            let state = run(&mut page, "net.state", json!({}));
+            let at = shown(&page, own);
+            frames.push(format!(
+                "{}:{}@{:.2},{:.2}",
+                state["tick"], state["links"][0]["known_tick"], at[0], at[2]
+            ));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let (report, said, _) = report(native);
+        assert_eq!(report["ended"], Value::Null, "{report}\n{said}");
+        let ended = shown(&page, own);
+        let tick = run(&mut page, "net.state", json!({}))["tick"]
+            .as_u64()
+            .expect("a tick");
+        assert!(
+            if paced {
+                apart(ended, reference) < 0.5
+            } else {
+                ended[2] < reference[2] - 1.0 && ended[0] > start[0] - 1.0
+            },
+            "paced {paced}: the character ended at {ended:?}, in the reference session at \
+             {reference:?} (the page at tick {tick}, the native {}); a frame a line, the \
+             page's tick, the native's as its packets said and where the character stands: \
+             {}\n  {}",
+            report["net"]["tick"],
+            frames.join(" "),
+            told.join("\n  ")
+        );
+    }
+}
