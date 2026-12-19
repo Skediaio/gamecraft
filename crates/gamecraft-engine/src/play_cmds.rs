@@ -1944,12 +1944,13 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let [ex, _, ez] = entity.position;
     // The record a further `sim.input` patches: the one stored on the simulation or, in a
     // session of peers, the newest this peer kept for the tick it is for.
-    let mut record = kept.unwrap_or_else(|| {
+    let base = kept.unwrap_or_else(|| {
         sim.input(id).cloned().unwrap_or(Input {
             yaw_deg: entity.rotation_y_deg,
             ..Input::default()
         })
     });
+    let mut record = base.clone();
     let facings = ["yaw_deg", "face", "face_entity"]
         .into_iter()
         .filter(|name| p.has(name))
@@ -2180,7 +2181,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             return Err(not_playing());
         };
         rollback
-            .queue_input(rollback.input_tick(tick_now), id, record.clone())
+            .queue_input(rollback.input_tick(tick_now), id, record.clone(), &base)
             .map_err(failed)?;
         record
     } else {

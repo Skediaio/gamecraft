@@ -170,8 +170,8 @@ pub struct Resimulation {
     pub ticks: u64,
 }
 
-/// What a peer counted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a peer counted (its `net.profile`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RollbackStats {
     /// The frames that stepped a tick.
     pub frames: u64,
@@ -506,13 +506,14 @@ impl Rollback {
     }
 
     /// Another peer joined the session, as the host heard its handshake: seat `seat` plays
-    /// `entities`, or else the seat-th character (the default every peer finds by itself).
+    /// `entities`, or else the seat-th character (the default every peer finds by itself);
+    /// the answer is what it plays.
     pub fn peer_joined(
         &mut self,
         seat: usize,
         entities: Option<Vec<EntityId>>,
         world: &World,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<EntityId>, String> {
         let Some(link) = self.links.get(seat) else {
             return Err(format!(
                 "seat {seat} is no seat of a session of {} peers",
@@ -540,8 +541,13 @@ impl Rollback {
         };
         for (other, link) in self.links.iter().enumerate() {
             if other != seat && link.entities.iter().any(|id| own.contains(id)) {
+                let taken = link
+                    .entities
+                    .iter()
+                    .find(|id| own.contains(id))
+                    .map_or_else(|| "a character".to_owned(), |id| format!("entity {id}"));
                 return Err(format!(
-                    "seat {seat} would play a character seat {other} plays; name other \
+                    "seat {seat} would play {taken}, which seat {other} plays; name other \
                      `entities`"
                 ));
             }
@@ -553,7 +559,7 @@ impl Rollback {
         link.joined = true;
         link.left = false;
         link.entities = own;
-        Ok(())
+        Ok(link.entities.clone())
     }
 
     /// Another peer left the session, as the host heard it: its characters keep their records,
@@ -584,6 +590,7 @@ impl Rollback {
         for_tick: u64,
         id: EntityId,
         record: Input,
+        base: &Input,
     ) -> Result<(), String> {
         if !self.owns(id) {
             let who = self
@@ -596,6 +603,13 @@ impl Rollback {
                  lists them under `own`",
                 self.seat
             ));
+        }
+        // A record that is what the tick would have anyway (`base`: the record the handler
+        // patched, kept for a later tick or stored in the simulation) is no change: the
+        // receiver steps the tick on the record of the tick before, as it does without a
+        // packet of it.
+        if &record == base {
+            return Ok(());
         }
         let tick_changes = self.own_changes.entry(for_tick).or_default();
         match tick_changes.iter_mut().find(|change| change.entity == id) {

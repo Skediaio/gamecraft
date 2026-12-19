@@ -107,6 +107,8 @@ struct Pair {
     walker: EntityId,
     /// The link to `a` (over which `b` sends), for frames the test puts in by hand.
     to_a: Shared,
+    /// The link to `b` (over which `a` sends), to see what `a` sent.
+    to_b: Shared,
 }
 
 impl Pair {
@@ -148,6 +150,7 @@ fn pair(profile: Profile, delay: u8, seed: u64) -> Pair {
         scout,
         walker,
         to_a,
+        to_b,
     }
 }
 
@@ -367,10 +370,15 @@ fn two_peers_over_a_loopback_end_on_the_hash_of_one_session_playing_both() {
                 // prediction and stepped again, and lost packets lose nothing.
                 assert!(counted(&p.a, "rollbacks") > 20, "{name}, seed {seed}: a");
                 assert!(counted(&p.b, "rollbacks") > 20, "{name}, seed {seed}: b");
-                assert!(counted(&p.a, "late_inputs") > 100, "{name}, seed {seed}: a");
+                assert!(counted(&p.a, "late_inputs") > 20, "{name}, seed {seed}: a");
+                assert!(counted(&p.b, "late_inputs") > 20, "{name}, seed {seed}: b");
                 assert!(
                     counted(&p.a, "resimulated_ticks") > 100,
                     "{name}, seed {seed}: a"
+                );
+                assert!(
+                    counted(&p.b, "resimulated_ticks") > 100,
+                    "{name}, seed {seed}: b"
                 );
             }
             // The links carried the packets, both ways.
@@ -543,4 +551,36 @@ fn frames_that_arrive_twice_or_out_of_order_are_stale_not_bad() {
         assert_eq!(counted(peer, "bad_packets"), 0);
         assert!(peer.state().unwrap()["desync"].is_null());
     }
+}
+
+#[test]
+fn a_frame_of_unchanged_input_is_a_small_packet() {
+    let (_, profile) = profiles().remove(0);
+    let mut p = pair(profile, 2, 1);
+    // A frame of `a` alone; what it sent is looked at on the wire and put back for `b`.
+    let frame_a = |p: &mut Pair| -> usize {
+        let (a, _) = records(1);
+        let mut input = a;
+        input["entity"] = json!(p.scout.0);
+        p.a.session_mut().run("sim.input", &input).unwrap();
+        p.now += 1;
+        p.a.frame(p.now).unwrap();
+        let bytes = p.to_b.receive(p.now).unwrap();
+        let decoded = gamecraft_net::decode(&bytes).unwrap();
+        eprintln!(
+            "{} bytes, {} ticks of records",
+            bytes.len(),
+            decoded.inputs.len()
+        );
+        p.to_b.put(bytes.clone());
+        bytes.len()
+    };
+    let first = frame_a(&mut p);
+    assert!(first < 600, "{first} bytes");
+    // `b` reads the first packet and acknowledges it.
+    p.b.frame(p.now).unwrap();
+    // The same input again: no change, so the packet carries no record once it is
+    // acknowledged.
+    let second = frame_a(&mut p);
+    assert!(second < 200, "{second} bytes");
 }

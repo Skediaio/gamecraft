@@ -1304,12 +1304,16 @@ impl Session {
     }
 
     /// Another peer joined the session, as the host heard its handshake: seat `seat` plays
-    /// `entities`, or else the `seat`-th character in id order ([`Rollback::peer_joined`]).
+    /// `entities`, or else the `seat`-th character in id order ([`Rollback::peer_joined`]);
+    /// the answer is what it plays.
     pub fn rollback_peer_joined(
         &mut self,
         seat: usize,
         entities: Option<Vec<EntityId>>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<EntityId>, String> {
+        if self.rollback.is_none() {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        }
         let world = self.live.as_ref().map(Sim::world);
         let Some(world) = world else {
             return Err("nothing plays: no session of peers is open".into());
@@ -1333,6 +1337,14 @@ impl Session {
     pub fn rollback_deliver(&mut self, peer: usize, packet: PeerPacket) {
         if let Some(rollback) = self.rollback.as_mut() {
             rollback.push_inbox(peer, packet);
+        }
+    }
+
+    /// Bytes came off a link that were not a peer's packet: counted as a bad one
+    /// ([`Rollback::refuse_packet`]). Nothing happens outside a session.
+    pub fn rollback_refuse_packet(&mut self) {
+        if let Some(rollback) = self.rollback.as_mut() {
+            rollback.refuse_packet();
         }
     }
 
