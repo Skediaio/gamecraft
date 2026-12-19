@@ -2581,11 +2581,22 @@ pub enum MenuOp {
     },
     /// Back to the menu this one was opened from; closes it when there was none.
     Back,
+    /// Press a declared action for the character the window plays (`for`: its id or name;
+    /// left out, the host chooses: the character a session of peers plays, else the first
+    /// character of the world). In the record as a tap of the action's key is (`sim.input`,
+    /// `actions` on), which a session of peers carries as every record does; the window's
+    /// next record turns it off, so a press is a tick.
+    Press {
+        /// The action's name, as a pack's controls file declares it.
+        action: String,
+        /// The character: an id or a name.
+        who: Option<Value>,
+    },
 }
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 15] = [
+    pub const OPS: [&'static str; 16] = [
         "resume",
         "hud",
         "language",
@@ -2601,6 +2612,7 @@ impl MenuOp {
         "open",
         "command",
         "back",
+        "press",
     ];
 
     /// Whether `command` is a command's id as the registry names one: letters, digits, `.`
@@ -2653,6 +2665,15 @@ impl MenuOp {
                 act
             }
             MenuOp::Back => json!({"op": "back"}),
+            MenuOp::Press { action, who } => {
+                let mut act = json!({"op": "press", "action": action});
+                if let Some(who) = who
+                    && let Value::Object(map) = &mut act
+                {
+                    map.insert("for".into(), who.clone());
+                }
+                act
+            }
         }
     }
 
@@ -2811,6 +2832,27 @@ impl MenuOp {
                 })
             }
             "back" => Ok(MenuOp::Back),
+            "press" => {
+                let action = text("action")?;
+                if !gamecraft_world::is_action_name(&action) {
+                    return Err(format!(
+                        "`action` is {action:?}; it is a declared action's name: 1 to {} \
+                         characters, a lowercase letter, then lowercase letters, digits and `_`",
+                        gamecraft_world::limits::MAX_ACTION_NAME_CHARS
+                    ));
+                }
+                let who = match map.get("for") {
+                    None | Some(Value::Null) => None,
+                    Some(value @ (Value::Number(_) | Value::String(_))) => Some(value.clone()),
+                    Some(other) => {
+                        return Err(format!(
+                            "`for` is {other}; it is the character's id or name, or null for \
+                             the one the window plays"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Press { action, who })
+            }
             other => Err(format!(
                 "`op` is {:?}; on a menu it is {}",
                 other.chars().take(40).collect::<String>(),
@@ -3823,7 +3865,57 @@ mod tests {
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
-        assert_eq!(MenuOp::OPS.len(), 15);
+        assert_eq!(MenuOp::OPS.len(), 16);
+        // A press: the action's name is checked as a declaration's is, the character is an id
+        // or a name or the window's own.
+        for (act, action, who) in [
+            (json!({"op": "press", "action": "again"}), "again", None),
+            (
+                json!({"op": "press", "action": "vote_yes", "for": 7}),
+                "vote_yes",
+                Some(json!(7)),
+            ),
+            (
+                json!({"op": "press", "action": "vote_yes", "for": "Scout"}),
+                "vote_yes",
+                Some(json!("Scout")),
+            ),
+            (
+                json!({"op": "press", "action": "again", "for": null}),
+                "again",
+                None,
+            ),
+        ] {
+            let got = MenuOp::from_params(act.as_object().unwrap()).unwrap();
+            assert_eq!(
+                got,
+                MenuOp::Press {
+                    action: action.to_owned(),
+                    who
+                },
+                "{act}"
+            );
+        }
+        let back = MenuOp::Press {
+            action: "again".to_owned(),
+            who: Some(json!(7)),
+        }
+        .to_value();
+        assert_eq!(back, json!({"op": "press", "action": "again", "for": 7}));
+        for (act, needle) in [
+            (json!({"op": "press"}), "`action` is needed"),
+            (
+                json!({"op": "press", "action": "Rematch"}),
+                "`action` is \"Rematch\"",
+            ),
+            (
+                json!({"op": "press", "action": "again", "for": [1]}),
+                "`for` is [1]",
+            ),
+        ] {
+            let why = MenuOp::from_params(act.as_object().unwrap()).unwrap_err();
+            assert!(why.contains(needle), "{act}: {why}");
+        }
         for (params, field) in [
             (json!({}), "op"),
             (json!({"op": "nope"}), "op"),

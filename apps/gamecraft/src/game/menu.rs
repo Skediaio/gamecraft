@@ -285,6 +285,13 @@ impl Game {
         if at_start && !self.session().is_playing() && opens_peers(act) {
             self.start();
         }
+        // A press of a declared action for the character this window plays: in its next
+        // record, as a tap of the action's key is (the host's own `sim.input` would be
+        // replaced by that record before the tick). For another character, or an action the
+        // controls do not have, the host's, which names what is wrong.
+        if let Some(answer) = self.press_on_menu(act) {
+            return answer;
+        }
         let was_serving = self.serving();
         let was_joined = self.net.joined();
         #[cfg(not(target_arch = "wasm32"))]
@@ -396,6 +403,32 @@ impl Game {
     /// Whether the menu asked the window to close (Quit), once.
     pub fn take_quit(&mut self) -> bool {
         self.session_mut().take_quit()
+    }
+
+    /// A `press` for this window's player (`game/menu.rs`): `Some` of the answer when the
+    /// window takes it, `None` when it is the host's. The answer is `ui.act`'s shape.
+    fn press_on_menu(&mut self, act: &Map<String, Value>) -> Option<Result<Value, String>> {
+        if act.get("op").and_then(Value::as_str) != Some("press") {
+            return None;
+        }
+        let action = act.get("action").and_then(Value::as_str)?;
+        let player = self.player()?;
+        match act.get("for") {
+            None | Some(Value::Null) => {}
+            Some(Value::Number(id)) if id.as_u64() == Some(player.0) => {}
+            _ => return None,
+        }
+        self.host.controls().action(action)?;
+        self.press_asked = Some((player, action.to_owned()));
+        let mut out = self.menu_state();
+        if let Value::Object(map) = &mut out {
+            map.insert("sent".into(), Value::Array(Vec::new()));
+            map.insert(
+                "press".into(),
+                serde_json::json!({"action": action, "for": player.0}),
+            );
+        }
+        Some(Ok(out))
     }
 
     /// What the menu shows, for a test or a tool: `ui.state`'s answer.
