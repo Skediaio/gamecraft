@@ -104,6 +104,7 @@ mod seat_eye;
 mod seat_weapons;
 mod seats;
 mod session;
+mod side_cmds;
 mod sight_water;
 mod skirmish;
 mod soft_ground;

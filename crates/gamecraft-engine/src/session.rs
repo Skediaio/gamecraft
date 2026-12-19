@@ -267,6 +267,7 @@ const MODULES: &[&[Registration]] = &[
     crate::ai_cmds::SPECS,
     crate::task_cmds::SPECS,
     crate::team_cmds::SPECS,
+    crate::side_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::road_junction_cmds::SPECS,

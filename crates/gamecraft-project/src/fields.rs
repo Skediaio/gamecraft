@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 24] = [
+pub(crate) const WORLD_KEYS: [&str; 25] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -48,6 +48,7 @@ pub(crate) const WORLD_KEYS: [&str; 24] = [
     "audio",
     "physics",
     "deformation",
+    "sides",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -325,6 +326,12 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     if let Some(layers) = &world.physics {
         map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
+    // How the sides stand to each other (`sides`, design/ai.md, *Sides*) is written only
+    // where the section says something, so a world without keeps its file; a pack's
+    // `world.json` adds a pair to a pack below's, merged side by side.
+    if !world.sides.is_empty() {
+        map.insert("sides".into(), to(serde_json::to_value(&world.sides))?);
+    }
     Ok(map)
 }
 
@@ -392,6 +399,44 @@ mod surfaces_tests {
         assert_eq!(
             world_fields(&own).unwrap()["surfaces"],
             serde_json::json!({"ice": {"friction": 0.2}})
+        );
+    }
+}
+
+#[cfg(test)]
+mod sides_tests {
+    use super::{parse_world, world_fields};
+    use gamecraft_world::{Relation, World};
+    use serde_json::json;
+
+    #[test]
+    fn a_world_s_sides_are_written_to_its_world_json_only_where_it_says_any() {
+        let plain = World::new("T", 1);
+        assert!(!world_fields(&plain).unwrap().contains_key("sides"));
+        let mut own = World::new("T", 1);
+        own.sides.set("blue", "red", Relation::Friend);
+        own.sides.default = Relation::Neutral;
+        assert_eq!(
+            world_fields(&own).unwrap()["sides"],
+            json!({"default": "neutral", "pairs": {"blue": {"red": "friend"}}})
+        );
+        // A world.json may hold the key, and a world of the file keeps its sides, as a pack's
+        // file adds a pair to a pack below's.
+        let read = parse_world(
+            r#"{"gamecraft_world": 1, "name": "T", "sides": {"pairs": {"red": {"blue": "enemy"}}}}"#,
+            "world.json",
+        )
+        .unwrap();
+        assert_eq!(read["sides"], json!({"pairs": {"red": {"blue": "enemy"}}}));
+        let world = World::from_json(&format!(
+            r#"{{"gamecraft": 1, "name": "T", "seed": 1, "sides": {}}}"#,
+            read["sides"]
+        ))
+        .unwrap();
+        assert_eq!(
+            world_fields(&world).unwrap()["sides"],
+            json!({"pairs": {"blue": {"red": "enemy"}}}),
+            "written once, the side that sorts first first"
         );
     }
 }

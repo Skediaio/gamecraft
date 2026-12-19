@@ -104,7 +104,11 @@ world's `sheets` table: an image of a pack cut into frames), sprites (`sprite` c
 frame of a sheet on a quad at the entity's pose, or a flip-book on the clock of the picture) and
 tile maps (`tilemap` components: a grid of cells each showing a frame, the entity its frame;
 decoration the simulation never sees, drawn by VisionCraft's sprite and tile pass;
-`design/sprites.md`), attachments (models mounted on a model's named sockets: a tree on the
+`design/sprites.md`), the sides (a `sides` section: how two sides stand to each other, `friend`,
+`neutral` or `enemy`, each pair once and a default for the pairs not named; written only when
+a pair or another default than `enemy` is set, so every world without it reads and hashes as
+before; the simulation reads it through `World::relation`, `side.relation` sets it on the
+document and on a running world; `design/ai.md`, *Sides*), attachments (models mounted on a model's named sockets: a tree on the
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`;

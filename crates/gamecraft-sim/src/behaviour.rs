@@ -4,9 +4,13 @@
 //! Before the characters move, every character with a behaviour that is not down and not taken
 //! over by an agent (`sim.input`, until `sim.release`) decides, in id order:
 //!
-//! - **Enemies.** The characters it [sees](crate::perception) whose team is set and differs
-//!   from its own (set) team, and that are not down; the nearest counts (the lowest id on a
-//!   tie). A character's team is its behaviour's `team`, or the name in a tag `team:<name>`.
+//! - **Enemies.** The characters it [sees](crate::perception) whose side stands to its own as
+//!   `enemy`, and that are not down; the nearest counts (the lowest id on a tie). A
+//!   character's side is its behaviour's `team`, or the name in a tag `team:<name>`
+//!   ([`team_of`]); how two sides stand to each other is the world's `sides` section
+//!   ([`stand_of`], `gamecraft_world::World::relation`), and a world that says nothing keeps
+//!   the rule every world had: two sides are enemies, a side is its own friend, and a
+//!   character without a side is nobody's friend and nobody's enemy.
 //! - **Alert.** On first seeing an enemy it stands, turns to it and waits `reaction_s`; then it
 //!   **engages**: within `engage_range_m` it stands, aims at the enemy's chest (allowing for
 //!   the drop of its launcher's projectile over the distance, as in a vacuum, from its bore,
@@ -111,7 +115,7 @@ use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
 use gamecraft_world::statemachine::{self, ClipPlay, Clips, Instance, Machine};
 use gamecraft_world::{
     Behaviour, BehaviourMode, Entity, EntityId, FireMode, HeightField, Launcher, LinkKind,
-    WalkStyle, World,
+    Relation, WalkStyle, World,
 };
 use serde::Serialize;
 
@@ -720,7 +724,7 @@ impl Brain {
 impl GraphRun {
     /// Puts the run in the first state that does `doing`, as if it entered it on the step
     /// before: a base state that follows the mode.
-    fn enter(&mut self, doing: Doing) {
+    pub(crate) fn enter(&mut self, doing: Doing) {
         if let Some(state) = state_doing(&self.machine, doing) {
             self.instance = Instance::in_state(state);
             self.fed = statemachine::Params::defaults(&self.machine);
@@ -728,19 +732,42 @@ impl GraphRun {
     }
 }
 
-/// A character's team: its behaviour's team, else the name of its first `team:` tag; `None`
-/// when empty or absent.
+/// A character's side, as the simulation always called it: its behaviour's team, else the
+/// name of its first `team:` tag; `None` when empty or absent
+/// ([`Entity::side`](gamecraft_world::Entity::side)).
 pub fn team_of(e: &Entity) -> Option<&str> {
-    let from_behaviour = e
-        .behaviour()
-        .map(|b| b.team.as_str())
-        .filter(|t| !t.is_empty());
-    from_behaviour.or_else(|| {
-        e.tags()
-            .iter()
-            .find_map(|t| t.strip_prefix(TEAM_TAG_PREFIX))
-            .filter(|t| !t.is_empty())
-    })
+    e.side()
+}
+
+/// How two characters stand to each other by their sides: `enemy`, `friend` or neither, as
+/// the world says of their sides ([`World::relation`](gamecraft_world::World::relation); a
+/// side is its own friend). A character without a side stands to everyone, and everyone to
+/// it, as [`Relation::Neutral`].
+pub fn stand_of(world: &World, a: &Entity, b: &Entity) -> Relation {
+    match (team_of(a), team_of(b)) {
+        (Some(mine), Some(theirs)) => world.relation(mine, theirs),
+        _ => Relation::Neutral,
+    }
+}
+
+/// Whether `other` is an enemy of a character of side `mine`: of a side itself, that stands
+/// to `mine` as [`Relation::Enemy`].
+pub(crate) fn enemy_of(world: &World, mine: &str, other: &Entity) -> bool {
+    team_of(other).is_some_and(|theirs| world.relation(mine, theirs) == Relation::Enemy)
+}
+
+/// Whether `other` is a friend of a character of side `mine`: of the same side, or of one
+/// that stands to it as [`Relation::Friend`].
+pub(crate) fn friend_of(world: &World, mine: &str, other: &Entity) -> bool {
+    team_of(other).is_some_and(|theirs| world.relation(mine, theirs) == Relation::Friend)
+}
+
+/// Whether a near miss of `shooter` has `me` know it: `me` is of a side, and `shooter` is no
+/// friend of its side. An enemy is known so, and whoever else fires close (a neutral: known,
+/// though never engaged unless an enemy); a friend's shot near a friend is no reason to know
+/// it, and a character without a side knows nobody.
+pub(crate) fn near_miss_is_known(world: &World, me: &Entity, shooter: &Entity) -> bool {
+    team_of(me).is_some() && stand_of(world, me, shooter) != Relation::Friend
 }
 
 /// The yaw (degrees, counter-clockwise from north) that faces from `from` to `to`; `None`
@@ -932,7 +959,7 @@ impl Mind<'_> {
             if other.id == self.me.id || other.is_down() {
                 continue;
             }
-            if team_of(other).is_none_or(|t| t == mine) {
+            if !enemy_of(self.world, mine, other) {
                 continue;
             }
             if !sees(&self.sight(), self.me, other) {
@@ -960,7 +987,7 @@ impl Mind<'_> {
                 if other.id == self.me.id || other.is_down() {
                     return None;
                 }
-                if team_of(other).is_none_or(|t| t == mine) {
+                if !enemy_of(self.world, mine, other) {
                     return None;
                 }
                 sight_of(&self.sight(), self.me, other).map(|visibility| (other, visibility))
@@ -1064,7 +1091,7 @@ impl Mind<'_> {
             if e.id == self.me.id || e.character().is_none() || e.is_down() {
                 continue;
             }
-            if team_of(e) != Some(team_of_me) {
+            if !friend_of(self.world, team_of_me, e) {
                 continue;
             }
             out.push([e.position[0], e.position[2]]);
@@ -1985,7 +2012,7 @@ impl Mind<'_> {
             let Some(e) = self.world.entity(other) else {
                 continue;
             };
-            if e.character().is_none() || e.is_down() || team_of(e) != Some(mine) {
+            if e.character().is_none() || e.is_down() || !friend_of(self.world, mine, e) {
                 continue;
             }
             let posture = self.posture(other);

@@ -165,6 +165,7 @@ pub mod road;
 mod scale;
 mod scenario;
 pub mod sculpt;
+mod sides;
 pub mod sky;
 pub mod sound;
 mod sprite;
@@ -336,6 +337,7 @@ pub use sculpt::{
     LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule, TerrainEdit,
     TerrainLayer, TerrainLayerMaterial, is_terrain_layer_name,
 };
+pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};

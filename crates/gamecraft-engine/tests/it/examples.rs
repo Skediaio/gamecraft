@@ -557,6 +557,39 @@ fn session_with_team(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs two sides: the example world has none (giving it one would
+/// change its hash), so they run on the example world with Scout tagged `team:blue` and a
+/// character `Raider` tagged `team:red` beside it added to the document before the session
+/// starts, which is no undo step.
+const NEEDS_SIDES: &str = "side.";
+
+fn session_with_sides(playing: bool) -> Session {
+    use gamecraft_world::{Character, Component, EntityDraft, EntityId, Tags};
+    let mut world = example().document().clone();
+    let scout = world.entity_mut(EntityId(3)).unwrap();
+    scout.set_component(Component::Tags(Tags {
+        tags: vec!["team:blue".into()],
+    }));
+    world
+        .add_entity(EntityDraft {
+            name: "Raider".into(),
+            position: [4.0, 0.0, -3.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Tags(Tags {
+                    tags: vec!["team:red".into()],
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a container with an item in it (`common::with_inventory`).
 const NEEDS_INVENTORY: &str = "inventory.";
 
@@ -733,6 +766,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_TEAM) && name != "team.add" {
         session_with_team(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_SIDES) {
+        session_with_sides(scope == Scope::Play)
     } else if NEEDS_SEATS.contains(&name) {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
     } else if NEEDS_MOUNT.contains(&name) {

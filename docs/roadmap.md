@@ -192,7 +192,7 @@ drawn with VisionCraft's renderer.
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
-| `gamecraft-engine`: session, command specs, world commands on the document and on a running world, queries, undo, play commands | done 2026-11-18; `edit.undo` and `edit.redo` are the engine's own commands since 2026-12-11, with `steps`, and the answer names the commands that went (`edit_cmds.rs`) |
+| `gamecraft-engine`: session, command specs, world commands on the document and on a running world, queries, undo, play commands | done 2026-11-18; `edit.undo` and `edit.redo` are the engine's own commands since 2026-12-11, with `steps`, and the answer names the commands that went (`edit_cmds.rs`); `side.relation` sets how two sides stand to each other since 2026-12-19, on the document and on a running world (`side_cmds.rs`) |
 | `gamecraft-render`: terrain, shapes, plants, sky and weather through VisionCraft; PNG out | done 2026-11-18 |
 | `gamecraft-automation`: JSON lines, MCP, host commands (`file.*`, `view.render`; `edit.undo` and `edit.redo` were host commands until they moved into the engine, 2026-12-11) | done 2026-11-18 |
 | `gamecraft-cli`: `run`, `play`, `info`, `render`, `commands`, `new`, `serve`, `mcp` (`docs/guide/command-line.md`) | done 2026-11-18 |
@@ -364,7 +364,9 @@ quick moves and the foot line) and fixed what its review found: the left panel s
 rows do not fit, by the wheel over it and with the focus ring, so that an inspector with a
 queue keeps Stance and Group reachable; the head's buttons are as tall as the band's chips and
 stand apart; and a relation of two sides names both with their swatches, shortly where the
-pair is long, and is never cut.
+pair is long, and is never cut. Since 2026-12-19 how two sides stand to each other is data of
+the world (`sides`, `side.relation`, `design/ai.md`, *Sides*), and the relation rows of the
+sides panel are segmented controls that send the command, on a running world too.
 
 Scenarios, and the game master who steers them.
 

@@ -471,6 +471,27 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "side.relation" {
+            // Its example names two sides the example world has not (tests/examples.rs gives
+            // it Scout of blue and a Raider of red): they get them while playing.
+            let scout = s
+                .current_world()
+                .entities()
+                .find(|e| e.name == "Scout")
+                .unwrap()
+                .id;
+            s.run(
+                "entity.set_component",
+                &json!({"id": scout.0, "component": {"type": "behaviour", "mode": "idle", "team": "blue"}}),
+            )
+            .unwrap();
+            s.run(
+                "entity.add",
+                &json!({"name": "Raider", "position": [4.0, 0.0, -3.0], "components": [
+                    {"type": "character"}, {"type": "tags", "tags": ["team:red"]}]}),
+            )
+            .unwrap();
+        }
         if name == "script.remove" {
             s.run(
                 "script.add",
