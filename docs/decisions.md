@@ -1667,6 +1667,11 @@ placed on a hillside at anything but the lowest ground floats over its low corne
   of as out of a tipped box (the facets of the placed hull), what the navigation raster takes
   as the upright prism around the turned corners, and what the spatial index boxes around the
   corners of both caps. Upright, every cut, solid and collider is built as before, to the bit.
+  Below a parent the rule does not hold either (2026-12-19): the simulation carries a child
+  in its parent's frame, orientation included, so a lantern's iron frame is written with the
+  tilt of the body it belongs to while it is carried, and a document with it must still be
+  one the engine reads (Kindle Isle's round could not be saved at its midpoint: `sim.save`
+  refused the frame for a thousandth of a degree of pitch).
 - **`base: "terrain"`: the bottom follows the ground under each corner, the roof stays at
   `height_m`, the walls stay vertical.** A sheared prism: each wall runs from its corner's
   bottom, the ground there less the entity's base, up to the roof. Chosen over tilting the

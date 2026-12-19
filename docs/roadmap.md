@@ -1108,7 +1108,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
     holds another is refused naming its field), read whichever way round they are written and
     stored the one way round (one given the other way is reversed; `entity.add` says so in
-    `notes`); a prism without a `body` stands upright. Characters are pushed out by its walls and
+    `notes`); a prism without a `body` stands upright unless it is below a parent, which
+    tilts it as it carries it (2026-12-19). Characters are pushed out by its walls and
     round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
     courtyard measures the wall it is in), a line of sight and a projectile meet it, the
     physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster

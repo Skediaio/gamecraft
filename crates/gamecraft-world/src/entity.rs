@@ -1133,8 +1133,12 @@ impl Entity {
         }
         // A prism that stands still stands upright too: its walls are met and drawn as
         // vertical planes over its outline. A box, a sphere or a cylinder can be tilted, and
-        // a rigid prism is tilted by the physics as it tumbles (its hull is what is met).
-        if self.body().is_none()
+        // a rigid prism is tilted by the physics as it tumbles (its hull is what is met). A
+        // prism below a parent is tilted as its parent carries it (the simulation places a
+        // child in its parent's frame, orientation included: a lantern's frame in somebody's
+        // hands), so the rule holds for a prism of its own only.
+        if self.parent.is_none()
+            && self.body().is_none()
             && self
                 .shape()
                 .is_some_and(|shape| shape.kind == crate::ShapeKind::Prism)
@@ -1145,7 +1149,8 @@ impl Entity {
                 if pitch { "pitch_deg" } else { "roll_deg" },
                 if pitch { self.pitch_deg } else { self.roll_deg },
                 "a prism stands upright: its pitch and its roll are 0 (a box, a sphere or a \
-                 cylinder can be tilted, and a prism with a `body` is tilted as it tumbles)",
+                 cylinder can be tilted, a prism with a `body` is tilted as it tumbles, and a \
+                 prism below a parent as its parent is)",
             ));
         }
         self.scale.validate(ctx)?;
