@@ -445,8 +445,12 @@ the session when every seat is taken or `START_WAIT_TICKS` (600) passed since th
 holding the start while a connection that said no hello yet may still say it
 (`HELLO_WAIT_TICKS`). A hello of another world, build, delay or number of peers, a taken seat
 or a blank name is refused with a sentence, and a connection that is no peer's (a server
-client's, garbage) is refused and counted. The relay forwards packets as they are and nothing
-else; `faults` gives its links a latency, a jitter, a loss and a duplication in the tests.
+client's, garbage) is refused and counted. A seated peer that says hello again, or sends a
+frame that is no message, is refused with a sentence and told left to the others, as a peer
+that closed its connection is; a packet of a tick far ahead, a record of a character the
+sender does not play or a record beyond its delay is counted and dropped by the receiver. The
+relay forwards packets as they are and nothing else; `faults` gives its links a latency, a
+jitter, a loss and a duplication in the tests.
 
 **A peer's end** is `PeerSession` (`crates/gamecraft-net/src/rollback.rs`, module `session`)
 over one `SocketLink`: the hello, the welcome, the start, the `Joined` and `Left` of the

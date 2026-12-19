@@ -432,6 +432,154 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
     );
 }
 
+/// A connection that said a right hello and then sends what no peer sends: bytes that are
+/// no message, a frame that is no message, a packet of a tick far ahead, a record of a
+/// character it does not play, a record beyond its delay, a packet for a seat that is not,
+/// a frame too long, and a hello again. The relay counts what it drops, refuses the
+/// connection with a sentence, and the other peer counts what was forwarded and plays on:
+/// never a panic.
+#[test]
+fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_other_plays_on() {
+    use gamecraft_engine::rollback::PeerPacket;
+    use gamecraft_net::relay::Message;
+    use gamecraft_net::{MAX_PACKET_BYTES, engine, fingerprint};
+
+    let world = walkers();
+    let mut relay = Relay::bind("127.0.0.1:0", 3).unwrap();
+    relay.start_wait(20);
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    let mut rogue = SocketLink::connect(&relay.url(), 5).unwrap();
+    let ana = entity(&world, "ana");
+    let ben = entity(&world, "ben");
+    rogue
+        .send(
+            1,
+            Message::Hello {
+                engine: engine(),
+                fingerprint: fingerprint(&world),
+                seat: 1,
+                peers: 3,
+                input_delay_ticks: 2,
+                entities: Some(vec![ben]),
+                name: "rogue".into(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    // The packet of a peer that steps with the other and says nothing: its inputs are final
+    // through its tick, so the other steps on its predictions.
+    let quiet = |tick: u64| {
+        Message::To {
+            seat: 0,
+            packet: PeerPacket {
+                tick,
+                final_tick: tick,
+                ack: tick,
+                inputs: Vec::new(),
+                confirmed: None,
+            },
+        }
+        .encode()
+        .unwrap()
+    };
+    // A packet with what a hostile peer would put in it, to seat 0 or to no seat.
+    let hostile = |tick: u64, inputs: Value, to: u8| {
+        let packet: PeerPacket = serde_json::from_value(json!({
+            "tick": tick, "final_tick": tick, "ack": tick, "inputs": inputs, "confirmed": null
+        }))
+        .unwrap();
+        Message::To { seat: to, packet }.encode().unwrap()
+    };
+    let record = |tick: u64, who: EntityId| json!([{"tick": tick, "records": [{"entity": who.0, "input": {}}]}]);
+    let mut hostile_frames = vec![
+        vec![0xff, 0x00, 0x7f, 0x80, 0x01],
+        br#"{"type": "nope", "x": 1}"#.to_vec(),
+        hostile(1_000_000, json!([]), 0),
+        // The two records need the other's tick: made when they are sent.
+        Vec::new(),
+        Vec::new(),
+        hostile(20, json!([]), 7),
+        vec![b' '; MAX_PACKET_BYTES + 1],
+        br#"{"type": "to", "seat": 0, "packet": {"tick""#.to_vec(),
+        Message::Hello {
+            engine: engine(),
+            fingerprint: fingerprint(&world),
+            seat: 1,
+            peers: 3,
+            input_delay_ticks: 2,
+            entities: Some(vec![ben]),
+            name: "rogue".into(),
+        }
+        .encode()
+        .unwrap(),
+    ];
+    let mut said = Vec::new();
+    let mut sent = 0;
+    for now in 1..=300 {
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        // Once the session runs, one hostile frame a frame between the quiet packets: the
+        // rogue says it stepped to the other's tick, so the other goes on stepping.
+        if a.peer.running() && sent < hostile_frames.len() {
+            let tick = a.tick();
+            let _ = rogue.send(now, quiet(tick));
+            if sent == 0 {
+                hostile_frames[3] = hostile(tick, record(tick, ana), 0);
+                hostile_frames[4] = hostile(tick, record(tick + 1000, ben), 0);
+            }
+            let _ = rogue.send(now, hostile_frames[sent].clone());
+            sent += 1;
+        }
+        a.frame(now);
+        let _ = rogue.receive(now);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if sent == hostile_frames.len() && a.tick() >= 40 {
+            break;
+        }
+    }
+    assert_eq!(
+        sent,
+        hostile_frames.len(),
+        "the session did not start; {said:?}"
+    );
+    // The other peer: never a panic, never an end, what was forwarded counted, and the
+    // rogue's seat told left once the relay refused it.
+    let state = a.state();
+    assert_eq!(state["phase"], "running", "{state}");
+    assert!(a.peer.ended().is_none(), "{state}");
+    a.refused_nothing("a");
+    assert!(
+        state["bad_packets"].as_u64().unwrap() >= 3,
+        "the peer counted what the rogue sent: {state}"
+    );
+    assert!(state["desync"].is_null(), "{state}");
+    let links = state["links"].as_array().unwrap();
+    let rogue_link = links
+        .iter()
+        .find(|link| link["seat"] == 1)
+        .expect("the rogue's link");
+    assert_eq!(rogue_link["left"], true, "{state}");
+    assert!(a.tick() >= 40, "{state}");
+    // The relay: the frames that were no message or out of turn counted, the connection
+    // refused with its sentence, the packet to no seat undeliverable.
+    let relay_state = relay.state_json();
+    assert!(
+        relay_state["bad_packets"].as_u64().unwrap() >= 3,
+        "{relay_state}"
+    );
+    assert_eq!(relay_state["refused"], 1, "{relay_state}");
+    assert!(
+        relay_state["undeliverable"].as_u64().unwrap() >= 1,
+        "{relay_state}"
+    );
+    assert!(
+        said.iter().any(|line| line.contains("said it twice")),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn a_peer_whose_relay_is_a_server_is_told_so_and_ends() {
     // A server (`serve --net`) is not a relay: it says nothing to a hello, and the peer ends

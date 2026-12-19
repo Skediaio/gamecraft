@@ -887,7 +887,22 @@ impl Relay {
                 seat: Some(seat),
                 reason,
             });
+            // A peer the others knew is told left to them, as one that left is: else they
+            // wait at the barrier for a seat that is gone.
+            if !peer.joining {
+                self.tell_left(seat, events);
+            }
         }
+    }
+
+    /// Tells every other peer that `seat` left (it did, or it was refused), and says so.
+    fn tell_left(&mut self, seat: u8, events: &mut Vec<Event>) {
+        let told = Message::Left { seat }.encode().unwrap_or_default();
+        let others: Vec<u8> = self.peers.keys().copied().collect();
+        for other in others {
+            self.send_to(other, told.clone());
+        }
+        events.push(Event::Left { seat });
     }
 
     /// The peer `seat`'s connection ended: the others are told.
@@ -895,12 +910,7 @@ impl Relay {
         if let Some(mut peer) = self.peers.remove(&seat) {
             peer.link.close();
             if !peer.joining {
-                let told = Message::Left { seat }.encode().unwrap_or_default();
-                let others: Vec<u8> = self.peers.keys().copied().collect();
-                for other in others {
-                    self.send_to(other, told.clone());
-                }
-                events.push(Event::Left { seat });
+                self.tell_left(seat, events);
             }
         }
     }
