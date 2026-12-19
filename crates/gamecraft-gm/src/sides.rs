@@ -11,6 +11,7 @@ use crate::attributes::{Control, Row, english, side_of};
 use crate::{Ctx, Gm};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::overlay::{Hue, Outline};
+use gamecraft_render::panel;
 use serde_json::{Value, json};
 
 /// A side of the world as the panel lists it.
@@ -94,6 +95,12 @@ pub(crate) fn controls(
             .clone()
             .unwrap_or_else(|| texts.text("gm.side.none", &[]))
     };
+    // A side's short name, for a relation row too narrow for both names and their relation:
+    // no side's short word, else the first word of its name.
+    let said_short = |side: &Side| match &side.name {
+        Some(name) => name.split_whitespace().next().unwrap_or(name).to_owned(),
+        None => texts.text("gm.side.none_short", &[]),
+    };
     let mut rows: Vec<Row> = sides
         .iter()
         .map(|side| Row {
@@ -128,6 +135,19 @@ pub(crate) fn controls(
                     texts.text("gm.row.relation", &args),
                     texts.text(relation, &[]),
                 );
+                // The panel draws the pair as two swatches and their names, never cut: the
+                // sides' short names where the pair is long (`panel::Control::Relation`). The
+                // console's line and the hint say the pair as the language does.
+                let mark = |side: &Side| panel::SideMark {
+                    name: said(side),
+                    short: said_short(side),
+                    hue: side.hue,
+                    outline: side.outline,
+                };
+                row.control = Some(Control::Relation {
+                    first: mark(a),
+                    second: mark(b),
+                });
                 row.hint = Some(texts.text("gm.foot.relation", &args));
                 rows.push(row);
             }

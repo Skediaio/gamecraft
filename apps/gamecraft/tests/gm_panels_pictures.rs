@@ -738,8 +738,35 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
             outline: Outline::Triangle
         }
     );
+    // A relation is drawn as its two sides, each a swatch with its name (batch19); no side,
+    // whose name is long, shortly where the row is narrow.
     let relation = row_of(&game, "blue and red", "enemies");
-    assert_eq!(control(&relation), panel::Control::Readout);
+    assert_eq!(
+        control(&relation),
+        panel::Control::Relation {
+            first: panel::SideMark {
+                name: "blue".into(),
+                short: "blue".into(),
+                hue: Hue::Friend,
+                outline: Outline::Round
+            },
+            second: panel::SideMark {
+                name: "red".into(),
+                short: "red".into(),
+                hue: Hue::Foe,
+                outline: Outline::Lozenge
+            }
+        }
+    );
+    let long = row_of(&game, "blue and no side", "neutral");
+    assert!(
+        matches!(
+            &control(&long),
+            panel::Control::Relation { second, .. } if second.short == "none"
+        ),
+        "{:?}",
+        control(&long)
+    );
     draw(&mut game, &mut view);
     let sides = read_back(&device, &queue, &texture);
     save("gm-panels-sides.png", &sides);
@@ -764,6 +791,27 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
     assert_eq!(
         foot(&game),
         "blue and red: a rule of the simulation; no command changes it yet."
+    );
+    // A click on it changes nothing: a relation is the simulation's.
+    let selection = game
+        .game_master()
+        .unwrap()
+        .selection()
+        .entities(game.session().current_world())
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    let [rx, ry] = relation.area.centre();
+    click_at(&mut game, [f64::from(rx), f64::from(ry)]);
+    frames(&mut game, 2);
+    assert!(changes(&game, before).is_empty());
+    assert_eq!(
+        game.game_master()
+            .unwrap()
+            .selection()
+            .entities(game.session().current_world())
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        selection
     );
     let [x, y] = red_row.area.centre();
     game.cursor(f64::from(x), f64::from(y), SIZE[0], SIZE[1]);

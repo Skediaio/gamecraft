@@ -387,6 +387,7 @@
     "gm.status.done": "gedaan",
     "gm.status.failed": "mislukt",
     "gm.journal.entity.set.name": "hernoemd naar `{name}`",
-    "gm.take_back.playing": "De wereld speelt: een wijziging aan een bediening wordt nu niet ongedaan gemaakt, alleen plaatsen, verplaatsen, draaien en verwijderen wel."
+    "gm.take_back.playing": "De wereld speelt: een wijziging aan een bediening wordt nu niet ongedaan gemaakt, alleen plaatsen, verplaatsen, draaien en verwijderen wel.",
+    "gm.side.none_short": "geen"
   }
 }

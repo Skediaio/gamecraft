@@ -1213,6 +1213,10 @@ impl Gm {
                 hue: *hue,
                 outline: *outline,
             },
+            Some(Typed::Relation { first, second }) => panel::Control::Relation {
+                first: first.clone(),
+                second: second.clone(),
+            },
             Some(Typed::Field { .. }) => panel::Control::Field {
                 caret: match &self.screen.editing {
                     Some(editing) if editing.row == at => Some(editing.caret),
@@ -1694,6 +1698,7 @@ mod tests {
     use gamecraft_engine::Session;
     use gamecraft_engine::controls::Input;
     use gamecraft_render::Camera;
+    use gamecraft_render::overlay::{Hue, Outline};
     use gamecraft_world::{
         Character, Component, EntityDraft, Prefab as WorldPrefab, Shape, Terrain, TerrainSource,
     };
@@ -4160,7 +4165,6 @@ mod tests {
             ]
         );
         use crate::attributes::Control as Typed;
-        use gamecraft_render::overlay::{Hue, Outline};
         let drawn = |gm: &Gm, session: &Session, label: &str| {
             control_of(gm, session, &id_of(gm, session, label)).2
         };
@@ -4189,9 +4193,13 @@ mod tests {
             &rows.iter().find(|r| r.label == "blue").unwrap().control,
             Some(Typed::Side { side, .. }) if side.as_deref() == Some("blue")
         ));
+        // A relation is drawn as its two sides, each a swatch with its name (batch19).
         assert_eq!(
             drawn(&gm, &session, "blue and red"),
-            panel::Control::Readout
+            relation(
+                ("blue", "blue", Hue::Friend, Outline::Round),
+                ("red", "red", Hue::Foe, Outline::Lozenge)
+            )
         );
         assert_eq!(
             rows.iter()
@@ -4230,6 +4238,229 @@ mod tests {
         assert!(
             lines.iter().any(|line| line.starts_with("Sides (")),
             "{lines:?}"
+        );
+    }
+
+    /// A relation of two sides as the panel draws it: each with its name, its short name and
+    /// the badges' colour and outline.
+    fn relation(
+        first: (&str, &str, Hue, Outline),
+        second: (&str, &str, Hue, Outline),
+    ) -> panel::Control {
+        let mark = |(name, short, hue, outline): (&str, &str, Hue, Outline)| panel::SideMark {
+            name: name.into(),
+            short: short.into(),
+            hue,
+            outline,
+        };
+        panel::Control::Relation {
+            first: mark(first),
+            second: mark(second),
+        }
+    }
+
+    /// The sides panel open over the window's Scout (of blue), Sentry (of red), a wanderer
+    /// without a side and a second of blue.
+    fn sides_scene() -> (Gm, Session) {
+        let (mut gm, mut session) = directing();
+        let of = |session: &Session, name: &str| {
+            session
+                .current_world()
+                .entities()
+                .find(|e| e.name == name)
+                .unwrap()
+                .id
+        };
+        let (scout, sentry) = (of(&session, "Scout"), of(&session, "Sentry"));
+        for (id, team) in [(scout, "blue"), (sentry, "red")] {
+            session
+                .run(
+                    "entity.set_component",
+                    &json!({"id": id.0, "component": {"type": "behaviour", "mode": "idle", "team": team}}),
+                )
+                .unwrap();
+        }
+        for (name, x, team) in [("Wanderer", 9.0, ""), ("Alpha 2", 12.0, "blue")] {
+            let components = if team.is_empty() {
+                json!([{"type": "character"}])
+            } else {
+                json!([{"type": "character"}, {"type": "behaviour", "mode": "idle", "team": team}])
+            };
+            session
+                .run(
+                    "entity.add",
+                    &json!({"name": name, "at": [x, 0.0], "components": components}),
+                )
+                .unwrap();
+        }
+        gm.set_players_side(Some(scout));
+        key(&mut gm, &mut session, Command::PanelSides);
+        frame(&mut gm, &mut session, 0.1);
+        (gm, session)
+    }
+
+    #[test]
+    fn a_relation_names_its_sides_with_their_swatches_and_shortly_where_the_pair_is_long() {
+        let (mut gm, mut session) = sides_scene();
+        let drawn = |gm: &Gm, session: &Session, label: &str| {
+            control_of(gm, session, &id_of(gm, session, label)).2
+        };
+        let (blue, red, none) = (
+            ("blue", "blue", Hue::Friend, Outline::Round),
+            ("red", "red", Hue::Foe, Outline::Lozenge),
+            ("no side", "none", Hue::Objective, Outline::Triangle),
+        );
+        assert_eq!(drawn(&gm, &session, "blue and red"), relation(blue, red));
+        assert_eq!(
+            drawn(&gm, &session, "blue and no side"),
+            relation(blue, none)
+        );
+        assert_eq!(drawn(&gm, &session, "red and no side"), relation(red, none));
+        // The typed row and the console's line say the pair as the language does: the row's
+        // sentence and its hint are not the panel's drawing.
+        let rows = gm.panel_rows(session.current_world());
+        let pair = rows
+            .iter()
+            .find(|r| r.label == "blue and no side")
+            .expect("the relation");
+        assert!(matches!(
+            &pair.control,
+            Some(crate::attributes::Control::Relation { first, second })
+                if first.name == "blue" && second.short == "none"
+        ));
+        assert_eq!(pair.line(false), "  blue and no side: neutral");
+        assert_eq!(
+            pair.hint(&session.texts()),
+            "blue and no side: a rule of the simulation; no command changes it yet."
+        );
+        // On the screen, at 960 x 540 and 640 x 360 and with the text twice as tall, every
+        // relation is one or two whole lines of a control, its swatches inside its row, the
+        // second after the first.
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            for scale in [1.0, 2.0] {
+                gm.set_text_scale(scale);
+                let left_panel = |gm: &Gm, session: &Session| {
+                    screen_at(gm, session, size)
+                        .panels
+                        .into_iter()
+                        .find(|p| !p.title.is_empty())
+                        .expect("the sides panel")
+                };
+                let relations = |left: &gamecraft_render::panel::Panel| {
+                    left.rows
+                        .iter()
+                        .filter(|r| r.text.contains(" and "))
+                        .count()
+                };
+                // Under the fold the panel scrolls (the wheel over it brings the relations
+                // into view); what is shown is checked.
+                if relations(&left_panel(&gm, &session)) == 0 {
+                    let [x, y] = left_panel(&gm, &session).area.centre();
+                    cursor_in(&mut gm, &mut session, [f64::from(x), f64::from(y)], size);
+                    for _ in 0..16 {
+                        send(&mut gm, &mut session, Event::Wheel(false));
+                        if relations(&left_panel(&gm, &session)) > 0 {
+                            break;
+                        }
+                    }
+                }
+                let left = left_panel(&gm, &session);
+                let mut shown = 0;
+                for label in ["blue and red", "blue and no side", "red and no side"] {
+                    let Some(row) = left.rows.iter().find(|r| r.text == label) else {
+                        continue;
+                    };
+                    shown += 1;
+                    let PanelRowKind::Control { control, .. } = &row.kind else {
+                        panic!("{label} is not a control");
+                    };
+                    let lines = panel::control_lines(
+                        row.area.w,
+                        left.caps,
+                        &row.text,
+                        &row.detail,
+                        control,
+                    );
+                    let laid = (row.area.h + left.caps * 0.08) / (panel::CONTROL_LINE * left.caps);
+                    assert!(
+                        (1..=2).contains(&lines) && (laid - lines as f32).abs() < 0.02,
+                        "{label} at {size:?} x {scale}: {lines} lines laid, {laid} drawn"
+                    );
+                    let panel::Control::Relation { first, second } = control else {
+                        panic!("{label} is not a relation");
+                    };
+                    let [a, b] =
+                        panel::relation_swatches(&row.area, left.caps, &row.detail, first, second);
+                    assert!(
+                        a.x >= row.area.x
+                            && a.x + a.w < b.x
+                            && b.x + b.w <= row.area.x + row.area.w
+                            && a.y >= row.area.y
+                            && b.y + b.h <= row.area.y + row.area.h,
+                        "{label} at {size:?} x {scale}: {a:?} {b:?} in {:?}",
+                        row.area
+                    );
+                }
+                assert!(shown >= 1, "a relation is shown at {size:?} x {scale}");
+                if size == [960.0, 540.0] && scale == 1.0 {
+                    assert_eq!(shown, 3, "the three relations at 960 x 540");
+                }
+            }
+        }
+        // In Flemish Dutch no side is "geen kant", a long name (a side's own name is the
+        // world's): at 960 x 540 the pair beside its relation says "geen", the short word;
+        // blue against red keeps both names.
+        gm.set_text_scale(1.0);
+        session
+            .run(
+                "ui.setting",
+                &json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+            )
+            .unwrap();
+        frame(&mut gm, &mut session, 0.1);
+        let (blue, red, geen_kant) = (
+            ("blue", "blue", Hue::Friend, Outline::Round),
+            ("red", "red", Hue::Foe, Outline::Lozenge),
+            ("geen kant", "geen", Hue::Objective, Outline::Triangle),
+        );
+        assert_eq!(
+            drawn(&gm, &session, "blue en geen kant"),
+            relation(blue, geen_kant)
+        );
+        assert_eq!(drawn(&gm, &session, "blue en red"), relation(blue, red));
+        let shown = screen(&gm, &session);
+        let left = shown
+            .panels
+            .iter()
+            .find(|p| !p.title.is_empty())
+            .expect("the sides panel");
+        let layout = |label: &str| {
+            let row = left
+                .rows
+                .iter()
+                .find(|r| r.text == label)
+                .unwrap_or_else(|| panic!("{label}"));
+            let PanelRowKind::Control { control, .. } = &row.kind else {
+                panic!("{label} is not a control");
+            };
+            let panel::Control::Relation { first, second } = control else {
+                panic!("{label} is not a relation");
+            };
+            panel::relation_layout(row.area.w, left.caps, &row.detail, first, second)
+        };
+        assert_eq!(
+            layout("blue en geen kant"),
+            panel::RelationLayout {
+                lines: 1,
+                short: true
+            }
+        );
+        assert_eq!(
+            layout("blue en red"),
+            panel::RelationLayout {
+                lines: 1,
+                short: false
+            }
         );
     }
 

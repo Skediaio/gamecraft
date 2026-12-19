@@ -97,6 +97,13 @@ const HEAD_KEY: f32 = 1.6;
 const HEAD_GAP: f32 = SEGMENT_PAD;
 const SWATCH: f32 = 1.3;
 const CROSS: f32 = 1.6;
+/// A relation row's parts, in capitals: its swatches, a little smaller than a side's own in
+/// its row so that two fit beside the names and the relation; the room between a swatch and
+/// its name, between the two sides and between the pair and their relation.
+const RELATION_SWATCH: f32 = 1.1;
+const SWATCH_GAP: f32 = 0.25;
+const SIDE_GAP: f32 = 0.4;
+const RELATION_GAP: f32 = 0.4;
 
 /// What a row of a panel is.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +211,21 @@ pub struct HeadSegment {
     pub word: String,
 }
 
+/// One side of a relation row ([`Control::Relation`]): its name as the side's own row says
+/// it, a shorter one for a row too narrow for both names and their relation, and the colour
+/// and the outline of its swatch, as the badges wear them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideMark {
+    /// The side's name.
+    pub name: String,
+    /// Its short name.
+    pub short: String,
+    /// The side's colour, as the badges wear it.
+    pub hue: Hue,
+    /// The side's outline, as the badges wear it.
+    pub outline: Outline,
+}
+
 /// What a control row is drawn as ([`PanelRowKind::Control`]). The row's `text` is the
 /// control's label and its `detail` its value: a slider's, a dial's slider's, the caption of a
 /// segmented control (what it is when no segment is lit), a button's word, a field's text.
@@ -253,12 +275,23 @@ pub enum Control {
     /// A waiting order: its label, and a `×` at the right of its row ([`cross_box`]) that
     /// takes the order off.
     Cross,
+    /// How two sides stand to each other: a readout whose label is the two sides, each a
+    /// swatch of its colour in the shape of its outline and its name ([`SideMark`]), and the
+    /// row's `detail` their relation ([`relation_layout`]). A long pair is named shortly, and
+    /// a row too narrow for both and their relation takes two lines: a name is never cut.
+    Relation {
+        /// The first side.
+        first: SideMark,
+        /// The second side.
+        second: SideMark,
+    },
 }
 
 impl Control {
-    /// Whether a click on the control is the control's (a readout only says something).
+    /// Whether a click on the control is the control's (a readout, and a relation, only say
+    /// something).
     pub fn takes_click(&self) -> bool {
-        !matches!(self, Control::Readout)
+        !matches!(self, Control::Readout | Control::Relation { .. })
     }
 
     /// Whether the keys act on it (the focus ring comes to it): the same, a readout excepted.
@@ -419,8 +452,107 @@ fn label_share(control: &Control) -> f32 {
         | Control::Cross
         | Control::Field { .. } => 1.0,
         Control::Segmented { .. } => 0.75,
-        Control::Readout | Control::Dial { .. } | Control::Side { .. } => 0.5,
+        Control::Readout
+        | Control::Dial { .. }
+        | Control::Side { .. }
+        | Control::Relation { .. } => 0.5,
     }
+}
+
+/// How a relation row is drawn in a row `width` wide inside its ends ([`relation_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RelationLayout {
+    /// The row's lines: one, or two where the pair and their relation do not fit beside each
+    /// other (the pair over the relation).
+    pub lines: usize,
+    /// Whether the sides are named shortly.
+    pub short: bool,
+}
+
+/// How wide the two sides of a relation are, their swatches and their names (short, or as
+/// [`SideMark::name`] says them), in capitals `caps`.
+fn pair_w(caps: f32, first: &SideMark, second: &SideMark, short: bool) -> f32 {
+    let name = |mark: &SideMark| laid_w(if short { &mark.short } else { &mark.name }, caps);
+    RELATION_SWATCH * caps * 2.0
+        + SWATCH_GAP * caps * 2.0
+        + SIDE_GAP * caps
+        + name(first)
+        + name(second)
+}
+
+/// How a relation row is drawn in a row `width` wide inside its ends: on one line with both
+/// sides' names where they and their relation fit beside each other, else on one line with
+/// their short names, else on two lines, the pair over the relation, named as
+/// [`SideMark::name`] says where the pair fits a line and shortly else. A name is never cut.
+pub fn relation_layout(
+    width: f32,
+    caps: f32,
+    relation: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> RelationLayout {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let inner = (width - ROW_END * caps * 2.0).max(0.0);
+    let relation = laid_w(relation, caps * 0.8);
+    let one = |short: bool| pair_w(caps, first, second, short) + RELATION_GAP * caps + relation;
+    if one(false) <= inner {
+        RelationLayout {
+            lines: 1,
+            short: false,
+        }
+    } else if one(true) <= inner {
+        RelationLayout {
+            lines: 1,
+            short: true,
+        }
+    } else {
+        RelationLayout {
+            lines: 2,
+            short: pair_w(caps, first, second, false) > inner,
+        }
+    }
+}
+
+/// Where a relation row's two swatches are drawn: squares of [`RELATION_SWATCH`] capitals at
+/// the row's left on its first line, the first at the row's left, the second after the first
+/// side's name (as [`relation_layout`] names it).
+pub fn relation_swatches(
+    area: &Area,
+    caps: f32,
+    relation: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> [Area; 2] {
+    let laid = relation_layout(area.w, caps, relation, first, second);
+    let side = RELATION_SWATCH * caps;
+    let mid1 = area.y + (area.h / lines_in(area, caps).max(1) as f32) * 0.5;
+    let name = laid_w(
+        if laid.short {
+            &first.short
+        } else {
+            &first.name
+        },
+        caps,
+    );
+    let x = area.x + ROW_END * caps;
+    [
+        Area {
+            x,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+        Area {
+            x: x + side + SWATCH_GAP * caps + name + SIDE_GAP * caps,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+    ]
 }
 
 /// The label's width on the first line of a control row: whole, within the share the control
@@ -505,6 +637,9 @@ pub fn control_lines(width: f32, caps: f32, label: &str, detail: &str, control: 
         }
         Control::Dial { .. } => DIAL_LINES,
         Control::Side { .. } => 1,
+        Control::Relation { first, second } => {
+            relation_layout(width, caps, detail, first, second).lines
+        }
         Control::Cross => {
             if room - CROSS * caps - BOX_PAD * caps - gap >= 0.0 {
                 1
@@ -900,6 +1035,52 @@ fn draw_control(
                 caps,
                 text,
                 value_w(after, caps, &row.text, &row.detail, &readout),
+            );
+        }
+        Control::Relation { first, second } => {
+            // The two sides, each a swatch of its colour in the shape of its outline and its
+            // name (shortly where the pair is long); their relation at the right of the row's
+            // last line, the size of a chip's note. A name is never cut: the pair takes the
+            // sides' short names, and a row too narrow for both and their relation takes two
+            // lines ([`relation_layout`]).
+            let laid = relation_layout(area.w, caps, &row.detail, first, second);
+            let [a, b] = relation_swatches(&area, caps, &row.detail, first, second);
+            let mid1 = a.y + a.h * 0.5;
+            let mut after = a.x;
+            for (mark, s) in [(first, a), (second, b)] {
+                let [r, g, b_] = mark.hue.color(theme.palette);
+                outline_shape(
+                    painter,
+                    mark.outline,
+                    s,
+                    0.0,
+                    Some(color32([r, g, b_, 1.0], 1.0)),
+                    Some((dim, FRAME)),
+                );
+                let name = if laid.short { &mark.short } else { &mark.name };
+                text_at(
+                    painter,
+                    name,
+                    (s.x + s.w + SWATCH_GAP * caps, mid1),
+                    caps,
+                    dim,
+                    laid_w(name, caps),
+                );
+                after = s.x + s.w + SWATCH_GAP * caps + laid_w(name, caps);
+            }
+            let value_mid = area.y + line_h * (lines - 0.5);
+            let room = if laid.lines == 1 {
+                (right - after - RELATION_GAP * caps).max(0.0)
+            } else {
+                right - left
+            };
+            text_right_cut(
+                painter,
+                &row.detail,
+                (right, value_mid),
+                caps * 0.8,
+                text,
+                room.min(laid_w(&row.detail, caps * 0.8)),
             );
         }
         Control::Cross => {
@@ -3236,5 +3417,182 @@ mod tests {
                 && texts.iter().any(|t| t == "\u{d7}"),
             "{texts:?}"
         );
+    }
+
+    /// A side of a relation row as the sides panel gives it: the blue side, the red side, and
+    /// no side, each with its name, its short name and the badges' colour and outline.
+    fn marks() -> ([SideMark; 3], [(String, String); 3]) {
+        let mark = |name: &str, short: &str, index: usize| SideMark {
+            name: name.into(),
+            short: short.into(),
+            hue: Hue::of_side(index),
+            outline: Outline::of_side(index),
+        };
+        (
+            [
+                mark("blue", "blue", 0),
+                mark("red", "red", 1),
+                mark("no side", "none", 2),
+            ],
+            [
+                ("blue and no side".to_string(), "neutral".to_string()),
+                ("blue and red".to_string(), "enemies".to_string()),
+                ("red and no side".to_string(), "neutral".to_string()),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_relation_row_names_both_sides_whole_however_long_the_pair_is() {
+        let (marks, pairs) = marks();
+        let relations = [
+            Control::Relation {
+                first: marks[0].clone(),
+                second: marks[2].clone(),
+            },
+            Control::Relation {
+                first: marks[0].clone(),
+                second: marks[1].clone(),
+            },
+            Control::Relation {
+                first: marks[1].clone(),
+                second: marks[2].clone(),
+            },
+        ];
+        // The sides panel at 960 x 540 (its rows 202.5 inside its padding, capitals 11.88), at
+        // 640 x 360 (132.5 wide, capitals 9) and with a text twice as tall (batch19, 2026-12-19).
+        for (caps, width) in [(11.88f32, 202.5f32), (9.0, 132.5), (23.76, 202.5)] {
+            for ((pair, value), control) in pairs.iter().zip(&relations) {
+                let lines = control_lines(width, caps, pair, value, control);
+                assert!(
+                    (1..=2).contains(&lines),
+                    "{pair:?} at {caps}: {lines} lines"
+                );
+                let area = row_area(width, caps, lines);
+                let row = PanelRow {
+                    id: "row:0".into(),
+                    area,
+                    ..kind_row(
+                        "row:0",
+                        pair,
+                        value,
+                        PanelRowKind::Control {
+                            focused: false,
+                            control: control.clone(),
+                        },
+                    )
+                };
+                let texts = words_of(&one_row(caps, row));
+                // Nothing is cut: never "blue and n...".
+                assert!(
+                    texts.iter().all(|t| !t.contains('\u{2026}')),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // The pair is not drawn as the sentence the console says: the swatches part
+                // the names.
+                assert!(
+                    !texts.iter().any(|t| t.contains(" and ")),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // Both sides are named, by its name or by its short one, and the relation is
+                // whole.
+                let (first, second) = match control {
+                    Control::Relation { first, second } => (first, second),
+                    other => panic!("{other:?}"),
+                };
+                for mark in [first, second] {
+                    assert!(
+                        texts.iter().any(|t| t == &mark.name || t == &mark.short),
+                        "{pair:?} at {caps}: {:?} is not named; {texts:?}",
+                        mark.name
+                    );
+                }
+                assert!(
+                    texts.iter().any(|t| t == value),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // The swatches lie inside the row, the second after the first, apart.
+                let [a, b] = relation_swatches(&area, caps, value, first, second);
+                assert!(
+                    a.x >= area.x
+                        && a.y >= area.y
+                        && b.x + b.w <= area.x + area.w
+                        && b.y + b.h <= area.y + area.h
+                        && a.x + a.w < b.x
+                        && (a.y - b.y).abs() < 0.01
+                        && (a.w - a.h).abs() < 0.01
+                        && (b.w - b.h).abs() < 0.01,
+                    "{pair:?} at {caps}: {a:?} {b:?} in {area:?}"
+                );
+            }
+        }
+        // At 960 x 540 every pair is one line with both names in English; at 640 x 360 the
+        // long one takes no side's short name to stay one line.
+        let (caps, width) = (11.88f32, 202.5f32);
+        for (value, control) in [("neutral", &relations[0]), ("enemies", &relations[1])] {
+            let (first, second) = match control {
+                Control::Relation { first, second } => (first, second),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(
+                relation_layout(width, caps, value, first, second),
+                RelationLayout {
+                    lines: 1,
+                    short: false
+                },
+                "{value}"
+            );
+        }
+        let (first, second) = match &relations[0] {
+            Control::Relation { first, second } => (first, second),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            relation_layout(132.5, 9.0, "neutral", first, second),
+            RelationLayout {
+                lines: 1,
+                short: true
+            }
+        );
+        // In Flemish Dutch no side's name is long: at 960 x 540 the pair takes its short word
+        // to stay one line.
+        let blauw = SideMark {
+            name: "blauw".into(),
+            short: "blauw".into(),
+            hue: Hue::of_side(0),
+            outline: Outline::of_side(0),
+        };
+        let geen_kant = SideMark {
+            name: "geen kant".into(),
+            short: "geen".into(),
+            hue: Hue::of_side(2),
+            outline: Outline::of_side(2),
+        };
+        assert_eq!(
+            relation_layout(width, caps, "neutraal", &blauw, &geen_kant),
+            RelationLayout {
+                lines: 1,
+                short: true
+            }
+        );
+        assert_eq!(
+            relation_layout(width, caps, "vijanden", &blauw, &marks[1]),
+            RelationLayout {
+                lines: 1,
+                short: false
+            }
+        );
+        // A relation takes no click.
+        assert!(!relations[0].takes_click());
+    }
+
+    /// A relation row `width` wide with `lines` lines.
+    fn row_area(width: f32, caps: f32, lines: usize) -> Area {
+        Area {
+            x: 10.0,
+            y: 100.0,
+            w: width,
+            h: CONTROL_LINE * caps * lines as f32,
+        }
     }
 }
