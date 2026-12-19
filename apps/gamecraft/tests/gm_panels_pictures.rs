@@ -1,13 +1,15 @@
 //! Pictures of the rest of the game master's panels (`docs/design/game-master-ui.md`, §4):
-//! the head of the left panel with the inspector open and the selection's queue as rows, the
-//! sides panel, the quick moves of the Skirmish pack's `menus/game-master.json` under the
-//! world panel (its `Storm` button sends `environment.set` and the picture darkens), the
-//! inspector in nl-BE with its foot line saying what the hovered row does, and the keys
-//! panel with a text twice as tall, its labels whole and the band of the chips inside the
-//! window. Every step is given with the mouse and the keys, as a player gives them. Writes
-//! `out/gm-panels-queue.png`, `out/gm-panels-sides.png`, `out/gm-panels-quick-moves.png`,
-//! `out/gm-panels-nl-BE.png` and `out/gm-panels-text-200.png` at the workspace root, to look
-//! at.
+//! the head of the left panel with the inspector open and the selection's queue as rows,
+//! scrolled by the wheel to the rows under the queue, the sides panel, the quick moves of the
+//! Skirmish pack's `menus/game-master.json` under the world panel (its `Storm` button sends
+//! `environment.set` and the picture darkens), the inspector in nl-BE with its foot line
+//! saying what the hovered row does, and the keys panel with a text twice as tall, its labels
+//! whole and the band of the chips inside the window. Every step is given with the mouse and
+//! the keys, as a player gives them. Writes `out/gm-panels-head.png`,
+//! `out/gm-panels-queue.png`, `out/gm-panels-queue-scrolled.png`,
+//! `out/gm-panels-queue-taken.png`, `out/gm-panels-sides.png`,
+//! `out/gm-panels-quick-moves.png`, `out/gm-panels-nl-BE.png` and `out/gm-panels-text-200.png`
+//! at the workspace root, to look at.
 //!
 //! The pictures show text, so the test checks them by numbers: the pixels a plate changes
 //! where the screen laid a row out, and none at all in the middle the screen keeps clear
@@ -535,6 +537,90 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
     // (The middle of the picture changed too since `opened`: the selection's ring, badge and
     // waypoints are the mode's, drawn in the world. The panel ends before it.)
     assert!(panel.x + panel.w <= KEEP_CLEAR[0] as f32 * SIZE[0] as f32);
+
+    // The rows do not all fit with two waiting: the wheel over the panel scrolls it to the
+    // rows under them, Stance and Group among them, shown whole; the head and the foot stay.
+    // (batch19.)
+    let said = |game: &Game| -> Vec<String> {
+        left_panel(game)
+            .rows
+            .iter()
+            .map(|row| row.text.clone())
+            .collect()
+    };
+    let first_rows = said(&game);
+    assert!(!first_rows.iter().any(|t| t == "Group"), "{first_rows:?}");
+    let seen = seen_at(&game, alpha).expect("Alpha 1 is seen");
+    let area = left_panel(&game).area;
+    game.cursor(
+        f64::from(area.x + area.w * 0.5),
+        f64::from(area.y + area.h * 0.5),
+        SIZE[0],
+        SIZE[1],
+    );
+    let mut notches = 0;
+    while !said(&game).iter().any(|t| t == "Group") && notches < 32 {
+        game.wheel(false);
+        frames(&mut game, 1);
+        notches += 1;
+    }
+    frames(&mut game, 1);
+    let last_rows = said(&game);
+    assert_ne!(first_rows, last_rows, "the wheel scrolled the inspector");
+    assert!(
+        (1..32).contains(&notches),
+        "{notches} notches: {last_rows:?}"
+    );
+    for label in ["Stance", "Group"] {
+        assert!(
+            last_rows.iter().any(|t| t == label),
+            "{label} is shown after {notches} notches: {last_rows:?}"
+        );
+    }
+    assert!(screen(&game).row("head").is_some(), "the head stays");
+    assert!(screen(&game).row("foot").is_some(), "the foot stays");
+    // Every control row shown is whole: its height is a whole number of a control's lines.
+    let caps = left_panel(&game).caps;
+    for row in left_panel(&game)
+        .rows
+        .iter()
+        .filter(|row| row.id.starts_with("row:"))
+    {
+        let lines = (row.area.h + caps * 0.08) / (panel::CONTROL_LINE * caps);
+        assert!(
+            (lines - lines.round()).abs() < 0.02,
+            "{} is shown whole: {} lines of {}",
+            row.text,
+            lines,
+            row.area.h
+        );
+    }
+    draw(&mut game, &mut view);
+    let scrolled = read_back(&device, &queue, &texture);
+    save("gm-panels-queue-scrolled.png", &scrolled);
+    let changed = changed_in(&waiting, &scrolled, left_panel(&game).area);
+    println!("pixels changed in the scrolled panel: {changed}");
+    assert!(
+        changed >= MIN_CHANGED,
+        "the panel scrolled: {changed} pixels"
+    );
+    // Up again, the pointer where it was: the panel shows the rows it did at first, and its
+    // picture is the one before, to the pixel.
+    for _ in 0..notches + 4 {
+        game.wheel(true);
+    }
+    // The ring went with the scroll; the up arrow walks it back to the first row.
+    for _ in 0..40 {
+        press(&mut game, Input::ArrowUp);
+    }
+    game.cursor(seen[0], seen[1], SIZE[0], SIZE[1]);
+    frames(&mut game, 2);
+    assert_eq!(said(&game), first_rows);
+    draw(&mut game, &mut view);
+    let again = read_back(&device, &queue, &texture);
+    let changed = changed_in(&waiting, &again, left_panel(&game).area);
+    println!("pixels changed in the panel after scrolling back: {changed}");
+    assert_eq!(changed, 0, "the panel is as before the wheel");
 
     // Hovering the second order says in the foot what its cross does.
     let [x, y] = second.area.centre();

@@ -1770,14 +1770,19 @@ mod tests {
     }
 
     fn cursor(gm: &mut Gm, session: &mut Session, [x, y]: [f64; 2]) {
+        cursor_in(gm, session, [x, y], SIZE);
+    }
+
+    /// The cursor at `[x, y]` in a picture of `size`.
+    fn cursor_in(gm: &mut Gm, session: &mut Session, [x, y]: [f64; 2], size: [f64; 2]) {
         send(
             gm,
             session,
             Event::Cursor {
                 x,
                 y,
-                width: SIZE[0],
-                height: SIZE[1],
+                width: size[0],
+                height: size[1],
             },
         );
     }
@@ -1808,7 +1813,13 @@ mod tests {
 
     /// The screen as the window lays it out, with the cursor over nothing.
     fn screen(gm: &Gm, session: &Session) -> PanelFrame {
-        gm.panels(session.current_world(), SIZE, None, &session.texts())
+        screen_at(gm, session, SIZE)
+    }
+
+    /// The screen in a picture of `size`, as the window lays it out, with the cursor over
+    /// nothing.
+    fn screen_at(gm: &Gm, session: &Session, size: [f64; 2]) -> PanelFrame {
+        gm.panels(session.current_world(), size, None, &session.texts())
             .expect("the camera is up")
     }
 
@@ -4553,5 +4564,220 @@ mod tests {
             waiting,
             ["1. verplaatsen naar (2, 3)", "2. verplaatsen naar (4, 5)"]
         );
+    }
+
+    // ---- batch19: the left panel scrolls when its rows do not fit ----
+
+    /// The inspector's rows as they are drawn in a picture of `size`: each row shown, with
+    /// its index among the panel's rows, its drawn height and its slot's height.
+    fn inspector_shown(
+        gm: &Gm,
+        session: &Session,
+        size: [f64; 2],
+    ) -> (f64, Vec<(String, usize, f32, f64)>) {
+        let world = session.current_world();
+        let texts = session.texts();
+        let unplaced = gm
+            .left_unplaced(world, size, &texts)
+            .expect("the left panel is laid out");
+        let panel = gm
+            .panels(world, size, None, &texts)
+            .expect("the camera is up")
+            .panels
+            .into_iter()
+            .find(|p| p.title == texts.text("gm.panel.inspector", &[]))
+            .expect("the inspector");
+        let rows = panel
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let index = row.id.strip_prefix("row:")?.parse().ok()?;
+                let slot = unplaced.heights.get(index).copied().unwrap_or(0.0);
+                Some((row.text.clone(), index, row.area.h, slot))
+            })
+            .collect();
+        (unplaced.caps, rows)
+    }
+
+    /// Sentry selected with a move under way and two orders waiting behind it, the inspector
+    /// open in a picture of `size`: its rows do not all fit there.
+    fn inspector_with_a_queue(size: [f64; 2]) -> (Gm, Session) {
+        let (mut gm, mut session) = directing();
+        let sentry = session
+            .current_world()
+            .entities()
+            .find(|e| e.name == "Sentry")
+            .unwrap()
+            .id;
+        session
+            .run(
+                "gm.order",
+                &json!({"entity": sentry.0, "order": "move", "point": [1.0, 1.0]}),
+            )
+            .unwrap();
+        for point in [[3.0, 2.0], [-4.0, 6.0]] {
+            session
+                .run(
+                    "gm.order",
+                    &json!({"entity": sentry.0, "order": "move", "point": point, "queue": true}),
+                )
+                .unwrap();
+        }
+        click_world(
+            &mut gm,
+            &mut session,
+            gamecraft_math::DVec3::new(5.0, 0.9, 0.0),
+        );
+        assert_eq!(gm.selection().as_slice(), [sentry]);
+        cursor_in(&mut gm, &mut session, [size[0] * 0.5, size[1] * 0.5], size);
+        key(&mut gm, &mut session, Command::Panel);
+        assert_eq!(gm.panel(), crate::Panel::Inspector);
+        (gm, session)
+    }
+
+    #[test]
+    fn the_inspector_with_a_queue_scrolls_to_its_last_rows_with_the_wheel_and_the_arrows() {
+        // Two waiting orders make the inspector taller than the room it has at 960 x 540,
+        // and the more at 640 x 360. As in the keys panel: the wheel over the panel scrolls
+        // it (the ring comes to a row that is shown), the arrows bring the ring to the last
+        // row and the panel scrolls to show it, every row shown is whole, and the panel
+        // stays between the strips and out of the middle of the picture.
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            let (mut gm, mut session) = inspector_with_a_queue(size);
+            let labels: Vec<String> = gm
+                .panel_rows(session.current_world())
+                .iter()
+                .map(|row| row.label.clone())
+                .collect();
+            let last = labels.len() - 1;
+            assert_eq!(
+                labels.last().map(String::as_str),
+                Some("Formation"),
+                "{labels:?}"
+            );
+            assert!(labels.iter().any(|l| l == "Stance") && labels.iter().any(|l| l == "Group"));
+            let texts = |shown: &[(String, usize, f32, f64)]| -> Vec<String> {
+                shown.iter().map(|row| row.0.clone()).collect()
+            };
+            let ring = |gm: &Gm, session: &Session| -> Option<usize> {
+                screen_at(gm, session, size)
+                    .panels
+                    .iter()
+                    .flat_map(|p| p.rows.iter())
+                    .find_map(|r| match &r.kind {
+                        PanelRowKind::Control { focused: true, .. } => {
+                            r.id.strip_prefix("row:")?.parse().ok()
+                        }
+                        _ => None,
+                    })
+            };
+            let whole = |caps: f64, shown: &[(String, usize, f32, f64)]| {
+                for (text, _, drawn, slot) in shown {
+                    assert!(
+                        f64::from(*drawn) >= slot - caps * 0.08 - 0.01,
+                        "{text} is drawn {drawn} of its {slot}"
+                    );
+                }
+            };
+            let (caps, first) = inspector_shown(&gm, &session, size);
+            assert!(
+                first.len() < labels.len(),
+                "{} of {} rows at {size:?}",
+                first.len(),
+                labels.len()
+            );
+            let hidden: Vec<String> = labels
+                .iter()
+                .filter(|l| !texts(&first).iter().any(|t| t == *l))
+                .cloned()
+                .collect();
+            assert!(
+                hidden.iter().any(|l| l == "Formation"),
+                "the last row is not shown at first: {first:?}"
+            );
+            assert_eq!(ring(&gm, &session), Some(0));
+            whole(caps, &first);
+            let before = entries(&session);
+            // The wheel over the panel scrolls it down to Stance, Group and the last row; the
+            // ring is on a shown row; each row shown is whole.
+            let [x, y] = {
+                let panel = screen_at(&gm, &session, size)
+                    .panels
+                    .into_iter()
+                    .find(|p| p.title == "inspector")
+                    .expect("the inspector");
+                [
+                    f64::from(panel.area.x + panel.area.w * 0.5),
+                    f64::from(panel.area.y + panel.area.h * 0.5),
+                ]
+            };
+            cursor_in(&mut gm, &mut session, [x, y], size);
+            let mut notches = 0;
+            while !texts(&inspector_shown(&gm, &session, size).1)
+                .iter()
+                .any(|t| t == "Formation")
+                && notches < 32
+            {
+                send(&mut gm, &mut session, Event::Wheel(false));
+                notches += 1;
+            }
+            let (caps, scrolled) = inspector_shown(&gm, &session, size);
+            assert!(notches >= 1, "the wheel scrolls the inspector at {size:?}");
+            for label in ["Stance", "Group", "Formation"] {
+                assert!(
+                    texts(&scrolled).iter().any(|t| t == label),
+                    "after {notches} notches {label} is shown at {size:?}: {scrolled:?}"
+                );
+            }
+            assert!(
+                scrolled.iter().any(|row| row.1 == last),
+                "the last row: {scrolled:?}"
+            );
+            whole(caps, &scrolled);
+            let shown: Vec<usize> = scrolled.iter().map(|row| row.1).collect();
+            assert!(
+                ring(&gm, &session).is_some_and(|r| shown.contains(&r)),
+                "the ring is on a shown row"
+            );
+            // The last page: the wheel down again changes nothing.
+            for _ in 0..4 {
+                send(&mut gm, &mut session, Event::Wheel(false));
+            }
+            assert_eq!(inspector_shown(&gm, &session, size).1, scrolled);
+            // Up again: the first rows are back, as they were.
+            for _ in 0..notches + 4 {
+                send(&mut gm, &mut session, Event::Wheel(true));
+            }
+            assert_eq!(inspector_shown(&gm, &session, size).1, first);
+            // The arrows, as the panel has the keys (no field is typed into): the ring walks
+            // down to the last row and the panel scrolls to show it, then up to the first.
+            cursor_in(&mut gm, &mut session, [x, y], size);
+            for _ in 0..labels.len() {
+                key(&mut gm, &mut session, Command::ListDown);
+            }
+            let (caps, end) = inspector_shown(&gm, &session, size);
+            assert_eq!(ring(&gm, &session), Some(last));
+            assert!(end.iter().any(|row| row.1 == last), "{end:?}");
+            whole(caps, &end);
+            for _ in 0..labels.len() {
+                key(&mut gm, &mut session, Command::ListUp);
+            }
+            assert_eq!(ring(&gm, &session), Some(0));
+            let (caps, top) = inspector_shown(&gm, &session, size);
+            assert!(top.iter().any(|row| row.1 == 0), "{top:?}");
+            whole(caps, &top);
+            assert!(
+                changes(&session, before).is_empty(),
+                "scrolling sends nothing"
+            );
+            for panel in screen_at(&gm, &session, size).panels {
+                assert!(
+                    panel.area.y >= 0.0 && panel.area.y + panel.area.h <= size[1] as f32 + 0.01,
+                    "{:?}",
+                    panel.area
+                );
+                assert!(!meet(&panel.area, &keep_clear(size)), "{:?}", panel.area);
+            }
+        }
     }
 }

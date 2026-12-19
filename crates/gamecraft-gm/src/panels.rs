@@ -479,8 +479,11 @@ impl Gm {
         }
     }
 
-    /// One notch of the wheel over the left panel scrolls it when its rows do not all fit.
-    /// Whether it was the panel's.
+    /// One notch of the wheel over the left panel scrolls it when its rows do not all fit:
+    /// the keys panel, and any other as well (an inspector with a queue is taller than its
+    /// room). The keys panel has no ring; in another panel the ring comes to the first row the
+    /// notch scrolls in, or to the last one shown, so that the keys keep acting on a row that
+    /// is seen. Whether it was the panel's.
     pub(crate) fn panel_wheel(&mut self, up: bool, ctx: &Ctx<'_>) -> bool {
         let Some(frame) = self.panel_here(ctx) else {
             return false;
@@ -501,27 +504,39 @@ impl Gm {
         let Some(size) = clean_size(self.size[0], self.size[1]) else {
             return false;
         };
-        let measures = {
-            let texts = ctx.session.texts();
-            let max_rows_h = self.left_room(size, &texts);
-            self.left_unplaced(ctx.session.current_world(), size, &texts)
-                .map(|unplaced| (unplaced.rows.len(), fit(&unplaced.heights, 0, max_rows_h).0))
-        };
-        let Some((rows, fit_rows)) = measures else {
+        let texts = ctx.session.texts();
+        let world = ctx.session.current_world();
+        let max_rows_h = self.left_room(size, &texts);
+        let Some(unplaced) = self.left_unplaced(world, size, &texts) else {
             return false;
         };
-        if rows <= fit_rows {
+        let rows = unplaced.rows.len();
+        if rows <= fit(&unplaced.heights, 0, max_rows_h).0 {
             return false;
         }
         let scroll = self.screen.scroll;
-        self.screen.scroll = if up {
+        let scroll = if up {
             scroll.saturating_sub(WHEEL_ROWS)
         } else {
             scroll.saturating_add(WHEEL_ROWS)
         }
         .min(rows - 1);
-        let texts = ctx.session.texts();
-        self.keep_in_view(ctx.session.current_world(), &texts);
+        self.screen.scroll = scroll;
+        if !self.screen.help {
+            // The ring stays on a shown row: the first the notch scrolled in when it was
+            // above them, the last shown when it was under them.
+            let (count, _) = fit(&unplaced.heights, scroll, max_rows_h);
+            let last_shown = (scroll + count.max(1)).saturating_sub(1).min(rows - 1);
+            let chosen = self.chosen_row().min(rows - 1);
+            self.choose_row(if chosen < scroll {
+                scroll
+            } else if chosen > last_shown {
+                last_shown
+            } else {
+                chosen
+            });
+        }
+        self.keep_in_view(world, &texts);
         true
     }
 
