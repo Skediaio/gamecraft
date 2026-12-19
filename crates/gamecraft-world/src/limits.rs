@@ -860,6 +860,13 @@ pub const THROW_UP_BIAS_DEFAULT_DEG: f64 = 10.0;
 /// Largest `character.throw.up_bias_deg`, degrees: a throw is never straight up, so it always
 /// leaves the thrower.
 pub const THROW_UP_BIAS_MAX_DEG: f64 = 89.0;
+/// Heaviest body a character carries in one hand when its `carry` says nothing: a lantern, a
+/// canister, a tool. Kilograms.
+pub const CARRY_ONE_HAND_MAX_KG: f64 = 5.0;
+/// Largest reach from its centre (the radius of the smallest ball round its collider) of a
+/// body a character carries in one hand when its `carry` says nothing, metres: a ball of
+/// 0.2 m, a box of 0.23 m.
+pub const CARRY_ONE_HAND_MAX_M: f64 = 0.2;
 /// The time a door takes to swing when its component gives none, seconds.
 pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
 /// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes

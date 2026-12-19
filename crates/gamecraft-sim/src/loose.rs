@@ -162,7 +162,7 @@ impl Sim {
         ghost.set_component(Component::Body(body.clone()));
         let spec = crate::colliders::dynamic(next, &ghost)?;
         let extent = crate::colliders::bounding_radius(&spec.shape);
-        let Some(centre) = self.hand_centre(who, extent) else {
+        let Some(centre) = self.hand_point_of(who, crate::throw::LET_GO_AHEAD_M, extent) else {
             return Err(SimError::BadInput(format!(
                 "the hands of entity {who} are not at a finite place in the world"
             )));

@@ -209,7 +209,14 @@ built, saved and changed with commands like everything else.
   pushes it, `body.set_velocity {entity, velocity_mps: [0, 0, 3]}` throws it,
   `body.teleport {entity, position}` puts it elsewhere, `body.remove {entity}` stops it; each
   acts between two ticks and is in the journal. A character cannot be a body, and a body is no
-  obstacle to a character yet (`design/physics.md`).
+  obstacle to a character yet (`design/physics.md`). `body.carry {entity: "Lantern", carry:
+  "one_hand"}` (or `carry` in `body.add`) says how a character carries the body once it takes
+  it in its hands (`body.pick_up`): `"one_hand"` (the left hand over it; the right keeps a
+  weapon) or `"two_hands"` (a hand on each side of its near face); left out, a light small
+  body (at most 5 kg and 0.2 m in its bounding radius) is carried in one hand and anything
+  else in both. From then on `held` in `sim.state` has `carry {body, style, point, half}`:
+  where the simulation holds the body in the character's own frame, the numbers its picture
+  poses the arms on (`design/characters.md`, *Carrying a body*).
 - **A vehicle** is a `vehicle` component on an entity with a `body`: `body.add {entity: "Car",
   mass_kg: 1200}`, then `vehicle.add {entity: "Car", wheels: [{position: [-0.8, 0, -1.3], steer:
   true}, {position: [0.8, 0, -1.3], steer: true}, {position: [-0.8, 0, 1.3], drive: true},

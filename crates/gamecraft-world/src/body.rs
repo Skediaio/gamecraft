@@ -1171,6 +1171,49 @@ pub const DEFAULT_EVENT_IMPULSE_NS: f64 = 50.0;
 /// Largest `events_above_impulse_ns` of a body.
 pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
 
+/// How a character carries a rigid body in its hands (`body.pick_up`): the `carry` of a
+/// [`Body`], and how a picture puts its hands on it (`docs/design/characters.md`, *Carrying
+/// a body*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CarryStyle {
+    /// In one hand, the left, so the right keeps what it holds: a lantern, a canister.
+    OneHand,
+    /// In both hands before the chest: a crate, a beam, a wounded comrade's kit.
+    TwoHands,
+}
+
+impl CarryStyle {
+    /// Its name, as the document and the commands write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CarryStyle::OneHand => "one_hand",
+            CarryStyle::TwoHands => "two_hands",
+        }
+    }
+
+    /// The way to carry of its name; `None` for another word.
+    pub fn of_name(name: &str) -> Option<Self> {
+        [CarryStyle::OneHand, CarryStyle::TwoHands]
+            .into_iter()
+            .find(|style| style.name() == name)
+    }
+
+    /// How a character carries a body that says nothing: in one hand while it is light and
+    /// small (at most [`crate::limits::CARRY_ONE_HAND_MAX_KG`] and reaching at most
+    /// [`crate::limits::CARRY_ONE_HAND_MAX_M`] from its centre), else in both hands.
+    pub fn by_default(mass_kg: f64, extent_m: f64) -> CarryStyle {
+        // A number that is not finite is in no range.
+        if (0.0..=crate::limits::CARRY_ONE_HAND_MAX_KG).contains(&mass_kg)
+            && (0.0..=crate::limits::CARRY_ONE_HAND_MAX_M).contains(&extent_m)
+        {
+            CarryStyle::OneHand
+        } else {
+            CarryStyle::TwoHands
+        }
+    }
+}
+
 /// A rigid body: while a simulation runs, the entity's `shape` (a box, a cylinder or a
 /// sphere) or, without one, its `model`'s bounding box is a dynamic body of the physics. It
 /// falls, tumbles, lands and sleeps, and every tick its position and its three angles are
@@ -1225,6 +1268,13 @@ pub struct Body {
     /// it is not zero.
     #[serde(skip_serializing_if = "is_no_offset")]
     pub centre_of_mass_offset_m: [f64; 3],
+    /// How a character carries it in its hands: `one_hand` or `two_hands`. Left out: one hand
+    /// for a light, small body (at most [`crate::limits::CARRY_ONE_HAND_MAX_KG`] and reaching
+    /// at most [`crate::limits::CARRY_ONE_HAND_MAX_M`] from its centre), else both hands. A
+    /// word that is not a way to carry is refused (`entity.add`, `body.add`). Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<CarryStyle>,
 }
 
 impl Body {
@@ -1232,6 +1282,14 @@ impl Body {
     /// library's friction, no bounce.
     pub fn new() -> Body {
         Body::default()
+    }
+
+    /// The way a character carries this body in its hands: the one it says, else the one for
+    /// what it is ([`CarryStyle::by_default`]) with the mass and the reach the simulation
+    /// gives it.
+    pub fn carry_style(&self, mass_kg: f64, extent_m: f64) -> CarryStyle {
+        self.carry
+            .unwrap_or_else(|| CarryStyle::by_default(mass_kg, extent_m))
     }
 
     /// The component of a body of `mass_kg`, otherwise as it comes.

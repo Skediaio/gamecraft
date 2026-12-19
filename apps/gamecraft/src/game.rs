@@ -2509,6 +2509,8 @@ impl Game {
                         swimming,
                         under_water,
                         life,
+                        // A body in its hands (`gamecraft_render::carry`).
+                        carry: live.and_then(|sim| sim.carry(id)),
                     },
                 ))
             })

@@ -244,6 +244,9 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::parts_cmds::put_parts(fields, sim, id);
         // Only while a plate that wears took something: a fresh one lists none.
         crate::plate_cmds::put_plates(fields, sim, id);
+        // Only while it holds a body in its hands: which, and how it carries it
+        // (`design/characters.md`, *Carrying a body*).
+        crate::throw_cmds::put_held(fields, sim, id);
         // Only while it sits in a seat: which, whether the seat lets it use its own weapon,
         // and where its eyes are (`design/physics.md`, *Seats*).
         if let Some(seated) = crate::seat_cmds::seated_json(sim, id) {

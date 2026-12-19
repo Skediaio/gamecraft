@@ -267,6 +267,7 @@ impl GpuPictures {
                             e.is_down(),
                             state.up_since_tick,
                         ),
+                        carry: state.carry,
                     },
                 ))
             })

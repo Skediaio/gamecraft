@@ -104,8 +104,13 @@ const TUMBLE_HASH: &str = "bd4d9db471420654";
 const TUMBLE_LOST_HASH: &str = "d80ddfc154e97718";
 
 /// The state hash after the person's playthrough (`playthrough-person.json`: two balls taken
-/// and thrown, the second clears the plinth) and 30 s in all.
-const TUMBLE_PERSON_HASH: &str = "24f3d7e1fc62b76e";
+/// and thrown, the second clears the plinth) and 30 s in all. Re-pinned on 2026-12-19
+/// (`24f3d7e1fc62b76e` before): a held body now hangs where the arms reach it
+/// (`gamecraft_sim::HOLD_AHEAD_M` 0.25 to 0.10 m, and ahead by its reach towards the
+/// character instead of its bounding radius; `design/characters.md`, *Carrying a body*), so
+/// the throws leave from another point; the other two hashes hold nothing, and did not move
+/// (and an item let go of still appears at arm's length, `LET_GO_AHEAD_M`).
+const TUMBLE_PERSON_HASH: &str = "1af3104fe5794b3f";
 
 #[test]
 fn tumble_is_won_by_the_playthrough_and_replays_to_the_same_hash() {

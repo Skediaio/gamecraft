@@ -1807,6 +1807,16 @@ const BODY_FIELDS: &[Field] = &[
          (`problems` say so). Left out: `[0, 0, 0]`, the centre the physics derives. Written \
          only when it is not zero.",
     ),
+    field(
+        "carry",
+        "\"one_hand\" | \"two_hands\"",
+        None,
+        "How a character carries it in its hands (`body.pick_up`): `one_hand`, in its left so \
+         its right keeps its weapon (a lantern, a canister), or `two_hands` before the chest (a \
+         crate). Left out: one hand for a light, small body (at most 5 kg, reaching at most 0.2 \
+         m from its centre), else both hands. The picture puts the hands on it where the \
+         simulation holds it (`sim.state`: the character's `held.carry`). Written only when set.",
+    ),
 ];
 
 const VEHICLE_FIELDS: &[Field] = &[
@@ -2446,7 +2456,7 @@ const KINDS: &[Kind] = &[
                   of them may hold a collider or be a character.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80, "centre_of_mass_offset_m": [0, -0.1, 0]}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80, "centre_of_mass_offset_m": [0, -0.1, 0], "carry": "two_hands"}),
     },
     Kind {
         kind: "audio_zone",

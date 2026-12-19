@@ -432,9 +432,14 @@ impl Skeleton {
     /// `target`, as far as its bones reach ([`REACH_SHARE`]), the elbow bent towards `pole`;
     /// both in the space the legs were solved in: the rig's moved down by `down` (model
     /// units). The hand keeps the turn its clip gave it. Writes the solution into `locals`
-    /// without `down` (the fit carries it): how far the wrist then is from `target`, in the
-    /// model's units (the caller scales it). An arm that cannot be solved stays where it was.
-    fn reach_arm(
+    /// without `down` (the fit carries it): how far the wrist then is from the `target` that
+    /// was asked, in the model's units (the caller scales it): 0 for one the arm reaches,
+    /// what is short for one beyond it. An arm that cannot be solved stays where it was.
+    ///
+    /// Shared with the carry pose ([`crate::carry`]): one arm onto a point, the same way. Until
+    /// 2026-12-19 it answered the distance to the target as far as the arm reaches, 0 for
+    /// every solved arm, which hid how far a body out of reach was.
+    pub(crate) fn reach_arm(
         &self,
         arm: [usize; 3],
         target: Vec3,
@@ -444,6 +449,7 @@ impl Skeleton {
         globals: &[Mat4],
     ) -> f32 {
         let [upper, lower, hand] = arm;
+        let asked = target;
         let (shoulder, elbow, wrist) = (
             origin(globals, upper) + down,
             origin(globals, lower) + down,
@@ -453,7 +459,7 @@ impl Skeleton {
         if !(lengths.0.is_finite() && lengths.1.is_finite() && lengths.0 > 1e-6 && lengths.1 > 1e-6)
             || !target.is_finite()
         {
-            return (wrist - target).length();
+            return (wrist - asked).length();
         }
         // As far as the bones reach, and no further than they are nearly straight.
         let want = target - shoulder;
@@ -471,7 +477,7 @@ impl Skeleton {
         );
         let Some(solved) = two_bone(shoulder, elbow, wrist, target, pole, upper_turn, lower_turn)
         else {
-            return (wrist - target).length();
+            return (wrist - asked).length();
         };
         let hand_rot = rotation_of(matrix(globals, hand));
         let above = self
@@ -494,7 +500,7 @@ impl Skeleton {
                 *slot = matrix_to_trs(at);
             }
         }
-        (solved.reached - target).length()
+        (solved.reached - asked).length()
     }
 }
 

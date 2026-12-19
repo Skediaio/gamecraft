@@ -31,7 +31,8 @@
 //! tick by tick as the physics integrates a free body (semi-implicit Euler: the velocity takes
 //! gravity first, the position takes the velocity after), until it would meet the ground.
 
-use gamecraft_world::{Entity, EntityId, Throw};
+use gamecraft_math::Portable;
+use gamecraft_world::{CarryStyle, Entity, EntityId, Throw};
 use serde::Serialize;
 
 use crate::sorted_has;
@@ -40,8 +41,18 @@ use crate::events::EventKind;
 use crate::physics::{Groups, Pose, SUBSTEPS, Velocity};
 use crate::{DT, GRAVITY_MPS2, Sim, SimError, TICK_HZ};
 
-/// How far the body in the hands is ahead of the character's capsule, metres.
-pub const HOLD_AHEAD_M: f64 = 0.25;
+/// How far the near face of the body in the hands is ahead of the character's capsule,
+/// metres: where the arms hold it ([`Carry`]; a mannequin's wrists reach about half a metre
+/// before its chest). Until 2026-12-19 it was 0.25, measured from the smallest ball round
+/// the body's collider: a crate then hung further than the arms reach, and the hands of
+/// its carry pose could not come near it.
+pub const HOLD_AHEAD_M: f64 = 0.10;
+/// How far the near face of an item that is let go of (dropped or thrown from a slot, never
+/// in the hands as a body: `crate::loose`) is put ahead of the character's capsule, metres,
+/// by the radius of the smallest ball round it: at arm's length, where it appears. A body
+/// taken in the hands hangs nearer ([`HOLD_AHEAD_M`]). 0.25 as the hand point was before
+/// 2026-12-19, kept so that the item-tumble scenario's pins stand.
+pub const LET_GO_AHEAD_M: f64 = 0.25;
 /// How far the body in the hands is under the eye, metres: at the chest of a standing
 /// character.
 pub const HOLD_BELOW_EYE_M: f64 = 0.4;
@@ -97,6 +108,38 @@ pub struct Held {
     pub direction: [f64; 3],
 }
 
+/// What a character carries in its hands and how, as [`Sim::carry`] answers, `sim.state`
+/// reports and a host hands over for the picture: the body, the way it is carried and where
+/// the simulation puts it, in the character's own frame (the origin under its feet, x its
+/// right, y up, z its back; turned as the entity is, not as its head looks). A read: nothing
+/// of it is state.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Carry {
+    /// The body.
+    pub body: EntityId,
+    /// In one hand or in both: the body's `carry`, else the way for what it is
+    /// ([`CarryStyle::by_default`]).
+    pub style: CarryStyle,
+    /// The centre of the body's collider ([`hand_point`]), metres in the character's frame.
+    pub point: [f64; 3],
+    /// How far the body reaches from that centre along the character's right, up and back
+    /// axes, metres: where its faces are, for the hands. The ball's radius for a shape with
+    /// no corners.
+    pub half: [f64; 3],
+}
+
+/// The body in the hands of a character, as [`Sim::held`] works it out: its centre in the
+/// world, and about that centre in the character's own frame.
+struct HeldAt {
+    /// The centre of its collider, world metres ([`hand_point`]).
+    point: [f64; 3],
+    /// The same centre in the character's frame (x right, y up, z back, the origin under its
+    /// feet).
+    in_frame: [f64; 3],
+    /// How far the body reaches from it along the character's right, up and back, metres.
+    half: [f64; 3],
+}
+
 /// What a throw did, as [`Sim::throw_body`] answers.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Thrown {
@@ -130,17 +173,21 @@ pub fn charge_after(held: u32, charge_ticks: u32) -> f64 {
     (f64::from(held.min(full)) / f64::from(full)).clamp(0.0, 1.0)
 }
 
-/// Where the body in the hands has its centre: ahead of the character along `forward` (the
-/// horizontal way it looks) by its capsule's radius, [`HOLD_AHEAD_M`] and the body's own
-/// extent, and [`HOLD_BELOW_EYE_M`] under its eye but [`HOLD_LOWEST_M`] over its feet.
+/// Where a body in the hands has its centre: ahead of the character along `forward` (the
+/// horizontal way it looks) by its capsule's radius, `ahead_m` ([`HOLD_AHEAD_M`] for a body
+/// taken in the hands, [`LET_GO_AHEAD_M`] for an item let go of) and the body's own reach
+/// towards the character (`extent_m`: how far its collider reaches along `forward`, as it is
+/// turned; the radius of the smallest ball round it for one that is not known), and
+/// [`HOLD_BELOW_EYE_M`] under its eye but [`HOLD_LOWEST_M`] over its feet.
 pub fn hand_point(
     eye: [f64; 3],
     feet_y: f64,
     forward: [f64; 3],
     capsule_radius_m: f64,
+    ahead_m: f64,
     extent_m: f64,
 ) -> [f64; 3] {
-    let ahead = (capsule_radius_m + HOLD_AHEAD_M + extent_m).max(0.0);
+    let ahead = (capsule_radius_m + ahead_m + extent_m).max(0.0);
     let height = (eye[1] - HOLD_BELOW_EYE_M).max(feet_y + HOLD_LOWEST_M);
     [
         eye[0] + forward[0] * ahead,
@@ -327,6 +374,28 @@ impl Sim {
             .iter()
             .find(|(_, kept)| kept.body == body)
             .map(|(who, _)| *who)
+    }
+
+    /// What the character `who` carries in its hands and how ([`Carry`]): `None` while its
+    /// hands are empty, for an entity that is no character, for a body the physics no longer
+    /// knows, and while nothing plays. The body is carried as its `carry` says, else as its
+    /// mass and its extent ask. A read.
+    pub fn carry(&self, who: EntityId) -> Option<Carry> {
+        let kept = self.holding.get(&who).copied()?;
+        let held = self.held(who, &kept)?;
+        let target = self.world.entity(kept.body)?;
+        let spec = crate::colliders::dynamic(&self.world, target).ok()?;
+        let extent = crate::colliders::bounding_radius(&spec.shape);
+        let style = target.body().map_or_else(
+            || CarryStyle::by_default(spec.mass_kg, extent),
+            |body| body.carry_style(spec.mass_kg, extent),
+        );
+        Some(Carry {
+            body: kept.body,
+            style,
+            point: held.in_frame,
+            half: held.half,
+        })
     }
 
     /// The rigid body `who` would take in its hands now: the nearest (the lowest id on a tie)
@@ -678,7 +747,7 @@ impl Sim {
             return Ok(());
         };
         let body = kept.body;
-        let Some(point) = self.hand_centre(who, kept.extent_m) else {
+        let Some(point) = self.hand_centre(who) else {
             return Err(refused(format!(
                 "the hands of entity {who} are not at a finite place in the world"
             )));
@@ -697,26 +766,91 @@ impl Sim {
         Ok(())
     }
 
-    /// Where the body in the hands of `who` has its centre now ([`hand_point`]), with an
-    /// extent of `extent_m`; `None` for a character that is gone or a place that is not
-    /// finite.
-    pub(crate) fn hand_centre(&self, who: EntityId, extent_m: f64) -> Option<[f64; 3]> {
+    /// Where the body in the hands of `who` has its centre now ([`hand_point`]); `None` for
+    /// a character that is gone, that holds nothing, or a place that is not finite.
+    pub(crate) fn hand_centre(&self, who: EntityId) -> Option<[f64; 3]> {
+        let kept = self.holding.get(&who).copied()?;
+        Some(self.held(who, &kept)?.point)
+    }
+
+    /// Where a body that reaches `towards_m` towards the character along the look, its near
+    /// face `ahead_m` beyond the capsule, would have its centre in the hands of `who` now
+    /// ([`hand_point`]): a body about to be put there, or an item let go of. `None` for a
+    /// character that is gone or is no character, or a place that is not finite.
+    pub(crate) fn hand_point_of(
+        &self,
+        who: EntityId,
+        ahead_m: f64,
+        towards_m: f64,
+    ) -> Option<[f64; 3]> {
         let entity = self.world.entity(who)?;
         let character = entity.character()?;
         let posture = self.posture_or_default(who);
         let eye = posture.eye(entity.position, entity.rotation_y_deg, character);
-        let forward = gamecraft_math::yaw_forward(crate::stance::look_yaw_deg(
+        let look = gamecraft_math::yaw_forward(crate::stance::look_yaw_deg(
             entity.rotation_y_deg,
             &posture,
         ));
         let point = hand_point(
             eye,
             entity.position[1],
-            [forward.x, 0.0, forward.z],
+            [look.x, 0.0, look.z],
             character.radius_m,
-            extent_m,
+            ahead_m,
+            towards_m,
         );
         point.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
+    /// The body `who` holds ([`HeldAt`]): where [`hand_point`] puts its centre in the world,
+    /// and the body about that centre in the character's own frame (the origin under its
+    /// feet, x its right, y up, z its back, turned as the entity is). `None` for a character
+    /// that is gone or is no character, for a body the physics no longer knows, and for a
+    /// place that is not finite.
+    fn held(&self, who: EntityId, kept: &Holding) -> Option<HeldAt> {
+        let entity = self.world.entity(who)?;
+        entity.character()?;
+        let posture = self.posture_or_default(who);
+        let look = gamecraft_math::yaw_forward(crate::stance::look_yaw_deg(
+            entity.rotation_y_deg,
+            &posture,
+        ));
+        let target = self.world.entity(kept.body)?;
+        let turn = gamecraft_math::DQuat::from_array(self.physics.pose(kept.body).ok()?.rotation);
+        // How far the body reaches along a direction of the world: its collider's reach
+        // along the same direction in its own frame, as its turn takes it; the smallest ball
+        // round it for a body whose collider cannot be read.
+        let reach = |axis: gamecraft_math::DVec3| {
+            crate::colliders::dynamic(&self.world, target)
+                .map(|spec| crate::colliders::reach_along(&spec.shape, turn.inverse() * axis))
+                .unwrap_or(kept.extent_m)
+        };
+        let forward = gamecraft_math::DVec3::new(look.x, 0.0, look.z);
+        let point = self.hand_point_of(who, HOLD_AHEAD_M, reach(forward))?;
+        // The character's right and its back, as its entity is turned (yaw 0 faces north, -z;
+        // 90 turns counter-clockwise seen from above, to the west, -x: `yaw_forward`).
+        let (sin, cos) = gamecraft_math::deg_to_rad(entity.rotation_y_deg).psin_cos();
+        let right = gamecraft_math::DVec3::new(cos, 0.0, -sin);
+        let back = gamecraft_math::DVec3::new(sin, 0.0, cos);
+        let up = gamecraft_math::DVec3::Y;
+        let d = gamecraft_math::DVec3::from_array(point)
+            - gamecraft_math::DVec3::from_array(entity.position);
+        let in_frame = [right.dot(d), d.y, back.dot(d)];
+        let half = [reach(right), reach(up), reach(back)];
+        if point
+            .iter()
+            .chain(&in_frame)
+            .chain(&half)
+            .all(|v| v.is_finite())
+        {
+            Some(HeldAt {
+                point,
+                in_frame,
+                half,
+            })
+        } else {
+            None
+        }
     }
 
     /// The centre of the collider of the body `body` as the physics holds it.
@@ -772,7 +906,7 @@ impl Sim {
                 .sqrt();
         // Where it leaves from: where the hands put it, as of this tick.
         let from = self
-            .hand_centre(who, kept.extent_m)
+            .hand_centre(who)
             .unwrap_or_else(|| self.centre_of(body));
         // The hands let go: the body meets the world again, with the layers it had.
         if let Err(why) = self.free(&kept) {
@@ -874,7 +1008,7 @@ impl Sim {
     pub fn throw_arc(&self, who: EntityId) -> Option<Vec<[f64; 3]>> {
         let kept = self.holding.get(&who).copied()?;
         let held = self.holding(who)?;
-        let from = self.hand_centre(who, kept.extent_m)?;
+        let from = self.hand_centre(who)?;
         let own = self.bodies.get(&who).map_or([0.0; 3], |body| body.velocity);
         let velocity = [
             own[0] + held.direction[0] * held.speed_mps,
@@ -947,13 +1081,24 @@ mod tests {
     #[test]
     fn the_hands_are_ahead_under_the_eye_and_never_under_the_ground() {
         let eye = [1.0, 1.65, 2.0];
-        let point = hand_point(eye, 0.0, [1.0, 0.0, 0.0], 0.3, 0.2);
+        let point = hand_point(eye, 0.0, [1.0, 0.0, 0.0], 0.3, HOLD_AHEAD_M, 0.2);
+        // The capsule's radius, the gap and the body's reach towards the character.
+        assert_eq!(point, [1.0 + 0.3 + HOLD_AHEAD_M + 0.2, 1.25, 2.0]);
+        // An item let go of appears at arm's length, as the hand point was before 2026-12-19.
+        let point = hand_point(eye, 0.0, [1.0, 0.0, 0.0], 0.3, LET_GO_AHEAD_M, 0.2);
         assert_eq!(point, [1.0 + 0.75, 1.25, 2.0]);
         // A prone character's eye is low: the body stays just over its feet.
-        let point = hand_point([0.0, 0.3, 0.0], 0.0, [0.0, 0.0, -1.0], 0.3, 0.5);
+        let point = hand_point(
+            [0.0, 0.3, 0.0],
+            0.0,
+            [0.0, 0.0, -1.0],
+            0.3,
+            HOLD_AHEAD_M,
+            0.5,
+        );
         assert_eq!(point, [0.0, HOLD_LOWEST_M, -(0.3 + HOLD_AHEAD_M + 0.5)]);
         // A NaN extent or radius gives a finite place: nothing ahead.
-        let point = hand_point(eye, 0.0, [1.0, 0.0, 0.0], f64::NAN, 0.2);
+        let point = hand_point(eye, 0.0, [1.0, 0.0, 0.0], f64::NAN, HOLD_AHEAD_M, 0.2);
         assert_eq!(point, [1.0, 1.25, 2.0]);
     }
 

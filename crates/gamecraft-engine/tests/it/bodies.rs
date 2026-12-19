@@ -82,7 +82,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         .unwrap();
     assert_eq!(
         answer,
-        json!({"entity": 1, "body": {"mass_kg": 20.0, "friction": 0.6, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]}})
+        json!({"entity": 1, "body": {"mass_kg": 20.0, "friction": 0.6, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0], "carry": null}})
     );
     let e = s.document().entity(EntityId(1)).unwrap();
     assert_eq!(
@@ -90,6 +90,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         Some(&Body {
             events: false,
             events_above_impulse_ns: None,
+            carry: None,
             centre_of_mass_offset_m: [0.0; 3],
             mass_kg: Some(20.0),
             friction: Some(0.6),
@@ -109,7 +110,7 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
         .unwrap();
     assert_eq!(
         answer["body"],
-        json!({"mass_kg": 20.0, "friction": 0.9, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]})
+        json!({"mass_kg": 20.0, "friction": 0.9, "restitution": 0.1, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0], "carry": null})
     );
     s.undo().unwrap();
     assert_eq!(
@@ -374,7 +375,7 @@ fn a_body_added_or_removed_while_playing_moves_from_the_next_tick_or_stops() {
     let answer = s.run("body.add", &json!({"entity": CRATE})).unwrap();
     assert_eq!(
         answer["body"],
-        json!({"mass_kg": null, "friction": null, "restitution": null, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0]})
+        json!({"mass_kg": null, "friction": null, "restitution": null, "events": false, "events_above_impulse_ns": null, "centre_of_mass_offset_m": [0.0, 0.0, 0.0], "carry": null})
     );
     // The document is untouched; the running world has the component.
     assert!(s.document().entity(EntityId(1)).unwrap().body().is_none());

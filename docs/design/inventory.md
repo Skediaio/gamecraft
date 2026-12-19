@@ -181,9 +181,10 @@ is a list of its own that scrolls, and a stack splits through the screen's count
 ## A dropped item falls (slice 6)
 
 **A loose item is a rigid body.** When a drop or a throw lands, after the slot's access time,
-the item is let go where the hand holds a body (`design/physics.md`, *Pick up and throw*: ahead
-of the capsule by its radius, a fixed distance and the item's extent, a fixed distance under
-the eye), turned as the character faces, with a `body` of what it weighs: its `mass_kg` times
+the item is let go at arm's length (ahead of the capsule by its radius, 0.25 m
+(`LET_GO_AHEAD_M`) and the radius of the smallest ball round the item, a fixed distance under
+the eye: where the hand held a body before 2026-12-19; a body taken in the hands hangs nearer
+since then, `design/physics.md`, *Pick up and throw*), turned as the character faces, with a `body` of what it weighs: its `mass_kg` times
 its `count`, never less than the least mass a body has. Its collider is its `shape` or the box
 of its `model` when it has either, else a cube of its `volume_l` a side from 1 cm to 2 m
 (`item_collider`), standing on the entity's base and sized by its `scale`. It falls, tumbles,

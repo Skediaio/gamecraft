@@ -1562,9 +1562,13 @@ such body is the one a press takes.
 
 **A held body stays a dynamic body** whose collision groups are set to none (`Groups::NONE`: it
 meets nothing while held) and which is teleported to the hand point every tick, after the
-physics step, with zero velocity: along the look yaw, ahead by the capsule radius, 0.25 m and
-the body's bounding radius, 0.4 m under the eye and never below 0.15 m over the feet; the
-entity's pose is written from it. Keeping it a dynamic body keeps every bookkeeping whole
+physics step, with zero velocity: along the look yaw, ahead by the capsule radius, 0.1 m
+(`HOLD_AHEAD_M`) and the body's reach towards the character along that way as it is turned
+(its bounding radius until 2026-12-19, which hung a crate further than the arms reach;
+`characters.md`, *Carrying a body*), 0.4 m under the eye and never below 0.15 m over the feet;
+the entity's pose is written from it. An item that is let go of (a drop or a throw from a
+slot, never in the hands as a body) still appears at arm's length, 0.25 m ahead by the radius
+of the smallest ball round it (`LET_GO_AHEAD_M`; `inventory.md`, *A dropped item falls*). Keeping it a dynamic body keeps every bookkeeping whole
 (`is_dynamic`, `write_state`, `sync_rigids`): a kinematic or removed body would have needed a
 second notion of "has a rigid body".
 

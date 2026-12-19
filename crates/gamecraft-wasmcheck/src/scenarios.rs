@@ -6180,6 +6180,7 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
             restitution: Some(0.1),
             events: false,
             events_above_impulse_ns: None,
+            carry: None,
             centre_of_mass_offset_m: [0.0; 3],
         },
     )?;

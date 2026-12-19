@@ -2159,6 +2159,7 @@ impl Host {
                                 under_water: sim.diving(id).is_some_and(|d| d.under),
                                 down_alive: sim.downed(id).is_some_and(|downed| !downed.is_dead()),
                                 up_since_tick: sim.up_since_tick(id),
+                                carry: sim.carry(id),
                             },
                         ))
                     })
