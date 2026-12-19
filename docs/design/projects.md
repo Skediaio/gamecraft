@@ -16,7 +16,7 @@ skirmish/                      a pack (a game is a pack too)
   effects.json                 optional named effect presets
   worlds/
     village/
-      world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials
+      world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials, sides
       layers/
         terrain-features.json  one layer: a list of entities
         village.json
@@ -287,7 +287,9 @@ What the files are, where it differs from the method above or adds to it:
   `terrain`, `environment`, `view`, `sound`, `vars`, `objectives`, `triggers`, `timers`, `materials`,
   and `scripts`, `audio_environment`, `audio` and `physics` where the world has them; the name
   defaults to the folder; the materials are written only where the world has some, so a pack's
-  file adds to a pack below's table by name: `design/ballistics.md`, *Materials*)
+  file adds to a pack below's table by name: `design/ballistics.md`, *Materials*; `sides` too,
+  only where the world sets a relation or another default than `enemy`: how two sides stand to
+  each other (`design/ai.md`, *Sides*), merged pair by pair)
   and two of the project: `default_layer` (default `main`) and `layers`, the order the layers
   load in (those not listed follow by name). Packs merge it as a JSON merge patch (RFC 7386);
   a save writes the root pack's `world.json` as the patch from what the dependencies give to the
