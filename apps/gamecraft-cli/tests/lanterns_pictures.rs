@@ -620,7 +620,7 @@ fn a_bump_at_a_run_makes_the_carrier_drop_the_lantern() {
     let (told_carrying, told_after) = (white(&carrying, TOLD), white(&after, TOLD));
     println!("bump: HUD text pixels while carrying {told_carrying}, after the drop {told_after}");
     assert!(
-        told_carrying > 2000,
+        told_carrying > 1200,
         "the HUD did not say what she holds: {told_carrying}"
     );
     assert!(

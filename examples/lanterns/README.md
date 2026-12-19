@@ -17,7 +17,7 @@ and the sounds.
 
 | File | What it is |
 |---|---|
-| `build.json` | The `gamecraft-cli run` script that builds the whole world from nothing (`tools/make_build.py` writes it): the island, the sea, the walls, the stone, the six braziers with their hidden flames, the two players (characters with a `throw` block that makes them drop the lantern on a jump or a bump), eighteen variables, the objective `match`, the judge's five scripts, the triggers that light a brazier and play the sounds, and the messages |
+| `build.json` | The `gamecraft-cli run` script that builds the whole world from nothing (`tools/make_build.py` writes it): the island, the sea, the walls, the stone, the six braziers with their hidden flames, the two players (characters with a `throw` block that makes them drop the lantern on a jump or a bump), nineteen variables, the objective `match`, the judge's five scripts, the triggers that light a brazier and play the sounds, and the messages |
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `worlds/island/` | The same world as the project's (`project.new`; `tools/make_project.sh` writes it) |
 | `pack.json`, `hud/lanterns.json` | The pack: eight sound events, the HUD profile (the clock and its bar, both scores, what is held, the charge bar, the aim arc, the notices) |
