@@ -17,6 +17,7 @@ use crate::{Gm, MIN_CAPS_PX, Placing};
 use gamecraft_math::DVec3;
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
+use gamecraft_render::menu::Measure;
 use gamecraft_render::overlay::Subject;
 use gamecraft_render::panel::{self, Panel, PanelRow, PanelRowKind};
 use gamecraft_world::{Entity, EntityId, World};
@@ -159,10 +160,16 @@ impl Card {
 }
 
 /// The card at the pointer: beside and below it, turned back inside the picture when it
-/// would run over an edge. The painter cuts a row's detail at two fifths of its width, so the
-/// card is wide enough for the detail two and a half times over, and it pads every row
-/// itself.
-fn place_at_pointer(card: Card, size: [f64; 2], pointer: [f64; 2], caps: f64) -> Panel {
+/// would run over an edge. It is wide enough for the longest label and its value two and a
+/// half times over, as the font draws them (`m`, the mode's measure), and it pads every row
+/// itself; where a small picture caps its width, a row's value goes under its label.
+fn place_at_pointer(
+    m: &dyn Measure,
+    card: Card,
+    size: [f64; 2],
+    pointer: [f64; 2],
+    caps: f64,
+) -> Panel {
     let [w, h] = size;
     let caps = if caps.is_finite() && caps > 0.0 {
         caps
@@ -180,13 +187,26 @@ fn place_at_pointer(card: Card, size: [f64; 2], pointer: [f64; 2], caps: f64) ->
         .rows
         .iter()
         .map(|r| {
-            f64::from(panel::text_w(&r.text, caps as f32))
-                + 2.5 * f64::from(panel::text_w(&r.detail, caps as f32 * 0.8))
+            f64::from(m.width(&r.text, caps as f32))
+                + 2.5 * f64::from(m.width(&r.detail, panel::shrunk(caps as f32, 0.8)))
                 + pad * 4.2
         })
         .fold(0.0f64, f64::max);
     let width = widest.max(caps * CARD_MIN_W).min(w * CARD_MAX_SHARE);
-    let height = top + row_h * card.rows.len() as f64 + pad * 0.5;
+    let row_w = ((width - pad * 2.0).max(0.0) as f32) - caps as f32 * 0.7 * 1.2;
+    // A row takes a second line where the card is narrower than its words: the value goes
+    // under the label, whole, as the painter lays it out ([`panel::line_lines`]).
+    let lines_of = |row: &PanelRow| -> f64 {
+        panel::line_lines(m, row_w, caps as f32, &row.text, &row.detail).max(1) as f64
+    };
+    let height = top
+        + card
+            .rows
+            .iter()
+            .map(lines_of)
+            .map(|l| row_h * l)
+            .sum::<f64>()
+        + pad * 0.5;
     let off = caps * CARD_OFF;
     let x = if pointer[0] + off + width <= w {
         pointer[0] + off
@@ -199,13 +219,16 @@ fn place_at_pointer(card: Card, size: [f64; 2], pointer: [f64; 2], caps: f64) ->
         (pointer[1] - off - height).max(0.0)
     };
     let mut rows = card.rows;
-    for (k, row) in rows.iter_mut().enumerate() {
+    let mut at = y + top;
+    for row in rows.iter_mut() {
+        let lines = lines_of(row);
         row.area = Area {
             x: (x + pad) as f32,
-            y: (y + top + row_h * k as f64) as f32,
+            y: at as f32,
             w: (width - pad * 2.0).max(0.0) as f32,
-            h: (row_h * 0.92) as f32,
+            h: (row_h * 0.92 * lines) as f32,
         };
+        at += row_h * lines;
     }
     Panel {
         area: Area {
@@ -309,7 +332,13 @@ impl Gm {
         if card.title.is_empty() && card.rows.is_empty() {
             return None;
         }
-        Some(place_at_pointer(card, size, pointer, caps))
+        Some(place_at_pointer(
+            &self.screen.measure,
+            card,
+            size,
+            pointer,
+            caps,
+        ))
     }
 
     /// The ghost's card: what is placed, how tall and how far turned, and from the moment the
@@ -461,6 +490,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
     use gamecraft_project::locale::{Catalog, CatalogTexts};
+    use gamecraft_render::menu::EguiMeasure;
 
     /// The engine's own strings in `lang`.
     fn texts(lang: &str) -> CatalogTexts {
@@ -627,8 +657,13 @@ mod tests {
         for (title, rows) in [("Scout", 6), ("", 2), ("waypoint 2", 2)] {
             for pointer in [[480.0, 270.0], [955.0, 535.0], [2.0, 2.0], [958.0, 3.0]] {
                 for caps in [9.0, 12.0, f64::NAN] {
-                    let panel =
-                        place_at_pointer(card_of(title, rows), [960.0, 540.0], pointer, caps);
+                    let panel = place_at_pointer(
+                        &EguiMeasure::default(),
+                        card_of(title, rows),
+                        [960.0, 540.0],
+                        pointer,
+                        caps,
+                    );
                     let area = panel.area;
                     assert!(area.x >= 0.0 && area.y >= 0.0, "{area:?}");
                     assert!(
@@ -661,7 +696,13 @@ mod tests {
             }
         }
         // In the middle of the picture: beside and below the pointer.
-        let panel = place_at_pointer(card_of("Scout", 6), [960.0, 540.0], [480.0, 270.0], 9.7);
+        let panel = place_at_pointer(
+            &EguiMeasure::default(),
+            card_of("Scout", 6),
+            [960.0, 540.0],
+            [480.0, 270.0],
+            9.7,
+        );
         assert!(f64::from(panel.area.x) > 480.0 && f64::from(panel.area.y) > 270.0);
         assert!(f64::from(panel.area.x) - 480.0 < 30.0);
         assert!(f64::from(panel.area.y) - 270.0 < 30.0);

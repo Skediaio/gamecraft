@@ -1842,9 +1842,11 @@ impl Game {
             );
         }
         let context = renderer.ui_context();
-        if self.menu_measure().0 != context {
-            self.set_menu_measure(EguiMeasure(context));
+        if self.menu_measure().0 != context.clone() {
+            self.set_menu_measure(EguiMeasure(context.clone()));
         }
+        // The game master's screen measures its words with the same fonts.
+        self.set_gm_measure(EguiMeasure(context));
     }
 
     /// From now on the window keeps the user's own settings whenever they change
@@ -2826,8 +2828,18 @@ impl Game {
         if self.net.joined() {
             return self.frame_joined(frame_s);
         }
-        // A server keeps stepping for its seats, whatever menu is open over it.
-        if !self.session().is_playing() || self.paused || (self.menu_waits() && !self.serving()) {
+        // A peer at a relay reads the relay first; before it says start nothing steps.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.peering() && !self.peer_frame_begin(frame_s) {
+            self.step.reset();
+            return 0;
+        }
+        // A server, or a peer, keeps stepping for its seats, whatever menu is open over it.
+        let keeps_stepping = self.serving() | self.peering();
+        if !self.session().is_playing()
+            || (self.paused && !keeps_stepping)
+            || (self.menu_waits() && !keeps_stepping)
+        {
             // A step another host ran meanwhile (the control socket's) is told here too.
             self.note_shots();
             self.step.reset();
@@ -2839,8 +2851,9 @@ impl Game {
             return 0;
         }
         // A window that only serves and watches (`net.host {play: false}`) sends no input:
-        // every character is a seat's.
-        if self.net_plays() {
+        // every character is a seat's. A peer that is behind the present of the others (it
+        // joined late) catches up first, without input.
+        if self.net_plays() && !self.peer_catches_up() {
             self.send_input();
         }
         self.place_ear();
@@ -2853,7 +2866,15 @@ impl Game {
             .session()
             .live()
             .is_some_and(|sim| sim.world().view.turn_based);
-        let ticks = if turns { 1 } else { self.step.advance(frame_s) };
+        let mut ticks = if turns { 1 } else { self.step.advance(frame_s) };
+        // A peer that is behind the present catches up: up to three ticks a frame.
+        if self.peering() {
+            let catch_up = self
+                .session()
+                .rollback()
+                .map_or(0, |rollback| rollback.catch_up_ticks());
+            ticks = ticks.max(1 + catch_up as u32);
+        }
         let mut ran: u32 = 0;
         // The tick the simulation stands on: a step's answer says whether it moved (a world
         // that steps on its input gives no tick for a step without a move, and the frame's
@@ -2866,11 +2887,18 @@ impl Game {
                 self.serve_before_tick(at.saturating_add(1));
             }
             // `hash: false`: the answer's hash would walk every entity that has health, and
-            // the window never reads it.
-            match self
-                .session_mut()
-                .run("sim.step", &json!({"ticks": 1, "hash": false}))
-            {
+            // the window never reads it. A peer that waits for another within the rollback
+            // window (a late joiner's handshake, a slow peer) steps nothing this frame, but
+            // reads what came.
+            let waiting = self.peering()
+                && self
+                    .session()
+                    .rollback()
+                    .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
+            match self.session_mut().run(
+                "sim.step",
+                &json!({"ticks": u64::from(!waiting), "hash": false}),
+            ) {
                 Ok(answer) => {
                     self.note_step(&answer);
                     let now = answer.get("tick").and_then(Value::as_u64).unwrap_or(at);
@@ -2879,6 +2907,10 @@ impl Game {
                         at = now;
                         if self.serving() {
                             self.serve_after_tick(now);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if self.peering() {
+                            self.peer_after_step();
                         }
                         self.ticked();
                     }
@@ -3216,6 +3248,10 @@ impl Game {
         let resume = self.session().resume_revision();
         let was_serving = self.serving();
         let was_joined = self.net.joined();
+        #[cfg(not(target_arch = "wasm32"))]
+        let was_peering = self.peering();
+        #[cfg(target_arch = "wasm32")]
+        let was_peering = false;
         let reply = rpc::handle_line(&mut self.host, line);
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
@@ -3227,8 +3263,8 @@ impl Game {
                 self.serve_host_command();
             }
         }
-        // What the four network commands did to the window itself (`game/net.rs`).
-        self.net_command_ran(was_serving, was_joined);
+        // What the network commands did to the window itself (`game/net.rs`).
+        self.net_command_ran(was_serving, was_joined, was_peering);
         reply
     }
 

@@ -651,6 +651,10 @@ fn galley_in(
     painter.layout_no_wrap(shown, font_id(face, caps), color)
 }
 
+/// Half a pixel of slack: a text laid out to the width it was measured at (a row's label in
+/// the font that draws it) is not cut for a rounding of that sum.
+const SLACK: f32 = 0.5;
+
 /// A line too wide for `max_w`, cut after a whole glyph so that what stays and a trailing
 /// "..." (one character) fit in `max_w`: never half a glyph. Nothing when not even the ellipsis
 /// fits.
@@ -829,7 +833,7 @@ fn text_in(
         return 0.0;
     }
     let galley = galley_in(painter, text, caps, color, cap, face);
-    let galley = if galley.size().x > max_w {
+    let galley = if galley.size().x > max_w + SLACK {
         cut_in(painter, text, caps, color, max_w, cap, face)
     } else {
         galley
@@ -881,7 +885,7 @@ pub(crate) fn text_right_cut(
         return 0.0;
     }
     let galley = galley_of(painter, text, caps, color);
-    let galley = if galley.size().x > max_w {
+    let galley = if galley.size().x > max_w + SLACK {
         cut_with_ellipsis(painter, text, caps, color, max_w)
     } else {
         galley

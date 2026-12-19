@@ -1045,21 +1045,25 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         };
     }
     let in_rollback = session.rollback().is_some();
-    if in_rollback && ticks > 1 {
+    // A session of peers steps one tick a frame (docs/design/rollback.md, *The frame loop*),
+    // and more only while it catches up with the present after a late join.
+    let catching_up = session
+        .rollback()
+        .map_or(0, |rollback| rollback.catch_up_ticks());
+    let ticks = u64::from(ticks);
+    if in_rollback && ticks > 1 + catching_up {
+        let one_tick = format!(
+            "a session of peers steps one tick a frame, its frame loop \
+             (docs/design/rollback.md): sim.step with `ticks: 1` for each frame, and up to \
+             `ticks: {}` only while it catches up with the present after a late join",
+            1 + crate::rollback::CATCH_UP_TICKS_PER_FRAME
+        );
         return match (p.u64("ticks")?, p.f64("seconds")?) {
-            (Some(given), _) => Err(bad(format!(
-                "`ticks` is {given}; a session of peers steps one tick a frame, its frame \
-                 loop (docs/design/rollback.md): sim.step with `ticks: 1` for each frame"
-            ))),
+            (Some(given), _) => Err(bad(format!("`ticks` is {given}; {one_tick}"))),
             (_, Some(given)) => Err(bad(format!(
-                "`seconds` is {given} ({ticks} ticks); a session of peers steps one tick a \
-                 frame, its frame loop (docs/design/rollback.md): sim.step with `ticks: 1` \
-                 for each frame"
+                "`seconds` is {given} ({ticks} ticks); {one_tick}"
             ))),
-            _ => Err(bad(format!(
-                "`ticks` is {ticks}; a session of peers steps one tick a frame, its frame loop \
-                 (docs/design/rollback.md): sim.step with `ticks: 1` for each frame"
-            ))),
+            _ => Err(bad(format!("`ticks` is {ticks}; {one_tick}"))),
         };
     }
     // A step asked to be a move is one, whatever the records say: the move of a menu's button,
@@ -1072,13 +1076,13 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // work, so that the frame starts (the `var` events of the tick before, the answer) as it
     // does on every peer (`crate::rollback::prepare`).
     if in_rollback {
-        crate::rollback::prepare(session, ticks == 1)?;
+        crate::rollback::prepare(session, ticks)?;
     }
     triggers::begin_report(session);
     triggers::run_pending(session, start);
     let mut shots = Vec::new();
     if in_rollback {
-        crate::rollback::frame(session, ticks == 1, &mut shots)?;
+        crate::rollback::frame(session, ticks, &mut shots)?;
     } else {
         for _ in 0..ticks {
             if !step_one_tick(session, true, &mut shots)? {

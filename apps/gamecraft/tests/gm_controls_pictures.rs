@@ -435,7 +435,13 @@ fn the_inspector_and_the_world_panel_as_controls() {
 
     // The slider is dragged half-way: the knob and its number follow while it is held, and
     // nothing is sent; let go, one command.
-    let track = panel::track(&health.area, caps(&game), &health.text, &health.detail);
+    let track = panel::track(
+        &game.gm_measure(),
+        &health.area,
+        caps(&game),
+        &health.text,
+        &health.detail,
+    );
     let at = [
         f64::from(track.x + track.w * 0.5),
         f64::from(track.y + track.h * 0.5),

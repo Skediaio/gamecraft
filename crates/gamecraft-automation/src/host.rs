@@ -1265,7 +1265,8 @@ impl Host {
 }
 
 /// A network session a host takes part in (`docs/design/networking.md`): a server it runs for
-/// clients, or a server it joined. The engine has no socket; the host that owns one hands it
+/// clients, a server it joined, or a session of peers met at a relay
+/// (`docs/design/rollback.md`). The engine has no socket; the host that owns one hands it
 /// over as this, and the `net.*` commands ask it what it knows (AGENTS.md rule 4). A host
 /// without one lists them disabled, with the reason.
 pub trait NetBackend {
@@ -1328,15 +1329,49 @@ pub trait NetBackend {
         Err("this host cannot join a server: it has no socket".to_string())
     }
 
+    /// Meets a session of peers at the relay `url` over this host's socket (`net.open
+    /// {relay}`, `net.join {url, seat, peers}`; `docs/design/rollback.md`, *The relay*): the
+    /// engine's session is opened already, as seat `seat` (0 of a session that opens, 1 or
+    /// more of one that is joined) of `settings`, playing `own`; this is the transport from
+    /// now on, and the hello goes from the host's first frame. `document` is the world the
+    /// host plays, whose fingerprint and engine build the hello states. The answer is the
+    /// connection's first state: `{role: "peer", mode: "relay", phase, url, seat}`. A host
+    /// without a socket refuses it: it carries the packets itself (net.send, net.receive).
+    fn peers(
+        &mut self,
+        url: &str,
+        settings: &gamecraft_engine::rollback::RollbackSettings,
+        seat: u8,
+        own: Option<Vec<EntityId>>,
+        name: &str,
+        document: &World,
+    ) -> Result<Value, String> {
+        let _ = (url, settings, seat, own, name, document);
+        Err(
+            "this host has no socket: a session of peers is met at a relay through one \
+             (gamecraft-cli serve --relay); without one the host carries the packets itself \
+             (net.send and net.receive), which `relay` left out"
+                .to_string(),
+        )
+    }
+
+    /// Whether this host is a peer over its socket ([`NetBackend::peers`]): then `net.state`,
+    /// `net.profile` and `net.leave` are the backend's, over what the engine's session
+    /// knows, and net.send and net.receive are refused (the relay carries the packets).
+    fn linked(&self) -> bool {
+        false
+    }
+
     /// Leaves the session: a server stops serving and lets its seats go, a client closes its
-    /// connection (`net.leave`). The answer says which it was: `{left: "server" | "client"}`.
+    /// connection, a peer at a relay closes its connection to it (`net.leave`). The answer
+    /// says which it was: `{left: "server" | "client" | "peers"}`.
     fn leave(&mut self) -> Result<Value, String> {
         Err("this host is in no network session to leave".to_string())
     }
 
     /// What the link and the prediction counted (`net.profile`): on a client the packets and
     /// bytes both ways, the round trip, and the prediction's corrections; on a server the
-    /// same per seat.
+    /// same per seat; on a peer at a relay its phase and what its link counted.
     fn profile(&mut self) -> Result<Value, String> {
         Err("this host is no client of a network session, and serves none".to_string())
     }

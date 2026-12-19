@@ -289,9 +289,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              that still show. On a peer of a session of peers (docs/design/rollback.md): its \
              seat, the tick, the characters it plays, what it knows of every peer and whether \
              it waits for one, the confirmed tick, the ticks predicted, stepped again and the \
-             rollbacks counted, the hashes checked and matched, the last desync and the packets. \
-             A host that takes part in no session refuses it, saying so. The document does not \
-             change.",
+             rollbacks counted, the hashes checked and matched, the last desync and the packets; \
+             `mode` says how the peers meet: `loopback` when the host's own transport carries \
+             the packets (net.send, net.receive), `relay` when a relay does (net.open {relay}), \
+             and then the phase of the connection, the relay's address, why it ended once it \
+             did and what the link counted. A host that takes part in no session refuses it, \
+             saying so. The document does not change.",
             vec![],
             "{role: \"server\", tick, engine, fingerprint, seats: [{seat, name, role, state, \
              connection, target, entities, joined_tick, silent_ticks, rtt_ms, inputs, channel, \
@@ -349,13 +352,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              name); left out, it plays the seat's character: the seat-th one in id order that \
              stands on its own. A record sent with sim.input is for the tick `input_delay_ticks` \
              (0 to 8, default 2) ahead, and each peer predicts the others' until theirs arrive. \
-             The transport is the host's: net.send takes the packets to carry to each peer, \
-             net.receive hands one in, net.peer.joined and net.peer.left say who is there; a \
-             socket for this mode is a follow-up. The world plays as it did (sim.step steps one \
-             tick a frame, sim.input is for this peer's characters only); net.state and \
-             net.profile tell what the session knows. Nothing playing refuses it: sim.start \
-             first. A host already in a session (of peers, serving or joined) refuses it: \
-             net.leave first. The answer is this peer's first net.state.",
+             The transport is the host's own: net.send takes the packets to carry to each peer, \
+             net.receive hands one in, net.peer.joined and net.peer.left say who is there; or, \
+             with `relay`, a relay's: the server process in its relay role \
+             (`gamecraft-cli serve --relay`, docs/design/rollback.md, *The relay*) that the \
+             peers meet over sockets and that forwards their packets without simulating. Its \
+             handshake refuses another world, build, peers count, delay or a taken seat with a \
+             sentence, the session starts at an agreed tick once every seat said hello (or a \
+             peer that joins late replays the confirmed ticks), and from then on net.send and \
+             net.receive are refused: the relay carries the packets. A host without a socket \
+             refuses `relay`. The world plays as it did (sim.step steps one tick a frame, \
+             sim.input is for this peer's characters only; nothing steps before the relay says \
+             start, and a peer that does not run yet says so in net.state's `phase`); \
+             net.state and net.profile tell what the session knows. Nothing playing refuses it: \
+             sim.start first. A host already in a session (of peers, serving or joined) refuses \
+             it: net.leave first. The answer is this peer's first net.state.",
             vec![
                 param(
                     "peers",
@@ -376,8 +387,23 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "The characters this peer plays, by id or name. Default: the seat's \
                      character, the seat-th one in id order that stands on its own.",
                 ),
+                param(
+                    "relay",
+                    T::String,
+                    "The relay's address, ws://HOST:PORT/ (gamecraft-cli serve --relay): the \
+                     peers meet there over this host's socket. It must seat `peers` peers and \
+                     share `input_delay_ticks`, or it refuses this peer, saying what differs. \
+                     Left out: the host's own transport carries the packets (net.send, \
+                     net.receive).",
+                ),
+                param(
+                    "name",
+                    T::String,
+                    "This peer's name at the relay, 1 to 64 characters (net.state of every peer \
+                     shows it). Default: `peer`.",
+                ),
             ],
-            "{role: \"peer\", seat, peers, tick, own, links: [{seat, joined, known_tick, entities}], \
+            "{role: \"peer\", mode, seat, peers, tick, own, links: [{seat, joined, known_tick, entities}], \
              input_delay_ticks, window_ticks, confirmed_tick, waiting_for, desync, last_rollback, \
              frames, predicted_ticks, rollbacks, resimulated_ticks, late_inputs, hash_checks, \
              hash_matched, hash_unverified, packets_sent, packets_received, bad_packets, \
@@ -394,18 +420,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              server has it and plays its character; from then on the world's commands sent to \
              this host go to the server as requests (their answer comes back as a line that \
              names the request), and none runs here: the world is the server's. A seat this \
-             client held before it dropped is returned to with `seat`. Without `url`, with \
-             `seat` 1 or more: the session of peers net.open describes (docs/design/rollback.md), \
-             which that peer opened, at that seat; `peers`, `input_delay_ticks` and `entities` \
-             are net.open's. A host that serves or joined already refuses it: net.leave first. \
-             The answer is the first net.state; net.profile shows what the link counted. The \
-             world here does not change.",
+             client held before it dropped is returned to with `seat`. With `seat` 1 or more: \
+             the session of peers net.open describes (docs/design/rollback.md), which that peer \
+             opened, at that seat; `peers`, `input_delay_ticks` and `entities` are net.open's. \
+             With `url` and `peers` the url is a relay's (net.open's `relay`): the peers meet \
+             there over this host's socket, and a session that runs already is joined late, by \
+             replaying the records of its confirmed ticks to the others' hash. A host that \
+             serves or joined already refuses it: net.leave first. The answer is the first \
+             net.state; net.profile shows what the link counted. The world here does not \
+             change.",
             vec![
                 param(
                     "url",
                     T::String,
-                    "The server's address: ws://HOST:PORT/. Left out: a session of peers is \
-                     joined at `seat`.",
+                    "The server's address, ws://HOST:PORT/; with `peers`, the relay's. Left \
+                     out: a session of peers is joined at `seat`.",
                 ),
                 param(
                     "seat",
@@ -433,8 +462,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "Of a session of peers: the characters this peer plays, by id or name. \
                      Default: the seat's character (net.open).",
                 ),
+                param(
+                    "name",
+                    T::String,
+                    "Of a peer at a relay: its name there, 1 to 64 characters. Default: `peer`.",
+                ),
             ],
-            "{role: \"client\", state, seat, url} or {role: \"peer\", seat, peers, tick, ...} \
+            "{role: \"client\", state, seat, url} or {role: \"peer\", mode, seat, peers, tick, ...} \
              (net.open's answer)",
             json!({"url": "ws://127.0.0.1:7000/"}),
         ),
@@ -444,7 +478,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Leaves the network session: a server stops serving and lets its seats go (their \
              clients are told the connection closed), a client closes its connection and its \
              seat goes absent, a peer of a session of peers leaves it (its character keeps \
-             its records). The world goes on here as it was: a client's window plays its \
+             its records; at a relay its connection closes and the others are told). The world \
+             goes on here as it was: a client's window plays its \
              own again from its document. A host in no session refuses it. The document does \
              not change.",
             vec![],
@@ -462,7 +497,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              ticks stepped again after one); on a server the same per seat; on a peer of a \
              session of peers what it counted: frames, ticks predicted, rollbacks, ticks \
              stepped again, late records, hashes checked, matched and unverified, and the \
-             packets sent, received, stale and bad. A host in no session refuses it. The \
+             packets sent, received, stale and bad; at a relay also its phase and what its \
+             link counted. A host in no session refuses it. The \
              document does not change.",
             vec![],
             "{role, url, bytes: {sent, received}, packets: {sent, received}, rtt_ms, ...} on a \
@@ -476,10 +512,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "net.peer.joined",
             "Peer Joined",
             "Says of the session of peers this host is in that the peer at `seat` joined, as \
-             the host's transport heard its handshake (docs/design/rollback.md): it plays \
+             the host's own transport heard its handshake (docs/design/rollback.md): it plays \
              `entities`, or else the seat's character, as net.open says. From then on its \
              packets are net.receive's and its records count. A host in no session of peers \
-             refuses it. The document does not change.",
+             refuses it, and so does one whose transport is a relay's (net.open {relay}): it \
+             says who joined itself. The document does not change.",
             vec![
                 param("seat", T::Integer, "The seat the peer takes, 1 or more.").required(),
                 param(
@@ -495,9 +532,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "net.peer.left",
             "Peer Left",
             "Says of the session of peers this host is in that the peer at `seat` left, as the \
-             host's transport heard it: its characters keep the records they have, nothing \
+             host's own transport heard it: its characters keep the records they have, nothing \
              waits for it and its seat is free for a peer that joins again. A host in no \
-             session of peers refuses it. The document does not change.",
+             session of peers refuses it, and so does one whose transport is a relay's (net.open \
+             {relay}): it says who left itself. The document does not change.",
             vec![param("seat", T::Integer, "The seat that left.").required()],
             "{seat, left: true}",
             json!({"seat": 1}),
@@ -508,9 +546,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Takes the packets the session of peers made for its peers since the last call, \
              one per peer per frame (docs/design/rollback.md): the tick this peer stepped to, \
              what it acknowledges of the peer's records, the records the peer is not known to \
-             hold, and the hash of the newest confirmed tick. The host's transport carries \
+             hold, and the hash of the newest confirmed tick. The host's own transport carries \
              each to its peer, that hands it in with net.receive. A host in no session of \
-             peers refuses it. The document does not change.",
+             peers refuses it, and so does one whose transport is a relay's (net.open \
+             {relay}): the relay carries the packets. The document does not change.",
             vec![],
             "{packets: [{seat, packet: {tick, ack, inputs: [{tick, records: [{entity, input}]}], \
              confirmed: {tick, hash} | null}}]}",
@@ -524,8 +563,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              a packet of a tick a newer one covered is stale, one that is not a peer's packet \
              is bad, both counted in net.state and never a panic; a record for a tick already \
              stepped on a prediction makes this peer step again from its snapshot. A packet \
-             that is not one is refused here. A host in no session of peers refuses it. The \
-             document does not change.",
+             that is not one is refused here. A host in no session of peers refuses it, and so \
+             does one whose transport is a relay's (net.open {relay}): the relay hands the \
+             packets in. The document does not change.",
             vec![
                 param("seat", T::Integer, "The seat the packet came from.").required(),
                 param(
@@ -1059,6 +1099,25 @@ impl Host {
         docs
     }
 
+    /// Whether the commands of a hand-carried transport run on this host now: they need a
+    /// session of peers, and are the relay's when the host's transport is one (`net.open
+    /// {relay}`, `net.join {url, seat, peers}`).
+    fn hand_carried(&self, id: &str) -> Result<(), String> {
+        if self.session.rollback().is_none() {
+            return Err("this host is in no session of peers; net.open first".into());
+        }
+        if self.net.as_ref().is_some_and(|net| net.linked()) {
+            return Err(
+                "this host's transport is a relay's (net.open {relay}): the relay says who \
+                 joined and left and carries the packets itself; net.send and net.receive are \
+                 for a session whose transport is the host's own"
+                    .into(),
+            );
+        }
+        let _ = id;
+        Ok(())
+    }
+
     /// Whether a command can run now, and why not.
     fn enabled(&self, id: &str) -> Result<(), String> {
         let playing = self.session.is_playing();
@@ -1109,13 +1168,11 @@ impl Host {
             "net.open" if self.session.rollback().is_some() => Err(
                 "already in a session of peers: net.leave ends it before another opens".into(),
             ),
-            "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive"
-                if self.session.rollback().is_none() =>
-            {
-                Err("this host is in no session of peers; net.open first".into())
+            "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive" => {
+                self.hand_carried(id)
             }
-            // A session of peers is the host's transport's: it needs no socket (net.send and
-            // net.receive carry the packets).
+            // A session of peers needs no socket (net.send and net.receive carry the packets
+            // when the host's own transport is the relay's neither).
             "net.leave" | "net.profile" if self.session.rollback().is_some() => Ok(()),
             "net.host" | "net.leave" | "net.profile" => match &self.net {
                 None => Err(NO_SOCKET.to_string()),
@@ -1194,7 +1251,18 @@ impl Host {
 
     /// Opens a session of peers at `seat` (`net.open`, or `net.join` without a url): 0 opens
     /// it, another joins it. The answer is the peer's first `net.state`.
-    fn net_open(&mut self, p: &Fields, seat: u64) -> Result<Value, String> {
+    fn net_open(
+        &mut self,
+        p: &Fields,
+        seat: u64,
+    ) -> Result<
+        (
+            Value,
+            gamecraft_engine::rollback::RollbackSettings,
+            Option<Vec<EntityId>>,
+        ),
+        String,
+    > {
         if !self.session.is_playing() {
             return Err("nothing plays: sim.start the world first".to_string());
         }
@@ -1231,11 +1299,11 @@ impl Host {
             .map_err(|_| format!("`seat` is {seat}, and a seat is a number"))?;
         if seat == 0 {
             self.session
-                .open_rollback(settings, entities)
+                .open_rollback(settings, entities.clone())
                 .map_err(|e| e.to_string())?;
         } else {
             self.session
-                .join_rollback(settings, seat, entities)
+                .join_rollback(settings, seat, entities.clone())
                 .map_err(|e| e.to_string())?;
         }
         let mut state = self
@@ -1244,8 +1312,41 @@ impl Host {
             .ok_or_else(|| "the session of peers did not open".to_string())?;
         if let Some(object) = state.as_object_mut() {
             object.insert("role".into(), json!("peer"));
+            object.insert("mode".into(), json!("loopback"));
         }
-        Ok(state)
+        Ok((state, settings, entities))
+    }
+
+    /// The session of peers net.open (or net.join's) opened is met at the relay `relay`
+    /// names, over the host's socket: the backend's from now on ([`NetBackend::peers`]).
+    /// `state` is the loopback answer, for a host whose `relay` names nothing.
+    /// The peer's name at a relay: `name`, or `peer`; 1 to 64 characters, not blank.
+    fn peer_name(&self, p: &Fields) -> Result<String, String> {
+        let name = p.str("name")?.unwrap_or("peer");
+        if name.trim().is_empty() || name.chars().count() > 64 {
+            return Err(format!(
+                "`name` is {}, and a peer's name at the relay is 1 to 64 characters",
+                describe(p.raw("name").unwrap_or(&Value::Null))
+            ));
+        }
+        Ok(name.to_string())
+    }
+
+    fn net_peers(
+        &mut self,
+        state: Value,
+        url: &str,
+        settings: &gamecraft_engine::rollback::RollbackSettings,
+        seat: u8,
+        entities: Option<Vec<EntityId>>,
+        name: &str,
+    ) -> Result<Value, String> {
+        let _ = state;
+        let document = self.session.document().clone();
+        self.net
+            .as_mut()
+            .ok_or_else(|| NO_SOCKET.to_string())?
+            .peers(url, settings, seat, entities, name, &document)
     }
 
     /// The entities a command's `entities` names, by id or by name, on the playing world:
@@ -1485,10 +1586,21 @@ impl Host {
                     .host(port, play, &document)
                     .map_err(|why| format!("{command}: {why}"))
             }
-            "net.open" => self.net_open(p, 0),
-            "net.join" => match p.raw("url") {
+            "net.open" => {
+                // The name is checked before anything is opened: a bad one opens nothing.
+                let relay = match p.str("relay")? {
+                    Some(url) => Some((url, self.peer_name(p)?)),
+                    None => None,
+                };
+                let (state, settings, entities) = self.net_open(p, 0)?;
+                match relay {
+                    None => Ok(state),
+                    Some((url, name)) => self.net_peers(state, url, &settings, 0, entities, &name),
+                }
+            }
+            "net.join" => match (p.raw("url"), p.raw("peers")) {
                 // Without a server's address, a session of peers is joined at a seat.
-                None => {
+                (None, _) => {
                     let seat = p
                         .raw("seat")
                         .and_then(Value::as_u64)
@@ -1496,9 +1608,24 @@ impl Host {
                             "`seat` is missing: give the server's `url`, or the seat (1 or more) of a session of peers to join"
                                 .to_string()
                         })?;
-                    self.net_open(p, seat)
+                    self.net_open(p, seat).map(|(state, ..)| state)
                 }
-                Some(_) => {
+                // A relay's address with `peers`: a session of peers met over the socket.
+                (Some(_), Some(_)) => {
+                    let seat = peer_seat_of(p)?;
+                    if seat == 0 {
+                        return Err(
+                            "`seat` is 0: a session of peers is opened at seat 0 with net.open, and joined at 1 or more"
+                                .to_string(),
+                        );
+                    }
+                    let url = p.required_str("url")?;
+                    let name = self.peer_name(p)?;
+                    let (state, settings, entities) = self.net_open(p, seat as u64)?;
+                    self.net_peers(state, url, &settings, seat as u8, entities, &name)
+                }
+                // A server's address.
+                (Some(_), None) => {
                     let url = p.required_str("url")?;
                     let seat = seat_of(p)?;
                     let document = self.session.document().clone();
@@ -1516,8 +1643,12 @@ impl Host {
             }
             "net.peer.joined" | "net.peer.left" => {
                 let seat = peer_seat_of(p)?;
-                if command == "net.peer.joined" {
-                    let entities = self.entities_of(p, "entities")?;
+                let entities = match command {
+                    "net.peer.joined" => Some(self.entities_of(p, "entities")?),
+                    _ => None,
+                };
+                self.hand_carried(command)?;
+                if let Some(entities) = entities {
                     let plays = self
                         .session
                         .rollback_peer_joined(seat, entities)
@@ -1532,9 +1663,7 @@ impl Host {
                 }
             }
             "net.send" => {
-                if self.session.rollback().is_none() {
-                    return Err("this host is in no session of peers; net.open first".to_string());
-                }
+                self.hand_carried(command)?;
                 let packets: Vec<Value> = self
                     .session
                     .rollback_take_outbox()
@@ -1551,6 +1680,7 @@ impl Host {
                 let packet: gamecraft_engine::rollback::PeerPacket =
                     serde_json::from_value(packet.clone())
                         .map_err(|e| format!("`packet` is not a peer's packet: {e}"))?;
+                self.hand_carried(command)?;
                 if self.session.rollback().is_none() {
                     return Err("this host is in no session of peers; net.open first".to_string());
                 }
@@ -1558,8 +1688,16 @@ impl Host {
                 Ok(json!({"seat": seat, "queued": true}))
             }
             "net.leave" => {
-                if self.session.leave_rollback() {
-                    return Ok(json!({"left": "peers"}));
+                if self.session.rollback().is_some() {
+                    // A peer at a relay closes its connection first; the engine's session ends
+                    // either way.
+                    let linked = match self.net.as_mut() {
+                        Some(net) if net.linked() => Some(net.leave()),
+                        _ => None,
+                    }
+                    .transpose()?;
+                    let _ = self.session.leave_rollback();
+                    return Ok(linked.unwrap_or_else(|| json!({"left": "peers"})));
                 }
                 self.net
                     .as_mut()
@@ -1568,11 +1706,25 @@ impl Host {
             }
             "net.profile" => {
                 if let Some(rollback) = self.session.rollback() {
+                    let seat = rollback.seat();
                     let mut profile =
                         serde_json::to_value(rollback.stats()).unwrap_or_else(|_| json!({}));
+                    let linked = self.net.as_ref().is_some_and(|net| net.linked());
                     if let Some(object) = profile.as_object_mut() {
                         object.insert("role".into(), json!("peer"));
-                        object.insert("seat".into(), json!(rollback.seat()));
+                        object.insert("seat".into(), json!(seat));
+                        object.insert(
+                            "mode".into(),
+                            json!(if linked { "relay" } else { "loopback" }),
+                        );
+                    }
+                    if linked {
+                        let link = self
+                            .net
+                            .as_mut()
+                            .ok_or_else(|| NO_SOCKET.to_string())?
+                            .profile()?;
+                        merge_objects(&mut profile, link);
                     }
                     return Ok(profile);
                 }
@@ -1583,8 +1735,21 @@ impl Host {
             }
             "net.state" => {
                 if let Some(mut state) = self.session.rollback_json() {
+                    let linked = self.net.as_ref().is_some_and(|net| net.linked());
                     if let Some(object) = state.as_object_mut() {
                         object.insert("role".into(), json!("peer"));
+                        object.insert(
+                            "mode".into(),
+                            json!(if linked { "relay" } else { "loopback" }),
+                        );
+                    }
+                    if linked {
+                        let link = self
+                            .net
+                            .as_mut()
+                            .ok_or_else(|| NO_SOCKET.to_string())?
+                            .state()?;
+                        merge_objects(&mut state, link);
                     }
                     return Ok(state);
                 }
@@ -3582,6 +3747,16 @@ fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
 /// Why a host without a socket refuses `net.host`, `net.join`, `net.leave` and `net.profile`.
 const NO_SOCKET: &str =
     "this host has no socket: it can neither serve a world to clients nor join a server";
+
+/// Lays the fields of `over` (the backend's part of a peer's state) over `state`, the
+/// engine's: a field both have is the backend's.
+fn merge_objects(state: &mut Value, over: Value) {
+    if let (Some(state), Some(over)) = (state.as_object_mut(), over.as_object()) {
+        for (key, value) in over {
+            state.insert(key.clone(), value.clone());
+        }
+    }
+}
 
 /// The `seat` of a peer command: 0 to 4 (a session has at most [`gamecraft_engine::rollback::MAX_PEERS`]).
 fn peer_seat_of(p: &Fields) -> Result<usize, String> {
