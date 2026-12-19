@@ -1,0 +1,10 @@
+# The stills of tools/shots.py, of tools/bundle_shots.sh and the scratch of tools/make_project.sh.
+shots/
+shots-bundle/
+.tmp-project/
+
+# The terrain cache project.new derives from the world.
+worlds/*/terrain/cache/
+
+# The cache of the Python tools.
+__pycache__/

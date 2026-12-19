@@ -1,0 +1,848 @@
+{
+  "gamecraft_world": 1,
+  "name": "Lanterns",
+  "seed": 11,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 1.0,
+    "layers": [
+      {
+        "color": [
+          0.23,
+          0.3,
+          0.15
+        ],
+        "name": "grass",
+        "roughness": 0.95
+      }
+    ],
+    "size_m": 128.0,
+    "source": {
+      "cols": 9,
+      "heights": [
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        0.0,
+        1.2,
+        1.2,
+        1.2,
+        0.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        0.0,
+        1.2,
+        1.2,
+        1.2,
+        0.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        0.0,
+        1.2,
+        1.2,
+        1.2,
+        0.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -4.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0,
+        -9.0
+      ],
+      "kind": "grid",
+      "rows": 9
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.3,
+    "day_of_year": 290,
+    "latitude_deg": 50.85,
+    "mist": 0.12,
+    "rain": 0.0,
+    "time_of_day_h": 18.3,
+    "wind_direction_deg": 240.0,
+    "wind_speed_mps": 1.5
+  },
+  "view": {
+    "camera": {
+      "fov_deg": 70.0
+    }
+  },
+  "sound": {},
+  "vars": {
+    "count": 0.0,
+    "lantern": 0.0,
+    "lit_e1": 0.0,
+    "lit_e2": 0.0,
+    "lit_e3": 0.0,
+    "lit_w1": 0.0,
+    "lit_w2": 0.0,
+    "lit_w3": 0.0,
+    "phase": 0.0,
+    "quiet": 0.0,
+    "result_ticks": 0.0,
+    "round": 1.0,
+    "round_ticks": 0.0,
+    "score_e": 0.0,
+    "score_w": 0.0,
+    "spawned": 0.0,
+    "time_left": 180.0,
+    "time_text": "3:00",
+    "winner": "none"
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "match",
+      "status": "open",
+      "title": "Light three of your braziers before the other side does"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "West Brazier 1"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "West Brazier 1 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "West Brazier 1 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "West Brazier 1",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-w1",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_w1"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_w1"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "West Brazier 2"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "West Brazier 2 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "West Brazier 2 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "West Brazier 2",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-w2",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_w2"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_w2"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "West Brazier 3"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "West Brazier 3 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "West Brazier 3 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "West Brazier 3",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-w3",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_w3"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_w3"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "East Brazier 1"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "East Brazier 1 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "East Brazier 1 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "East Brazier 1",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-e1",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_e1"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_e1"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "East Brazier 2"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "East Brazier 2 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "East Brazier 2 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "East Brazier 2",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-e2",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_e2"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_e2"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                1.0,
+                0.55,
+                0.2
+              ],
+              "intensity_cd": 450.0,
+              "on": true,
+              "range_m": 13.0,
+              "type": "light"
+            },
+            "id": "East Brazier 3"
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "East Brazier 3 Flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set_component",
+          "params": {
+            "component": {
+              "color": [
+                [
+                  1.0,
+                  0.72,
+                  0.28,
+                  0.9
+                ],
+                [
+                  1.0,
+                  0.36,
+                  0.06,
+                  0.0
+                ]
+              ],
+              "gravity": -1.5,
+              "lifetime_s": [
+                0.5,
+                1.0
+              ],
+              "lit": false,
+              "per_s": 36.0,
+              "preset": "sparks",
+              "size_m": [
+                0.035,
+                0.01
+              ],
+              "speed_mps": [
+                0.8,
+                1.8
+              ],
+              "spread_deg": 20.0,
+              "type": "effect"
+            },
+            "id": "East Brazier 3 Flame"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "East Brazier 3",
+            "event": "lanterns.lit",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "light-e3",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "lit_e3"
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "lit_e3"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": {
+              "key": "lanterns.msg_welcome"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "welcome",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 4,
+            "text": {
+              "key": "lanterns.msg_go"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "go",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "phase"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "$target",
+            "event": "lanterns.take",
+            "level_db": 80.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "taken",
+      "once": false,
+      "when": {
+        "event": "picked_up",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "$target",
+            "event": "lanterns.drop",
+            "level_db": 86.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "dropped",
+      "once": false,
+      "when": {
+        "event": "put_down",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "$who",
+            "event": "lanterns.throw",
+            "level_db": 84.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "thrown",
+      "once": false,
+      "when": {
+        "event": "thrown",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "$target",
+            "event": "lanterns.land",
+            "level_db": 92.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "landed",
+      "once": false,
+      "when": {
+        "event": "item_landed",
+        "item": "tag:lantern"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "judge-1-clock",
+      "source": "// The clock: two seconds before a round begins by itself (a session of peers starts stepping\n// with nobody pressing Play), then the three minutes of the round on the HUD.\nlet phase = variable(\"phase\");\nif phase == 0.0 {\n    let count = variable(\"count\") + 6.0;\n    if count >= 120.0 {\n        emit(\"var.set\", #{name: \"count\", value: 0.0});\n        emit(\"var.set\", #{name: \"phase\", value: 1.0});\n    } else {\n        emit(\"var.set\", #{name: \"count\", value: count});\n    }\n} else if phase == 1.0 {\n    let ticks = variable(\"round_ticks\") + 6.0;\n    emit(\"var.set\", #{name: \"round_ticks\", value: ticks});\n    let secs = 180.0 - floor(ticks / 60.0);\n    if secs < 0.0 { secs = 0.0; }\n    emit(\"var.set\", #{name: \"time_left\", value: secs});\n    // Minutes and seconds, 3:00 down to 0:00.\n    let clock = text(whole(floor(secs / 60.0))) + \":\" + (if secs % 60.0 < 10.0 { \"0\" } else { \"\" }) + text(whole(secs % 60.0));\n    if variable(\"time_text\") != clock {\n        emit(\"var.set\", #{name: \"time_text\", value: clock});\n    }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "judge-2-spawn",
+      "source": "// The lantern in play and the next one. One that goes over the wall and into the sea is lost:\n// another comes two seconds on. Two seconds after the last one was set or lost, the next\n// appears over the stone in the middle and drops on it.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 {\n    let name = \"Lantern \" + text(whole(live));\n    if live > 0.0 {\n        let p = position(name);\n        if p[1] < 0.9 || abs(p[0]) > 15.5 || abs(p[2]) > 15.5 {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"lanterns.msg_lost\"}, seconds: 4, role: \"warning\"});\n            live = 0.0;\n        }\n    }\n    if live == 0.0 {\n        let quiet = variable(\"quiet\") + 6.0;\n        if quiet >= 120.0 {\n            let n = variable(\"spawned\") + 1.0;\n            emit(\"var.set\", #{name: \"spawned\", value: n});\n            emit(\"var.set\", #{name: \"lantern\", value: n});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"entity.add\", #{name: \"Lantern \" + text(whole(n)), position: [0.0, 2.6, 0.0],\n                components: [\n  #{type: \"shape\", kind: \"box\", size: [0.22, 0.32, 0.22], color: [1.0, 0.78, 0.42]},\n  #{type: \"body\", mass_kg: 2.0, friction: 0.8, restitution: 0.15},\n  #{type: \"light\", color: [1.0, 0.62, 0.25], intensity_cd: 110.0, range_m: 10.0, on: true},\n  #{type: \"glow\", size_m: [0.3, 0.3], color: [1.0, 0.78, 0.42], strength: 5.0, two_sided: true},\n  #{type: \"tags\", tags: [\"lantern\"]}]});\n        } else {\n            emit(\"var.set\", #{name: \"quiet\", value: quiet});\n        }\n    }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "judge-3-light",
+      "source": "// A lantern at rest on a dark brazier's disc lights it (the variable says so; a trigger shows\n// the flame and the light); the lantern is gone. What this run queues is not committed yet,\n// so the score it says counts the lighting by hand.\nlet live = variable(\"lantern\");\nif variable(\"phase\") == 1.0 && live > 0.0 {\n    let name = \"Lantern \" + text(whole(live));\n    let p = position(name);\n    if held(\"Liese\") != id(name) && held(\"Senne\") != id(name) && speed(name) < 1.0 {\n        let lit = \"\";\n        let who = \"\";\n        let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n        let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n        for side in [\"West\", \"East\"] {\n            let west = side == \"West\";\n            for i in 0..3 {\n                let key = \"lit_\" + (if west { \"w\" } else { \"e\" }) + text(i + 1);\n                if lit == \"\" && variable(key) == 0.0\n                    && distance(p, [if west { -11.0 } else { 11.0 }, 1.35, (i - 1) * 4.0]) < 0.8 {\n                    lit = key;\n                    who = if west { \"Liese\" } else { \"Senne\" };\n                    if west { w += 1.0; } else { e += 1.0; }\n                    emit(\"var.set\", #{name: key, value: 1.0});\n                }\n            }\n        }\n        if lit != \"\" {\n            emit(\"entity.remove\", #{id: name});\n            emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n            emit(\"var.set\", #{name: \"quiet\", value: 0.0});\n            emit(\"message.show\", #{text: #{key: \"lanterns.msg_score\", args: #{who: who, w: w, e: e}}, seconds: 4, role: \"objective\"});\n        }\n    }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "judge-4-end",
+      "source": "// The end of the round: three lit on a side, or the three minutes gone. The result stands\n// ten seconds (the judge's last script makes the next round then).\nif variable(\"phase\") == 1.0 {\n    let w = variable(\"lit_w1\") + variable(\"lit_w2\") + variable(\"lit_w3\");\n    let e = variable(\"lit_e1\") + variable(\"lit_e2\") + variable(\"lit_e3\");\n    emit(\"var.set\", #{name: \"score_w\", value: w});\n    emit(\"var.set\", #{name: \"score_e\", value: e});\n    let ticks = variable(\"round_ticks\");\n    if w >= 3.0 || e >= 3.0 || ticks >= 10800.0 {\n        let winner = \"none\";\n        if w >= 3.0 || (ticks >= 10800.0 && w > e) { winner = \"Liese\"; }\n        else if e >= 3.0 || (ticks >= 10800.0 && e > w) { winner = \"Senne\"; }\n        // A lantern still in play goes with the round.\n        let live = variable(\"lantern\");\n        if live > 0.0 { emit(\"entity.remove\", #{id: \"Lantern \" + text(whole(live))}); }\n        emit(\"var.set\", #{name: \"lantern\", value: 0.0});\n        emit(\"var.set\", #{name: \"winner\", value: winner});\n        emit(\"var.set\", #{name: \"phase\", value: 3.0});\n        emit(\"objective.set\", #{id: \"match\", status: if winner == \"none\" { \"failed\" } else { \"done\" }});\n        emit(\"sound.emit\", #{entity: \"Lantern Stone\", level_db: 100.0,\n            event: if w >= 3.0 || e >= 3.0 { \"lanterns.won\" } else if winner == \"none\" { \"lanterns.draw\" } else { \"lanterns.lost\" }});\n        emit(\"message.show\", #{text: #{key: \"lanterns.msg_\" + (if w >= 3.0 || e >= 3.0 { \"win\" } else if winner == \"none\" { \"draw\" } else { \"time\" }),\n            args: #{winner: winner}}, seconds: 10, role: \"objective\"});\n    }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "judge-5-rematch",
+      "source": "// Ten seconds after the end of a round the island is as it was, and the next round begins.\nif variable(\"phase\") == 3.0 {\n    let t = variable(\"result_ticks\") + 6.0;\n    if t >= 600.0 {\n        for brazier in [\"West Brazier 1\", \"West Brazier 2\", \"West Brazier 3\", \"East Brazier 1\", \"East Brazier 2\", \"East Brazier 3\"] {\n            emit(\"entity.set_component\", #{id: brazier, component: #{type: \"light\",\n                color: [1.0, 0.55, 0.2], intensity_cd: 450.0, range_m: 13.0, on: false}});\n            emit(\"entity.set\", #{id: brazier + \" Flame\", visible: false});\n            emit(\"entity.remove_component\", #{id: brazier + \" Flame\", type: \"effect\"});\n        }\n        for key in [\"lit_w1\", \"lit_w2\", \"lit_w3\", \"lit_e1\", \"lit_e2\", \"lit_e3\"] {\n            emit(\"var.set\", #{name: key, value: 0.0});\n        }\n        emit(\"entity.set\", #{id: \"Liese\", position: [-7.0, 1.2, 0.0], rotation_y_deg: 270.0});\n        emit(\"entity.set\", #{id: \"Senne\", position: [7.0, 1.2, 0.0], rotation_y_deg: 90.0});\n        for pair in [[\"score_w\", 0.0], [\"score_e\", 0.0], [\"lantern\", 0.0], [\"spawned\", 0.0], [\"quiet\", 0.0],\n            [\"round_ticks\", 0.0], [\"time_left\", 180.0], [\"result_ticks\", 0.0]] {\n            emit(\"var.set\", #{name: pair[0], value: pair[1]});\n        }\n        emit(\"var.set\", #{name: \"time_text\", value: \"3:00\"});\n        emit(\"var.set\", #{name: \"winner\", value: \"none\"});\n        emit(\"var.set\", #{name: \"round\", add: 1});\n        emit(\"objective.set\", #{id: \"match\", status: \"open\"});\n        emit(\"var.set\", #{name: \"phase\", value: 1.0});\n        emit(\"message.show\", #{text: #{key: \"lanterns.msg_round\", args: #{round: variable(\"round\") + 1.0}}, seconds: 4, role: \"objective\"});\n    } else {\n        emit(\"var.set\", #{name: \"result_ticks\", value: t});\n    }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    }
+  ],
+  "timers": []
+}

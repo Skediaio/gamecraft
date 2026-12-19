@@ -1,0 +1,58 @@
+{
+  "gamecraft_menu": 1,
+  "id": "result",
+  "pause": false,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 3
+  },
+  "screens": [
+    {
+      "id": "result",
+      "title": {
+        "key": "lanterns.result_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "score",
+              "text": {
+                "key": "lanterns.result_score",
+                "args": {
+                  "w": {
+                    "bind": "var.score_w"
+                  },
+                  "e": {
+                    "bind": "var.score_e"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "winner",
+              "text": {
+                "key": "lanterns.result_line",
+                "args": {
+                  "winner": {
+                    "bind": "var.winner"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "again",
+              "text": {
+                "key": "lanterns.result_again"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

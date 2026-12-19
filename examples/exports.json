@@ -56,6 +56,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "lanterns",
+      "project": "examples/lanterns",
+      "world": "island",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "skyllop",
       "project": "examples/skyllop/project",
       "world": "climb",
