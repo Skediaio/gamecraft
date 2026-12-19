@@ -1308,7 +1308,8 @@ mod tests {
             }
         );
         let stance = row(&rows, "Stance");
-        assert_eq!(stance.value, "crouch");
+        // The value is the state's word in the language in use: batch17's (`gm.stance.*`).
+        assert_eq!(stance.value, "crouched");
         assert_eq!(
             stance.more.as_ref().unwrap().params,
             json!({"entity": [1], "stance": "prone"})
