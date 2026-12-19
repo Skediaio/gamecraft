@@ -348,34 +348,64 @@ first). The wasm scenario is `crates/gamecraft-wasmcheck/src/rollback_scene.rs`.
 **The constants** are the design's: `MIN_PEERS` 2, `MAX_PEERS` 4, `INPUT_DELAY_TICKS` 2,
 `MAX_INPUT_DELAY_TICKS` 8, `ROLLBACK_WINDOW_TICKS` 8, `RESIM_BUDGET_TICKS` the window,
 `RING_TICKS` 10 (the window and two), `HASH_KEEP_TICKS` 60, `MAX_INPUT_TICKS_PER_PACKET` 128.
+Of the late join: `MAX_LATE_JOIN_TICKS` 36 000 (ten minutes of records of the confirmed
+ticks), `KEEP_OWN_TICKS` 120 (a peer keeps its own records two seconds whatever its peers
+acknowledged: a late joiner asks for the ticks after its head a round trip or two after it
+replayed) and at most 1200 past that for a peer that acknowledged nothing;
+`CATCH_UP_BEHIND_TICKS` 2 and `CATCH_UP_TICKS_PER_FRAME` 2 (below).
 
 **The frame as it runs** (`rollback::prepare`, then the step, then `rollback::frame`):
 
 1. The inbox is read (`before_step`): every packet is checked whole before anything of it is
-   taken; a stale one (of a tick a newer packet covered) and a bad one (not a packet, a seat
-   that did not join, a record of a character the sender does not play, an acknowledgement or
-   a record beyond the sender's delay, a sender more than the window ahead of this peer, a
-   confirmed tick beyond its own) are counted and dropped.
+   taken; a bad one (not a packet, a seat that did not join, a record of a character the
+   sender does not play, an acknowledgement or a record beyond the sender's delay, a sender
+   more than the window ahead of this peer, a confirmed tick beyond its own) is counted and
+   dropped. A stale one (of a tick a newer packet covered, as a jittered link orders them) is
+   counted and its records are still taken: a packet of a later tick does not repeat the ones
+   the older carried, and without them a tick would step on a prediction for good. Its tick,
+   acknowledgement and confirmation are not: the newer packet's stand.
 2. The barrier: a peer that did not join, or whose inputs are final only more than the window
-   back, refuses the step with the sentence that names it.
+   back, refuses the step with the sentence that names it. A host steps nothing that frame
+   (`sim.step {ticks: 0}` reads what came and sends all the same).
 3. A late record (new, for a tick already stepped, and different from what the tick stepped
    with, read from the snapshot before it) rolls back to it: the snapshot of the tick before is
    put back (`Sim::clone`, the physics solver and the pending variable changes with it, so the
    `var` triggers rerun identically), the real record written, and the ticks to the present
-   stepped again with the notes off. One frame rolls back at most once.
+   stepped again with the notes off. One frame rolls back at most once, and a late record more
+   than the window behind is refused, naming the peer, the tick and the window.
 4. The tick steps with the records of the three sources: the own ones sampled *d + 1* frames
    ago, the peers' that came, and nothing for the rest (the prediction).
-5. The confirmed tick is settled (every tick it jumped over is hashed and compared with what
-   the peers told of it), and the packets go out **before** the tick of the next frame steps:
-   each says the tick completed, the records kept for the ticks to come (up to the sender's
-   delay) and the ones not acknowledged, the acknowledgement of what came, and the hash of the
-   newest confirmed tick (GGPO sends before it advances too).
+5. The confirmed tick is settled, and the packets go out **before** the tick of the next frame
+   steps: each says the tick completed, the records kept for the ticks to come (up to the
+   sender's delay) and the ones not acknowledged, the acknowledgement of what came, and the
+   hash of the newest confirmed tick (GGPO sends before it advances too).
 
-**Final means known, changed or not.** A peer's inputs are final through `known_tick + 1 + d`:
-a packet that says its sender stepped to *t* carries every record the sender kept up to
-*t + 1 + d*, and the sender can keep none for a tick once it is at *t + 1 + d* itself. The
-barrier, the confirmed tick and the prediction count all use it. An acknowledgement is the
+**Final means known, changed or not, and the packet says through which tick.** A peer's inputs
+are final through `final_tick`, a field of its packet: the tick it stepped to plus its input
+delay (the records its steps sampled), or one more when its host sampled the next frame's
+input (`sim.input`) already. A peer that waits samples nothing until it steps again, and what
+it samples then is a record the others did not have: its packet vouches for no tick to come.
+The barrier, the confirmed tick and the prediction count all use it. An acknowledgement is the
 newest tick the other holds a record of, future ones included.
+
+**A peer that is behind catches up before it plays.** The newest tick a peer's packet said it
+stepped to is the present, the least over the peers that joined. A peer more than
+`CATCH_UP_BEHIND_TICKS` behind it (one that joined late, or whose window was closed a moment)
+gives no input (`sim.input` is refused, naming the tick it plays from again) and its host
+steps up to `1 + CATCH_UP_TICKS_PER_FRAME` ticks a frame (`sim.step {ticks: n}` is allowed
+that many only then), on the records the others sent of those ticks. Its records are for the
+ticks to come past its input delay: from two ticks behind they reach the others in time over a
+link of four ticks, and over one of eight while the others wait for it within the window. A
+late joiner is behind until a packet of every peer said where it stands; until then the
+barrier holds it.
+
+**The desync check compares after the step.** What a peer told of a tick is compared with
+this peer's hash of it as it stands after the frame (a late input of the frame rolled the tick
+back first), for every tick every peer's inputs are final for, and the newest packet's hash of
+a tick is the one that stands (a peer tells a tick again after a rollback changed it; a stale
+packet's fills a gap only). When a peer joins late the others' confirmed tick is found again
+from the joiner's head, and no hash they were told of a tick above it stands: it was confirmed
+without the joiner's records.
 
 **A record that is what the tick would have anyway is no change** (`queue_input` compares it
 with the base the handler patched): a player who holds a control sends nothing new, and a
@@ -399,8 +429,45 @@ again on peer `a`, 28 on peer `b`, the plank 8 degrees off level at the end, and
 both peers and the one session at tick 180 (`138825fe3854d3c8`), its checkpoints pinned
 natively and compared as wasm by `cargo xtask wasm-hash`.
 
-**What is not built** is under *Limits and open*: the socket and the handshake, a late peer,
-a game master's command that travels, the compact packet, the picture over a rollback, and a
-game on the mode (no pack uses it yet).
+**What is not built** is under *Limits and open*: a game master's command that travels, the
+compact packet, the picture over a rollback, and a game on the mode (no pack uses it yet).
+
+## As built over sockets (2026-12-19)
+
+**A relay seats peers.** `crates/gamecraft-net/src/relay.rs`: the server process in the role
+of a relay (`gamecraft-cli serve --relay`), which simulates nothing. A browser's page cannot
+accept a connection, so peers do not meet each other: each connects to the relay, whose
+card (the HTTP upgrade's answer) says the session's fingerprint, input delay and number of
+peers, so a peer of another world ends before it says hello. The first frame of a connection
+is its hello (the engine, the fingerprint, the seat asked for, the peers, the delay, the
+characters it plays and its name); the relay seats it, tells the others (`Joined`), and starts
+the session when every seat is taken or `START_WAIT_TICKS` (600) passed since the first hello,
+holding the start while a connection that said no hello yet may still say it
+(`HELLO_WAIT_TICKS`). A hello of another world, build, delay or number of peers, a taken seat
+or a blank name is refused with a sentence, and a connection that is no peer's (a server
+client's, garbage) is refused and counted. The relay forwards packets as they are and nothing
+else; `faults` gives its links a latency, a jitter, a loss and a duplication in the tests.
+
+**A peer's end** is `PeerSession` (`crates/gamecraft-net/src/rollback.rs`, module `session`)
+over one `SocketLink`: the hello, the welcome, the start, the `Joined` and `Left` of the
+relay, the packets in and out, and the state as JSON for `net.state`. The hosts (the window's
+`game/net.rs`, the CLI's `net.rs`) step it as the frame loop above says: read, give input when
+it plays, step, send.
+
+**A late join** is a snapshot of a confirmed tick and the records of every confirmed tick to
+it (`Log` chunks, from a peer the relay asks), replayed from tick 0 to the head's hash; a
+replay that ends on another hash is refused whole and nothing of it stands. Then the joiner
+is behind the present, and catches up as above: over the relay of the tests (three ticks of
+latency, a tick of jitter, 5 % loss, 5 % duplication) three peers end on one hash at tick 300
+with the joiner sixty ticks late, and two peers play the rollback-seesaw scene to its pinned
+hash `138825fe3854d3c8` (`crates/gamecraft-net/tests/relay.rs`,
+`apps/gamecraft-cli/tests/net_relay.rs`).
+
+**The commands.** `net.open {relay, name}` and `net.join {url, seat, peers, name}` make a
+relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` and
+`net.peer.*` are refused, since the relay carries the packets and says who joined.
+`net.state` and `net.profile` answer with the peer's session. The CLI has `serve --relay`,
+and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`, `--script` or
+`--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs
