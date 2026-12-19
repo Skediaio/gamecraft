@@ -1382,12 +1382,16 @@ impl Session {
         rollback.known_through(seat, tick)
     }
 
-    /// The records of the confirmed ticks from `from_tick` on, for a peer that joins late
-    /// ([`Rollback::log_since`]); empty outside a session.
-    pub fn rollback_log_since(&self, from_tick: u64) -> Vec<crate::rollback::TickInputs> {
+    /// The records of the confirmed ticks from `from_tick` on, at most `most` entries, for
+    /// a peer that joins late ([`Rollback::log_chunk`]); empty outside a session.
+    pub fn rollback_log_chunk(
+        &self,
+        from_tick: u64,
+        most: usize,
+    ) -> Vec<crate::rollback::TickInputs> {
         self.rollback
             .as_ref()
-            .map_or_else(Vec::new, |rollback| rollback.log_since(from_tick))
+            .map_or_else(Vec::new, |rollback| rollback.log_chunk(from_tick, most))
     }
 
     /// What this peer knows and counted, as `sim.state` shows it under `rollback`.

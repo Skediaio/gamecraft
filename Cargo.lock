@@ -1560,6 +1560,7 @@ dependencies = [
  "gamecraft-project",
  "gamecraft-sim",
  "gamecraft-world",
+ "serde",
  "serde_json",
 ]
 

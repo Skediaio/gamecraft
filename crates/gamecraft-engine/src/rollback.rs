@@ -487,16 +487,27 @@ impl Rollback {
     /// joiner ([`Session::rollback_catch_up`]). Empty before the first confirmed tick, and
     /// from a tick past [`MAX_LATE_JOIN_TICKS`] (nothing is kept there: a join is refused).
     pub fn log_since(&self, from_tick: u64) -> Vec<TickInputs> {
+        self.log_chunk(from_tick, usize::MAX)
+    }
+
+    /// [`Rollback::log_since`] with at most `most` entries: a chunk of the log.
+    pub fn log_chunk(&self, from_tick: u64, most: usize) -> Vec<TickInputs> {
         if from_tick > MAX_LATE_JOIN_TICKS {
             return Vec::new();
         }
         self.log
             .range(from_tick..)
+            .take(most)
             .map(|(tick, records)| TickInputs {
                 tick: *tick,
                 records: records.clone(),
             })
             .collect()
+    }
+
+    /// The newest tick the log holds, once it holds one.
+    pub fn log_last_tick(&self) -> Option<u64> {
+        self.log.last_key_value().map(|(tick, _)| *tick)
     }
 
     /// Whether a peer may still join this session late: the records are kept to
@@ -1483,6 +1494,10 @@ pub(crate) fn catch_up(
         ));
     }
     rollback.late_join_open()?;
+    if head.tick == 0 {
+        // Nothing ran yet: the peer stands where every peer stands.
+        return Ok(());
+    }
     // The shape of the log, before anything steps: ticks in order, none beyond the head.
     let mut last: Option<u64> = None;
     for changes in &inputs {
