@@ -8,6 +8,52 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-19: Lanterns is the first game on the peer mode; a fumble is a capability of the engine, and the start menu's buttons make peers
+
+The rollback mode of the decision below had no game. **Lanterns** (`examples/lanterns`, its
+README) is an original two-player game on it: an island at dusk with six dark braziers, a
+lantern that appears on a stone in the middle, and two players who carry lanterns to the
+braziers of their side; the first with three lit wins, a round lasts three minutes, and the
+next begins by itself ten seconds after. Decided by the orchestrator:
+
+- **A fumble is a capability, not a script.** A carrier that jumps, or that another character
+  runs into, lets go of what it holds: `character.throw.drop_on_jump` (a flag) and
+  `drop_on_bump_mps` (0.5 to 30, the speed of the run that makes the carrier let go) are data
+  of the block, and the simulation drops the body after every character has moved
+  (`design/physics.md`, *A fumble*). A bump is the **charger's asked velocity** (what its input
+  asks for, from the stance and the pace), not its realized one: a runner stopped by the held
+  body has realized nothing and would never make anybody drop. The carrier's own running into
+  somebody drops nothing. Chosen over a script that tests positions: the scripts see positions
+  after the tick, cannot know who ran into whom, and every pack would write it again.
+- **The rules are the pack's five scripts**, under the source limit of 2000 characters each,
+  in a fixed order, every sixth tick; a script counts a score by hand in the tick it queues
+  the variable (what a run queues is not committed until it ends). The round begins by the
+  world's own clock, two seconds after `phase` 1: a session of peers starts stepping with
+  nobody pressing Play, and a start menu whose condition still holds would open again over the
+  wait, so the window skips its menus until the relay says start.
+- **The start menu's buttons make the peers**: *Host at a relay* is `net.open` and *Join a
+  relay* `net.join {seat: 1, entities: ["Senne"]}`, and the window starts the simulation when
+  such a button is pressed, since a session of peers opens on a world that plays at tick 0.
+  Each window follows the character its seat plays (`follow_own`): seat 1 would otherwise
+  follow the first character by id, which is the other player's.
+- **The oracles:** the agents' round (3 to 1 at 23 s) played by one session ends on a state
+  hash pinned natively and as wasm (`lanterns-round` of `gamecraft-wasmcheck`); the same
+  inputs as the records of two headless peers over a relay with three to five ticks of delay, a
+  tenth of loss and a fiftieth of duplication end on that hash, with rollbacks; two windows
+  become peers by the menu's own buttons and see the round begin
+  (`apps/gamecraft/tests/lanterns_peers.rs`); stills with the HUD, before and after the round
+  and with a lantern in the hands (`lanterns_pictures`). A peer's record is written two ticks
+  before the tick it is for, the input delay (`tools/make_playthrough.py` writes both files).
+- **A relay listens on the address it is given.** `serve --relay --net ADDR` parsed `--relay`
+  as a flag with a value until this day, so it swallowed `--net` and every relay listened on a
+  port of the system's choice; the start menu names `ws://127.0.0.1:7100/`, so the flag is a
+  switch now and a test holds the address (`net_relay.rs`).
+- **Not chosen:** a model for the two players (the examples' characters are the engine's
+  capsules; a CC0 model with its licence is a later asset); a thrown lantern that lights a
+  brazier in flight (it must lie still, so a throw is a risk and a set-down is sure); a HUD
+  that shows more than the clock, the scores and the throw (the braziers' light is the score a
+  player sees across the arena).
+
 ### 2026-12-19: Small sessions play peer to peer with rollback; the server stays for the large world
 
 The engine has a second network mode beside the authoritative server of `design/networking.md`
@@ -27,8 +73,8 @@ and nothing of the server's changes.
   model at 2 to 8 players (GGPO was made for two; Fiedler counts on 2 to 4; Cannon: "2-4 players
   at most"). It was first planned as what the ninth example, **Tidecourt** (`roadmap.md`),
   tests, over the engine's determinism, with physics; that example was put on the server model
-  on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own:
-  no game uses it yet.
+  on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own
+  (its first game is Lanterns, the decision above).
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
