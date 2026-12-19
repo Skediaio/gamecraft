@@ -1044,77 +1044,46 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             _ => Err(turns_only("ticks", ticks)),
         };
     }
+    let in_rollback = session.rollback().is_some();
+    if in_rollback && ticks > 1 {
+        return match (p.u64("ticks")?, p.f64("seconds")?) {
+            (Some(given), _) => Err(bad(format!(
+                "`ticks` is {given}; a session of peers steps one tick a frame, its frame \
+                 loop (docs/design/rollback.md): sim.step with `ticks: 1` for each frame"
+            ))),
+            (_, Some(given)) => Err(bad(format!(
+                "`seconds` is {given} ({ticks} ticks); a session of peers steps one tick a \
+                 frame, its frame loop (docs/design/rollback.md): sim.step with `ticks: 1` \
+                 for each frame"
+            ))),
+            _ => Err(bad(format!(
+                "`ticks` is {ticks}; a session of peers steps one tick a frame, its frame loop \
+                 (docs/design/rollback.md): sim.step with `ticks: 1` for each frame"
+            ))),
+        };
+    }
     // A step asked to be a move is one, whatever the records say: the move of a menu's button,
     // of a game master, of a host that passes a turn (`docs/design/turns.md`).
     if p.bool("move")?.unwrap_or(false) {
         running(session)?.note_move();
     }
+    // A session of peers reads its inbox first: a late input that differs from what was
+    // stepped puts the snapshot back and steps the ticks again here, before the frame's own
+    // work, so that the frame starts (the `var` events of the tick before, the answer) as it
+    // does on every peer (`crate::rollback::prepare`).
+    if in_rollback {
+        crate::rollback::prepare(session, ticks == 1)?;
+    }
     triggers::begin_report(session);
     triggers::run_pending(session, start);
     let mut shots = Vec::new();
-    for _ in 0..ticks {
-        // A world that steps on its input ticks for a move and for nothing else: a record sent
-        // with a control on, a step asked to be one, a turn a script asked for
-        // (`docs/design/turns.md`); the rules of what changed since the last step have run
-        // above, as for any step, and may have asked.
-        if turn_based && !session.live().is_some_and(Sim::move_pending) {
-            break;
-        }
-        if turn_based {
-            session.keep_turn_start();
-        }
-        // How each body stands now, for a mark on a body that drops within the tick (the
-        // scratch list of the play log, so that nothing is allocated per tick).
-        let mut postures = std::mem::take(&mut session.play_mut().postures);
-        if let Some(sim) = session.live() {
-            note_postures(sim, &mut postures);
-        }
-        let sim = running(session)?;
-        // The diameters of the rounds in flight, for the marks they leave: a round that hits is
-        // gone from the list by the time its event is out.
-        let calibres: Vec<(u64, f64)> = sim
-            .projectiles()
-            .iter()
-            .filter_map(|p| Some((p.id, p.diameter_mm?)))
-            .collect();
-        sim.step(1);
-        let tick = sim.tick();
-        let events = sim.take_events();
-        let fired = sim.take_fired();
-        session.debug.get_mut().step();
-        session.mixer_mut().tick();
-        session.engines_tick();
-        note_marks(session, &events, &calibres, &postures);
-        session.play_mut().postures = postures;
-        crate::effects::note(session, &events);
-        crate::effects::tick(session, tick);
-        crate::hud_cmds::note(session, &events, &fired);
-        crate::ui_cmds::note(session, &events);
-        // What the launchers did, for the pictures of a host that has no window to hand them
-        // over (`Session::shots`): the last second's.
-        session
-            .play_mut()
-            .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
-        shots.extend(fired);
-        for event in events {
-            triggers::happen(session, event.tick, Happening::Sim(event.kind));
-        }
-        triggers::run_pending(session, tick);
-        triggers::ticking(session, tick);
-        triggers::expire_messages(session, tick);
-        // A character whose order is done takes the next one of its queue.
-        crate::order_queue::sync(session, tick);
-        // The ways towards what moves, asked for by this tick's decisions, are planned over
-        // the mesh for the next one.
-        crate::steer::sync(session);
-        // A character the last ticks held back by something the mesh does not know gets a way
-        // round it, or its order fails and says why.
-        crate::held::sync(session);
-        // A world that steps on its input keeps the tick that just ended as a turn: the
-        // simulation as it stands now is what sim.undo gives back for it. The first one
-        // keeps where it started too.
-        if turn_based && let Some(end) = session.live().cloned() {
-            session.keep_turn(end);
+    if in_rollback {
+        crate::rollback::frame(session, ticks == 1, &mut shots)?;
+    } else {
+        for _ in 0..ticks {
+            if !step_one_tick(session, true, &mut shots)? {
+                break;
+            }
         }
     }
     let report = triggers::take_report(session);
@@ -1163,6 +1132,98 @@ fn undo_spec() -> CommandSpec {
         json!({"turns": 1}),
     )
     .play()
+}
+
+/// Steps one tick of the running simulation and runs what comes after a tick: the marks, the
+/// effects, the notes of the HUD and the screens, the triggers of its events, the order
+/// queues, the ways planned for the next tick. Whether a tick stepped: in a world that steps
+/// on its input, only a move steps (`docs/design/turns.md`). With `notes` false the tick is
+/// stepped again after a rollback (`crate::rollback`): what is the world's runs as ever, what
+/// is the host's own (the marks, the effects, the sounds, the notes of the picture, the
+/// shots) is left as the first pass left it.
+pub(crate) fn step_one_tick(
+    session: &mut Session,
+    notes: bool,
+    shots: &mut Vec<gamecraft_sim::Shots>,
+) -> Result<bool, CommandError> {
+    let turn_based = session
+        .live()
+        .is_some_and(|sim| sim.world().view.turn_based);
+    // A world that steps on its input ticks for a move and for nothing else: a record sent
+    // with a control on, a step asked to be one, a turn a script asked for
+    // (`docs/design/turns.md`); the rules of what changed since the last step have run
+    // above, as for any step, and may have asked.
+    if turn_based && !session.live().is_some_and(Sim::move_pending) {
+        return Ok(false);
+    }
+    if turn_based {
+        session.keep_turn_start();
+    }
+    // How each body stands now, for a mark on a body that drops within the tick (the
+    // scratch list of the play log, so that nothing is allocated per tick).
+    let postures = if notes {
+        let mut postures = std::mem::take(&mut session.play_mut().postures);
+        if let Some(sim) = session.live() {
+            note_postures(sim, &mut postures);
+        }
+        Some(postures)
+    } else {
+        None
+    };
+    let sim = running(session)?;
+    // The diameters of the rounds in flight, for the marks they leave: a round that hits is
+    // gone from the list by the time its event is out.
+    let calibres: Vec<(u64, f64)> = if notes {
+        sim.projectiles()
+            .iter()
+            .filter_map(|p| Some((p.id, p.diameter_mm?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    sim.step(1);
+    let tick = sim.tick();
+    let events = sim.take_events();
+    let fired = sim.take_fired();
+    if notes {
+        session.debug.get_mut().step();
+        session.mixer_mut().tick();
+        session.engines_tick();
+        let postures = postures.unwrap_or_default();
+        note_marks(session, &events, &calibres, &postures);
+        session.play_mut().postures = postures;
+        crate::effects::note(session, &events);
+        crate::effects::tick(session, tick);
+        crate::hud_cmds::note(session, &events, &fired);
+        crate::ui_cmds::note(session, &events);
+        // What the launchers did, for the pictures of a host that has no window to hand them
+        // over (`Session::shots`): the last second's.
+        session
+            .play_mut()
+            .note_shots(&fired, tick as f64 * gamecraft_sim::DT);
+        shots.extend(fired);
+    }
+    for event in events {
+        triggers::happen(session, event.tick, Happening::Sim(event.kind));
+    }
+    triggers::run_pending(session, tick);
+    triggers::ticking(session, tick);
+    triggers::expire_messages(session, tick);
+    // A character whose order is done takes the next one of its queue.
+    crate::order_queue::sync(session, tick);
+    // The ways towards what moves, asked for by this tick's decisions, are planned over
+    // the mesh for the next one.
+    crate::steer::sync(session);
+    // A character the last ticks held back by something the mesh does not know gets a way
+    // round it, or its order fails and says why.
+    crate::held::sync(session);
+    // A world that steps on its input keeps the tick that just ended as a turn: the
+    // simulation as it stands now is what sim.undo gives back for it. The first one
+    // keeps where it started too.
+    if turn_based && let Some(end) = session.live().cloned() {
+        session.keep_turn(end);
+    }
+    Ok(true)
 }
 
 fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -1796,8 +1857,63 @@ fn names_a_control(p: &Params<'_>) -> bool {
 }
 
 fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    // A session of peers carries input records only, for the characters this peer plays: the
+    // record is kept for the tick it is for (the input delay), not stored on the simulation
+    // (`docs/design/rollback.md`). What is refused is refused before anything is read.
+    let in_rollback = session.rollback().is_some();
+    let (early_id, kept, tick_now) = if in_rollback {
+        let Some(sim) = session.live() else {
+            return Err(not_playing());
+        };
+        let tick_now = sim.tick();
+        let id = p.required_entity("entity", sim.world())?;
+        let Some(entity) = sim.world().entity(id) else {
+            return Err(failed(format!("no entity {id} in the running world")));
+        };
+        if entity.vehicle().is_some() {
+            return Err(failed(format!(
+                "entity {id} has no `character` component and a `vehicle` one: in a session of \
+                 peers a vehicle is driven through its driver's record (sim.input for the \
+                 character in its seat, with `throttle`, `steer` and `brake`), never on its own \
+                 (docs/design/rollback.md)"
+            )));
+        }
+        if p.has("treat") {
+            return Err(failed(
+                "`treat`: a session of peers carries input records only, and a treatment is \
+                 the host's hand on the moment, which the other peers would not see; net.leave \
+                 first, or have a trigger or a script treat inside a tick, which every peer \
+                 runs alike (docs/design/rollback.md, Limits and open)",
+            ));
+        }
+        let Some(rollback) = session.rollback() else {
+            return Err(not_playing());
+        };
+        if entity.character().is_some() && !rollback.owns(id) {
+            let who = rollback
+                .peer_of(id)
+                .map(|seat| format!("peer {seat} plays it"))
+                .unwrap_or_else(|| "nobody does".to_owned());
+            return Err(failed(format!(
+                "entity {id} is not played by this peer (seat {}): {who}. In a session of \
+                 peers sim.input drives the characters this peer plays; sim.state's `rollback` \
+                 lists them under `own` (docs/design/rollback.md)",
+                rollback.seat()
+            )));
+        }
+        (
+            Some(id),
+            rollback.kept_input(id, tick_now).cloned(),
+            tick_now,
+        )
+    } else {
+        (None, None, 0)
+    };
     let sim = running(session)?;
-    let id = p.required_entity("entity", sim.world())?;
+    let id = match early_id {
+        Some(id) => id,
+        None => p.required_entity("entity", sim.world())?,
+    };
     let entity = sim
         .world()
         .entity(id)
@@ -1826,9 +1942,13 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // once that input is built.
     let treat = treat_param(&p, sim)?;
     let [ex, _, ez] = entity.position;
-    let mut record = sim.input(id).cloned().unwrap_or(Input {
-        yaw_deg: entity.rotation_y_deg,
-        ..Input::default()
+    // The record a further `sim.input` patches: the one stored on the simulation or, in a
+    // session of peers, the newest this peer kept for the tick it is for.
+    let mut record = kept.unwrap_or_else(|| {
+        sim.input(id).cloned().unwrap_or(Input {
+            yaw_deg: entity.rotation_y_deg,
+            ..Input::default()
+        })
     });
     let facings = ["yaw_deg", "face", "face_entity"]
         .into_iter()
@@ -2045,18 +2165,6 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(treat) = &treat {
         sim.check_treat_with(id, treat, &record).map_err(failed)?;
     }
-    sim.set_input(id, record.clone()).map_err(failed)?;
-    // A move for a turn-based world: the command names a control and the record it leaves is
-    // not idle (`docs/design/turns.md`). A command that names none keeps a held record as it
-    // was, and one that leaves an idle record (a button let go, a look alone) is no move.
-    if names_a_control(&p) && !record.is_idle() {
-        sim.note_move();
-    }
-    if let Some(treat) = treat {
-        sim.treat(id, treat).map_err(failed)?;
-    }
-    let stored = sim.input(id).cloned().unwrap_or(record);
-    let mut answer = input_json(id.0, &stored);
     // Input as data: the record is stored whole, whatever the camera. Where the world's camera
     // takes none (or only the heading) of the look, the answer says so for the look fields
     // this call gave: they move the character, its head and its aim, never the view.
@@ -2064,6 +2172,31 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // on nothing while the character sits there (`design/physics.md`, *Seats*).
     let mut notes: Vec<String> = look_note(sim.world(), &p).into_iter().collect();
     notes.extend(crate::seat_cmds::weapons_note(sim, id, &p));
+    let stored = if in_rollback {
+        // Kept for the tick it is for (the tick the simulation is at, plus one and the
+        // delay), and written into the simulation when that tick steps, here and on every
+        // peer (`crate::rollback`).
+        let Some(rollback) = session.rollback_mut() else {
+            return Err(not_playing());
+        };
+        rollback
+            .queue_input(rollback.input_tick(tick_now), id, record.clone())
+            .map_err(failed)?;
+        record
+    } else {
+        sim.set_input(id, record.clone()).map_err(failed)?;
+        // A move for a turn-based world: the command names a control and the record it leaves is
+        // not idle (`docs/design/turns.md`). A command that names none keeps a held record as it
+        // was, and one that leaves an idle record (a button let go, a look alone) is no move.
+        if names_a_control(&p) && !record.is_idle() {
+            sim.note_move();
+        }
+        if let Some(treat) = treat {
+            sim.treat(id, treat).map_err(failed)?;
+        }
+        sim.input(id).cloned().unwrap_or(record)
+    };
+    let mut answer = input_json(id.0, &stored);
     if !notes.is_empty()
         && let Some(map) = answer.as_object_mut()
     {
@@ -2479,6 +2612,13 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         {
             map.insert("turns".into(), json!(session.turns_kept()));
             map.insert("move_pending".into(), json!(sim.move_pending()));
+        }
+        // Only in a session of peers: what this peer knows of the others and what it counted
+        // (`docs/design/rollback.md`).
+        if let Some(rollback) = session.rollback()
+            && let Some(map) = answer.as_object_mut()
+        {
+            map.insert("rollback".into(), rollback.json());
         }
     }
     Ok(answer)
