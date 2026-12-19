@@ -811,10 +811,19 @@ struct Relay {
 }
 
 impl Relay {
-    /// Starts `serve --relay` with `args` on any free port, and reads its address.
+    /// Starts `serve --relay --world WORLD` for the game's world with `args` on any free port,
+    /// and reads its address. The relay is told the world both peers open with `--file`: it
+    /// refuses a peer of another world before seating it (main, 2026-12-19).
     fn start(args: &[&str]) -> Relay {
         let mut child = Command::new(BIN)
-            .args(["serve", "--relay", "--net", "127.0.0.1:0"])
+            .args([
+                "serve",
+                "--relay",
+                "--world",
+                &text(&game().join("world.gamecraft")),
+                "--net",
+                "127.0.0.1:0",
+            ])
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

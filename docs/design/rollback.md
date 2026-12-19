@@ -617,9 +617,12 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
   follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
   the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU).
-- **The relay's address is the game's.** The start menu names `ws://127.0.0.1:7100/`, the
-  address `gamecraft-cli serve --relay --net 127.0.0.1:7100` listens on (until this day the
-  relay ignored `--net`).
+- **The relay's address is the game's, and it is told the game.** The start menu names
+  `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
+  --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
+  `--world` the folder both windows open, the relay seats them and would refuse a peer of
+  another world before its hello (`a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows`,
+  in the same file).
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs
 [`Link`]: ../../crates/gamecraft-net/src/link.rs

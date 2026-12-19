@@ -90,10 +90,11 @@ The two players are two seats of one session of peers: every seat simulates the 
 they exchange input records only, and the hash of every confirmed tick is compared
 (`docs/design/rollback.md`). A relay forwards the packets.
 
-**Two seats on one machine.** Open a terminal and start a relay:
+**Two seats on one machine.** Open a terminal and start a relay, told the game both windows
+open (`--world`: the relay refuses a peer of another world before it seats it):
 
 ```sh
-gamecraft-cli serve --relay --net 127.0.0.1:7100
+gamecraft-cli serve --relay --world examples/kindle-isle --net 127.0.0.1:7100
 ```
 
 Open the game twice (`gamecraft examples/kindle-isle`). In the first window choose **Host at a
@@ -101,14 +102,14 @@ relay**: it opens the session as seat 0 and plays Liese. In the second choose **
 seat 1, Senne. Once both said hello the relay starts the session; each window follows its own
 character, and the round begins by itself. Close the relay with Ctrl-C.
 
-**Over a network.** Start the relay on a machine both reach (`gamecraft-cli serve --relay --net
-0.0.0.0:7100`) and put its address in `menus/start.json`: the two buttons' `relay` and `url`
-are `ws://127.0.0.1:7100/` as shipped.
+**Over a network.** Start the relay on a machine both reach (`gamecraft-cli serve --relay
+--world examples/kindle-isle --net 0.0.0.0:7100`) and put its address in `menus/start.json`:
+the two buttons' `relay` and `url` are `ws://127.0.0.1:7100/` as shipped.
 
 **Headless**, with the records of the agents' round:
 
 ```sh
-gamecraft-cli serve --relay --net 127.0.0.1:7100 &
+gamecraft-cli serve --relay --world examples/kindle-isle/world.gamecraft --net 127.0.0.1:7100 &
 gamecraft-cli join ws://127.0.0.1:7100/ --file examples/kindle-isle/world.gamecraft \
     --peers 2 --seat 0 --name Liese --ticks 1440 --settle 60 --script examples/kindle-isle/plans/seat0.json &
 gamecraft-cli join ws://127.0.0.1:7100/ --file examples/kindle-isle/world.gamecraft \
@@ -266,7 +267,9 @@ on the 290th day at 50.85 degrees north.
   fumble (Senne runs into Liese at a run: she lets go 91 ticks after he starts, the lantern
   lies on the ground a step before her, and the HUD no longer says she holds it).
 - `apps/gamecraft/tests/kindle_isle_peers.rs`: two windows that become peers by the start menu's
-  own buttons, play their own characters and see the round begin.
+  own buttons, play their own characters and see the round begin, at a relay bound in the test;
+  and the same two buttons at the relay of the command line above, told the game's folder: it
+  seats both windows and they check each other's hashes.
 - `crates/gamecraft-wasmcheck`: the scenario `kindle-isle-round`, the same hash natively and as
   wasm.
 

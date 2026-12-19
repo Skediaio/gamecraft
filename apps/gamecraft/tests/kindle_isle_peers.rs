@@ -9,7 +9,11 @@
 //! and the start menu does not come back; each window plays the character its seat plays (the
 //! first by id would be the other player's for seat 1); once both said hello the relay starts
 //! the session, both step the same ticks, and the round begins by the world's own rules (the
-//! judge's clock: `phase` 1) with nobody pressing Play.
+//! judge's clock: `phase` 1) with nobody pressing Play. The relay there is bound in the test,
+//! told the project's document; the second test runs the relay the README names,
+//! `gamecraft-cli serve --relay --world examples/kindle-isle --net ADDR`, the folder both
+//! windows open: it seats both windows (it refuses a peer of another world before the hello),
+//! starts the session, and the peers check each other's hashes.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them.
@@ -20,7 +24,11 @@
     clippy::indexing_slicing
 )]
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gamecraft::game::{Follows, Game, Start};
 use gamecraft_net::Relay;
@@ -99,13 +107,16 @@ fn follows(game: &Game, name: &str) -> bool {
 
 #[test]
 fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own_character() {
-    let mut relay = Relay::bind("127.0.0.1:0", 2).expect("the relay binds");
-    let url = relay.url();
-    assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
-
     // The first window hosts: its button starts the world at tick 0 and makes it seat 0.
     let mut host = window();
     assert!(host.at_start_menu());
+    // The relay is told the world the windows open, the document of the project as the window
+    // opens it (`serve --relay --world WORLD`, main since 2026-12-19): it refuses a peer of
+    // another world before it seats it, so its fingerprint is the one both windows promise.
+    let mut relay =
+        Relay::bind("127.0.0.1:0", 2, host.session().document()).expect("the relay binds");
+    let url = relay.url();
+    assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
     assert!(!host.session().is_playing());
     assert_eq!(host.net_role(), None);
     let MenuOp::Command {
@@ -239,4 +250,199 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
 
 fn follows_began(host: &Game, guest: &Game) -> bool {
     var(host, "phase") == 1.0 && var(guest, "phase") == 1.0
+}
+
+/// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
+/// for the command line's tests; alone, `cargo build --locked -p gamecraft-cli` first), or
+/// where `GAMECRAFT_CLI` said at compile time (`tests/relay_page.rs` does the same).
+fn cli() -> PathBuf {
+    if let Some(cli) = option_env!("GAMECRAFT_CLI") {
+        return PathBuf::from(cli);
+    }
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_gamecraft"))
+        .parent()
+        .expect("the folder of the window's binary")
+        .join("gamecraft-cli");
+    assert!(
+        cli.is_file(),
+        "`{}` is not there: build the command line first (`cargo build --locked -p \
+         gamecraft-cli`)",
+        cli.display()
+    );
+    cli
+}
+
+/// What the relay said on its standard error, drained on its own thread (a pipe nobody reads
+/// would end the process on its next line).
+#[derive(Clone)]
+struct Log(Arc<Mutex<String>>);
+
+impl Log {
+    fn drain(stderr: impl Read + Send + 'static) -> Log {
+        let text = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&text);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                kept.lock().unwrap().push_str(&line);
+                line.clear();
+            }
+        });
+        Log(text)
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A relay of the command line (`gamecraft-cli serve --relay --world WORLD`), and what it says.
+struct Process {
+    child: Child,
+    url: String,
+    log: Log,
+}
+
+impl Process {
+    /// Starts the relay for the world `world` on any free port, and reads its address.
+    fn start(world: &str) -> Process {
+        let mut child = Command::new(cli())
+            .args(["serve", "--relay", "--world", world, "--net", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        errors.read_line(&mut line).unwrap();
+        let url = line
+            .split_whitespace()
+            .find(|word| word.starts_with("ws://"))
+            .unwrap_or_else(|| panic!("no address in `{line}`"))
+            .to_string();
+        let log = Log::drain(errors);
+        Process { child, url, log }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Presses the button `id` of the start menu's screen `screen` as the person at the window
+/// does: the button's `act` as `menus/start.json` says, with the relay's address where the
+/// file ships `ws://127.0.0.1:7100/`.
+fn press(game: &mut Game, screen: &str, id: &str, url: &str) {
+    let MenuOp::Command {
+        command,
+        mut params,
+        makes_move,
+    } = start_button(screen, id)
+    else {
+        panic!("{id} is not a button that sends a command");
+    };
+    if let Some(map) = params.as_object_mut() {
+        for key in ["relay", "url"] {
+            if map.contains_key(key) {
+                map.insert(key.to_owned(), json!(url));
+            }
+        }
+    }
+    game.menu_op(&MenuOp::Command {
+        command,
+        params,
+        makes_move,
+    })
+    .unwrap_or_else(|e| panic!("{id}: {e}"));
+}
+
+/// The window's `net.state`.
+fn net_state(game: &mut Game) -> Value {
+    let state = game
+        .control(
+            &json!({"id": 1, "method": "engine.execute", "params": {"command": "net.state", "params": {}}})
+                .to_string(),
+        )
+        .expect("net.state answers");
+    let state: Value = serde_json::from_str(&state).expect("JSON");
+    state["result"].clone()
+}
+
+/// The README's two seats on one machine: a relay of the command line, told with `--world` the
+/// folder both windows open. The relay refuses a peer of another world before it seats it, so
+/// the folder's world and the windows' must be one. It seats the windows that pressed *Host at
+/// a relay* (the start screen) and *Join a relay* (the start screen's *Two seats on this
+/// machine* screen has the same two buttons), starts the session, the round begins on both and
+/// each peer checks the other's hashes. The windows' frames are paced at sixty a second of wall time, as
+/// a window's are beside a relay that keeps its own clock: neither peer stands behind the
+/// other, so no pace (`gamecraft-cli join --pace`) is needed here.
+#[test]
+fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
+    let game = std::fs::canonicalize(example()).expect("the example");
+    let relay = Process::start(&game.display().to_string());
+    let url = relay.url.clone();
+    assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
+
+    let mut host = window();
+    press(&mut host, "start", "host", &url);
+    assert_eq!(
+        host.net_role(),
+        Some("peer"),
+        "the host is a peer at the relay"
+    );
+    let mut guest = window();
+    press(&mut guest, "two", "join", &url);
+    assert_eq!(
+        guest.net_role(),
+        Some("peer"),
+        "the guest is a peer at the relay"
+    );
+
+    // Sixty frames a second until the round began on both and a second more went by.
+    let started = Instant::now();
+    let (mut frame, mut began) = (0_u64, None);
+    while started.elapsed() < Duration::from_secs(40) {
+        let due = started + Duration::from_micros(frame * 1_000_000 / 60);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        host.frame(DT);
+        guest.frame(DT);
+        frame += 1;
+        if began.is_none() && follows_began(&host, &guest) {
+            began = Some(frame);
+        }
+        if let Some(at) = began
+            && frame >= at + 60
+        {
+            break;
+        }
+    }
+    let log = relay.log.text();
+    began.unwrap_or_else(|| {
+        panic!(
+            "the round never began: host tick {:?}, guest tick {:?}, host {:?}, guest {:?}\n{log}",
+            host.session().live().map(|sim| sim.tick()),
+            guest.session().live().map(|sim| sim.tick()),
+            net_state(&mut host),
+            net_state(&mut guest),
+        )
+    });
+    for (who, game) in [("host", &mut host), ("guest", &mut guest)] {
+        let state = net_state(game);
+        assert_eq!(state["phase"], "running", "{who}: {state}");
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert!(
+            state["hash_matched"].as_u64().is_some_and(|n| n > 0),
+            "{who} checked the other's hashes: {state}"
+        );
+    }
+    assert!(log.contains("Peer 0 (`Liese`) is seated"), "{log}");
+    assert!(log.contains("Peer 1 (`Senne`) is seated"), "{log}");
+    assert!(log.contains("The session starts with peers 0, 1"), "{log}");
+    assert!(!log.contains("was refused"), "{log}");
 }

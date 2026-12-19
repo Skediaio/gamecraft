@@ -501,11 +501,17 @@ fn a_stranger_whose_hello_is_the_first_is_refused_by_the_relay_told_the_world() 
 /// a port of the system's choice.)
 #[test]
 fn a_relay_listens_on_the_address_it_is_given() {
+    let temp = Temp::new("net-relay-address");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let world = file.to_str().unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
     let taken = run(&[
         "serve",
         "--relay",
+        "--world",
+        world,
         "--net",
         &format!("127.0.0.1:{port}"),
         "--ticks",
@@ -528,6 +534,8 @@ fn a_relay_listens_on_the_address_it_is_given() {
     let ran = run(&[
         "serve",
         "--relay",
+        "--world",
+        world,
         "--net",
         &format!("127.0.0.1:{port}"),
         "--ticks",
