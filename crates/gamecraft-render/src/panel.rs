@@ -83,12 +83,18 @@ const FOCUS: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 pub const WRAP_LINE: f32 = 1.6;
 /// The most lines a panel's foot line is given: a longer sentence is cut on its last.
 pub const FOOT_LINES: usize = 3;
-/// A line of the head of the left panel, in capitals: its key frames are [`HEAD_KEY`] tall,
-/// so a line is as high as a wrapped row's and no more. The head is drawn in the strip's
-/// capitals (`PanelRowKind::Head`), a little smaller than the panel's rows.
-pub const HEAD_LINE: f32 = 1.7;
+/// A line of the head of the left panel, in capitals: a control's line, so that each of its
+/// buttons is as tall as a segment of a segmented control and as a chip's key frame in the
+/// band ([`KEY_FRAME`], in the same capitals), with its key frame ([`HEAD_KEY`]) a little
+/// under it. The head is drawn in the strip's capitals (`PanelRowKind::Head`), a little
+/// smaller than the panel's rows.
+pub const HEAD_LINE: f32 = CONTROL_LINE;
 /// The head's key frame, a side's swatch and a row's `×`, in capitals.
 const HEAD_KEY: f32 = 1.6;
+/// The room between two of the head's buttons on a line, in capitals: a segment's padding
+/// ([`SEGMENT_PAD`]), as much as inside each button, so that no two buttons touch and two
+/// words of different buttons never stand closer than in a segmented control.
+const HEAD_GAP: f32 = SEGMENT_PAD;
 const SWATCH: f32 = 1.3;
 const CROSS: f32 = 1.6;
 
@@ -1399,17 +1405,23 @@ pub fn head_segment_w(width: f32, caps: f32, segment: &HeadSegment) -> f32 {
     (key_part + laid_w(&segment.word, caps) + SEGMENT_PAD * 2.0 * caps).min(width)
 }
 
+/// Where the segment after `used` pixels of a line ends: [`HEAD_GAP`] after what is there,
+/// then its width ([`head_segment_w`]).
+fn head_ends(used: f32, width: f32, caps: f32, segment: &HeadSegment) -> f32 {
+    used + if used > 0.0 { HEAD_GAP * caps } else { 0.0 } + head_segment_w(width, caps, segment)
+}
+
 /// On which line of the head each segment goes, and how many lines they take, in a row
-/// `width` wide inside its ends: side by side in their order as many as fit; over more than
-/// one line, spread evenly over them (two and two reads as a grid, three and one as a
-/// leftover), a line breaking early where the next segment does not fit.
+/// `width` wide inside its ends: side by side in their order as many as fit, a gap between
+/// two; over more than one line, spread evenly over them (two and two reads as a grid, three
+/// and one as a leftover), a line breaking early where the next segment does not fit.
 fn head_layout(width: f32, caps: f32, segments: &[HeadSegment]) -> (usize, Vec<usize>) {
     let width = if width.is_finite() && width > 0.0 {
         width
     } else {
         1.0
     };
-    let fits = |used: f32, segment: &HeadSegment| used + head_segment_w(width, caps, segment);
+    let fits = |used: f32, segment: &HeadSegment| head_ends(used, width, caps, segment);
     let mut lines = 0;
     let mut used = width + 1.0;
     for segment in segments {
@@ -1456,9 +1468,11 @@ pub fn head_lines_in(area: &Area, caps: f32) -> usize {
     ((area.h / unit).round() as usize).max(1)
 }
 
-/// The head's segments in its row, given [`HEAD_LINE`] capitals a line: side by side from
-/// the row's left on its first line, each as wide as [`head_segment_w`] says, over as many
-/// lines as [`head_layout`] gives them; none past the row's lines. Empty for none.
+/// The head's buttons in its row, given [`HEAD_LINE`] capitals a line: side by side from
+/// the row's left on its first line, each as wide as [`head_segment_w`] says and a
+/// [`HEAD_GAP`] from the next, over as many lines as [`head_layout`] gives them; none past the
+/// row's lines. A button's rectangle is where it is drawn and where it takes a click. Empty
+/// for none.
 pub fn head_segments(area: &Area, caps: f32, segments: &[HeadSegment]) -> Vec<Area> {
     let lines = head_lines_in(area, caps);
     let left = area.x + ROW_END * caps;
@@ -1482,7 +1496,7 @@ pub fn head_segments(area: &Area, caps: f32, segments: &[HeadSegment]) -> Vec<Ar
                 w,
                 h: strip.h,
             };
-            used += w;
+            used += w + HEAD_GAP * caps;
             at
         })
         .collect()
@@ -1554,29 +1568,23 @@ fn draw_head(
     let round = caps * 0.25;
     let role = |which: Role, alpha: f64| color32(theme.palette.colors().role(which, alpha), 1.0);
     let places = head_segments(&area, caps, segments);
-    frame_runs(painter, &places, caps * 0.1, round, dim);
     for (i, (segment, place)) in segments.iter().zip(&places).enumerate() {
         let on = lit == Some(i);
         let over = at.is_some_and(|p| place.contains(p));
         let ink = if on { role(Role::Objective, 1.0) } else { text };
+        // Each button is a button of its own: its frame, filled when it is the panel's or
+        // under the pointer.
         if on {
             painter.rect_filled(place.rect(), round, role(Role::Objective, 0.30));
         } else if over {
             painter.rect_filled(place.rect(), round, text.linear_multiply(0.10));
         }
-        if i > 0
-            && places
-                .get(i - 1)
-                .is_some_and(|before| (before.y - place.y).abs() < 0.01)
-        {
-            painter.line_segment(
-                [
-                    egui::Pos2::new(place.x, place.y + caps * 0.35),
-                    egui::Pos2::new(place.x, place.y + place.h - caps * 0.35),
-                ],
-                egui::Stroke::new(FRAME, dim),
-            );
-        }
+        painter.rect_stroke(
+            place.rect(),
+            round,
+            egui::Stroke::new(FRAME, if on { ink } else { dim }),
+            egui::StrokeKind::Inside,
+        );
         let mid = place.centre()[1];
         let word_x = if let Some(key_box) = head_key_box(place, caps, &segment.key) {
             painter.rect_stroke(
@@ -2943,6 +2951,68 @@ mod tests {
             "{key:?}"
         );
         assert!(head_key_box(places.first().unwrap(), big, "").is_none());
+    }
+
+    #[test]
+    fn the_head_s_buttons_are_as_tall_as_the_band_s_chips_and_stand_apart() {
+        let segments = |keys: [&str; 4]| {
+            ["inspector", "world", "sides", "keys"]
+                .iter()
+                .zip(keys)
+                .map(|(word, key)| HeadSegment {
+                    key: key.into(),
+                    word: (*word).into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // The left panel at 960 x 540: 219 pixels wide, its rows 202.5 inside its padding;
+        // the head in the strip's capitals, the band's too (batch19, 2026-12-19).
+        let (width, head_caps) = (202.5f32, 9.72f32);
+        for (scale, keys) in [
+            (1.0, ["", "", "", ""]),
+            (1.0, ["I", "F2", "F3", "F1"]),
+            (2.0, ["", "", "", ""]),
+            (2.0, ["I", "F2", "F3", "F1"]),
+        ] {
+            let caps = head_caps * scale;
+            let head = segments(keys);
+            let lines = head_lines(width, caps, &head);
+            let row = Area {
+                x: 11.5,
+                y: 30.0,
+                w: 219.0,
+                h: HEAD_LINE * caps * lines as f32,
+            };
+            let places = head_segments(&row, caps, &head);
+            assert_eq!(places.len(), 4, "{keys:?} at {scale}");
+            // Every button is as tall as a chip's key frame in the band, in its capitals.
+            let chip = key_w("I", caps);
+            for place in &places {
+                assert!(
+                    place.h >= chip,
+                    "{place:?} at {scale} is shorter than a chip's {chip}"
+                );
+            }
+            // Two on one line stand apart, and one under another does not touch it: each
+            // button is a button of its own, inside the head.
+            for pair in places.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.y - b.y).abs() < 0.01 {
+                    assert!(a.x + a.w < b.x, "{a:?} touches {b:?} at {scale}");
+                } else {
+                    assert!(a.y + a.h <= b.y + 0.01, "{a:?} touches {b:?} at {scale}");
+                }
+            }
+            for place in &places {
+                assert!(
+                    place.x >= row.x
+                        && place.x + place.w <= row.x + row.w + 0.01
+                        && place.y >= row.y
+                        && place.y + place.h <= row.y + row.h + 0.01,
+                    "{place:?} at {scale}"
+                );
+            }
+        }
     }
 
     #[test]

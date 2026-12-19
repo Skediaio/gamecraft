@@ -4780,4 +4780,91 @@ mod tests {
             }
         }
     }
+
+    // ---- batch19: the head's buttons are as tall as the band's chips and stand apart ----
+
+    /// The head of the left panel in a picture of `size`: its rectangle, its buttons as the
+    /// screen laid them out, and how tall a chip's key frame in the band is there.
+    fn head_buttons(gm: &Gm, session: &Session, size: [f64; 2]) -> (Area, Vec<Area>, f64) {
+        let row = screen_at(gm, session, size)
+            .row("head")
+            .expect("the head")
+            .clone();
+        let PanelRowKind::Head { segments, caps, .. } = row.kind else {
+            panic!("the head is not a head");
+        };
+        let buttons = panel::head_segments(&row.area, caps, &segments);
+        let chip = f64::from(panel::key_w("I", gm.band_caps(size[1]) as f32));
+        (row.area, buttons, chip)
+    }
+
+    /// Every button of the head is at least as tall as a chip of the band, inside the head,
+    /// and no two touch.
+    fn check_head(gm: &Gm, session: &Session, size: [f64; 2]) {
+        let (head, buttons, chip) = head_buttons(gm, session, size);
+        assert_eq!(buttons.len(), 4, "{size:?}");
+        for b in &buttons {
+            assert!(
+                f64::from(b.h) + 0.01 >= chip,
+                "{size:?}: {b:?} is shorter than a chip's key frame, {chip}"
+            );
+            assert!(
+                b.x >= head.x - 0.01
+                    && b.x + b.w <= head.x + head.w + 0.01
+                    && b.y >= head.y - 0.01
+                    && b.y + b.h <= head.y + head.h + 0.01,
+                "{size:?}: {b:?} lies outside the head {head:?}"
+            );
+        }
+        for pair in buttons.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if (a.y - b.y).abs() < 0.01 {
+                assert!(a.x + a.w < b.x, "{size:?}: {a:?} touches {b:?}");
+            } else {
+                assert!(a.y + a.h <= b.y + 0.01, "{size:?}: {a:?} touches {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_head_s_buttons_are_as_tall_as_the_band_s_chips_and_do_not_touch() {
+        let (mut gm, mut session) = directing();
+        key(&mut gm, &mut session, Command::Panel);
+        // The keys unbound: one line of four at 960 x 540, wrapped at 640 x 360.
+        for size in [[960.0, 540.0], [640.0, 360.0], [1280.0, 720.0]] {
+            check_head(&gm, &session, size);
+        }
+        // With the host's keys bound, and with the text twice as tall.
+        let mut map = gamecraft_engine::controls::ActionMap::defaults();
+        crate::install(&mut map, true);
+        let _ = map.bind(
+            actions::PANEL_WORLD,
+            gamecraft_engine::controls::Binding::press(Input::F3),
+            true,
+        );
+        let _ = map.bind(
+            actions::HELP,
+            gamecraft_engine::controls::Binding::press(Input::F2),
+            true,
+        );
+        gm.set_key_labels(KeyCaps::of(&map));
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            check_head(&gm, &session, size);
+        }
+        gm.set_text_scale(2.0);
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            check_head(&gm, &session, size);
+        }
+        // The keys panel has the same head, over its rows.
+        key(&mut gm, &mut session, Command::Help);
+        assert!(gm.help_open());
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            check_head(&gm, &session, size);
+        }
+        // The buttons are where they are drawn: a click on one opens its panel.
+        gm.set_text_scale(1.0);
+        let _ = key(&mut gm, &mut session, Command::Panel);
+        click_head(&mut gm, &mut session, 2);
+        assert_eq!(gm.panel(), crate::Panel::Sides);
+    }
 }

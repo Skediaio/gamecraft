@@ -138,17 +138,21 @@ The left panel has a **head**: the four panels as segments (*inspector · world 
 the open one lit, each with the key the host binds its action (`I` for the inspector; the
 others' actions are unbound by default, `docs/design/controls.md`), in the language in use and
 in the strip's text size (the head is the panel's chrome). A click on a segment opens its panel,
-or closes it when it is the one open. The segments take as many lines as they need, two and two
-rather than three and one, and never leave the window. With no panel open there is no left
-panel, as before: the picture is clear but for the strips, `I` opens the inspector, and the
-sides panel opens from a panel's head or from a key the host binds. Under the rows stands the
-**foot line** (`PanelRowKind::Foot`): what a hover over the head or over a row would do (the
-row's label, its hint and the command it sends), else the last refusal while it stands, in the
-`warning` role, else the panel's own hint. It is one line; a longer sentence (a refusal, a
-hover's words, a text twice as tall) takes the room the last row left, up to three lines, and is
-cut on its last line beyond that; the panel's own hint shows only whole, so a panel whose rows
-fill it has none. The keys panel has no foot: its rows want the room. At 200 % text the band of
-the chips shrinks its capitals so its three rows stay inside the window.
+or closes it when it is the one open. Each segment is a button of its own (`HEAD_LINE` is a
+control's line, `HEAD_GAP` a segment's padding): as tall as a segment of a segmented control
+and as a chip's key frame in the band, with a frame of its own and room between two, where
+they stood in one strip, 1.7 capitals tall and touching (batch19, 2026-12-19). The segments
+take as many lines as they need, two and two rather than three and one, and never leave the
+window. With no panel open there is no left panel, as before: the picture is clear but for the
+strips, `I` opens the inspector, and the sides panel opens from a panel's head or from a key the
+host binds. Under the rows stands the **foot line** (`PanelRowKind::Foot`): what a hover over the
+head or over a row would do (the row's label, its hint and the command it sends), else the last
+refusal while it stands, in the `warning` role, else the panel's own hint. It is one line; a
+longer sentence (a refusal, a hover's words, a text twice as tall) takes the room the last row
+left, up to three lines, and is cut on its last line beyond that; the panel's own hint shows
+only whole, so a panel whose rows fill it has none. The keys panel has no foot: its rows want
+the room. At 200 % text the band of the chips shrinks its capitals so its three rows stay
+inside the window.
 
 ### How it is drawn
 
