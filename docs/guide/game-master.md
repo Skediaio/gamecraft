@@ -61,6 +61,7 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
 | Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?, queue?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point; with `path: "nav"` they walk the navigation mesh: round walls, through gates |
 | One order after another | `gm.order {..., queue: true}` lets an order wait behind the ones before it; `gm.waypoint {entity, index, by? \| remove?}` shifts or takes off one of them (*A queue of orders*) |
+| Who fights whom | `side.relation {a, b, relation}`: how two sides stand to each other from then on, the same both ways, `friend`, `neutral` or `enemy`; a side is a behaviour's `team` or a `team:<name>` tag. Works while the world plays: from the next tick a character that sees an enemy reacts, and what it knew of a side it no longer fights is gone. `gm.overview`'s `relations` say how every two sides stand (`design/ai.md`, *Sides*) |
 | Groups | `gm.group {entity, group?, formation?, stance?}`: a name, the formation and the stance a group keeps; `tag:group:<name>` orders it as one (*Groups*) |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
@@ -294,7 +295,12 @@ rain, the mist, the clouds and the wind (`environment.set`), how far one sees, e
 with its status (`objective.set`: open, done, failed) and every timer, which Enter starts or
 stops (`timer.start`, `timer.stop`). The panels are controls grown from rows of data (a
 label, a value, the command for less, for more and to act): sliders, segmented controls,
-buttons, text fields and a dial, read again once a second and after every change. The arrows
+buttons, text fields and a dial, read again once a second and after every change. **The sides
+panel** (the head's *sides* segment) lists every side with its colour and its up and down (a
+click selects the characters of the side that are up), and under *Relations* every two sides
+as a segmented control, friends · neutral · enemies, the one in use lit: a click sends
+`side.relation`, on a running world too, and the journal says it in your words. A side and no
+side is a readout: a character without a side is nobody's friend or enemy. The arrows
 move the focus ring and change the focused control, Enter presses a button or opens a field
 (Tab leaves the field and moves the ring on), and while a field is typed into every other key
 of the mode is silent. While the order bar is open its keys are the bar's, and while the

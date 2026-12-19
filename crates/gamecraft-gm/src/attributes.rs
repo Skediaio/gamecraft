@@ -378,15 +378,6 @@ pub enum Control {
         /// Its outline, as the badges wear it.
         outline: gamecraft_render::overlay::Outline,
     },
-    /// How two sides stand to each other (the sides panel): the two sides, each with its name,
-    /// its short name and the colour and outline the badges give it. Read-only: a click sends
-    /// nothing.
-    Relation {
-        /// The first side.
-        first: gamecraft_render::panel::SideMark,
-        /// The second side.
-        second: gamecraft_render::panel::SideMark,
-    },
 }
 
 impl Control {
@@ -455,9 +446,7 @@ impl Row {
                     .unwrap_or_else(|| texts.text("gm.side.none", &[]));
                 texts.text("gm.foot.side", &[("side", json!(side))])
             }
-            None | Some(Control::Readout) | Some(Control::Relation { .. }) => {
-                said("gm.foot.readout", &[])
-            }
+            None | Some(Control::Readout) => said("gm.foot.readout", &[]),
         }
     }
 }
