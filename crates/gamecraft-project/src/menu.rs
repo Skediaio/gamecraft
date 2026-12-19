@@ -3495,4 +3495,124 @@ mod tests {
         );
         assert!(MenuOp::OPS.contains(&"restart"));
     }
+
+    #[test]
+    fn the_skirmish_game_master_menu_is_two_quick_moves_with_keys_in_both_languages() {
+        // The quick moves of the game master's world panel (`docs/design/game-master-ui.md`,
+        // §4): a pack's `menus/game-master.json`, its buttons sending commands.
+        const FILE: &str = "skirmish/menus/game-master.json";
+        let menu = Menu::parse(
+            include_str!("../../../examples/skirmish/project/menus/game-master.json"),
+            FILE,
+        )
+        .unwrap();
+        assert_eq!(menu.id, "game-master");
+        assert!(
+            !menu.pause,
+            "the game goes on while the game master directs"
+        );
+        let items: Vec<&Item> = Menu::items(menu.screen(None).unwrap()).collect();
+        assert_eq!(items.len(), 2, "noon and storm");
+        let mut sent = Vec::new();
+        for item in items {
+            let Kind::Button { text, act } = &item.kind else {
+                panic!("{} is not a button", item.id);
+            };
+            assert!(text.key().is_some(), "{}: its words are a key", item.id);
+            match MenuOp::from_params(act).unwrap() {
+                MenuOp::Command {
+                    command,
+                    params,
+                    makes_move: false,
+                } => sent.push((item.id.clone(), command, params)),
+                other => panic!("{}: {other:?}", item.id),
+            }
+        }
+        let (id, command, params) = sent.remove(0);
+        assert_eq!(
+            (id.as_str(), command.as_str()),
+            ("noon", "environment.set"),
+            "the first quick move"
+        );
+        assert_eq!(params.get("time_of_day_h"), Some(&json!(12)));
+        let (id, command, params) = sent.remove(0);
+        assert_eq!(
+            (id.as_str(), command.as_str()),
+            ("storm", "environment.set"),
+            "the second quick move"
+        );
+        assert!(params.get("rain").and_then(Value::as_f64).unwrap() >= 0.9);
+        // The commands are the engine's and the words are keys of both of the pack's
+        // languages; a file that is wrong says which field is.
+        // (Only this menu's words: the catalog's keys are the engine's menus' too.)
+        let keys = menu.keys();
+        assert_eq!(
+            keys.iter().cloned().collect::<Vec<_>>(),
+            ["skirmish.gm.noon", "skirmish.gm.storm", "skirmish.gm.title"]
+        );
+        let catalog = Catalog::of_packs(&[("skirmish", &[Arc::new(menu)])]);
+        catalog.check_links().unwrap();
+        catalog
+            .check_commands(&|id| id == "environment.set")
+            .unwrap();
+        let mut files = BTreeMap::new();
+        for tag in ["en", "nl-BE"] {
+            files.insert(
+                format!("lang/{tag}.json"),
+                include_str!("../../../examples/skirmish/project/lang/en.json").to_string(),
+            );
+        }
+        // (The two files differ; read each where it is.)
+        files.insert(
+            "lang/nl-BE.json".into(),
+            include_str!("../../../examples/skirmish/project/lang/nl-BE.json").to_string(),
+        );
+        let tables = crate::locale::pack_tables(&files, "skirmish").unwrap();
+        for key in &keys {
+            for (tag, table) in &tables {
+                assert!(table.contains_key(key), "{key} lacks {tag}");
+            }
+        }
+        assert_eq!(tables.len(), 2);
+        // Wrong files name the field.
+        let wrong = |text: &str| {
+            Menu::parse(text, FILE)
+                .map_err(|e| e.to_string())
+                .unwrap_err()
+        };
+        let bad = wrong(
+            r#"{"gamecraft_menu": 1, "id": "game-master", "screens": [{"title": {"key": "x"}, "columns": [{"items": [
+                {"kind": "button", "id": "noon", "text": {"key": "x"}, "act": {"op": "command", "command": "a b"}}]}]}]}"#,
+        );
+        assert!(
+            bad.contains("screens[0].columns[0].items[0].act: `command` is \"a b\""),
+            "{bad}"
+        );
+        let bad = wrong(
+            r#"{"gamecraft_menu": 1, "id": "game-master", "screens": [{"title": {"key": "x"}, "columns": [{"items": [
+                {"kind": "button", "id": "noon", "text": {"key": "x"}, "act": {"op": "teleport"}}]}]}]}"#,
+        );
+        assert!(
+            bad.contains("screens[0].columns[0].items[0].act: `op`"),
+            "{bad}"
+        );
+        let bad = wrong(r#"{"gamecraft_menu": 1, "id": "game-master", "screens": []}"#);
+        assert!(bad.contains("screens"), "{bad}");
+        let unknown = Catalog::of_packs(&[(
+            "skirmish",
+            &[Arc::new(
+                Menu::parse(
+                    r#"{"gamecraft_menu": 1, "id": "game-master", "screens": [{"title": {"key": "x"}, "columns": [{"items": [
+                        {"kind": "button", "id": "x", "text": {"key": "x"}, "act": {"op": "command", "command": "no.such"}}]}]}]}"#,
+                    FILE,
+                )
+                .unwrap(),
+            )],
+        )]);
+        let error = unknown
+            .check_commands(&|id| id == "environment.set")
+            .map_err(|e| e.to_string())
+            .unwrap_err();
+        assert!(error.contains("no.such"), "{error}");
+    }
 }
