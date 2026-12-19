@@ -389,7 +389,15 @@ impl Session {
             values.quit = false;
         }
         let texts = self.texts();
-        let mut view = entry.menu.view(screen, &values, actions, &texts);
+        // An item's `when` reads the world as a menu's `opens` does; one that does not hold
+        // is not shown (a result's line for a win, or for a draw).
+        let holds = |condition: &gamecraft_world::Condition| {
+            let what = format!("the {} menu's item's `when`", entry.menu.id);
+            self.condition_holds(&what, condition).unwrap_or(false)
+        };
+        let mut view = entry
+            .menu
+            .view_when(screen, &values, actions, &texts, &holds);
         view.texts = values.words.clone();
         view.pause = entry.menu.pause;
         Ok(view)

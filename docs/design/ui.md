@@ -293,9 +293,19 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
   to read holds nothing. A pack's script opens its screens with one `var.set`
   (`examples/stackfall`: `phase` 0 is the start screen, 2 the game-over screen, 3 the won
   screen; the pause menu has no condition and is opened by Escape).
+- A screen may be a **`card`** (`true`, 2026-12-19): drawn as a panel as tall as what it
+  shows, centred on the picture (*A card, a tint and a score*), for a result or a game over.
+- A screen may have a **`tint`**: `{"bind": "var.winner", "colors": {"Liese": [r, g, b],
+  "Senne": [r, g, b]}, "else": [r, g, b]}`, the colour of its title band by the value of a
+  world variable (the winner's colour; `else` the one of any other value, and without it the
+  screen is not tinted then). At most 16 colours, named by values of at most 32 characters.
 - An item's `id` is left out when no row need be found by it: it is then its kind and its
   place in the screen (`button2`, `text0`). A `heading` (a key) is a band in small capitals
   over the item; `space` (0 to 8 capitals) is the gap before it instead of the layout's.
+- An item may have a **`when`** (2026-12-19), a condition as a menu's `opens` reads one: while
+  it does not hold the item is not in the view at all (not drawn, not in `ui.state`, not
+  hit). A result screen shows the line of a win or the one of a draw with two `text` items
+  whose `when` is `{"var": "winner", "op": "!=", "value": "none"}` and `==`.
 
 | Kind | Fields | What it shows, what a click sends |
 |---|---|---|
@@ -304,6 +314,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
 | `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
 | `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
+| `score` | `sides`, `of`, `lit`, `dark`; `heading?` | The score of a game's sides (2026-12-19), a row a side, one row tall: its name (by key) in its `color`, and at the right `of` marks (1 to 12: the points that win), lit one a point of the world variable the side `bind`s (`var.score_w`, rounded and kept to 0..of; a value that is not a number is no point). A lit mark is the pack's image `lit`, the others `dark` (paths inside `assets/`, as a HUD icon's); a picture whose host did not hand them over draws dots and says so in its `problems`. At most 8 sides. A click sends nothing |
 | `saves` | `heading?`, `text?`, `max_rows?`, `min_rows?` | The host's saved games by slot (`design/save.md`), newest first (at most 5 rows unless `max_rows`): a row a slot, a click sends `{op: "command", "command": "sim.load", "params": {"slot": ...}}`. The words are the engine's (`menu.save_row`: `1 — 2026-12-06 09:41`, else `menu.save_row_tick`: `1 — tick 120` where the host has no clock), or a pack's own by key with the arguments `slot`, `tick`, `time_s` and `when`. With nothing saved the item is one row, `menu.no_saves` ("No saved games yet"), that sends nothing (2026-12-06) |
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
@@ -400,6 +411,25 @@ the column even alone leaves below the foot, no scroll reaches: the picture's `p
 so, naming the items ("give the items below a heading each, or shorten what is above"). The foot's buttons
 are stacked at the bottom of the last column, the last at the bottom; the refusal is one line
 across the panel over them; nothing crosses into the foot.
+
+**A card, a tint and a score** (2026-12-19, Kindle Isle's result screen,
+`examples/kindle-isle/menus/result.json`). **A card** is laid out twice
+(`gamecraft_render::menu::place`): once in a panel as tall as the standard one's, to measure
+what its columns show whole (from under the title band to the lowest row of each), then in one
+as tall as that, a foot's gap over the foot, centred on the picture both ways; its width is
+`CARD_WIDTH` (0.8) times the picture's height, never wider than the standard panel
+(`PANEL[2]` of its width). What did not fit even the tall panel keeps the tall panel: a card
+is never cut to be short. At 1280 x 720 and 100 % the card of Kindle Isle (a line, two sides,
+two buttons) is 238 px tall where the standard panel is 634. **A tint** colours the band of
+the title, as tall as it (`TITLE_BAND` capitals), and the title takes a dark ink over a
+colour whose luminance is over `TINT_LIGHT` (0.3) and the text's ink under it: Liese's blue
+and Senne's red both take the dark ink, the grey of a draw the light one. **A score** is a
+list of rows that is not a list: every side's row is drawn (up to 8), a row tall
+(`ROW_OVER_CAPS`), the side's name at the left in its colour and its marks at the right,
+squares of `SCORE_MARK` (0.82) of a row with `SCORE_MARK_GAP` (0.45) capitals between them,
+each the pack's image fitted in its square (`gamecraft_render::menu::images` lists the images
+a screen draws, for the host to hand over as a HUD icon's). The engine's own menus are no
+cards, have no tint and no score.
 
 **Commands** (`docs/control-protocol.md`): `menu.list` gives the menus of the project with
 their screens and the pack each came from; `menu.get {id}` a menu as its file writes it;
