@@ -387,7 +387,9 @@ nothing is drawn under nine pixels at 640 x 360 (the relation chips were 7.2); t
 shows whole sentences and, under the pointer, takes up to three lines off the rows; the
 inspector's entity line, the queue's orders and the empty inspector's hint are whole in nl-BE
 too, and a test paints every state of the screen in both languages at 960 x 540, 640 x 360 and
-200 % to say so.
+200 % to say so. batch21 (2026-12-19) merged it, with the rollback peer mode over sockets
+(`design/rollback.md`, *As built over sockets*), and dated the lines above on the day that
+screen was built.
 
 Scenarios, and the game master who steers them.
 
