@@ -655,8 +655,8 @@ fn the_head_of_the_left_panel_and_the_queue_of_the_selection() {
         )]
     );
     assert_eq!(
-        row_of(&game, "Order", "move, 1 waiting").detail,
-        "move, 1 waiting"
+        row_of(&game, "Order", "move, 3 waiting").detail,
+        "move, 3 waiting"
     );
     assert!(
         screen(&game)
