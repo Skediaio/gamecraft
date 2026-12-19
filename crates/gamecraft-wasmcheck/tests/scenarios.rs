@@ -102,6 +102,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "sound-heard",
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
+            "rollback-seesaw",
             "vehicles-straight-turn-stop",
             "vehicle-suspension-drop",
             "vehicle-seats",
@@ -3995,4 +3996,48 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
         ],
         "{got:?}"
     );
+}
+
+/// The rollback scene's checkpoints (`rollback_scene.rs`): every 60 ticks of peer `a`.
+const ROLLBACK_HASHES: [&str; 3] = ["8c81e06020dbaf1e", "27f5848324c3a4ce", "1eb655f29824c1cd"];
+
+#[test]
+fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks() {
+    let o = outcome("rollback-seesaw");
+    let labels = labels(&o);
+    assert_eq!(
+        labels,
+        [
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "peer a tick 180",
+            "peer b tick 180",
+            "one session tick 180",
+            "plank angle at the end, thousandths of a degree",
+            "rollbacks of a",
+            "rollbacks of b",
+            "resimulated ticks of a",
+            "problems",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..3], &ROLLBACK_HASHES, "golden hash changed");
+    // The oracle: both peers, one of them after stepping again from snapshots with the
+    // ball on the plank, and one session playing both characters, end on one hash.
+    assert_eq!(got[3], got[2], "{got:?}");
+    assert_eq!(got[4], got[2], "{got:?}");
+    assert_eq!(got[5], got[2], "{got:?}");
+    // The seesaw moved: the plank is off level at the end (the ball fell on its far end).
+    let angle: i64 = got[6].parse().unwrap();
+    assert!(angle.abs() >= 1_000, "{angle}");
+    // `a` stepped on a prediction every frame (three frames of link against two of delay)
+    // and again from a snapshot most frames; `b` too, less: its records are the late ones.
+    let a: u64 = got[7].parse().unwrap();
+    let b: u64 = got[8].parse().unwrap();
+    let again: u64 = got[9].parse().unwrap();
+    assert!(a > 100, "{a}");
+    assert!(b >= 10, "{b}");
+    assert!(again > 200, "{again}");
+    assert_eq!(got[10], "", "{got:?}");
 }
