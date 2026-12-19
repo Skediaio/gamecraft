@@ -2,9 +2,10 @@
 
 Decided 2026-12-19 (`decisions.md`, *Small sessions play peer to peer with rollback*). It is the
 second network mode of the engine, beside the authoritative server of `design/networking.md`,
-and the capability behind the ninth example, **Tidecourt** (`roadmap.md`): two players in
-browsers drop weighted blocks on a see-saw island, and whoever tips it into the sea loses. The
-design is built headless; what does not exist yet is *(planned)*.
+for a world small enough that every peer simulates all of it. It was first planned as what the
+ninth example, **Tidecourt** (`roadmap.md`), tests; that example was put on the server model
+on 2026-12-16 (`decisions.md`), and this mode stands on its own. The design is built headless;
+what does not exist yet is *(planned)*.
 
 ## The target
 
@@ -392,7 +393,7 @@ both peers and the one session at tick 180 (`138825fe3854d3c8`), its checkpoints
 natively and compared as wasm by `cargo xtask wasm-hash`.
 
 **What is not built** is under *Limits and open*: the socket and the handshake, a late peer,
-a game master's command that travels, the compact packet, the picture over a rollback, and
-the pack of Tidecourt.
+a game master's command that travels, the compact packet, the picture over a rollback, and a
+game on the mode (no pack uses it yet).
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs

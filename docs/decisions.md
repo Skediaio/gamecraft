@@ -25,8 +25,10 @@ and nothing of the server's changes.
   in the next tick whatever the latency, nobody waits for the slowest, and what the others do
   arrives a round trip late and is corrected, not waited for. The public record documents the
   model at 2 to 8 players (GGPO was made for two; Fiedler counts on 2 to 4; Cannon: "2-4 players
-  at most"). It is the capability behind the ninth example, **Tidecourt** (`roadmap.md`): two
-  players drop weighted blocks on a see-saw island, over the engine's determinism, with physics.
+  at most"). It was first planned as what the ninth example, **Tidecourt** (`roadmap.md`),
+  tests, over the engine's determinism, with physics; that example was put on the server model
+  on 2026-12-16 (*Tidecourt tests physics under replication*), and this mode stands on its own:
+  no game uses it yet.
 - **What the mode asks, the engine has:** a deterministic simulation whose state hash is its
   oracle (`cargo xtask wasm-hash`), input as data, and a snapshot of the running simulation that
   goes back exactly (`design/turns.md`). The rollback reuses that snapshot: the simulation
@@ -34,7 +36,7 @@ and nothing of the server's changes.
 - **The transport is the host's.** The engine (L3) holds the session of peers and the packets;
   no socket is below L4. As built the host commands carry the packets (`net.send`,
   `net.receive`) and `gamecraft-net` has the `Peer` over a `Link` (the loopback of the tests);
-  a socket for the mode, the browsers and the Tidecourt pack are follow-ups.
+  a socket for the mode, and a game on it, are follow-ups.
 - **Not chosen:** one mode for every size (the server does not give every player the next tick;
   rollback does not scale to the large world); a rollback of a part of the world (the state hash
   is the oracle of the whole, and a part would need its own); repairing a desync (between
