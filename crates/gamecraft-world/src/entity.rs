@@ -568,6 +568,21 @@ impl Entity {
         })
     }
 
+    /// The side the entity is on ([`crate::sides`]): its behaviour's `team`, else the name in
+    /// its first `team:` tag ([`crate::SIDE_TAG_PREFIX`]); `None` when neither says one, or
+    /// says an empty name. A character without a side is nobody's friend and nobody's enemy.
+    pub fn side(&self) -> Option<&str> {
+        self.behaviour()
+            .map(|b| b.team.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                self.tags()
+                    .iter()
+                    .find_map(|t| t.strip_prefix(crate::SIDE_TAG_PREFIX))
+                    .filter(|t| !t.is_empty())
+            })
+    }
+
     /// The model component, if any.
     pub fn model(&self) -> Option<&Model> {
         self.components.iter().find_map(|c| match c {

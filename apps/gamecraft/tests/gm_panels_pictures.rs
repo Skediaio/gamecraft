@@ -738,35 +738,49 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
             outline: Outline::Triangle
         }
     );
-    // A relation is drawn as its two sides, each a swatch with its name (batch19); no side,
-    // whose name is long, shortly where the row is narrow.
+    // A relation is a relation row (batch20): the pair on its first line, each a swatch in
+    // the shape of its outline, and under it a segmented control, friends, neutral and
+    // enemies, with the one in use lit: how the overview says the pair stands. No side has
+    // no relation to set: its row is the pair alone, and takes no click.
     let relation = row_of(&game, "blue and red", "enemies");
+    let blue_mark = panel::SideMark {
+        name: "blue".into(),
+        short: "blue".into(),
+        hue: Hue::Friend,
+        outline: Outline::Round,
+    };
     assert_eq!(
         control(&relation),
         panel::Control::Relation {
-            first: panel::SideMark {
-                name: "blue".into(),
-                short: "blue".into(),
-                hue: Hue::Friend,
-                outline: Outline::Round
-            },
+            first: blue_mark.clone(),
             second: panel::SideMark {
                 name: "red".into(),
                 short: "red".into(),
                 hue: Hue::Foe,
                 outline: Outline::Lozenge
-            }
+            },
+            segments: vec!["friends".into(), "neutral".into(), "enemies".into()],
+            lit: Some(2)
         }
     );
-    let long = row_of(&game, "blue and no side", "neutral");
-    assert!(
-        matches!(
-            &control(&long),
-            panel::Control::Relation { second, .. } if second.short == "none"
-        ),
+    let long = row_of(&game, "blue and no side", "");
+    assert_eq!(
+        control(&long),
+        panel::Control::Relation {
+            first: blue_mark,
+            second: panel::SideMark {
+                name: "no side".into(),
+                short: "none".into(),
+                hue: Hue::Objective,
+                outline: Outline::Triangle
+            },
+            segments: Vec::new(),
+            lit: None
+        },
         "{:?}",
         control(&long)
     );
+    assert!(!control(&long).takes_click(), "nothing to set");
     draw(&mut game, &mut view);
     let sides = read_back(&device, &queue, &texture);
     save("gm-panels-sides.png", &sides);
@@ -783,16 +797,65 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
     assert_eq!(changed_in(&bare, &sides, keep_clear()), 0);
     assert!(changes(&game, before).is_empty(), "opening sends nothing");
 
-    // Hovering a relation says that no command changes it; hovering a side, what a click
-    // does. A click on the red side selects Red 1, and sends nothing.
+    // Hovering a relation says what a click does; a click on no side's row says why nothing
+    // can be set. A click on a segment sends `side.relation`, and the segment is lit after.
     let [x, y] = relation.area.centre();
     game.cursor(f64::from(x), f64::from(y), SIZE[0], SIZE[1]);
     frames(&mut game, 1);
     assert_eq!(
         foot(&game),
-        "blue and red: a rule of the simulation; no command changes it yet."
+        "blue and red: a click sets how they stand to each other. Sends side.relation."
     );
-    // A click on it changes nothing: a relation is the simulation's.
+    let [x, y] = long.area.centre();
+    game.cursor(f64::from(x), f64::from(y), SIZE[0], SIZE[1]);
+    frames(&mut game, 1);
+    assert_eq!(
+        foot(&game),
+        "blue and no side: a character without a side is nobody's friend or enemy."
+    );
+    let places = control(&relation).segments_in(&relation.area, left_panel(&game).caps);
+    assert_eq!(places.len(), 3);
+    // The three chips share one line under the pair (batch20): the row is two lines, and no
+    // chip is on a line of its own.
+    assert_eq!(panel::lines_in(&relation.area, left_panel(&game).caps), 2);
+    assert!(
+        places
+            .iter()
+            .all(|place| (place.y - places[0].y).abs() < 0.01),
+        "{places:?}"
+    );
+    let [fx, fy] = places[0].centre();
+    click_at(&mut game, [f64::from(fx), f64::from(fy)]);
+    frames(&mut game, 2);
+    assert_eq!(
+        changes(&game, before),
+        vec![(
+            "side.relation".to_string(),
+            json!({"a": "blue", "b": "red", "relation": "friend"})
+        )]
+    );
+    assert_eq!(
+        game.session().current_world().relation("blue", "red"),
+        gamecraft_world::Relation::Friend
+    );
+    let friends = row_of(&game, "blue and red", "friends");
+    assert!(
+        matches!(
+            control(&friends),
+            panel::Control::Relation { lit: Some(0), .. }
+        ),
+        "{:?}",
+        control(&friends)
+    );
+    // The relation's pixels changed: the first segment is lit now.
+    draw(&mut game, &mut view);
+    let after = read_back(&device, &queue, &texture);
+    assert!(
+        changed_in(&sides, &after, friends.area) >= MIN_CHANGED,
+        "the lit segment moved"
+    );
+    let before = game.session().journal().unwrap().entries.len();
+    // Nothing is selected by any of it.
     let selection = game
         .game_master()
         .unwrap()
@@ -800,19 +863,7 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
         .entities(game.session().current_world())
         .map(|e| e.id)
         .collect::<Vec<_>>();
-    let [rx, ry] = relation.area.centre();
-    click_at(&mut game, [f64::from(rx), f64::from(ry)]);
-    frames(&mut game, 2);
-    assert!(changes(&game, before).is_empty());
-    assert_eq!(
-        game.game_master()
-            .unwrap()
-            .selection()
-            .entities(game.session().current_world())
-            .map(|e| e.id)
-            .collect::<Vec<_>>(),
-        selection
-    );
+    assert!(selection.is_empty(), "{selection:?}");
     let [x, y] = red_row.area.centre();
     game.cursor(f64::from(x), f64::from(y), SIZE[0], SIZE[1]);
     frames(&mut game, 1);

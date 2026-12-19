@@ -378,15 +378,6 @@ pub enum Control {
         /// Its outline, as the badges wear it.
         outline: gamecraft_render::overlay::Outline,
     },
-    /// How two sides stand to each other (the sides panel): the two sides, each with its name,
-    /// its short name and the colour and outline the badges give it. Read-only: a click sends
-    /// nothing.
-    Relation {
-        /// The first side.
-        first: gamecraft_render::panel::SideMark,
-        /// The second side.
-        second: gamecraft_render::panel::SideMark,
-    },
 }
 
 impl Control {
@@ -418,6 +409,11 @@ pub struct Row {
     /// What the panel's foot line says while the pointer rests on the row, when the control's
     /// own sentence does not say it (a rule that no command changes); `None`: its control's.
     pub hint: Option<String>,
+    /// The two sides a relation row of the sides panel names, as the badges show them: the
+    /// row's first line is the pair, each a swatch of its colour in the shape of its outline
+    /// and its name, in place of the label (which stays what the console and the foot line
+    /// say); `None`: the label is drawn.
+    pub sides: Option<[gamecraft_render::panel::SideMark; 2]>,
 }
 
 impl Row {
@@ -455,9 +451,7 @@ impl Row {
                     .unwrap_or_else(|| texts.text("gm.side.none", &[]));
                 texts.text("gm.foot.side", &[("side", json!(side))])
             }
-            None | Some(Control::Readout) | Some(Control::Relation { .. }) => {
-                said("gm.foot.readout", &[])
-            }
+            None | Some(Control::Readout) => said("gm.foot.readout", &[]),
         }
     }
 }
@@ -527,6 +521,7 @@ pub(crate) fn number_row(label: String, number: Number, texts: &dyn Translate) -
         act: None,
         control: Some(Control::Slider(number)),
         hint: None,
+        sides: None,
     }
 }
 
@@ -560,6 +555,7 @@ pub(crate) fn choice_row(
         act: None,
         control: Some(Control::Segmented { choices, lit }),
         hint: None,
+        sides: None,
     }
 }
 
@@ -578,6 +574,7 @@ pub(crate) fn button_row(label: String, value: String, act: Option<Act>) -> Row 
         act,
         control: Some(control),
         hint: None,
+        sides: None,
     }
 }
 
@@ -591,6 +588,7 @@ pub(crate) fn field_row(label: String, text: String, setter: Setter) -> Row {
         act: None,
         control: Some(Control::Field { text, setter }),
         hint: None,
+        sides: None,
     }
 }
 
@@ -765,6 +763,7 @@ pub(crate) fn component_rows(one: &Entity, specs: &Specs, texts: &dyn Translate)
                         act: None,
                         control: Some(Control::Step(number)),
                         hint: None,
+                        sides: None,
                     }
                 }
                 ("boolean", Value::Bool(on)) => {

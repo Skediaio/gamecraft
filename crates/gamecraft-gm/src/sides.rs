@@ -3,15 +3,19 @@
 //! how the simulation sees it beside every other side (`docs/design/game-master-ui.md`, §4
 //! *The panels*). The sides and their counts are the last `gm.overview`'s.
 //!
-//! The relations are the simulation's one rule, read-only until a command changes them: two
-//! sides are enemies, and a character without a side is nobody's enemy and has none
-//! (`gamecraft-sim`'s `Mind`). A click on a side selects the characters of it that are up.
+//! How every two sides stand to each other is the world's (`sides` section, `side.relation`):
+//! each pair is a row whose first line is the two sides, each a swatch in the shape of its
+//! outline and its name, with a segmented control under it (friends, neutral, enemies) whose
+//! segments send the command, on the document and on a running world. A character without a
+//! side is nobody's friend and nobody's enemy, so a pair with no side has no relation to set:
+//! its row is the pair alone. A click on a side selects the characters of it that are up.
 
-use crate::attributes::{Control, Row, english, side_of};
+use crate::attributes::{Act, Choice, Control, Row, choice_row, english, side_of};
 use crate::{Ctx, Gm};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::overlay::{Hue, Outline};
-use gamecraft_render::panel;
+use gamecraft_render::panel::SideMark;
+use gamecraft_world::Relation;
 use serde_json::{Value, json};
 
 /// A side of the world as the panel lists it.
@@ -83,7 +87,7 @@ pub(crate) fn sides(overview: &Value, player_side: Option<&str>) -> Vec<Side> {
 }
 
 /// The rows of the sides panel in the language `texts` gives: a side each, with its count;
-/// then how every two of them stand to each other, read-only.
+/// then how every two of them stand to each other, a segmented control a pair.
 pub(crate) fn controls(
     overview: &Value,
     player_side: Option<&str>,
@@ -95,11 +99,45 @@ pub(crate) fn controls(
             .clone()
             .unwrap_or_else(|| texts.text("gm.side.none", &[]))
     };
-    // A side's short name, for a relation row too narrow for both names and their relation:
-    // no side's short word, else the first word of its name.
+    // A side's short name, for a relation row too narrow for both names: no side's short
+    // word, else the first word of its name.
     let said_short = |side: &Side| match &side.name {
         Some(name) => name.split_whitespace().next().unwrap_or(name).to_owned(),
         None => texts.text("gm.side.none_short", &[]),
+    };
+    // A side as a relation row draws it: its name, its short one, and the colour and the
+    // outline of its swatch, as the badges wear them.
+    let mark = |side: &Side| SideMark {
+        name: said(side),
+        short: said_short(side),
+        hue: side.hue,
+        outline: side.outline,
+    };
+    // How the overview says every two sides stand (the last `gm.overview`; `side.relation`
+    // changes it), and how a pair stands when it says nothing: enemies, the rule every world
+    // had.
+    let standing: Vec<(String, String, String)> = overview
+        .get("relations")
+        .and_then(Value::as_array)
+        .map(|pairs| {
+            pairs
+                .iter()
+                .filter_map(|pair| {
+                    Some((
+                        pair.get("a")?.as_str()?.to_owned(),
+                        pair.get("b")?.as_str()?.to_owned(),
+                        pair.get("relation")?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let relation_of = |a: &str, b: &str| -> Relation {
+        standing
+            .iter()
+            .find(|(x, y, _)| (x == a && y == b) || (x == b && y == a))
+            .and_then(|(_, _, said)| Relation::of(said))
+            .unwrap_or(Relation::Enemy)
     };
     let mut rows: Vec<Row> = sides
         .iter()
@@ -118,37 +156,56 @@ pub(crate) fn controls(
                 outline: side.outline,
             }),
             hint: None,
+            sides: None,
         })
         .collect();
     if sides.len() >= 2 {
         rows.push(Row::says(texts.text("gm.row.relations", &[]), ""));
         for (i, a) in sides.iter().enumerate() {
             for b in sides.iter().skip(i + 1) {
-                // Two sides are enemies; no side is neither.
-                let relation = if a.name.is_none() || b.name.is_none() {
-                    "gm.relation.neutral"
-                } else {
-                    "gm.relation.enemy"
-                };
                 let args = [("a", json!(said(a))), ("b", json!(said(b)))];
-                let mut row = Row::says(
-                    texts.text("gm.row.relation", &args),
-                    texts.text(relation, &[]),
-                );
-                // The panel draws the pair as two swatches and their names, never cut: the
-                // sides' short names where the pair is long (`panel::Control::Relation`). The
-                // console's line and the hint say the pair as the language does.
-                let mark = |side: &Side| panel::SideMark {
-                    name: said(side),
-                    short: said_short(side),
-                    hue: side.hue,
-                    outline: side.outline,
+                let label = texts.text("gm.row.relation", &args);
+                // The pair is the row's first line, each side a swatch and its name, whether
+                // or not there is a relation to set.
+                let sides = [mark(a), mark(b)];
+                let row = match (&a.name, &b.name) {
+                    // Two sides: how they stand, set by a click on a segment.
+                    (Some(a), Some(b)) => {
+                        let relation = relation_of(a, b);
+                        let choices: Vec<Choice> = Relation::NAMES
+                            .iter()
+                            .filter_map(|said| Some((said, Relation::of(said)?)))
+                            .map(|(said, _)| Choice {
+                                word: texts.text(&format!("gm.relation.{said}"), &[]),
+                                acts: vec![Act {
+                                    command: "side.relation".into(),
+                                    params: json!({"a": a, "b": b, "relation": said}),
+                                }],
+                            })
+                            .collect();
+                        let lit = Relation::NAMES
+                            .iter()
+                            .position(|said| *said == relation.name());
+                        let mut row = choice_row(
+                            label,
+                            texts.text(&format!("gm.relation.{}", relation.name()), &[]),
+                            choices,
+                            lit,
+                        );
+                        row.hint = Some(texts.text("gm.foot.relation", &args));
+                        row.sides = Some(sides);
+                        row
+                    }
+                    // No side: nobody's friend or enemy, so nothing to set. A readout whose
+                    // first line is the pair and nothing else (no value, no segment): the
+                    // foot line says why nothing can be set.
+                    _ => {
+                        let mut row = Row::says(label, String::new());
+                        row.hint = Some(texts.text("gm.foot.no_side_relation", &args));
+                        row.sides = Some(sides);
+                        row
+                    }
                 };
-                row.control = Some(Control::Relation {
-                    first: mark(a),
-                    second: mark(b),
-                });
-                row.hint = Some(texts.text("gm.foot.relation", &args));
                 rows.push(row);
             }
         }

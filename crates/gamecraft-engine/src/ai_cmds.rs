@@ -15,7 +15,7 @@ use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
 use gamecraft_sim::Sim;
 use gamecraft_sim::ai::{self, REACT_KNOWLEDGE};
 use gamecraft_sim::aim::aim_point;
-use gamecraft_sim::behaviour::team_of;
+use gamecraft_sim::behaviour::{stand_of, team_of};
 use gamecraft_sim::cover::{
     self, CoverAsk, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES,
     MAX_COVER_THREATS, MIN_CONCEALMENT, Threat,
@@ -25,7 +25,9 @@ use gamecraft_world::limits::{
     AIM_ERROR_MAX_MRAD, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     COVER_SEARCH_MAX_M,
 };
-use gamecraft_world::{Alertness, Behaviour, BehaviourMode, Component, Entity, EntityId, World};
+use gamecraft_world::{
+    Alertness, Behaviour, BehaviourMode, Component, Entity, EntityId, Relation, World,
+};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -881,15 +883,13 @@ fn threat_param(
     }))
 }
 
-/// Where the friends of `e` stand.
+/// Where the friends of `e` stand: of its side, or of one that stands to it as `friend`
+/// ([`gamecraft_sim::behaviour::stand_of`]).
 fn friends_of(world: &World, e: &Entity) -> Vec<[f64; 2]> {
-    let Some(mine) = team_of(e) else {
-        return Vec::new();
-    };
     world
         .entities()
         .filter(|o| o.id != e.id && o.character().is_some() && !o.is_down())
-        .filter(|o| team_of(o) == Some(mine))
+        .filter(|o| stand_of(world, e, o) == Relation::Friend)
         .map(|o| [o.position[0], o.position[2]])
         .collect()
 }

@@ -113,6 +113,7 @@ pub fn controls(overview: &Value, texts: &dyn Translate) -> Vec<Row> {
         act: None,
         control: Some(Control::Dial { turn, speed }),
         hint: None,
+        sides: None,
     });
     if let Some(sight) = weather.get("visibility_m").and_then(Value::as_f64) {
         rows.push(Row::says(

@@ -460,6 +460,22 @@ pub fn journal_sentence(command: &str, params: &Value, texts: &dyn Translate) ->
             "gm.journal.timer.stop",
             &[("id", arg("id").unwrap_or(Value::Null))],
         ),
+        // How two sides stand to each other from now on, for each relation its own line.
+        "side.relation" => match (
+            arg("a").and_then(|v| v.as_str().map(str::to_owned)),
+            arg("b").and_then(|v| v.as_str().map(str::to_owned)),
+            arg("relation").and_then(|v| v.as_str().map(str::to_owned)),
+        ) {
+            (Some(a), Some(b), Some(relation))
+                if ["friend", "neutral", "enemy"].contains(&relation.as_str()) =>
+            {
+                said(
+                    &format!("gm.journal.side.relation.{relation}"),
+                    &[("a", json!(a)), ("b", json!(b))],
+                )
+            }
+            _ => String::new(),
+        },
         "edit.undo" => said("gm.journal.edit.undo", &[]),
         "edit.redo" => said("gm.journal.edit.redo", &[]),
         "sim.release" => said(
@@ -1196,26 +1212,42 @@ impl Gm {
     /// one open.
     fn drawn(&self, at: usize, row: &crate::attributes::Row) -> panel::Control {
         use crate::attributes::Control as Typed;
+        // A relation row of the sides panel (a pair as `row.sides`) has the pair as its first
+        // line, with its control's segments under them when it has any
+        // ([`panel::Control::Relation`]); every other row is drawn by its control.
+        let pair = |segments: Vec<String>, lit: Option<usize>| match row.sides.as_ref() {
+            Some([first, second]) => panel::Control::Relation {
+                first: first.clone(),
+                second: second.clone(),
+                segments,
+                lit,
+            },
+            None => panel::Control::Segmented { segments, lit },
+        };
         match row.control.as_ref() {
-            None | Some(Typed::Readout) => panel::Control::Readout,
+            None | Some(Typed::Readout) => match row.sides.as_ref() {
+                Some([first, second]) => panel::Control::Relation {
+                    first: first.clone(),
+                    second: second.clone(),
+                    segments: Vec::new(),
+                    lit: None,
+                },
+                None => panel::Control::Readout,
+            },
             Some(Typed::Slider(number)) => panel::Control::Slider {
                 share: number.share(number.now),
                 drag: false,
             },
-            Some(Typed::Segmented { choices, lit }) => panel::Control::Segmented {
-                segments: choices.iter().map(|choice| choice.word.clone()).collect(),
-                lit: *lit,
-            },
+            Some(Typed::Segmented { choices, lit }) => pair(
+                choices.iter().map(|choice| choice.word.clone()).collect(),
+                *lit,
+            ),
             Some(Typed::Step(_)) => panel::Control::Step,
             Some(Typed::Button { .. }) => panel::Control::Button,
             Some(Typed::Cross { .. }) => panel::Control::Cross,
             Some(Typed::Side { hue, outline, .. }) => panel::Control::Side {
                 hue: *hue,
                 outline: *outline,
-            },
-            Some(Typed::Relation { first, second }) => panel::Control::Relation {
-                first: first.clone(),
-                second: second.clone(),
             },
             Some(Typed::Field { .. }) => panel::Control::Field {
                 caret: match &self.screen.editing {
@@ -3864,6 +3896,28 @@ mod tests {
         }
     }
 
+    /// The places of a control row's segments as the mode hit-tests them: the control's own
+    /// ([`panel::Control::segments_in`]), for a row that is a segmented control or a relation
+    /// with the words `words`.
+    fn shown_control_segments(
+        left: &gamecraft_render::panel::Panel,
+        row: &PanelRow,
+        words: &[String],
+    ) -> Vec<Area> {
+        let PanelRowKind::Control { control, .. } = &row.kind else {
+            panic!("not a control: {:?}", row.kind)
+        };
+        let said = match control {
+            panel::Control::Segmented { segments, .. }
+            | panel::Control::Relation { segments, .. } => segments,
+            other => panic!("{other:?}"),
+        };
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        assert_eq!(said, words);
+        control.segments_in(&row.area, left.caps)
+    }
+
     /// The rows of the queue in the inspector: the label of each row with a cross.
     fn queue(gm: &Gm, session: &Session) -> Vec<String> {
         gm.panel_rows(session.current_world())
@@ -4160,8 +4214,8 @@ mod tests {
                 ("no side", "1 up · 0 down"),
                 ("Relations", ""),
                 ("blue and red", "enemies"),
-                ("blue and no side", "neutral"),
-                ("red and no side", "neutral"),
+                ("blue and no side", ""),
+                ("red and no side", ""),
             ]
         );
         use crate::attributes::Control as Typed;
@@ -4193,20 +4247,53 @@ mod tests {
             &rows.iter().find(|r| r.label == "blue").unwrap().control,
             Some(Typed::Side { side, .. }) if side.as_deref() == Some("blue")
         ));
-        // A relation is drawn as its two sides, each a swatch with its name (batch19).
+        // A relation is a relation row: the pair with its swatches on the label line, and
+        // friends, neutral and enemies under it, the last lit. A side and no side is the pair
+        // alone: nothing to set.
         assert_eq!(
             drawn(&gm, &session, "blue and red"),
-            relation(
-                ("blue", "blue", Hue::Friend, Outline::Round),
-                ("red", "red", Hue::Foe, Outline::Lozenge)
-            )
+            panel::Control::Relation {
+                first: panel::SideMark {
+                    name: "blue".into(),
+                    short: "blue".into(),
+                    hue: Hue::Friend,
+                    outline: Outline::Round,
+                },
+                second: panel::SideMark {
+                    name: "red".into(),
+                    short: "red".into(),
+                    hue: Hue::Foe,
+                    outline: Outline::Lozenge,
+                },
+                segments: vec!["friends".into(), "neutral".into(), "enemies".into()],
+                lit: Some(2),
+            }
+        );
+        assert_eq!(
+            drawn(&gm, &session, "blue and no side"),
+            panel::Control::Relation {
+                first: panel::SideMark {
+                    name: "blue".into(),
+                    short: "blue".into(),
+                    hue: Hue::Friend,
+                    outline: Outline::Round,
+                },
+                second: panel::SideMark {
+                    name: "no side".into(),
+                    short: "none".into(),
+                    hue: Hue::Objective,
+                    outline: Outline::Triangle,
+                },
+                segments: Vec::new(),
+                lit: None,
+            }
         );
         assert_eq!(
             rows.iter()
                 .find(|r| r.label == "blue and red")
                 .unwrap()
                 .hint(&session.texts()),
-            "blue and red: a rule of the simulation; no command changes it yet."
+            "blue and red: a click sets how they stand to each other. Sends side.relation."
         );
         // A click on a side selects the characters of it that are up: the window's, then
         // the other, then those without a side. Nothing is sent.
@@ -4241,21 +4328,185 @@ mod tests {
         );
     }
 
-    /// A relation of two sides as the panel draws it: each with its name, its short name and
-    /// the badges' colour and outline.
-    fn relation(
-        first: (&str, &str, Hue, Outline),
-        second: (&str, &str, Hue, Outline),
-    ) -> panel::Control {
-        let mark = |(name, short, hue, outline): (&str, &str, Hue, Outline)| panel::SideMark {
-            name: name.into(),
-            short: short.into(),
-            hue,
-            outline,
+    /// The sides panel at 960 x 540 and at 640 x 360, brought to its relations: the row of
+    /// blue and red as the screen lays it out, and the panel it is in.
+    fn relation_row_at(size: [f64; 2]) -> (Gm, Session, gamecraft_render::panel::Panel, PanelRow) {
+        let (mut gm, mut session) = sides_scene();
+        let panel_at = |gm: &Gm, session: &Session| {
+            screen_at(gm, session, size)
+                .panels
+                .into_iter()
+                .find(|p| !p.title.is_empty())
+                .expect("the sides panel")
         };
-        panel::Control::Relation {
-            first: mark(first),
-            second: mark(second),
+        // Under the fold the panel scrolls: the wheel over it brings the relations into view.
+        if !panel_at(&gm, &session)
+            .rows
+            .iter()
+            .any(|r| r.text == "blue and red")
+        {
+            let [x, y] = panel_at(&gm, &session).area.centre();
+            cursor_in(&mut gm, &mut session, [f64::from(x), f64::from(y)], size);
+            for _ in 0..16 {
+                send(&mut gm, &mut session, Event::Wheel(false));
+                if panel_at(&gm, &session)
+                    .rows
+                    .iter()
+                    .any(|r| r.text == "blue and red")
+                {
+                    break;
+                }
+            }
+        }
+        let left = panel_at(&gm, &session);
+        let row = left
+            .rows
+            .iter()
+            .find(|r| r.text == "blue and red")
+            .expect("the relation row")
+            .clone();
+        (gm, session, left, row)
+    }
+
+    /// The relation rows of the sides panel at 960 x 540 and at 640 x 360 are relation rows
+    /// (batch20): the pair on the first line, each a swatch in the shape of its outline at the
+    /// row's left and after the first side's name, with the row's caption; a click on a chip
+    /// sends `side.relation`.
+    #[test]
+    fn the_relation_rows_show_the_pair_with_its_swatches() {
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            let (mut gm, mut session, left, row) = relation_row_at(size);
+            let Some(panel::Control::Relation {
+                first,
+                second,
+                segments,
+                lit,
+            }) = control_of_row(&row)
+            else {
+                panic!("{:?}", row.kind)
+            };
+            assert_eq!(
+                (
+                    first.name.as_str(),
+                    second.name.as_str(),
+                    first.short.as_str()
+                ),
+                ("blue", "red", "blue"),
+                "{size:?}"
+            );
+            assert_eq!(
+                (first.outline, second.outline, first.hue, second.hue),
+                (Outline::Round, Outline::Lozenge, Hue::Friend, Hue::Foe)
+            );
+            assert_eq!(segments.as_slice(), ["friends", "neutral", "enemies"]);
+            assert_eq!((lit, row.detail.as_str()), (Some(2), "enemies"), "{size:?}");
+            // The swatches: on the first line, the first at the row's left, squares.
+            let [a, b] =
+                panel::relation_swatches(&row.area, left.caps, &row.detail, &first, &second);
+            let line = left.caps * panel::CONTROL_LINE;
+            assert!(
+                (a.w - a.h).abs() < 0.01
+                    && (b.w - a.w).abs() < 0.01
+                    && (a.x - (row.area.x + panel::ROW_END * left.caps)).abs() < 0.01
+                    && b.x > a.x + a.w
+                    && a.y >= row.area.y - 0.01
+                    && b.y + b.h <= row.area.y + line + 0.01,
+                "{size:?}: {a:?} {b:?}"
+            );
+            // The pair and its caption fit the first line: whole names where they do, short
+            // ones where they do not.
+            let laid = panel::relation_layout(row.area.w, left.caps, &row.detail, &first, &second);
+            assert!(!laid.short, "{size:?}: the names fit");
+            // A click on the first chip sends `side.relation`, and it is the one lit after.
+            let places = control_of_row(&row)
+                .map(|control| control.segments_in(&row.area, left.caps))
+                .unwrap_or_default();
+            assert_eq!(places.len(), 3, "{size:?}");
+            let before = entries(&session);
+            let [x, y] = places[0].centre();
+            cursor_in(&mut gm, &mut session, [f64::from(x), f64::from(y)], size);
+            button(&mut gm, &mut session, Input::MouseLeft, true);
+            button(&mut gm, &mut session, Input::MouseLeft, false);
+            assert_eq!(
+                sent(&session, before, "side.relation"),
+                [json!({"a": "blue", "b": "red", "relation": "friend"})],
+                "{size:?}"
+            );
+            let after = screen_at(&gm, &session, size)
+                .panels
+                .into_iter()
+                .find(|p| !p.title.is_empty())
+                .expect("the sides panel")
+                .rows
+                .into_iter()
+                .find(|r| r.text == "blue and red")
+                .expect("the relation row");
+            assert!(
+                matches!(
+                    control_of_row(&after),
+                    Some(panel::Control::Relation { lit: Some(0), .. })
+                ),
+                "{size:?}: {:?}",
+                after.kind
+            );
+            assert_eq!(after.detail, "friends", "{size:?}");
+        }
+    }
+
+    /// The three chips of a relation (friends, neutral, enemies) share one line under the
+    /// pair at 960 x 540 and at 640 x 360 (batch20): the row is two lines, the chips side by
+    /// side on the second, inside the row's ends, each as wide as its word and whole.
+    #[test]
+    fn the_three_chips_of_a_relation_share_one_line_at_960_x_540_and_at_640_x_360() {
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            let (_gm, _session, left, row) = relation_row_at(size);
+            let control = control_of_row(&row).expect("a control");
+            // Two lines: the pair, then the chips. The row is as tall as its lines (a hair
+            // under, as every row is laid out).
+            assert_eq!(
+                panel::lines_in(&row.area, left.caps),
+                2,
+                "{size:?}: the pair and one line of chips"
+            );
+            assert!(
+                (row.area.h - left.caps * (panel::CONTROL_LINE * 2.0 - 0.08)).abs() < 0.01,
+                "{size:?}: {:?}",
+                row.area
+            );
+            let line = left.caps * panel::CONTROL_LINE;
+            let places = control.segments_in(&row.area, left.caps);
+            assert_eq!(places.len(), 3, "{size:?}");
+            for (place, word) in places.iter().zip(["friends", "neutral", "enemies"]) {
+                assert!(
+                    place.w >= panel::laid_w(word, left.caps * panel::RELATION_CAPS)
+                        && place.h > 0.0
+                        && place.h < line
+                        && place.x >= row.area.x
+                        && place.x + place.w <= row.area.x + row.area.w + 0.01
+                        && place.y >= row.area.y + line - 0.01
+                        && place.y + place.h <= row.area.y + row.area.h + 0.01,
+                    "{size:?}: {word:?} in {place:?}"
+                );
+            }
+            assert!(
+                places
+                    .iter()
+                    .all(|place| (place.y - places[0].y).abs() < 0.01)
+                    && places
+                        .iter()
+                        .skip(1)
+                        .enumerate()
+                        .all(|(i, place)| { place.x >= places[i].x + places[i].w - 0.01 }),
+                "{size:?}: the three chips share one line: {places:?}"
+            );
+        }
+    }
+
+    /// The control of a control row.
+    fn control_of_row(row: &PanelRow) -> Option<panel::Control> {
+        match &row.kind {
+            PanelRowKind::Control { control, .. } => Some(control.clone()),
+            _ => None,
         }
     }
 
@@ -4299,118 +4550,176 @@ mod tests {
         (gm, session)
     }
 
-    #[test]
-    fn a_relation_names_its_sides_with_their_swatches_and_shortly_where_the_pair_is_long() {
-        let (mut gm, mut session) = sides_scene();
-        let drawn = |gm: &Gm, session: &Session, label: &str| {
-            control_of(gm, session, &id_of(gm, session, label)).2
+    /// What a relation row's control says and sends: its segments' words, the one lit, and
+    /// the command each segment sends.
+    fn relation_choice(
+        control: &Option<crate::attributes::Control>,
+    ) -> (Vec<String>, Option<usize>, Vec<(String, Value)>) {
+        let Some(crate::attributes::Control::Segmented { choices, lit }) = control else {
+            panic!("not a segmented control: {control:?}")
         };
-        let (blue, red, none) = (
-            ("blue", "blue", Hue::Friend, Outline::Round),
-            ("red", "red", Hue::Foe, Outline::Lozenge),
-            ("no side", "none", Hue::Objective, Outline::Triangle),
-        );
-        assert_eq!(drawn(&gm, &session, "blue and red"), relation(blue, red));
-        assert_eq!(
-            drawn(&gm, &session, "blue and no side"),
-            relation(blue, none)
-        );
-        assert_eq!(drawn(&gm, &session, "red and no side"), relation(red, none));
-        // The typed row and the console's line say the pair as the language does: the row's
-        // sentence and its hint are not the panel's drawing.
+        (
+            choices.iter().map(|c| c.word.clone()).collect(),
+            *lit,
+            choices
+                .iter()
+                .map(|c| (c.acts[0].command.clone(), c.acts[0].params.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_relation_is_a_segmented_control_whose_segments_send_side_relation() {
+        let (mut gm, mut session) = sides_scene();
+        let row = |rows: &[crate::attributes::Row], label: &str| {
+            rows.iter()
+                .find(|r| r.label == label)
+                .unwrap_or_else(|| panic!("{label}"))
+                .clone()
+        };
+        // Enemies unless the world says otherwise: the third segment lit; each segment sends
+        // the command with its relation.
         let rows = gm.panel_rows(session.current_world());
-        let pair = rows
-            .iter()
-            .find(|r| r.label == "blue and no side")
-            .expect("the relation");
-        assert!(matches!(
-            &pair.control,
-            Some(crate::attributes::Control::Relation { first, second })
-                if first.name == "blue" && second.short == "none"
-        ));
-        assert_eq!(pair.line(false), "  blue and no side: neutral");
+        let pair = row(&rows, "blue and red");
+        let (words, lit, acts) = relation_choice(&pair.control);
+        assert_eq!(words, ["friends", "neutral", "enemies"]);
+        assert_eq!(lit, Some(2));
+        assert_eq!(
+            acts,
+            [
+                (
+                    "side.relation".to_string(),
+                    json!({"a": "blue", "b": "red", "relation": "friend"})
+                ),
+                (
+                    "side.relation".to_string(),
+                    json!({"a": "blue", "b": "red", "relation": "neutral"})
+                ),
+                (
+                    "side.relation".to_string(),
+                    json!({"a": "blue", "b": "red", "relation": "enemy"})
+                ),
+            ]
+        );
+        assert_eq!(pair.line(false), "  blue and red: enemies  [left/right]");
         assert_eq!(
             pair.hint(&session.texts()),
-            "blue and no side: a rule of the simulation; no command changes it yet."
+            "blue and red: a click sets how they stand to each other. Sends side.relation."
         );
-        // On the screen, at 960 x 540 and 640 x 360 and with the text twice as tall, every
-        // relation is one or two whole lines of a control, its swatches inside its row, the
-        // second after the first.
-        for size in [[960.0, 540.0], [640.0, 360.0]] {
-            for scale in [1.0, 2.0] {
-                gm.set_text_scale(scale);
-                let left_panel = |gm: &Gm, session: &Session| {
-                    screen_at(gm, session, size)
-                        .panels
-                        .into_iter()
-                        .find(|p| !p.title.is_empty())
-                        .expect("the sides panel")
-                };
-                let relations = |left: &gamecraft_render::panel::Panel| {
-                    left.rows
-                        .iter()
-                        .filter(|r| r.text.contains(" and "))
-                        .count()
-                };
-                // Under the fold the panel scrolls (the wheel over it brings the relations
-                // into view); what is shown is checked.
-                if relations(&left_panel(&gm, &session)) == 0 {
-                    let [x, y] = left_panel(&gm, &session).area.centre();
-                    cursor_in(&mut gm, &mut session, [f64::from(x), f64::from(y)], size);
-                    for _ in 0..16 {
-                        send(&mut gm, &mut session, Event::Wheel(false));
-                        if relations(&left_panel(&gm, &session)) > 0 {
-                            break;
-                        }
-                    }
-                }
-                let left = left_panel(&gm, &session);
-                let mut shown = 0;
-                for label in ["blue and red", "blue and no side", "red and no side"] {
-                    let Some(row) = left.rows.iter().find(|r| r.text == label) else {
-                        continue;
-                    };
-                    shown += 1;
-                    let PanelRowKind::Control { control, .. } = &row.kind else {
-                        panic!("{label} is not a control");
-                    };
-                    let lines = panel::control_lines(
-                        row.area.w,
-                        left.caps,
-                        &row.text,
-                        &row.detail,
-                        control,
-                    );
-                    let laid = (row.area.h + left.caps * 0.08) / (panel::CONTROL_LINE * left.caps);
-                    assert!(
-                        (1..=2).contains(&lines) && (laid - lines as f32).abs() < 0.02,
-                        "{label} at {size:?} x {scale}: {lines} lines laid, {laid} drawn"
-                    );
-                    let panel::Control::Relation { first, second } = control else {
-                        panic!("{label} is not a relation");
-                    };
-                    let [a, b] =
-                        panel::relation_swatches(&row.area, left.caps, &row.detail, first, second);
-                    assert!(
-                        a.x >= row.area.x
-                            && a.x + a.w < b.x
-                            && b.x + b.w <= row.area.x + row.area.w
-                            && a.y >= row.area.y
-                            && b.y + b.h <= row.area.y + row.area.h,
-                        "{label} at {size:?} x {scale}: {a:?} {b:?} in {:?}",
-                        row.area
-                    );
-                }
-                assert!(shown >= 1, "a relation is shown at {size:?} x {scale}");
-                if size == [960.0, 540.0] && scale == 1.0 {
-                    assert_eq!(shown, 3, "the three relations at 960 x 540");
+        // The arrows walk the choices: left of enemies is neutral, right wraps round to
+        // friends.
+        assert_eq!(
+            pair.less,
+            Some(crate::attributes::Act {
+                command: "side.relation".into(),
+                params: json!({"a": "blue", "b": "red", "relation": "neutral"})
+            })
+        );
+        assert_eq!(
+            pair.more,
+            Some(crate::attributes::Act {
+                command: "side.relation".into(),
+                params: json!({"a": "blue", "b": "red", "relation": "friend"})
+            })
+        );
+        // No side: nobody's friend or enemy, so nothing to set: a readout that says why.
+        let none = row(&rows, "blue and no side");
+        assert_eq!(none.control, Some(crate::attributes::Control::Readout));
+        assert_eq!(none.line(false), "  blue and no side");
+        assert_eq!(
+            none.hint(&session.texts()),
+            "blue and no side: a character without a side is nobody's friend or enemy."
+        );
+        // On the screen at 960 x 540 the row is a segmented control, its lit segment the
+        // third; a click on the first sends `side.relation`, the world takes it, the journal
+        // says it in the player's words, and the first segment is lit after.
+        let size = [960.0, 540.0];
+        let left = |gm: &Gm, session: &Session| {
+            screen_at(gm, session, size)
+                .panels
+                .into_iter()
+                .find(|p| !p.title.is_empty())
+                .expect("the sides panel")
+        };
+        // Under the fold the panel scrolls: the wheel over it brings the relations into view.
+        let shown = |left: &gamecraft_render::panel::Panel| {
+            left.rows.iter().any(|r| r.text == "blue and red")
+        };
+        if !shown(&left(&gm, &session)) {
+            let [x, y] = left(&gm, &session).area.centre();
+            cursor_in(&mut gm, &mut session, [f64::from(x), f64::from(y)], size);
+            for _ in 0..16 {
+                send(&mut gm, &mut session, Event::Wheel(false));
+                if shown(&left(&gm, &session)) {
+                    break;
                 }
             }
         }
-        // In Flemish Dutch no side is "geen kant", a long name (a side's own name is the
-        // world's): at 960 x 540 the pair beside its relation says "geen", the short word;
-        // blue against red keeps both names.
-        gm.set_text_scale(1.0);
+        let before = session.journal().unwrap().entries.len();
+        let segmented = |left: &gamecraft_render::panel::Panel,
+                         label: &str,
+                         words: [&str; 3]|
+         -> (
+            gamecraft_render::panel::PanelRow,
+            Vec<String>,
+            Option<usize>,
+        ) {
+            let row = left
+                .rows
+                .iter()
+                .find(|r| r.text == label)
+                .unwrap_or_else(|| panic!("{label} not in {:?}", left.rows));
+            let PanelRowKind::Control { control, .. } = &row.kind else {
+                panic!("not a control: {:?}", row.kind)
+            };
+            let panel::Control::Relation { segments, lit, .. } = control else {
+                panic!("{control:?}")
+            };
+            assert_eq!(segments.as_slice(), words);
+            (row.clone(), segments.clone(), *lit)
+        };
+        let (shown, words, lit) = segmented(
+            &left(&gm, &session),
+            "blue and red",
+            ["friends", "neutral", "enemies"],
+        );
+        assert_eq!(lit, Some(2));
+        let places = shown_control_segments(&left(&gm, &session), &shown, &words);
+        let [x, y] = places[0].centre();
+        click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
+        assert_eq!(
+            session.current_world().relation("blue", "red"),
+            gamecraft_world::Relation::Friend
+        );
+        let sent: Vec<(String, Value)> = session
+            .journal()
+            .unwrap()
+            .entries
+            .iter()
+            .skip(before)
+            .filter(|e| e.command != "gm.overview")
+            .map(|e| (e.command.clone(), e.params.clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            vec![(
+                "side.relation".to_string(),
+                json!({"a": "blue", "b": "red", "relation": "friend"})
+            )]
+        );
+        let (_, _, lit) = segmented(
+            &left(&gm, &session),
+            "blue and red",
+            ["friends", "neutral", "enemies"],
+        );
+        assert_eq!(lit, Some(0), "the first segment is lit after the click");
+        let rows = gm.panel_rows(session.current_world());
+        assert_eq!(
+            row(&rows, "blue and red").line(false),
+            "  blue and red: friends  [left/right]"
+        );
+        // In Flemish Dutch the segments and the hint are in the language, and the journal
+        // says each relation in the player's words.
         session
             .run(
                 "ui.setting",
@@ -4418,49 +4727,42 @@ mod tests {
             )
             .unwrap();
         frame(&mut gm, &mut session, 0.1);
-        let (blue, red, geen_kant) = (
-            ("blue", "blue", Hue::Friend, Outline::Round),
-            ("red", "red", Hue::Foe, Outline::Lozenge),
-            ("geen kant", "geen", Hue::Objective, Outline::Triangle),
+        let (_, _, lit) = segmented(
+            &left(&gm, &session),
+            "blue en red",
+            ["vrienden", "neutraal", "vijanden"],
         );
-        assert_eq!(
-            drawn(&gm, &session, "blue en geen kant"),
-            relation(blue, geen_kant)
-        );
-        assert_eq!(drawn(&gm, &session, "blue en red"), relation(blue, red));
+        assert_eq!(lit, Some(0), "still friends, in the language");
+        let texts = session.texts();
+        for (relation, said) in [
+            ("friend", "blue en red zijn vanaf nu vrienden"),
+            (
+                "neutral",
+                "blue en red staan vanaf nu neutraal tegenover elkaar",
+            ),
+            ("enemy", "blue en red zijn vanaf nu vijanden"),
+        ] {
+            assert_eq!(
+                journal_sentence(
+                    "side.relation",
+                    &json!({"a": "blue", "b": "red", "relation": relation}),
+                    &texts
+                ),
+                said
+            );
+        }
         let shown = screen(&gm, &session);
         let left = shown
             .panels
             .iter()
             .find(|p| !p.title.is_empty())
             .expect("the sides panel");
-        let layout = |label: &str| {
-            let row = left
-                .rows
+        assert!(
+            left.rows
                 .iter()
-                .find(|r| r.text == label)
-                .unwrap_or_else(|| panic!("{label}"));
-            let PanelRowKind::Control { control, .. } = &row.kind else {
-                panic!("{label} is not a control");
-            };
-            let panel::Control::Relation { first, second } = control else {
-                panic!("{label} is not a relation");
-            };
-            panel::relation_layout(row.area.w, left.caps, &row.detail, first, second)
-        };
-        assert_eq!(
-            layout("blue en geen kant"),
-            panel::RelationLayout {
-                lines: 1,
-                short: true
-            }
-        );
-        assert_eq!(
-            layout("blue en red"),
-            panel::RelationLayout {
-                lines: 1,
-                short: false
-            }
+                .any(|r| r.text == "blue en red" && r.detail == "vrienden"),
+            "{:?}",
+            left.rows
         );
     }
 

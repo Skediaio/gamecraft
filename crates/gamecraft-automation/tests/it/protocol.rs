@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const HOST_COMMANDS: [&str; 45] = [
+const HOST_COMMANDS: [&str; 50] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -48,9 +48,14 @@ const HOST_COMMANDS: [&str; 45] = [
     "net.join",
     "net.kick",
     "net.leave",
+    "net.open",
+    "net.peer.joined",
+    "net.peer.left",
     "net.profile",
+    "net.receive",
     "net.role",
     "net.save",
+    "net.send",
     "net.state",
     "pack.add_dependency",
     "project.cells",
@@ -692,6 +697,33 @@ fn every_listed_example_runs() {
                 json!({"name": "Section", "members": ["Scout"]}),
             );
         }
+        // The side example names two sides the example world has not (as the engine's
+        // tests/examples.rs gives it), which would change its hash: the session gets Scout
+        // of blue and a Raider of red first.
+        if id == "side.relation" {
+            use gamecraft_world::{Character, Component, EntityDraft, EntityId, Tags};
+            let mut world = fresh.session().document().clone();
+            world
+                .entity_mut(EntityId(3))
+                .unwrap()
+                .set_component(Component::Tags(Tags {
+                    tags: vec!["team:blue".into()],
+                }));
+            world
+                .add_entity(EntityDraft {
+                    name: "Raider".into(),
+                    position: [4.0, 0.0, -3.0],
+                    components: vec![
+                        Component::Character(Character::default()),
+                        Component::Tags(Tags {
+                            tags: vec!["team:red".into()],
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            fresh.session_mut().replace_document(world);
+        }
         // The material commands' examples but `material.set`'s name the material `drywall`
         // (as the engine's tests/examples.rs gives it), which the example world has not (giving
         // it one would change its hash): the session gets one first.
@@ -719,6 +751,28 @@ fn every_listed_example_runs() {
                 "surface.set",
                 json!({"material": "clay", "friction": 0.5}),
             );
+        }
+        // The peer commands' examples need a world that plays and a session of peers
+        // (tests/it/peers.rs drives two hosts through one): the fresh host gets a second
+        // character, a running simulation and, but for net.open's own, a session with the
+        // peer of seat 1 in it.
+        if matches!(
+            id,
+            "net.open" | "net.peer.joined" | "net.peer.left" | "net.send" | "net.receive"
+        ) {
+            ok(
+                &mut fresh,
+                "entity.add",
+                json!({"name": "Walker", "position": [2, 0, 0],
+                       "components": [{"type": "character"}]}),
+            );
+            ok(&mut fresh, "sim.start", json!({}));
+            if id != "net.open" {
+                ok(&mut fresh, "net.open", json!({"peers": 2}));
+                if id != "net.peer.joined" {
+                    ok(&mut fresh, "net.peer.joined", json!({"seat": 1}));
+                }
+            }
         }
         // The task examples but `task.add` name the crate, which has no task in the example
         // world (giving it one would change its hash): it gets one first.

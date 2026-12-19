@@ -434,15 +434,26 @@ and the control sends the row's command:
   `teams` (`1 up · 0 down`). The player's side comes first (`set_players_side`).
 - **A click on a side** selects its characters that are up, as a click on a badge does; it sends
   nothing.
-- **Relations**: for every two sides a row (`Control::Relation`, batch19, 2026-12-19) that
-  names both sides, each with its swatch as above and its name, and says their relation at the
-  right in the size of a chip's note: `● blue ◆ red  enemies`, and `neutral` for a side and no
-  side. A long pair takes the sides' short names (no side's is `none`, `geen` in Flemish Dutch:
-  `gm.side.none_short`; another's is the first word of its name), and a row too narrow for both
-  and their relation takes two lines, the pair over the relation: a name is never cut, where
-  the readout's label was (`blue and n…` at 960 × 540). The console's line and the foot line say
-  the pair as the language does (`blue and red: enemies`). A rule of the simulation, not a
-  command's: no engine command changes them yet, and the foot line says so.
+- **Relations** (2026-12-19, with `side.relation`): for every two sides a **relation row**
+  (`panel::Control::Relation`): its first line is the pair, each side a swatch in its colour
+  and the shape of its outline and its name (their short names where the pair is long; a name
+  is never cut), with the relation at the right of the line where it fits whole; under it a
+  **segmented control**, friends · neutral · enemies, the one in use lit from the last
+  `gm.overview`'s `relations`, its chips smaller than a segmented control's (0.8 of the row's
+  capitals, `RELATION_CAPS`: the least at which the words are still nine pixels at 960 × 540),
+  so that the three share one line at 960 × 540 and at 640 × 360 where the row is 132.5 wide
+  (at 640 × 360 the chips are 7.2 pixels, under the mode's nine: three English words at nine
+  pixels are 126 wide and a chip needs its padding; in Dutch the words are longer, and at
+  640 × 360 the third takes a line of its own under the first two).
+  A click on a segment sends `side.relation {a, b, relation}`, on the document and on a
+  running world, and the segment is lit after; the arrows walk the choices. A side and no side
+  is the pair alone, and takes no click (`none`): a character without a side is nobody's
+  friend or enemy, so there is nothing to set, and the foot line says so. The console's line
+  and the foot line say the pair as the language does (`blue and red: enemies`; the foot:
+  `a click sets how they stand to each other. Sends side.relation.`), and the journal line is
+  in the player's words (`blue and red are friends from now on`). Until batch19 the rows were
+  read-only, with a swatch a side; the swatches were lost when the segmented controls came,
+  and batch20 (2026-12-19) brought them back.
 
 ### Keyboard
 

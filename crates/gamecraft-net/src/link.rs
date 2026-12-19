@@ -28,6 +28,31 @@ pub trait Link {
     fn receive(&mut self, now: u64) -> Option<Vec<u8>>;
 }
 
+/// Two one-way links as one [`Link`]: frames go out over `to` and come in from `from`. A
+/// socket is one link both ways; two loopbacks (one each way, as the tests pair them) are one
+/// behind this.
+pub struct Duplex {
+    to: Box<dyn Link>,
+    from: Box<dyn Link>,
+}
+
+impl Duplex {
+    /// A link that sends over `to` and receives from `from`.
+    pub fn new(to: Box<dyn Link>, from: Box<dyn Link>) -> Duplex {
+        Duplex { to, from }
+    }
+}
+
+impl Link for Duplex {
+    fn send(&mut self, now: u64, frame: Vec<u8>) -> Result<(), NetError> {
+        self.to.send(now, frame)
+    }
+
+    fn receive(&mut self, now: u64) -> Option<Vec<u8>> {
+        self.from.receive(now)
+    }
+}
+
 /// What a loopback does to the frames it carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Profile {

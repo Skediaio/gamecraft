@@ -187,6 +187,7 @@
 //! time, so the WebAssembly module needs no file system.
 
 mod physics_scene;
+mod rollback_scene;
 mod save_resume;
 mod scenarios;
 
@@ -372,6 +373,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "joints-hinge-rope-chain",
         run: scenarios::joints,
+    },
+    Scenario {
+        name: "rollback-seesaw",
+        run: rollback_scene::rollback_seesaw,
     },
     Scenario {
         name: "vehicles-straight-turn-stop",

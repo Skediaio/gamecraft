@@ -72,6 +72,9 @@ pub const MAX_HIERARCHY_DEPTH: usize = 16;
 pub const MAX_ENTITIES: usize = 1_000_000;
 /// Longest name (of a world, an entity or a plant species), in characters.
 pub const MAX_NAME_CHARS: usize = 200;
+/// Most sides a world's `sides` section names among its pairs (`sides.rs`): the lookup of a
+/// pair stays small, and so does the table (at most 2016 pairs).
+pub const MAX_SIDES: usize = 64;
 /// Largest absolute value of any coordinate (positions, flat terrain height), metres.
 pub const MAX_COORDINATE_M: f64 = 1e6;
 /// Smallest entity scale.

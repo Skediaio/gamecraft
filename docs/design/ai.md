@@ -25,6 +25,47 @@ each tick, among them `knows` and `stress`. The numbers below decide the feed an
 the doing is done, never the choice of doing; the cover, a team's file and the overwatch stay
 the code's, whatever graph runs.
 
+## Sides
+
+Who is an enemy is **data of the world**, not a rule of the simulation (2026-12-19; until then
+two sides were always enemies). A character's **side** is what its behaviour's `team` says, else
+the first of its `team:<name>` tags (`Entity::side`); a character without a side is on none.
+The document's `sides` section says how two sides stand to each other:
+
+- `default`: how two sides stand whose pair is not named: `enemy`, the rule every world had,
+  so a world without the section reads and hashes as before; else `neutral` or `friend`.
+- `pairs`: each pair once, the side that sorts first first, with its relation: `friend`,
+  `neutral` or `enemy`. The same both ways.
+
+What a relation means in the simulation (`gamecraft-sim`'s `behaviour`: `stand_of`, `enemy_of`,
+`friend_of`):
+
+- **`enemy`**: seen on sight, fought, tracked and known; a shot heard is a shot at it, and a
+  near miss of it is known.
+- **`friend`**: never fought; fire is held for a friend who crosses the line of fire
+  (`Mind::friend_in_the_line`), friends walk in a formation together (`Mind::friends`), a
+  friend's footsteps are heard as a friend's, and a friend's shot near a friend is no reason
+  to know them.
+- **`neutral`**: neither. Not seen as an enemy and never engaged; not a friend either (no
+  formation, no held fire). A neutral's shot that misses close *is* known, like anyone's but a
+  friend's: who fires close is worth knowing, though not fighting.
+
+A side always stands as a **friend to itself**. A character without a side stands to everyone,
+and everyone to it, as `neutral`: nobody's friend, nobody's enemy, and it cannot be named by
+the command.
+
+**A running world takes the same command** (AGENTS.md rule 6). `side.relation {a, b, relation}`
+sets a pair on the document (one undo step) and on the running world (journaled; the document
+is untouched until the run is kept). From the next tick a behaviour that sees an enemy reacts;
+and what it knew of a side it no longer fights is dropped at once (`Sim::forget_non_enemies`:
+the knowledge, the aim it was settling on them, and a fight it was in ends as a lost enemy's
+does, a search where they were and a return to the post), where otherwise it would fade over
+`calm_s`. A world that sets no relation is as it always was: no state hash moves.
+
+The game master's sides panel shows every pair as a segmented control (friends, neutral,
+enemies) that sends the command (`game-master-ui.md`, *The sides panel*); `world.inspect` shows
+the section as `sides` and `gm.overview` every pair as `relations`.
+
 ## The numbers
 
 Fields of the `behaviour` component ([`control-protocol.md`](../control-protocol.md),

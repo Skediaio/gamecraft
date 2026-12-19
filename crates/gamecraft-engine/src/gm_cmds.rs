@@ -142,7 +142,9 @@ fn overview_spec() -> CommandSpec {
              sees; the variables. Numbers are rounded to centimetres, entities named by id \
              (`names` gives the name of every id an event mentions). `near` and `team` narrow \
              the characters listed (at most {MAX_OVERVIEW_CHARACTERS}); the teams always \
-             count everyone. `revealed` says whether a shot of the character was fired less \
+             count everyone. `relations` says how every two sides stand to each other (the \
+             characters' sides and those the `sides` section names; `side.relation` changes \
+             one). `revealed` says whether a shot of the character was fired less \
              than two seconds ago: until then it is seen within 300 m where the line is clear, \
              leaves or no leaves (design/ballistics.md, Perception). While editing it \
              describes the document, without states or sight."
@@ -173,7 +175,8 @@ fn overview_spec() -> CommandSpec {
          formation?, state, target?, sees: [ids] \
          (null while editing), taken_over, walk?: {to, corner, corners, stretches, blocked}, \
          steer?: {goal, corner, corners, blocked}}], \
-         characters_omitted?, teams: [{team, alive, down}], objectives: [{id, title, status, hidden}], \
+         characters_omitted?, teams: [{team, alive, down}], relations: [{a, b, relation}], \
+         objectives: [{id, title, status, hidden}], \
          timers: [{id, duration_s, state, remaining_s}], events: [{tick, event, who?, zone?, target?, \
          ...}], names: {id: name}, messages: [{text, to, recipients, shown_at_s, until_s}], \
          weather: {time_of_day_h, sun_elevation_deg, cloud_cover, mist, rain, \
@@ -242,6 +245,31 @@ fn teams(session: &Session) -> (BTreeMap<String, (u64, u64)>, (u64, u64)) {
         }
     }
     (named, none)
+}
+
+/// How every two sides stand to each other, for `gm.overview`'s `relations`: the sides of
+/// the world's characters ([`teams`]) and those its `sides` section names, each pair once by
+/// name (`a` the side that sorts first) with its relation as the simulation reads it
+/// ([`World::relation`]; `side.relation` changes it). No side is left out: a character
+/// without one is nobody's friend or enemy, and no relation names it.
+pub(crate) fn relations_json(world: &World, named: &BTreeMap<String, (u64, u64)>) -> Vec<Value> {
+    let mut sides: Vec<String> = named.keys().cloned().collect();
+    for side in world.sides.sides() {
+        if !sides.contains(&side) {
+            sides.push(side);
+        }
+    }
+    sides.sort();
+    sides
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| {
+            sides
+                .iter()
+                .skip(i + 1)
+                .map(move |b| json!({"a": a, "b": b, "relation": world.relation(a, b)}))
+        })
+        .collect()
 }
 
 /// One character of the overview.
@@ -445,6 +473,10 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     out.insert("teams".into(), Value::Array(team_list));
     out.insert(
+        "relations".into(),
+        Value::Array(relations_json(world, &named)),
+    );
+    out.insert(
         "objectives".into(),
         serde_json::to_value(&world.objectives).map_err(failed)?,
     );
@@ -569,7 +601,6 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // does of one seated in a seat that says so (`Sim::eye`; `design/physics.md`, *Seats*).
     let eye = sim.eye(id).unwrap_or(me.position);
     let looking_deg = look_yaw_deg(me.rotation_y_deg, &posture);
-    let mine = team_of(me);
     let characters: Vec<Value> = characters_of(session)
         .filter(|o| o.id != id && sim.sees(id, o.id))
         .map(|o| {
@@ -585,7 +616,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "id": o.id.0,
                 "name": o.name,
                 "team": theirs,
-                "enemy": matches!((mine, theirs), (Some(a), Some(b)) if a != b),
+                // By the sides' relation (`side.relation`), as the simulation reads it.
+                "enemy": gamecraft_sim::behaviour::stand_of(world, me, o)
+                    == gamecraft_world::Relation::Enemy,
                 "down": o.is_down(),
                 "distance_m": distance(me.position, o.position),
                 // Rounded to a ten-thousandth: the answer rounds numbers to centimetres.
