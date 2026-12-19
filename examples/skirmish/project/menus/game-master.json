@@ -1,0 +1,43 @@
+{
+  "gamecraft_menu": 1,
+  "id": "game-master",
+  "screens": [
+    {
+      "id": "game-master",
+      "title": {"key": "skirmish.gm.title"},
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "button",
+              "id": "noon",
+              "text": {"key": "skirmish.gm.noon"},
+              "act": {
+                "op": "command",
+                "command": "environment.set",
+                "params": {"time_of_day_h": 12, "rain": 0, "cloud_cover": 0.1, "mist": 0}
+              }
+            },
+            {
+              "kind": "button",
+              "id": "storm",
+              "text": {"key": "skirmish.gm.storm"},
+              "act": {
+                "op": "command",
+                "command": "environment.set",
+                "params": {
+                  "time_of_day_h": 16.5,
+                  "rain": 0.9,
+                  "cloud_cover": 1,
+                  "mist": 0.3,
+                  "wind_speed_mps": 18,
+                  "wind_direction_deg": 240
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

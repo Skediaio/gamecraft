@@ -1,0 +1,9 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "skirmish.gm.title": "Skirmish: the game master's moves",
+    "skirmish.gm.noon": "Noon",
+    "skirmish.gm.storm": "Storm"
+  }
+}

@@ -7,7 +7,8 @@
 //! keys, as a player gives them. Writes `out/gm-controls-inspector.png`, `out/gm-controls-drag.png`,
 //! `out/gm-controls-typing.png`, `out/gm-controls-world.png`, `out/gm-controls-nl-BE.png`,
 //! `out/gm-controls-keys.png` and `out/gm-controls-keys-scrolled.png` at the workspace root,
-//! to look at.
+//! to look at (the head of the left panel and its foot line, the queue, the sides panel and
+//! the quick moves are `gm_panels_pictures.rs`).
 //!
 //! The pictures show text, so the test checks them by numbers: the pixels a plate changes
 //! where the screen laid a control out, and none at all in the middle the screen keeps clear
@@ -664,7 +665,15 @@ fn the_inspector_and_the_world_panel_as_controls() {
     let [x, y] = keys_area.centre();
     game.cursor(f64::from(x), f64::from(y), SIZE[0], SIZE[1]);
     frames(&mut game, 1);
-    let first = keys_panel(&game).rows;
+    let key_rows = |game: &Game| -> Vec<String> {
+        keys_panel(game)
+            .rows
+            .iter()
+            .map(|r| r.id.clone())
+            .filter(|id| id.starts_with("key:"))
+            .collect()
+    };
+    let first = key_rows(&game);
     draw(&mut game, &mut view);
     let keys = read_back(&device, &queue, &texture);
     save("gm-controls-keys.png", &keys);
@@ -672,12 +681,11 @@ fn the_inspector_and_the_world_panel_as_controls() {
         game.wheel(false);
     }
     frames(&mut game, 2);
-    let last = keys_panel(&game).rows;
-    assert_ne!(first[0].id, last[0].id, "the wheel scrolled the keys panel");
+    let last = key_rows(&game);
+    assert_ne!(first, last, "the wheel scrolled the keys panel");
     assert!(
-        last.iter().all(|r| r.id != "row:more"),
-        "nothing counts the hidden rows: {:?}",
-        last.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
+        last.iter().all(|id| id != "row:more"),
+        "nothing counts the hidden rows: {last:?}"
     );
     draw(&mut game, &mut view);
     let scrolled = read_back(&device, &queue, &texture);

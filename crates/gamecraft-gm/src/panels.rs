@@ -82,8 +82,9 @@ fn caps_of(frame: &PanelFrame, id: &str) -> f32 {
         .map_or(0.0, |p| p.caps)
 }
 
-/// The index of a row of the inspector or the world panel in its id (`row:<n>`).
-fn row_index(row: &PanelRow) -> Option<usize> {
+/// The index of a row of the inspector, the world panel or the sides panel in its id
+/// (`row:<n>`).
+pub(crate) fn row_index(row: &PanelRow) -> Option<usize> {
     let (kind, id) = row.id.split_once(':')?;
     (kind == "row").then(|| id.parse().ok()).flatten()
 }
@@ -141,7 +142,7 @@ impl Gm {
             )
         };
         if let Some(Act { command, params }) = editing.setter.text(&editing.text, &editing.was) {
-            self.send(command, params, ctx, || label);
+            self.send(&command, params, ctx, || label);
             self.read_world(ctx);
             self.read_panel(ctx);
         }
@@ -384,6 +385,16 @@ impl Gm {
             return true;
         };
         let caps = caps_of(&frame, &row.id);
+        // A side selects the characters of it that are up; nothing is sent.
+        if let (panel::Control::Side { .. }, Some(Control::Side { side, .. })) = (
+            control,
+            self.panel_controls(ctx.session.current_world(), &ctx.session.texts())
+                .get(index)
+                .and_then(|r| r.control.as_ref()),
+        ) {
+            self.select_side(side.clone(), ctx);
+            return true;
+        }
         let acts: Vec<Act> = {
             let texts = ctx.session.texts();
             let typed = self.panel_controls(ctx.session.current_world(), &texts);
@@ -399,13 +410,15 @@ impl Gm {
                     .map(|choice| choice.acts.clone())
                     .unwrap_or_default(),
                 (panel::Control::Button, Some(Control::Button { act })) => vec![act.clone()],
+                // The × of a waiting order takes it off.
+                (panel::Control::Cross, Some(Control::Cross { act })) => vec![act.clone()],
                 _ => Vec::new(),
             }
         };
         let label = row.text.clone();
         let sent = !acts.is_empty();
         for Act { command, params } in acts {
-            self.send(command, params, ctx, || label.clone());
+            self.send(&command, params, ctx, || label.clone());
         }
         if sent {
             // What the rows say changed: it is read again at once.
@@ -448,7 +461,7 @@ impl Gm {
         };
         match act {
             Some(Act { command, params }) => {
-                self.send(command, params, ctx, || label);
+                self.send(&command, params, ctx, || label);
                 // What the rows say is read again at once.
                 self.read_world(ctx);
                 self.read_panel(ctx);
@@ -460,7 +473,7 @@ impl Gm {
     /// A number's command for `value`, when it is a change, told with the row's `label`.
     fn send_number(&mut self, number: &Number, value: f64, label: &str, ctx: &mut Ctx<'_>) {
         if let Some(Act { command, params }) = number.act(value) {
-            self.send(command, params, ctx, || label.to_owned());
+            self.send(&command, params, ctx, || label.to_owned());
             self.read_world(ctx);
             self.read_panel(ctx);
         }
@@ -490,7 +503,7 @@ impl Gm {
         };
         let measures = {
             let texts = ctx.session.texts();
-            let max_rows_h = self.left_room(size[1]);
+            let max_rows_h = self.left_room(size, &texts);
             self.left_unplaced(ctx.session.current_world(), size, &texts)
                 .map(|unplaced| (unplaced.rows.len(), fit(&unplaced.heights, 0, max_rows_h).0))
         };
@@ -526,7 +539,7 @@ impl Gm {
         let Some(size) = clean_size(self.size[0], self.size[1]) else {
             return;
         };
-        let max_rows_h = self.left_room(size[1]);
+        let max_rows_h = self.left_room(size, texts);
         let Some(unplaced) = self.left_unplaced(world, size, texts) else {
             self.screen.scroll = 0;
             return;

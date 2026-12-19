@@ -332,19 +332,22 @@ the cursor, waypoints carry numbers and chevrons, the cursor card names a charac
 badge, and the `gm_badges` action and its chip hide the badges while the strip counts those not
 marked; 4, the controls, is built, 2026-12-18: the inspector and the world panel as controls
 with a focus ring (a slider dragged sends one command when let go, a field typed into silences
-the mode's keys, the keys panel scrolls); 5, Placing, is built, 2026-12-18: `prefab.picture`,
-the catalog as tiles with the pictures the window draws of them, the ghost's bold front third and
-arrowhead, and the reason a place is refused at the cursor): the screen as data the mode lays out
-and the renderer paints, two strips, chips and a journal line at the edges, panels with controls
-at the left, the world clear in the middle; badges over every character that read from 25 m and
-from 150 m up (side, order state, health, group); an order bar at the cursor on a held right
-button, the formation and its ways previewed before the click (`query.plan`, new); the inspector
-and the world panel as sliders, segmented controls, buttons and a dial, each with its key; a
-catalog of tiles with a picture the engine renders (`prefab.picture`, new), a ghost whose heading
-reads from the side, and the reason a place is refused at the cursor. The panels are grown from
-`gamecraft_render::panel`,
-not from the menu system's layout. In five cards, in that file's *The steps*. Card 5, Placing
-(2026-12-18): `prefab.picture` (the engine describes a prefab alone on a plate, a host with a
+the mode's keys, the keys panel scrolls), and the rest of card 4, 2026-12-19: the head of the
+left panel (the panels as segments with their keys, the open one lit), the selection's queue as
+rows with a cross that takes an order off, the sides panel, quick moves from a pack's
+`menus/game-master.json` (the Skirmish example gives noon and storm) and the foot line; 5,
+Placing, is built, 2026-12-18: `prefab.picture`, the catalog as tiles with the pictures the
+window draws of them, the ghost's bold front third and arrowhead, and the reason a place is
+refused at the cursor): the screen as data the mode lays out and the renderer paints, two
+strips, chips and a journal line at the edges, panels with controls at the left, the world clear
+in the middle; badges over every character that read from 25 m and from 150 m up (side, order
+state, health, group); an order bar at the cursor on a held right button, the formation and its
+ways previewed before the click (`query.plan`, new); the inspector and the world panel as
+sliders, segmented controls, buttons and a dial, each with its key; a catalog of tiles with a
+picture the engine renders (`prefab.picture`, new), a ghost whose heading reads from the side,
+and the reason a place is refused at the cursor. The panels are grown from
+`gamecraft_render::panel`, not from the menu system's layout. In five cards, in that file's
+*The steps*. Card 5, Placing (2026-12-18): `prefab.picture` (the engine describes a prefab alone on a plate, a host with a
 renderer draws it, the window on a stills renderer of its own, one tile a frame, kept by prefab
 and content hash), the catalog as tiles with those pictures and the glyph of a kind until they
 are there, the ghost's bold front third and arrowhead (a box: its turned rectangle), no post, the

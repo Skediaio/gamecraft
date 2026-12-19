@@ -43,6 +43,7 @@ mod pick;
 mod place;
 mod screen;
 mod select;
+mod sides;
 mod spawn;
 mod waypoints;
 mod world_panel;
@@ -287,6 +288,9 @@ pub struct Gm {
     direct: direct::Direct,
     /// The badges over the characters in view ([`badges`]).
     badges: badges::Badges,
+    /// The character the window plays, for the side the sides panel lists first (the player's,
+    /// as the badges colour it first); told by the window with [`Gm::set_player`].
+    side_player: Option<EntityId>,
     /// Arranging: the drag of the selection, and the mode's own edits to take back.
     arrange: Arrange,
     /// The screen: its key caps, its journal line, the keys panel ([`screen`]).
@@ -377,6 +381,7 @@ impl Gm {
             told_hud: None,
             direct: direct::Direct::default(),
             badges: badges::Badges::default(),
+            side_player: None,
             arrange: Arrange::default(),
             screen: screen::Screen::default(),
             hold: None,
@@ -947,8 +952,17 @@ impl Gm {
             | Command::More
             | Command::Group
             | Command::Help
-            | Command::Badges => {}
+            | Command::Badges
+            | Command::PanelInspector
+            | Command::PanelWorld
+            | Command::PanelSides => {}
         }
+    }
+
+    /// The character the window plays, as [`Gm::set_player`] is told it at each frame: the
+    /// sides panel lists its side first, the one the badges draw as the player's.
+    pub fn set_players_side(&mut self, id: Option<EntityId>) {
+        self.side_player = id;
     }
 
     /// F10: play or direct.
