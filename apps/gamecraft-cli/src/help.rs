@@ -205,6 +205,8 @@ Options:
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]
                         [--file FILE [--pack DIR]] [--net ADDR [--ticks N] [--epoch-dir DIR]]
+       gamecraft-cli serve --relay [--net ADDR] [--seats N] [--start-wait N]
+                        [--delay N] [--jitter N] [--loss P] [--dup P] [--ticks N]
 
 The JSON-lines protocol on stdin and stdout: one request per line, one reply per line
 ({\"id\", \"method\", \"params\"}; docs/control-protocol.md). Without --net nothing listens on a
@@ -232,18 +234,54 @@ Options:
                                inside the write root, every ten minutes and before the journal
                                is full; `gamecraft-cli replay` runs them again in order. Without
                                it a journal that fills is cut into a new epoch and the old one
-                               dropped, so the run never stops recording";
+                               dropped, so the run never stops recording
+
+With --relay the server process is a relay of a session of peers (docs/design/rollback.md,
+*The relay*) instead: it binds ADDR (default 127.0.0.1:0), checks each peer's hello (the
+world, the engine build, the peers count, the seat, the input delay) and refuses one that
+differs with a sentence, starts the session once every seat said hello, forwards the peers'
+packets between the seats and hands a late joiner the records of the confirmed ticks. It
+simulates nothing: a browser cannot accept connections, and every peer simulates the whole
+world itself. Peers join it with `gamecraft-cli join ws://HOST:PORT/ --file WORLD --peers N
+--seat S`, from a window with net.open {relay} or net.join {url, seat, peers}. Its address is
+printed on stderr as ws://HOST:PORT/, then one line per event; with --ticks its net.state is
+printed as JSON when it stops.
+
+  --relay                      Be the relay, not a server of clients (no --file)
+  --seats N                    How many peers the session has, 2 to 4 (default 2)
+  --start-wait N               Start with the peers present once N ticks passed after the first
+                               hello, instead of waiting for every seat (default 600: ten
+                               seconds); the absent seats are told left, and a peer may join
+                               late
+  --delay N                    Every forwarded frame takes at least N ticks (default 0)
+  --jitter N                   And up to N more, drawn per frame (default 0)
+  --loss P                     Of a thousand forwarded frames, P are lost (default 0): a peer's
+                               records come with its next packet, so what was lost is repaired
+  --dup P                      Of a thousand frames not lost, P arrive twice (default 0)
+  --ticks N                    Stop after N ticks (else it relays until killed)";
 
 pub const JOIN: &str = "\
 Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
                        [--role player|spectator|game_master] [--ticks N]
                        [--walk YAW | --plan FILE]
+       gamecraft-cli join ws://RELAY:PORT/ --file FILE --peers N --seat S [--pack DIR]
+                       [--name NAME] [--ticks N] [--settle N] [--walk YAW | --script FILE]
 
 A headless client of a server started with `serve --net`: it opens the same world file (the
 server refuses another world or another engine build, saying so), takes a seat, plays for
 --ticks ticks at sixty a second and prints what it knows as one JSON object: the client's
 net.state, the plan's state, the scenario's vars and objectives as the server sent them, and
 every entity of the world it shows, the others where it shows them.
+
+With --peers and --seat it is a peer of a session of peers instead (docs/design/rollback.md),
+at the relay started with `serve --relay`: seat 0 opens the session and the others join it,
+each simulates the whole world itself, they exchange input records through the relay (which
+simulates nothing), and a session that runs already is joined late by replaying its confirmed
+ticks. The peer plays for --ticks ticks once the relay says start, then keeps pumping the
+link for --settle frames so the last ticks are confirmed, and prints one JSON object: the
+peer's net.state, the state hash of its world at the end (the oracle: every peer and one
+session of the same records end on it), and `ended` when the relay refused it or the
+connection went. A refused peer is exit code 1.
 
 Options:
   --file FILE      The world the server plays (both open it)
@@ -258,7 +296,16 @@ Options:
                    {\"wait_near\": NAME, \"to\": [x, z] | NAME, \"within_m\"},
                    {\"request\": COMMAND, \"params\": {...}}; each may give \"max_ticks\".
                    It stops when the plan is done; a failed plan is exit code 1
-                   (examples/hearthward/plans)";
+                   (examples/hearthward/plans)
+  --peers N        Of a peer at a relay: how many peers the session has, 2 to 4
+  --seat S         Of a peer at a relay: its seat, 0 (the peer that opens the session) or more
+  --settle N       Of a peer: frames the link is pumped after the last tick (default 12)
+  --wait N         Of a peer: frames to wait for the relay to start the session (default 1800:
+                   half a minute); a peer that is not started by then ends, saying so
+  --script FILE    Of a peer: the records it gives its characters, a JSON list of
+                   {\"tick\": T, \"input\": {...sim.input's parameters...}}: each is given with
+                   sim.input before the tick T is stepped, the same on every peer that plays
+                   the world alone (the oracle of docs/design/rollback.md)";
 
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
