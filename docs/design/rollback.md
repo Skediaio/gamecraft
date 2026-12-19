@@ -54,24 +54,30 @@ back exactly (`design/turns.md`, *Why a snapshot*).
 
 A peer is an engine [`Session`] that plays (`sim.start`), with a [`Rollback`] beside it. The
 host steps it once per frame, as a window steps its own session once per frame: `sim.step
-{ticks: 1}` is one frame. `ticks` above one and `seconds` are refused, as in a world that
-steps on its input. One frame, in this order:
+{ticks: 1}` is one frame. One frame, in this order (*As built* says what each step checks):
 
 1. **The inbox is read.** The host delivered the packets that came since the last frame
-   ([`Session::rollback_deliver`]); each is checked (a packet that is not one is counted and
-   dropped, never a panic), its inputs are recorded, and the first tick is found whose real
-   input differs from what was stepped.
-2. **A late input rolls back.** For that tick *u*: the snapshot of *u − 1* is put back
-   ([`Session::restore_simulation`]), and ticks *u* to the present are stepped again, each
-   with the changes known for it: this peer's own, and each other peer's (a change that came,
-   or nothing, which is the prediction). One frame rolls back at most once, however many
-   peers were late, and at most [`RESIM_BUDGET_TICKS`] ticks; the window bounds the depth.
-3. **The tick steps.** The own records sampled *d* frames ago are written for the tick, the
+   ([`Session::rollback_deliver`]); each is checked whole before anything of it is taken (a
+   packet that is not one, or is stale, is counted and dropped, never a panic), its records are
+   kept, and the first tick is found whose real record differs from what was stepped.
+2. **The barrier** refuses the step, naming the peer and both ticks, while a peer is not joined or
+   its inputs are final only more than the window back.
+3. **A late record rolls back.** For that tick *u*: the snapshot of *u − 1* is put back
+   ([`Session::restore_simulation`]), the real record is written, and ticks *u* to the present
+   are stepped again, each with the changes known for it: this peer's own, and each other peer's
+   (a change that came, or nothing, which is the prediction). One frame rolls back at most once,
+   however many peers were late, and at most [`RESIM_BUDGET_TICKS`] ticks; the window bounds the
+   depth.
+4. **The packets go out** ([`Session::take_rollback_outbox`]): the records of the ticks each peer
+   has not acknowledged, the acknowledgement of what came from it, and the hash of the newest
+   confirmed tick. They go before the tick steps, as GGPO sends before it advances: each says the
+   tick completed and carries the records kept for the ticks to come, so a peer on a short link
+   knows a record before it steps its tick.
+5. **The tick steps.** The own records sampled *d + 1* frames ago are written for the tick, the
    peers' changes that came for it are written, and the tick runs as any tick does: the
    simulation, the triggers, the scripts, the orders. After it a snapshot is taken.
-4. **The confirmed tick is hashed and compared**, and the packets go out
-   ([`Session::take_rollback_outbox`]): the inputs of the ticks each peer has not acknowledged,
-   the acknowledgement of what came from it, and the hash of the confirmed tick.
+6. **The confirmed tick is hashed and compared**: every tick it moved over since the frame before,
+   so a lost packet leaves none uncompared.
 
 `ticks: 0` reads the inbox, compares and sends, and steps nothing: a host that waits for the
 others pumps with it.
