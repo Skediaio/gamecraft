@@ -1923,13 +1923,15 @@ mod tests {
         std::fs::write(&run, app_run(&game, "skirmish-night-0.1.0-x86_64.AppImage")).unwrap();
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
         let apprun = |args: &[&str]| {
-            std::process::Command::new(&run)
+            // Again while a forked child of another test holds the script busy for a moment
+            // (`appimage::output_again_while_busy`).
+            let mut command = std::process::Command::new(&run);
+            command
                 .args(args)
                 .env("APPDIR", &here)
                 .env("XDG_STATE_HOME", dir.join("state"))
-                .current_dir(&dir)
-                .output()
-                .unwrap()
+                .current_dir(&dir);
+            crate::appimage::output_again_while_busy(&mut command)
         };
         let wrote = || std::fs::read_to_string(dir.join("args.txt")).unwrap();
 
