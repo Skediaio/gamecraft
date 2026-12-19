@@ -466,8 +466,9 @@ fn rounded(outline: Outline, area: Area) -> (Rect, f32) {
 }
 
 /// One outline of the plate `area` in `shape`: filled with `fill` and stroked with `stroke`
-/// (its colour and its thickness), its edge `out` pixels outside the plate's.
-fn outline_shape(
+/// (its colour and its thickness), its edge `out` pixels outside the plate's. A panel's
+/// side row draws its swatch with it too (`panel::Control::Side`).
+pub(crate) fn outline_shape(
     painter: &egui::Painter,
     shape: Outline,
     area: Area,
