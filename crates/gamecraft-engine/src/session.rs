@@ -1382,6 +1382,14 @@ impl Session {
         rollback.known_through(seat, tick)
     }
 
+    /// The characters the peer at `seat` of the session of peers plays, once it joined
+    /// ([`Rollback::peer_plays`]); `None` outside a session too.
+    pub fn rollback_peer_plays(&self, seat: usize) -> Option<&[EntityId]> {
+        self.rollback
+            .as_ref()
+            .and_then(|rollback| rollback.peer_plays(seat))
+    }
+
     /// The records of the confirmed ticks from `from_tick` on, at most `most` entries, for
     /// a peer that joins late ([`Rollback::log_chunk`]); empty outside a session.
     pub fn rollback_log_chunk(

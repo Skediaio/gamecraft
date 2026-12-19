@@ -342,8 +342,6 @@ mod session {
         for_seat: u8,
         from_tick: u64,
         head: ConfirmedHash,
-        /// The last tick of the log at the time of the ask; `None` for an empty log.
-        last_tick: Option<u64>,
     }
 
     /// One peer of a session of peers over a relay: its connection, the handshake and the
@@ -556,53 +554,57 @@ mod session {
             Ok(())
         }
 
+        /// What the connection knows, as `net.state` lays it over the engine's `rollback`
+        /// block: the mode, the relay's address, the phase and why it ended, the tick the
+        /// session started from and the link's counters.
+        pub fn link_json(&self) -> Value {
+            json!({
+                "role": "peer",
+                "mode": "relay",
+                "url": self.url,
+                "name": self.name,
+                "seat": self.seat,
+                "phase": self.phase.name(),
+                "reason": self.phase.reason(),
+                "start_tick": self.start_tick,
+                "entities": self.own,
+                "relay": {
+                    "seats": self.settings.peers,
+                    "input_delay_ticks": self.settings.input_delay_ticks,
+                    "present_at_welcome": self.present,
+                    "bad_frames": self.bad_frames,
+                    "serving_snapshot_for": self.serving.map(|serving| serving.for_seat),
+                },
+                "counted": self.link.counters().to_json(),
+            })
+        }
+
         /// Everything the peer knows, as `net.state` shows it: the engine's `rollback` block
-        /// with the relay, the phase and the link's counters.
+        /// with [`PeerSession::link_json`] laid over it.
         pub fn state_json(&self, session: &Session) -> Value {
             let mut state = session.rollback_json().unwrap_or_else(|| json!({}));
-            if let Some(object) = state.as_object_mut() {
-                object.insert("role".into(), json!("peer"));
-                object.insert("mode".into(), json!("relay"));
-                object.insert("url".into(), json!(self.url));
-                object.insert("name".into(), json!(self.name));
-                object.insert("phase".into(), json!(self.phase.name()));
-                object.insert("reason".into(), json!(self.phase.reason()));
-                object.insert("start_tick".into(), json!(self.start_tick));
-                object.insert("entities".into(), json!(self.own));
-                object.insert(
-                    "relay".into(),
-                    json!({
-                        "seats": self.settings.peers,
-                        "input_delay_ticks": self.settings.input_delay_ticks,
-                        "present_at_welcome": self.present,
-                        "bad_frames": self.bad_frames,
-                        "serving_snapshot_for": self.serving.map(|serving| serving.for_seat),
-                    }),
-                );
-                object.insert("counted".into(), self.link.counters().to_json());
+            if let (Some(state), Some(link)) = (state.as_object_mut(), self.link_json().as_object())
+            {
+                for (key, value) in link {
+                    state.insert(key.clone(), value.clone());
+                }
             }
             state
         }
 
-        /// What the peer counted (`net.profile`).
-        pub fn profile_json(&self, session: &Session) -> Value {
-            let stats = session
-                .rollback()
-                .map(|rollback| {
-                    serde_json::to_value(rollback.stats()).unwrap_or_else(|_| json!({}))
-                })
-                .unwrap_or_else(|| json!({}));
-            let mut profile = stats;
-            if let Some(object) = profile.as_object_mut() {
-                object.insert("role".into(), json!("peer"));
-                object.insert("mode".into(), json!("relay"));
-                object.insert("seat".into(), json!(self.seat));
-                object.insert("url".into(), json!(self.url));
-                object.insert("phase".into(), json!(self.phase.name()));
-                object.insert("counted".into(), self.link.counters().to_json());
-                object.insert("bad_frames".into(), json!(self.bad_frames));
-            }
-            profile
+        /// What the link counted, as `net.profile` lays it over the engine's rollback
+        /// statistics.
+        pub fn link_profile(&self) -> Value {
+            json!({
+                "role": "peer",
+                "mode": "relay",
+                "seat": self.seat,
+                "url": self.url,
+                "phase": self.phase.name(),
+                "reason": self.phase.reason(),
+                "counted": self.link.counters().to_json(),
+                "bad_frames": self.bad_frames,
+            })
         }
 
         /// One message of the relay.
@@ -756,14 +758,13 @@ mod session {
                     if !last {
                         return;
                     }
+                    // The peers that are present are the welcome's (joined); where each
+                    // stands is what its packets say from here: until the first comes this
+                    // peer waits (the barrier), then it catches up with the present
+                    // (`gamecraft_engine::rollback::Rollback::catch_up_ticks`).
                     let log = std::mem::take(&mut self.log);
                     let present = std::mem::take(&mut self.present);
-                    let replayed = session.rollback_catch_up(log, head).and_then(|()| {
-                        for seat in &present {
-                            session.rollback_known_through(usize::from(*seat), head.tick)?;
-                        }
-                        Ok(())
-                    });
+                    let replayed = session.rollback_catch_up(log, head);
                     let replayed = replayed.and_then(|()| {
                         Message::Ready { tick: head.tick }
                             .encode()
@@ -792,15 +793,30 @@ mod session {
                     entities,
                     tick,
                 } if matches!(self.phase, Phase::Running | Phase::Waiting) => {
-                    let joined = session
-                        .rollback_peer_joined(usize::from(seat), entities)
-                        .and_then(|_| {
-                            if tick > 0 {
-                                session.rollback_known_through(usize::from(seat), tick)
-                            } else {
-                                Ok(())
-                            }
-                        });
+                    // A peer the welcome listed is said to join again at the start: the
+                    // same characters make it the same news, other ones a relay that lies.
+                    let again =
+                        session
+                            .rollback_peer_plays(usize::from(seat))
+                            .is_some_and(|plays| {
+                                entities
+                                    .as_ref()
+                                    .is_none_or(|entities| plays == entities.as_slice())
+                            });
+                    let joined = if again {
+                        Ok(())
+                    } else {
+                        session
+                            .rollback_peer_joined(usize::from(seat), entities)
+                            .map(|_| ())
+                    }
+                    .and_then(|_| {
+                        if tick > 0 {
+                            session.rollback_known_through(usize::from(seat), tick)
+                        } else {
+                            Ok(())
+                        }
+                    });
                     match joined {
                         Ok(()) => events.push(PeerEvent::Joined { seat }),
                         Err(why) => self.fail(
@@ -828,7 +844,6 @@ mod session {
                             head: rollback
                                 .confirmed()
                                 .unwrap_or(ConfirmedHash { tick: 0, hash: 0 }),
-                            last_tick: rollback.log_last_tick(),
                         })
                     });
                     match served {
@@ -885,10 +900,15 @@ mod session {
             now: u64,
             session: &mut Session,
         ) -> Result<(), NetError> {
+            // The records up to the head the joiner was promised: the log may hold ticks
+            // beyond it that are not confirmed yet, and the joiner replays the confirmed.
             let entries = session.rollback_log_chunk(serving.from_tick, LOG_CHUNK_ENTRIES);
             let mut inputs: Vec<TickInputs> = Vec::new();
             let mut bytes = 0_usize;
             for entry in entries {
+                if entry.tick > serving.head.tick {
+                    break;
+                }
                 let size = serde_json::to_vec(&entry).map_or(MAX_PACKET_BYTES, |bytes| bytes.len());
                 if !inputs.is_empty() && bytes.saturating_add(size) > LOG_CHUNK_BYTES {
                     break;
@@ -897,9 +917,7 @@ mod session {
                 inputs.push(entry);
             }
             let newest = inputs.last().map(|changes| changes.tick);
-            let last = serving
-                .last_tick
-                .is_none_or(|last| newest.is_some_and(|newest| newest >= last));
+            let last = newest.is_none_or(|newest| newest >= serving.head.tick);
             let message = Message::Log {
                 seat: serving.for_seat,
                 from_tick: serving.from_tick,
@@ -934,6 +952,7 @@ mod tests {
     fn packet() -> PeerPacket {
         PeerPacket {
             tick: 12,
+            final_tick: 12,
             ack: 9,
             inputs: vec![TickInputs {
                 tick: 10,

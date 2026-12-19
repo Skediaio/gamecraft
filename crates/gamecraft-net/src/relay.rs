@@ -11,8 +11,9 @@
 //! its seat, the peers count and the input delay; the first hello is the session's, and one
 //! that differs is [`Message::Refused`] with a sentence naming what differs. The session
 //! **starts** when every seat is taken, or [`START_WAIT_TICKS`] after the first hello with
-//! the seats that are there ([`Relay::start_wait`]); the seats absent at the start are told
-//! left to everybody. A peer that joins after the start is **late**: the relay asks the
+//! the seats that are there ([`Relay::start_wait`]; a connection that said no hello yet
+//! holds the start for as long as its hello may come); the seats absent at the start are
+//! told left to everybody. A peer that joins after the start is **late**: the relay asks the
 //! lowest peer that was there from the start for its records of the confirmed ticks
 //! ([`Message::Snapshot`]), forwards them ([`Message::Log`]), and once the joiner replayed
 //! them ([`Message::Ready`]) tells the others it joined ([`Message::Joined`]) and the joiner
@@ -536,6 +537,13 @@ impl Relay {
                         Err(NOT_A_RELAY_MESSAGE.to_string())
                     }
                 },
+                // The card said another world, input delay or number of peers: the peer
+                // saw it and left without a hello.
+                None if pending.link.closed() => Err(
+                    "it left before its hello: a peer that reads the relay's card and sees \
+                     another world, input delay or number of peers ends there, without one"
+                        .to_string(),
+                ),
                 None if now.saturating_sub(pending.since_tick) >= HELLO_WAIT_TICKS => Err(format!(
                     "no hello came within {HELLO_WAIT_TICKS} ticks; a peer says hello at once \
                      (net.join {{url, seat, peers}})"
@@ -704,7 +712,7 @@ impl Relay {
                 bad_packets: 0,
             },
         );
-        if let Some(from) = snapshot_from {
+        if joining && let Some(from) = snapshot_from {
             self.stats.snapshots_asked = self.stats.snapshots_asked.saturating_add(1);
             self.send_to(
                 from,
@@ -915,7 +923,8 @@ impl Relay {
     }
 
     /// The session starts when every seat is taken, or `start_wait` ticks after the first
-    /// hello with the seats that are there: the absent seats are told left to everybody,
+    /// hello with the seats that are there (a connection that said no hello yet holds the
+    /// start for as long as its hello may come): the absent seats are told left to everybody,
     /// every peer is told who plays what, and the start goes out.
     fn start_if_due(&mut self, now: u64, events: &mut Vec<Event>) {
         if self.started.is_some() || self.peers.is_empty() {
@@ -923,9 +932,17 @@ impl Relay {
         }
         let present = self.peers.len();
         let all = usize::from(self.seats) == present;
+        // A connection that was taken but said no hello yet holds the start for as long as
+        // its hello may still come: a peer whose hello is a few frames on the way is not
+        // left out of the start.
+        let hello_pending = self
+            .pending
+            .iter()
+            .any(|pending| now.saturating_sub(pending.since_tick) < HELLO_WAIT_TICKS);
         let waited = self
             .first_hello
-            .is_some_and(|first| now.saturating_sub(first) >= self.start_wait);
+            .is_some_and(|first| now.saturating_sub(first) >= self.start_wait)
+            && !hello_pending;
         if !all && !waited {
             return;
         }
@@ -1021,6 +1038,7 @@ mod tests {
                 seat: 0,
                 packet: PeerPacket {
                     tick: 3,
+                    final_tick: 3,
                     ack: 2,
                     inputs: vec![],
                     confirmed: None,
