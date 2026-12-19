@@ -240,6 +240,10 @@ const GPU: &[Gpu] = &[
     // Five stills of 960x540 of the game master's screen (nothing selected, a selection, an
     // order's journal line, the keys panel, nl-BE): an estimate until its first gate in CI.
     gpu("gamecraft", "gm_frame_pictures", 20),
+    // Seven stills of 960x540 of the game master's left panel (the head, the selection's
+    // queue, the sides panel, the quick moves and the storm, nl-BE, the keys panel at 200 %)
+    // in four tests: an estimate until its first gate in CI replaces it with what it reports.
+    gpu("gamecraft", "gm_panels_pictures", 60),
     gpu("gamecraft", "gm_pictures", 53),
     gpu("gamecraft", "net_pictures", 90),
     gpu("gamecraft", "offscreen", 470),
