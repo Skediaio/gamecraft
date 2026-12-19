@@ -348,7 +348,8 @@ first). The wasm scenario is `crates/gamecraft-wasmcheck/src/rollback_scene.rs`.
 1. The inbox is read (`before_step`): every packet is checked whole before anything of it is
    taken; a stale one (of a tick a newer packet covered) and a bad one (not a packet, a seat
    that did not join, a record of a character the sender does not play, an acknowledgement or
-   a tick beyond the sender's delay, a confirmed tick beyond its own) are counted and dropped.
+   a record beyond the sender's delay, a sender more than the window ahead of this peer, a
+   confirmed tick beyond its own) are counted and dropped.
 2. The barrier: a peer that did not join, or whose inputs are final only more than the window
    back, refuses the step with the sentence that names it.
 3. A late record (new, for a tick already stepped, and different from what the tick stepped
