@@ -27,6 +27,7 @@ use crate::{CLICK_SLOP_PX, Ctx, Gm};
 use gamecraft_math::{DVec3, Portable};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
+use gamecraft_render::menu::Measure;
 use gamecraft_render::overlay::{Hue, Ink, OverlayFrame, PixelLine, WorldLine};
 use gamecraft_render::panel::{self, Panel, PanelRow, PanelRowKind};
 use gamecraft_world::{EntityId, World};
@@ -276,9 +277,9 @@ fn caps(height: f64, scale: f64) -> f64 {
     (height * CAPS * scale).max(MIN_CAPS_PX)
 }
 
-/// The width a chip is given ([`panel::chip_w`] and a breath round it).
-fn chip_width(key: &str, verb: &str, caps: f64) -> f64 {
-    f64::from(panel::chip_w(key, verb, "", caps as f32)) + PAD * 2.0 * caps
+/// The width a chip is given ([`panel::chip_w`], as the font draws it, and a breath round it).
+fn chip_width(m: &dyn Measure, key: &str, verb: &str, caps: f64) -> f64 {
+    f64::from(panel::chip_w(m, key, verb, "", caps as f32)) + PAD * 2.0 * caps
 }
 
 /// The distance between two points of the window, pixels.
@@ -408,7 +409,7 @@ impl Gm {
         for row in Row::ALL {
             let mut x = caps * (PAD + LABEL_W);
             for chip in chips.iter().filter(|c| c.row == row) {
-                x += chip_width(&chip.key, &chip.verb, caps) + caps * GAP;
+                x += chip_width(&self.screen.measure, &chip.key, &chip.verb, caps) + caps * GAP;
             }
             width = width.max(x + caps * PAD);
         }
@@ -434,7 +435,7 @@ impl Gm {
             });
             let mut cx = x + caps * (PAD + LABEL_W);
             for chip in chips.iter().filter(|c| c.row == *row) {
-                let cw = chip_width(&chip.key, &chip.verb, caps);
+                let cw = chip_width(&self.screen.measure, &chip.key, &chip.verb, caps);
                 if cx + cw > x + width {
                     break;
                 }

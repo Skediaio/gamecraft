@@ -271,7 +271,13 @@ impl Gm {
                 });
             }
             panel::Control::Dial { .. } => {
-                let (track, dial) = panel::dial_parts(&row.area, caps);
+                let (track, dial) = panel::dial_parts(
+                    &self.screen.measure,
+                    &row.area,
+                    caps,
+                    &row.text,
+                    &row.detail,
+                );
                 if dial.contains(at) {
                     self.screen.press = Some(Press::Dial { row: index });
                 } else if track.contains(at) {
@@ -282,7 +288,13 @@ impl Gm {
                 }
             }
             panel::Control::Step => {
-                let (less, more) = panel::step_boxes(&row.area, caps, &row.text, &row.detail);
+                let (less, more) = panel::step_boxes(
+                    &self.screen.measure,
+                    &row.area,
+                    caps,
+                    &row.text,
+                    &row.detail,
+                );
                 if less.contains(at) {
                     self.screen.press = Some(Press::Step {
                         row: index,
@@ -341,7 +353,13 @@ impl Gm {
                     typed.get(press.row()).and_then(|r| r.control.as_ref()),
                 ) {
                     (Press::Slider { beside: false, .. }, Some(Control::Slider(number))) => {
-                        let track = panel::track(&row.area, caps, &row.text, &row.detail);
+                        let track = panel::track(
+                            &self.screen.measure,
+                            &row.area,
+                            caps,
+                            &row.text,
+                            &row.detail,
+                        );
                         vec![(
                             number.clone(),
                             number.at_share(panel::share_at(&track, at[0])),
@@ -352,12 +370,24 @@ impl Gm {
                         vec![(number.clone(), number.stepped(way, self.shift()))]
                     }
                     (Press::Dial { .. }, Some(Control::Dial { turn, .. })) => {
-                        let (_, dial) = panel::dial_parts(&row.area, caps);
+                        let (_, dial) = panel::dial_parts(
+                            &self.screen.measure,
+                            &row.area,
+                            caps,
+                            &row.text,
+                            &row.detail,
+                        );
                         let deg = panel::bearing_at(&dial, at).unwrap_or(turn.now as f32);
                         vec![(turn.clone(), turn.kept(f64::from(deg)))]
                     }
                     (Press::Slider { beside: true, .. }, Some(Control::Dial { speed, .. })) => {
-                        let (track, _) = panel::dial_parts(&row.area, caps);
+                        let (track, _) = panel::dial_parts(
+                            &self.screen.measure,
+                            &row.area,
+                            caps,
+                            &row.text,
+                            &row.detail,
+                        );
                         vec![(
                             speed.as_ref().clone(),
                             speed.at_share(panel::share_at(&track, at[0])),
@@ -403,7 +433,13 @@ impl Gm {
                 // A segment of a segmented control, or a chip of a relation row: the choice
                 // under the pointer.
                 (_, Some(Control::Segmented { choices, .. })) => control
-                    .segments_in(&row.area, caps)
+                    .segments_in(
+                        &self.screen.measure,
+                        &row.area,
+                        caps,
+                        &row.text,
+                        &row.detail,
+                    )
                     .iter()
                     .position(|area| area.contains(at))
                     .and_then(|at| choices.get(at))
@@ -611,7 +647,13 @@ impl Gm {
         }
         match (press, control) {
             (Press::Slider { beside: false, .. }, Some(Control::Slider(number))) => {
-                let track = panel::track(&row.area, caps, &row.text, &row.detail);
+                let track = panel::track(
+                    &self.screen.measure,
+                    &row.area,
+                    caps,
+                    &row.text,
+                    &row.detail,
+                );
                 let value = number.at_share(panel::share_at(&track, at[0]));
                 Some((
                     number.said(value, texts),
@@ -622,7 +664,13 @@ impl Gm {
                 ))
             }
             (Press::Slider { beside: true, .. }, Some(Control::Dial { turn, speed })) => {
-                let (track, _) = panel::dial_parts(&row.area, caps);
+                let (track, _) = panel::dial_parts(
+                    &self.screen.measure,
+                    &row.area,
+                    caps,
+                    &row.text,
+                    &row.detail,
+                );
                 let value = speed.at_share(panel::share_at(&track, at[0]));
                 Some((
                     speed.said(value, texts),
@@ -635,7 +683,13 @@ impl Gm {
                 ))
             }
             (Press::Dial { .. }, Some(Control::Dial { turn, speed })) => {
-                let (_, dial) = panel::dial_parts(&row.area, caps);
+                let (_, dial) = panel::dial_parts(
+                    &self.screen.measure,
+                    &row.area,
+                    caps,
+                    &row.text,
+                    &row.detail,
+                );
                 let deg = panel::bearing_at(&dial, at).unwrap_or(turn.now as f32);
                 let value = turn.kept(f64::from(deg));
                 Some((

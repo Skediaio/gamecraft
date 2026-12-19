@@ -375,7 +375,15 @@ sides panel are segmented controls that send the command, on a running world too
 (`design/rollback.md`), and fixed what the review of the first found: a relation row is the
 pair again, each a swatch and its name, with the segmented control under it, and its chips are
 smaller than a segmented control's, so that the three share one line at 960 x 540 and at
-640 x 360.
+640 x 360. Since 2026-12-11 (`feat/gm-readouts`) no word of the screen is cut: every row is
+measured with the fonts that draw it (the renderer's measure, handed to the mode by the window
+as the menus'), so a readout wraps onto a second line, a value goes under its label where the
+two do not fit, a segmented control stacks its chips where they do not share a line, and
+nothing is drawn under nine pixels at 640 x 360 (the relation chips were 7.2); the foot line
+shows whole sentences and, under the pointer, takes up to three lines off the rows; the
+inspector's entity line, the queue's orders and the empty inspector's hint are whole in nl-BE
+too, and a test paints every state of the screen in both languages at 960 x 540, 640 x 360 and
+200 % to say so.
 
 Scenarios, and the game master who steers them.
 

@@ -1842,9 +1842,11 @@ impl Game {
             );
         }
         let context = renderer.ui_context();
-        if self.menu_measure().0 != context {
-            self.set_menu_measure(EguiMeasure(context));
+        if self.menu_measure().0 != context.clone() {
+            self.set_menu_measure(EguiMeasure(context.clone()));
         }
+        // The game master's screen measures its words with the same fonts.
+        self.set_gm_measure(EguiMeasure(context));
     }
 
     /// From now on the window keeps the user's own settings whenever they change

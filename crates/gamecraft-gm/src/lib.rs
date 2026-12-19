@@ -1246,6 +1246,7 @@ impl Gm {
         };
         catalog::layout(
             &catalog::Shown {
+                measure: &self.screen.measure,
                 list: &self.prefabs,
                 shown: &listing.shown,
                 query: &listing.query,

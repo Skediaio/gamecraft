@@ -8,9 +8,11 @@
 //!
 //! Every word is a key of the language in use (`gm.*` in the engine's language files, and the
 //! actions' own `action.*`), read through the session's texts; every colour is the renderer's,
-//! a role or the chrome of the palette. The widths are estimates without a font
-//! ([`gamecraft_render::panel::text_w`]), the same in the layout and in the painter, so what is
-//! drawn stays in what was laid out and a click, a test and a picture agree.
+//! a role or the chrome of the palette. Every text is measured with the fonts that draw it
+//! ([`EguiMeasure`], the renderer's context as the window hands it over, [`Gm::set_measure`];
+//! the engine's own before that), the same in the layout and in the painter, so what is drawn
+//! stays in what was laid out, nothing is cut where it can wrap, and a click, a test and a
+//! picture agree.
 
 use crate::controls::{Command, KeyCaps, actions};
 use crate::panels::{Editing, Press};
@@ -18,6 +20,7 @@ use crate::place::Edit;
 use crate::{Ctx, Gm, PANEL_REFRESH_S};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
+use gamecraft_render::menu::{EguiMeasure, Measure};
 use gamecraft_render::panel::{self, PanelFrame, PanelRow, PanelRowKind};
 use gamecraft_world::World;
 use serde_json::{Value, json};
@@ -30,7 +33,9 @@ pub const KEEP_CLEAR: [f64; 4] = [0.25, 0.2, 0.5, 0.6];
 /// and the least, in pixels, that a short frame raises them to.
 const STRIP_CAPS: f64 = 0.018;
 const PANEL_CAPS: f64 = 0.022;
-pub const MIN_CAPS_PX: f64 = 9.0;
+/// The least, in pixels, as the renderer's panels keep it too: nothing of a panel is drawn
+/// under it.
+pub const MIN_CAPS_PX: f64 = panel::MIN_CAPS_PX as f64;
 
 /// The top strip: its height in capitals, and where its middle and its right segments start,
 /// as shares of the width.
@@ -148,6 +153,9 @@ pub(crate) struct Screen {
     pub(crate) press: Option<Press>,
     /// The field being typed into.
     pub(crate) editing: Option<Editing>,
+    /// The fonts the panel's words are measured with: the renderer's context as the window
+    /// hands it over ([`Gm::set_measure`]), the engine's own until then.
+    pub(crate) measure: EguiMeasure,
 }
 
 /// The left panel before it is placed: its title, its rows (their ids, not their places), the
@@ -222,6 +230,54 @@ struct Chip {
     click: bool,
 }
 
+fn foot_whole(m: &dyn Measure, text: &str, width: f32, caps: f32, most: usize) -> (String, usize) {
+    let mut kept = String::new();
+    let mut lines = 0;
+    for clause in sentences(text) {
+        let next = format!("{kept}{clause}");
+        let needed = panel::wrap_lines(m, next.trim_end(), width, caps, usize::MAX).len();
+        if needed > most {
+            break;
+        }
+        kept = next;
+        lines = needed;
+    }
+    (kept.trim_end().to_owned(), lines)
+}
+
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut at = 0usize;
+    while let Some(rest) = text.get(at..) {
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        let end = at + c.len_utf8();
+        let after = text.get(end..).unwrap_or("");
+        let stops = matches!(c, '.' | '!' | '?' | ';')
+            && after.chars().next().is_none_or(char::is_whitespace);
+        if stops {
+            let space: usize = after
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .map(char::len_utf8)
+                .sum();
+            if let Some(clause) = text.get(start..end + space) {
+                out.push(clause);
+            }
+            start = end + space;
+            at = start;
+        } else {
+            at = end;
+        }
+    }
+    if let Some(last) = text.get(start..).filter(|last| !last.is_empty()) {
+        out.push(last);
+    }
+    out
+}
+
 /// [`KEEP_CLEAR`] in pixels of a picture of `size`.
 pub fn keep_clear(size: [f64; 2]) -> Area {
     let [x, y, w, h] = KEEP_CLEAR;
@@ -250,9 +306,9 @@ fn caps(height: f64, share: f64, scale: f64) -> f64 {
 }
 
 /// The width a chip is given: what the painter needs for its key, its verb and its note
-/// ([`panel::chip_w`]), and a breath round it, so no verb is cut.
-fn chip_width(key: &str, verb: &str, detail: &str, caps: f64) -> f64 {
-    f64::from(panel::chip_w(key, verb, detail, caps as f32)) + CHIP_PAD * 2.0 * caps
+/// ([`panel::chip_w`]), as the font draws them, and a breath round it, so no verb is cut.
+fn chip_width(m: &dyn Measure, key: &str, verb: &str, detail: &str, caps: f64) -> f64 {
+    f64::from(panel::chip_w(m, key, verb, detail, caps as f32)) + CHIP_PAD * 2.0 * caps
 }
 
 /// The bottom band's place in the picture, in pixels: its width and height, where it starts
@@ -510,6 +566,20 @@ impl Gm {
     /// The player's text size, as the interface's settings give it (1 is the pack's own).
     pub fn set_text_scale(&mut self, scale: f64) {
         self.screen.scale = scale;
+    }
+
+    /// The fonts the screen's words are measured with: the renderer's context, as the window
+    /// hands it over when its fonts change ([`gamecraft_render::menu::EguiMeasure`], the
+    /// menu's measure). A row is as many lines as its words take as that font draws them, so
+    /// what is drawn is never cut; before this is called the engine's own fonts measure.
+    pub fn set_measure(&mut self, measure: EguiMeasure) {
+        self.screen.measure = measure;
+    }
+
+    /// The fonts the screen's words are measured with (the last handed over, else the
+    /// engine's own): what a host needs to lay a row's parts out as the mode does.
+    pub fn measure(&self) -> EguiMeasure {
+        self.screen.measure.clone()
     }
 
     /// Whether the window is paused (its own `P`): the strip says whether the world runs.
@@ -899,9 +969,10 @@ impl Gm {
             let alpha = line.alpha(self.clock_s);
             if alpha > 0.0 {
                 let head = line.head();
-                let width = f64::from(
-                    panel::text_w(&head, caps as f32) + panel::text_w(&line.text, caps as f32),
-                ) + pad * 2.0;
+                let m = &self.screen.measure;
+                let width =
+                    f64::from(m.width(&head, caps as f32) + m.width(&line.text, caps as f32))
+                        + pad * 2.0;
                 let width = width.min((w - x0 - pad * 2.0).max(caps));
                 let x = x0 + ((w - x0 - width) * 0.5).max(0.0);
                 rows.push(PanelRow {
@@ -924,7 +995,7 @@ impl Gm {
         }
         let mut x = x0 + pad;
         for chip in self.chips(texts) {
-            let width = chip_width(&chip.key, &chip.verb, "", caps);
+            let width = chip_width(&self.screen.measure, &chip.key, &chip.verb, "", caps);
             if x + width > w - pad {
                 break;
             }
@@ -967,7 +1038,7 @@ impl Gm {
             };
             let verb = texts.text(&format!("gm.{}", command.id()), &[]);
             let key = self.screen.keys.get(command.id()).unwrap_or_default();
-            let width = chip_width(&key, &verb, &detail, caps);
+            let width = chip_width(&self.screen.measure, &key, &verb, &detail, caps);
             let x = (right - width).max(x0 + pad);
             rows.push(PanelRow {
                 id: format!("chip:{}", command.id()),
@@ -1057,7 +1128,12 @@ impl Gm {
     /// as many lines of [`panel::HEAD_LINE`] as its segments take, one at least.
     fn head_height(&self, caps: f64, inner: f64, head: &[panel::HeadSegment]) -> f64 {
         let ends = panel::ROW_END as f64 * caps * 2.0;
-        let lines = panel::head_lines(((inner - ends).max(0.0)) as f32, caps as f32, head);
+        let lines = panel::head_lines(
+            &self.screen.measure,
+            ((inner - ends).max(0.0)) as f32,
+            caps as f32,
+            head,
+        );
         caps * panel::HEAD_LINE as f64 * lines.max(1) as f64
     }
 
@@ -1106,7 +1182,42 @@ impl Gm {
 
     /// How tall the rows of the left panel may be, all together, in a picture of `size`.
     pub(crate) fn left_room(&self, size: [f64; 2], texts: &dyn Translate) -> f64 {
-        self.left_measures(size, texts).3
+        let (caps, _, _, base) = self.left_measures(size, texts);
+        // Under the pointer the foot says what a hover would do, in up to [`FOOT_LINES`]
+        // lines: the rows leave them to it, so the wheel and the ring (which scroll over
+        // this room) and the picture show the same rows. Else one line is reserved, as
+        // the base room does.
+        let hovered = !self.screen.help
+            && self.panel() != crate::Panel::Closed
+            && self.pointer.is_some_and(|at| {
+                self.left_rect(size, texts).is_some_and(|[x, y, w, h]| {
+                    at[0] >= x && at[0] < x + w && at[1] >= y && at[1] < y + h
+                })
+            });
+        let extra = if hovered { FOOT_LINES - 1 } else { 0 };
+        (base - caps * KEY_ROW * extra as f64).max(caps * CONTROL_LINE)
+    }
+
+    /// Where the left panel stands in a picture of `size`, as `[x, y, width, height]`: from
+    /// under the top strip to the band (at most [`PANEL_MAX_H`] of the picture), whether or
+    /// not its rows fill it.
+    fn left_rect(&self, size: [f64; 2], texts: &dyn Translate) -> Option<[f64; 4]> {
+        let [w, h] = size;
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return None;
+        }
+        if !(self.screen.help || self.panel() != crate::Panel::Closed) {
+            return None;
+        }
+        let panel_caps = self.left_measures(size, texts).0;
+        let strip_caps = caps(h, STRIP_CAPS, self.screen.scale);
+        let (strip_h, band_h) = self.bands(h);
+        let top = strip_h + strip_caps * 0.6;
+        let bottom = h - band_h - strip_caps * 0.6;
+        let x = w * LEFT_X;
+        let width = (w * KEEP_CLEAR[0] - x - panel_caps * 0.8).max(panel_caps);
+        let height = (bottom - top).min(h * PANEL_MAX_H);
+        Some([x, top, width, height])
     }
 
     /// The title and the scrolling rows of the left panel, unplaced: the keys panel's (each
@@ -1172,13 +1283,15 @@ impl Gm {
             if self.panel() != crate::Panel::Inspector {
                 return Some((title, Vec::new()));
             }
+            // The hint wraps as a key panel's row does: never cut, in any language at any
+            // size.
             return Some((
                 title,
                 vec![unplaced(
                     "row:none".into(),
                     t("gm.panel.inspector.empty", &[]),
                     String::new(),
-                    PanelRowKind::Line,
+                    PanelRowKind::Wrapped,
                 )],
             ));
         }
@@ -1277,6 +1390,7 @@ impl Gm {
         texts: &dyn Translate,
     ) -> usize {
         use crate::attributes::Control as Typed;
+        let m = &self.screen.measure;
         let widest = |number: &crate::attributes::Number| {
             let said: Vec<String> = [number.lo, number.now, number.hi]
                 .iter()
@@ -1284,8 +1398,8 @@ impl Gm {
                 .collect();
             said.iter()
                 .max_by(|a, b| {
-                    panel::text_w(a, caps)
-                        .partial_cmp(&panel::text_w(b, caps))
+                    m.width(a, caps)
+                        .partial_cmp(&m.width(b, caps))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .cloned()
@@ -1296,7 +1410,15 @@ impl Gm {
             (Some(Typed::Dial { speed, .. }), panel::Control::Dial { .. }) => widest(speed),
             _ => row.detail.clone(),
         };
-        panel::control_lines(width, caps, &row.text, &detail, control).max(1)
+        panel::control_lines(
+            &self.screen.measure,
+            width,
+            caps,
+            &row.text,
+            &detail,
+            control,
+        )
+        .max(1)
     }
 
     /// The left panel for a picture of `size`, unplaced: its title, its head, the rows that
@@ -1344,10 +1466,16 @@ impl Gm {
                             w: inner,
                             h: 0.0,
                         };
-                        panel::wrapped_lines(&area, caps as f32, &row.text, &row.detail)
-                            .0
-                            .len()
-                            .max(1)
+                        panel::wrapped_lines(
+                            &self.screen.measure,
+                            &area,
+                            caps as f32,
+                            &row.text,
+                            &row.detail,
+                        )
+                        .0
+                        .len()
+                        .max(1)
                     }
                     _ => 1,
                 };
@@ -1397,74 +1525,83 @@ impl Gm {
         }
         let n = unplaced.rows.len();
         let scroll = self.screen.scroll.min(n.saturating_sub(1));
-        let (shown, rows_h) = fit(&unplaced.heights, scroll, room);
         // A breath between the parts, and a hair between two rows.
         let breath = unplaced.caps * BREATH;
         let gap = unplaced.caps * 0.08;
         let x = (unplaced.x + unplaced.pad) as f32;
-        let mut y = top + breath + unplaced.head_h + breath;
-        let rows_bottom = y + rows_h.min(room);
-        let mut rows: Vec<PanelRow> = Vec::with_capacity(shown + 2);
-        rows.push(PanelRow {
-            id: "head".into(),
-            area: Area {
-                x,
-                y: (top + breath) as f32,
-                w: unplaced.inner,
-                h: unplaced.head_h as f32,
-            },
-            text: String::new(),
-            detail: String::new(),
-            kind: PanelRowKind::Head {
-                segments: unplaced.head.clone(),
-                lit: self.head_lit(),
-                caps: self.head_caps(h) as f32,
-            },
-        });
-        for (i, row) in unplaced.rows.iter().enumerate().skip(scroll).take(shown) {
-            let Some(height) = unplaced.heights.get(i) else {
-                continue;
-            };
-            // A row taller than what is left of the room (a dial at 200 % in a short window)
-            // is cut to it, not dropped with the panel.
-            let end = y + height.min((rows_bottom - y).max(0.0));
-            let shown_h = end - y;
-            if shown_h <= 0.0 {
-                break;
-            }
+        let end = top + (bottom - top).min(h * PANEL_MAX_H);
+        // The head, then as many rows as fit the room from the first one shown, and where
+        // they end.
+        let lay = |room: f64| -> (Vec<PanelRow>, f64) {
+            let (shown, rows_h) = fit(&unplaced.heights, scroll, room);
+            let mut y = top + breath + unplaced.head_h + breath;
+            let rows_bottom = y + rows_h.min(room);
+            let mut rows: Vec<PanelRow> = Vec::with_capacity(shown + 2);
             rows.push(PanelRow {
-                id: row.id.clone(),
+                id: "head".into(),
                 area: Area {
                     x,
-                    y: y as f32,
+                    y: (top + breath) as f32,
                     w: unplaced.inner,
-                    h: (shown_h - gap.min(shown_h * 0.25)) as f32,
+                    h: unplaced.head_h as f32,
                 },
-                text: row.text.clone(),
-                detail: row.detail.clone(),
-                kind: row.kind.clone(),
+                text: String::new(),
+                detail: String::new(),
+                kind: PanelRowKind::Head {
+                    segments: unplaced.head.clone(),
+                    lit: self.head_lit(),
+                    caps: self.head_caps(h) as f32,
+                },
             });
-            y = end;
-        }
+            for (i, row) in unplaced.rows.iter().enumerate().skip(scroll).take(shown) {
+                let Some(height) = unplaced.heights.get(i) else {
+                    continue;
+                };
+                // A row taller than what is left of the room (a dial at 200 % in a short
+                // window) is cut to it, not dropped with the panel.
+                let row_end = y + height.min((rows_bottom - y).max(0.0));
+                let shown_h = row_end - y;
+                if shown_h <= 0.0 {
+                    break;
+                }
+                rows.push(PanelRow {
+                    id: row.id.clone(),
+                    area: Area {
+                        x,
+                        y: y as f32,
+                        w: unplaced.inner,
+                        h: (shown_h - gap.min(shown_h * 0.25)) as f32,
+                    },
+                    text: row.text.clone(),
+                    detail: row.detail.clone(),
+                    kind: row.kind.clone(),
+                });
+                y = row_end;
+            }
+            (rows, y)
+        };
+        let (mut rows, y) = lay(room);
         let mut foot_h = 0.0;
         if unplaced.foot_h > 0.0 {
-            let (text, warning, must) = self.foot_text(&unplaced, &rows, texts);
-            // Its lines: what the text needs, at most [`FOOT_LINES`], and no more than fit
-            // between its top and the panel's end (one always does: the rows left it).
+            // Its lines: at most [`FOOT_LINES`], and no more than fit between its top and
+            // the panel's end (one always does: the rows left it; under the pointer they
+            // left all three). What it says is whole sentences from the first, as many as
+            // fit, the last cut after a clause where only part of it fits: nothing, rather
+            // than a cut word, when not the first clause does; its line stays, for a
+            // hover's words.
+            let (said, warning) = self.foot_text(&unplaced, &rows, texts);
             let line_h = unplaced.caps * KEY_ROW;
             let foot_top = y + breath;
-            let end = top + (bottom - top).min(h * PANEL_MAX_H);
             let fits = ((end - foot_top).max(0.0) / line_h + 1e-6) as usize;
             let text_w = f64::from(unplaced.inner) - panel::ROW_END as f64 * unplaced.caps * 2.0;
-            let needs = panel::wrap_lines(&text, text_w as f32, unplaced.caps as f32, FOOT_LINES)
-                .len()
-                .max(1);
-            let lines = needs.min(FOOT_LINES).min(fits.max(1)).max(1);
-            // What a hover says or a refusal is shown, cut on its last line where it must be;
-            // the panel's own hint only whole (nothing rather than a cut sentence): its line
-            // stays, for a hover's words.
-            let shown = must || lines >= needs;
-            let text = if shown { text } else { String::new() };
+            let (text, lines) = foot_whole(
+                &self.screen.measure,
+                &said,
+                text_w as f32,
+                unplaced.caps as f32,
+                FOOT_LINES.min(fits.max(1)),
+            );
+            let shown = !text.is_empty();
             foot_h = line_h * if shown { lines } else { 1 } as f64;
             rows.push(PanelRow {
                 id: "foot".into(),
@@ -1516,33 +1653,33 @@ impl Gm {
         });
     }
 
-    /// What the foot line says, whether it is a refusal, and whether it must be shown (a
-    /// hover's or a refusal's words, cut where they do not fit): what a hover over the head
-    /// or over one of the panel's rows would do, else the last refusal while it stands, else
-    /// the panel's own hint, which shows only whole.
+    /// What the foot line says and whether it is a refusal: what a hover over the head or
+    /// over one of the panel's rows would do, else the last refusal while it stands, else
+    /// the panel's own hint. Whole sentences of it are shown as many as fit
+    /// ([`foot_whole`]); a refusal is said whole by the journal line too.
     fn foot_text(
         &self,
         unplaced: &Unplaced,
         rows: &[PanelRow],
         texts: &dyn Translate,
-    ) -> (String, bool, bool) {
+    ) -> (String, bool) {
         let t = |key: &str, args: &[(&str, Value)]| texts.text(key, args);
         if let Some(at) = self.pointer.map(|[x, y]| [x as f32, y as f32])
             && let Some(row) = rows.iter().find(|row| row.area.contains(at))
         {
             if row.id == "head" {
-                return (t("gm.foot.head", &[]), false, true);
+                return (t("gm.foot.head", &[]), false);
             }
             if let Some(index) = crate::panels::row_index(row)
                 && let Some(typed) = unplaced.typed.get(index)
             {
-                return (typed.hint(texts), false, true);
+                return (typed.hint(texts), false);
             }
         }
         if let Some(line) = self.screen.journal.as_ref().filter(|line| line.warning) {
-            return (line.text.clone(), true, true);
+            return (line.text.clone(), true);
         }
-        (t("gm.foot.default", &[]), false, false)
+        (t("gm.foot.default", &[]), false)
     }
 
     /// A click on the head of the left panel: the segment under the pointer is its panel's
@@ -1561,7 +1698,7 @@ impl Gm {
             return false;
         };
         let caps = self.head_caps(self.size[1]) as f32;
-        let Some(segment) = panel::head_segments(&row.area, caps, segments)
+        let Some(segment) = panel::head_segments(&self.screen.measure, &row.area, caps, segments)
             .iter()
             .position(|area| area.contains(at))
         else {
@@ -2971,7 +3108,14 @@ mod tests {
         for row in world.rows.iter().filter(|r| r.id.starts_with("row:")) {
             let (_, _, control, _) = control_of(&gm, &session, &row.id);
             let lines = panel::lines_in(&row.area, caps);
-            let shown = panel::control_lines(row.area.w, caps, &row.text, &row.detail, &control);
+            let shown = panel::control_lines(
+                &gm.screen.measure,
+                row.area.w,
+                caps,
+                &row.text,
+                &row.detail,
+                &control,
+            );
             let _ = shown;
             assert!(
                 (row.area.h - caps * (2.0 * lines as f32 - 0.08)).abs() < 0.01,
@@ -3019,7 +3163,8 @@ mod tests {
         let row = screen(&gm, &session).row("row:1").unwrap().clone();
         assert_eq!(row.detail, "0 %");
         let caps = caps_of(&gm, &session, "world");
-        let track = |row: &PanelRow| panel::track(&row.area, caps, &row.text, &row.detail);
+        let m = gm.measure();
+        let track = |row: &PanelRow| panel::track(&m, &row.area, caps, &row.text, &row.detail);
         let on = |track: &Area, share: f32| {
             [
                 f64::from(track.x + track.w * share),
@@ -3090,9 +3235,10 @@ mod tests {
         key(&mut gm, &mut session, Command::Panel);
         key(&mut gm, &mut session, Command::Panel);
         frame(&mut gm, &mut session, 0.1);
-        let row = screen(&gm, &session).row("row:4").unwrap().area;
+        let row = screen(&gm, &session).row("row:4").unwrap().clone();
         let caps = caps_of(&gm, &session, "world");
-        let (_, dial) = panel::dial_parts(&row, caps);
+        let (_, dial) =
+            panel::dial_parts(&gm.screen.measure, &row.area, caps, &row.text, &row.detail);
         let [cx, cy] = dial.centre();
         let r = dial.w * 0.5;
         let before = entries(&session);
@@ -3131,8 +3277,9 @@ mod tests {
             vec![json!({"wind_direction_deg": 180.0})]
         );
         // The speed beside it: a press on its track sets it.
-        let row = screen(&gm, &session).row("row:4").unwrap().area;
-        let (track, _) = panel::dial_parts(&row, caps);
+        let row = screen(&gm, &session).row("row:4").unwrap().clone();
+        let (track, _) =
+            panel::dial_parts(&gm.screen.measure, &row.area, caps, &row.text, &row.detail);
         let before = entries(&session);
         cursor(
             &mut gm,
@@ -3189,10 +3336,17 @@ mod tests {
         let (mut gm, mut session) = directing();
         select_scout(&mut gm, &mut session);
         key(&mut gm, &mut session, Command::Panel);
-        let row = screen(&gm, &session).row("row:3").unwrap().area;
+        let row = screen(&gm, &session).row("row:3").unwrap().clone();
         let caps = caps_of(&gm, &session, "inspector");
         let order = vec!["hold".to_string(), "guard".to_string()];
-        let segments = panel::segments(&row, caps, &order);
+        let segments = panel::segments(
+            &gm.screen.measure,
+            &row.area,
+            caps,
+            &row.text,
+            &row.detail,
+            &order,
+        );
         assert_eq!(segments.len(), 2);
         let before = entries(&session);
         let [x, y] = segments[1].centre();
@@ -3869,7 +4023,8 @@ mod tests {
             panic!("the head");
         };
         let caps = *caps;
-        let places = panel::head_segments(&row.area, caps, segments);
+        let m = gm.measure();
+        let places = panel::head_segments(&m, &row.area, caps, segments);
         let [x, y] = places.get(n).expect("a segment").centre();
         click(gm, session, [f64::from(x), f64::from(y)]);
     }
@@ -3900,6 +4055,7 @@ mod tests {
     /// ([`panel::Control::segments_in`]), for a row that is a segmented control or a relation
     /// with the words `words`.
     fn shown_control_segments(
+        m: &dyn Measure,
         left: &gamecraft_render::panel::Panel,
         row: &PanelRow,
         words: &[String],
@@ -3915,7 +4071,7 @@ mod tests {
         let said: Vec<&str> = said.iter().map(String::as_str).collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         assert_eq!(said, words);
-        control.segments_in(&row.area, left.caps)
+        control.segments_in(m, &row.area, left.caps, &row.text, &row.detail)
     }
 
     /// The rows of the queue in the inspector: the label of each row with a cross.
@@ -4113,7 +4269,7 @@ mod tests {
             .cloned()
             .expect("the second order's row");
         let caps = caps_of(&gm, &session, "inspector");
-        let [x, y] = panel::cross_box(&row.area, caps).centre();
+        let [x, y] = panel::cross_box(&gm.screen.measure, &row.area, caps, &row.text).centre();
         click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
         assert_eq!(
             changes(&session, before),
@@ -4401,8 +4557,14 @@ mod tests {
             assert_eq!(segments.as_slice(), ["friends", "neutral", "enemies"]);
             assert_eq!((lit, row.detail.as_str()), (Some(2), "enemies"), "{size:?}");
             // The swatches: on the first line, the first at the row's left, squares.
-            let [a, b] =
-                panel::relation_swatches(&row.area, left.caps, &row.detail, &first, &second);
+            let [a, b] = panel::relation_swatches(
+                &gm.measure(),
+                &row.area,
+                left.caps,
+                &row.detail,
+                &first,
+                &second,
+            );
             let line = left.caps * panel::CONTROL_LINE;
             assert!(
                 (a.w - a.h).abs() < 0.01
@@ -4415,11 +4577,20 @@ mod tests {
             );
             // The pair and its caption fit the first line: whole names where they do, short
             // ones where they do not.
-            let laid = panel::relation_layout(row.area.w, left.caps, &row.detail, &first, &second);
+            let laid = panel::relation_layout(
+                &gm.measure(),
+                row.area.w,
+                left.caps,
+                &row.detail,
+                &first,
+                &second,
+            );
             assert!(!laid.short, "{size:?}: the names fit");
             // A click on the first chip sends `side.relation`, and it is the one lit after.
             let places = control_of_row(&row)
-                .map(|control| control.segments_in(&row.area, left.caps))
+                .map(|control| {
+                    control.segments_in(&gm.measure(), &row.area, left.caps, &row.text, &row.detail)
+                })
                 .unwrap_or_default();
             assert_eq!(places.len(), 3, "{size:?}");
             let before = entries(&session);
@@ -4454,51 +4625,79 @@ mod tests {
     }
 
     /// The three chips of a relation (friends, neutral, enemies) share one line under the
-    /// pair at 960 x 540 and at 640 x 360 (batch20): the row is two lines, the chips side by
-    /// side on the second, inside the row's ends, each as wide as its word and whole.
+    /// pair at 960 x 540. At 640 x 360 they are never drawn under nine pixels (0.8 of the
+    /// row's capitals is raised to it: batch20 drew them 7.2), and where they do not fit a
+    /// line they stack, side by side on each of their lines, inside the row's ends, each
+    /// whole.
     #[test]
-    fn the_three_chips_of_a_relation_share_one_line_at_960_x_540_and_at_640_x_360() {
+    fn the_three_chips_of_a_relation_share_a_line_where_they_fit_and_stack_at_640_x_360() {
         for size in [[960.0, 540.0], [640.0, 360.0]] {
-            let (_gm, _session, left, row) = relation_row_at(size);
+            let (gm, _session, left, row) = relation_row_at(size);
+            let m = gm.measure();
             let control = control_of_row(&row).expect("a control");
-            // Two lines: the pair, then the chips. The row is as tall as its lines (a hair
-            // under, as every row is laid out).
+            let line = left.caps * panel::CONTROL_LINE;
+            let word_caps = panel::shrunk(left.caps, panel::RELATION_CAPS);
+            let words = ["friends", "neutral", "enemies"];
+            // The chips are as tall as their words are big, never under nine pixels; at
+            // 960 x 540 they fit one line (0.8 of the row's capitals, 9.5 pixels), at
+            // 640 x 360 they do not and stack.
+            let chip_lines = panel::segment_lines(
+                &m,
+                row.area.w - panel::ROW_END * left.caps * 2.0,
+                word_caps,
+                &words.iter().map(|w| w.to_string()).collect::<Vec<_>>(),
+            );
+            if size[0] > 700.0 {
+                assert_eq!(chip_lines, 1, "{size:?}");
+            } else {
+                assert!(chip_lines >= 2, "{size:?}: {chip_lines} lines");
+            }
+            // The row is the pair's line and the chips' lines, as tall as that (a hair under,
+            // as every row is laid out).
             assert_eq!(
                 panel::lines_in(&row.area, left.caps),
-                2,
-                "{size:?}: the pair and one line of chips"
-            );
-            assert!(
-                (row.area.h - left.caps * (panel::CONTROL_LINE * 2.0 - 0.08)).abs() < 0.01,
+                1 + chip_lines,
                 "{size:?}: {:?}",
                 row.area
             );
-            let line = left.caps * panel::CONTROL_LINE;
-            let places = control.segments_in(&row.area, left.caps);
+            assert!(
+                (row.area.h - left.caps * (panel::CONTROL_LINE * (1 + chip_lines) as f32 - 0.08))
+                    .abs()
+                    < 0.01,
+                "{size:?}: {:?}",
+                row.area
+            );
+            let places = control.segments_in(&m, &row.area, left.caps, &row.text, &row.detail);
             assert_eq!(places.len(), 3, "{size:?}");
-            for (place, word) in places.iter().zip(["friends", "neutral", "enemies"]) {
+            for (place, word) in places.iter().zip(words) {
                 assert!(
-                    place.w >= panel::laid_w(word, left.caps * panel::RELATION_CAPS)
+                    place.w >= m.width(word, word_caps)
                         && place.h > 0.0
                         && place.h < line
+                        && place.h >= line * (word_caps / left.caps) * 0.9
                         && place.x >= row.area.x
                         && place.x + place.w <= row.area.x + row.area.w + 0.01
-                        && place.y >= row.area.y + line - 0.01
+                        && place.y >= row.area.y + row.area.h / (1 + chip_lines) as f32 - 0.01
                         && place.y + place.h <= row.area.y + row.area.h + 0.01,
                     "{size:?}: {word:?} in {place:?}"
                 );
             }
-            assert!(
-                places
-                    .iter()
-                    .all(|place| (place.y - places[0].y).abs() < 0.01)
-                    && places
-                        .iter()
-                        .skip(1)
-                        .enumerate()
-                        .all(|(i, place)| { place.x >= places[i].x + places[i].w - 0.01 }),
-                "{size:?}: the three chips share one line: {places:?}"
-            );
+            // Side by side on each of their lines, in their order, from the row's left: no
+            // two on a line overlap, and a new line starts at the left.
+            let mut lines = 1;
+            for pair in places.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.y - b.y).abs() < 0.01 {
+                    assert!(a.x + a.w <= b.x + 0.01, "{size:?}: {a:?} {b:?}");
+                } else {
+                    lines += 1;
+                    assert!(
+                        b.y > a.y && (b.x - (row.area.x + panel::ROW_END * left.caps)).abs() < 0.01,
+                        "{size:?}: {b:?}"
+                    );
+                }
+            }
+            assert_eq!(lines, chip_lines, "{size:?}");
         }
     }
 
@@ -4684,7 +4883,7 @@ mod tests {
             ["friends", "neutral", "enemies"],
         );
         assert_eq!(lit, Some(2));
-        let places = shown_control_segments(&left(&gm, &session), &shown, &words);
+        let places = shown_control_segments(&gm.measure(), &left(&gm, &session), &shown, &words);
         let [x, y] = places[0].centre();
         click(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
         assert_eq!(
@@ -4848,11 +5047,19 @@ mod tests {
             "{}",
             own.area.h
         );
-        // What a hover says is shown, cut on its last line where it must be.
-        let at = centre(&gm, &session, &id_of(&gm, &session, "Name"));
-        cursor(&mut gm, &mut session, at);
+        // What a hover says is shown, whole, where it fits the foot's lines.
+        let first = screen(&gm, &session)
+            .panels
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .find(|r| r.id.starts_with("row:"))
+            .expect("a row is shown")
+            .clone();
+        let [x, y] = first.area.centre();
+        cursor(&mut gm, &mut session, [f64::from(x), f64::from(y)]);
         let hovered = screen(&gm, &session).row("foot").expect("the foot").clone();
-        assert!(hovered.text.starts_with("Name:"), "{}", hovered.text);
+        assert!(hovered.text.starts_with(&first.text), "{}", hovered.text);
+        assert!(!hovered.text.contains('\u{2026}'), "{}", hovered.text);
         assert!(f64::from(hovered.area.h) >= big_line - 0.5);
     }
 
@@ -4928,7 +5135,7 @@ mod tests {
                 }
             }
             // Every label of the keys panel that is shown is whole: its words wrap into its
-            // row, none lost, and none cut by the estimate.
+            // row, none lost, and none cut.
             let left = frame
                 .panels
                 .iter()
@@ -4943,7 +5150,13 @@ mod tests {
             assert!(!shown.is_empty());
             for row in &shown {
                 assert!(matches!(row.kind, PanelRowKind::Wrapped));
-                let (lines, _) = panel::wrapped_lines(&row.area, left.caps, &row.text, &row.detail);
+                let (lines, _) = panel::wrapped_lines(
+                    &gm.screen.measure,
+                    &row.area,
+                    left.caps,
+                    &row.text,
+                    &row.detail,
+                );
                 assert_eq!(lines.join(" ").trim(), row.text, "{}", row.id);
                 assert!(!row.text.contains("Game master:"), "{}", row.text);
                 assert!(
@@ -5132,8 +5345,10 @@ mod tests {
         (unplaced.caps, rows)
     }
 
-    /// Sentry selected with a move under way and two orders waiting behind it, the inspector
-    /// open in a picture of `size`: its rows do not all fit there.
+    /// Sentry selected with a move under way and four orders waiting behind it, the inspector
+    /// open in a picture of `size`: its rows do not all fit there. (Since the rows are
+    /// measured with the font, two waiting orders fit at 960 x 540: the inspector is ten
+    /// rows of one or two lines in the room between the strips.)
     fn inspector_with_a_queue(size: [f64; 2]) -> (Gm, Session) {
         let (mut gm, mut session) = directing();
         let sentry = session
@@ -5148,7 +5363,7 @@ mod tests {
                 &json!({"entity": sentry.0, "order": "move", "point": [1.0, 1.0]}),
             )
             .unwrap();
-        for point in [[3.0, 2.0], [-4.0, 6.0]] {
+        for point in [[3.0, 2.0], [-4.0, 6.0], [5.0, 3.0], [-2.0, 4.0]] {
             session
                 .run(
                     "gm.order",
@@ -5170,7 +5385,7 @@ mod tests {
 
     #[test]
     fn the_inspector_with_a_queue_scrolls_to_its_last_rows_with_the_wheel_and_the_arrows() {
-        // Two waiting orders make the inspector taller than the room it has at 960 x 540,
+        // Four waiting orders make the inspector taller than the room it has at 960 x 540,
         // and the more at 640 x 360. As in the keys panel: the wheel over the panel scrolls
         // it (the ring comes to a row that is shown), the arrows bring the ring to the last
         // row and the panel scrolls to show it, every row shown is whole, and the panel
@@ -5212,6 +5427,20 @@ mod tests {
                     );
                 }
             };
+            // The pointer over the panel, as it is while the wheel scrolls it: a row's hint
+            // takes the foot's lines, and the rows give them up.
+            let over = {
+                let panel = screen_at(&gm, &session, size)
+                    .panels
+                    .into_iter()
+                    .find(|p| p.title == "inspector")
+                    .expect("the inspector");
+                [
+                    f64::from(panel.area.x + panel.area.w * 0.5),
+                    f64::from(panel.area.y + panel.area.h * 0.5),
+                ]
+            };
+            cursor_in(&mut gm, &mut session, over, size);
             let (caps, first) = inspector_shown(&gm, &session, size);
             assert!(
                 first.len() < labels.len(),
@@ -5314,6 +5543,237 @@ mod tests {
         }
     }
 
+    // ---- batch21: nothing of the screen is cut, in either language, at any size ----
+
+    /// The screen's frame painted as the renderer draws it, with the fonts the screen
+    /// measured its rows with, and every text it painted.
+    fn painted(m: &EguiMeasure, frame: &PanelFrame, size: [f64; 2]) -> Vec<String> {
+        let ctx = m.0.clone();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0] as f32, size[1] as f32),
+            )),
+            ..Default::default()
+        };
+        let theme =
+            gamecraft_render::theme::Theme::new(gamecraft_project::palette::Palette::Default, 1.0);
+        let mut output = ctx.run_ui(input, |ui| {
+            gamecraft_render::panel::paint(&ui.painter().clone(), frame, &theme, &|_| None)
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Nothing of the screen `what` is cut: no text the painter draws ends in an ellipsis,
+    /// and every word of every row's text and detail (a head's and a chip's words included)
+    /// is drawn.
+    fn check_whole(gm: &Gm, session: &Session, size: [f64; 2], what: &str) {
+        let frame = screen_at(gm, session, size);
+        let texts = painted(&gm.measure(), &frame, size);
+        for text in &texts {
+            assert!(
+                !text.contains('\u{2026}'),
+                "{what} at {size:?}: {text:?} is cut: {texts:?}"
+            );
+        }
+        let drawn = texts.join("\n");
+        for row in frame.panels.iter().flat_map(|p| p.rows.iter()) {
+            let mut words: Vec<&str> = row
+                .text
+                .split_whitespace()
+                .chain(row.detail.split_whitespace())
+                .collect();
+            match &row.kind {
+                PanelRowKind::Head { segments, .. } => {
+                    words.extend(
+                        segments.iter().flat_map(|s| {
+                            s.word.split_whitespace().chain(s.key.split_whitespace())
+                        }),
+                    );
+                }
+                PanelRowKind::Chip { key, .. } | PanelRowKind::Chosen { key, .. } => {
+                    words.extend(key.split_whitespace());
+                }
+                PanelRowKind::Control {
+                    control: panel::Control::Segmented { segments, .. },
+                    ..
+                }
+                | PanelRowKind::Control {
+                    control: panel::Control::Relation { segments, .. },
+                    ..
+                } => {
+                    words.extend(segments.iter().map(String::as_str));
+                }
+                _ => {}
+            }
+            for word in words {
+                assert!(
+                    drawn.contains(word),
+                    "{what} at {size:?}: {word:?} of {:?} is not drawn: {texts:?}",
+                    row.id
+                );
+            }
+        }
+    }
+
+    /// Every state of the screen, in English and in nl-BE, at 960 x 540 and at 640 x 360,
+    /// with the text at its own size and at 200 %: painted as the renderer draws it, with the
+    /// fonts the screen measured its rows with, nothing is cut. The cursor is over free
+    /// ground, where its card shows.
+    #[test]
+    fn no_visible_string_of_any_panel_is_cut_in_either_language_at_any_size() {
+        for lang in ["en", "nl-BE"] {
+            for size in [[960.0, 540.0], [640.0, 360.0]] {
+                for scale in [1.0, 2.0] {
+                    let (mut gm, mut session) = directing();
+                    session
+                        .run(
+                            "ui.setting",
+                            &json!({"lang": lang, "ui_scale": scale, "palette": "default", "reduce_motion": false}),
+                        )
+                        .unwrap();
+                    let what = format!("{lang} at {size:?}, text {scale}");
+                    let ground = [size[0] * 0.68, size[1] * 0.62];
+                    cursor_in(&mut gm, &mut session, ground, size);
+                    check_whole(&gm, &session, size, &format!("{what}: nothing open"));
+                    key(&mut gm, &mut session, Command::Panel);
+                    frame(&mut gm, &mut session, 0.1);
+                    cursor_in(&mut gm, &mut session, ground, size);
+                    check_whole(&gm, &session, size, &format!("{what}: the empty inspector"));
+                    select_scout(&mut gm, &mut session);
+                    cursor_in(&mut gm, &mut session, ground, size);
+                    check_whole(&gm, &session, size, &format!("{what}: the inspector"));
+                    // The head, a row and the foot under the pointer.
+                    let head = screen_at(&gm, &session, size)
+                        .row("head")
+                        .expect("the head")
+                        .area;
+                    cursor_in(
+                        &mut gm,
+                        &mut session,
+                        [
+                            f64::from(head.x + head.w * 0.5),
+                            f64::from(head.y + head.h * 0.5),
+                        ],
+                        size,
+                    );
+                    check_whole(&gm, &session, size, &format!("{what}: the head hovered"));
+                    let shown = screen_at(&gm, &session, size)
+                        .panels
+                        .iter()
+                        .flat_map(|p| p.rows.iter())
+                        .find(|r| r.id.starts_with("row:"))
+                        .expect("a row is shown")
+                        .area;
+                    cursor_in(
+                        &mut gm,
+                        &mut session,
+                        [
+                            f64::from(shown.x + shown.w * 0.5),
+                            f64::from(shown.y + shown.h * 0.5),
+                        ],
+                        size,
+                    );
+                    check_whole(&gm, &session, size, &format!("{what}: a row hovered"));
+                    cursor_in(&mut gm, &mut session, ground, size);
+                    key(&mut gm, &mut session, Command::Panel);
+                    frame(&mut gm, &mut session, 0.1);
+                    check_whole(&gm, &session, size, &format!("{what}: the world panel"));
+                    key(&mut gm, &mut session, Command::Panel);
+                    frame(&mut gm, &mut session, 0.1);
+                    key(&mut gm, &mut session, Command::Help);
+                    for _ in 0..2 {
+                        cursor_in(
+                            &mut gm,
+                            &mut session,
+                            [
+                                size[0] * gamecraft_render::panel::ROW_END as f64 * 2.0
+                                    + size[0] * 0.1,
+                                size[1] * 0.5,
+                            ],
+                            size,
+                        );
+                        send(&mut gm, &mut session, Event::Wheel(false));
+                    }
+                    check_whole(&gm, &session, size, &format!("{what}: the keys panel"));
+                    key(&mut gm, &mut session, Command::Help);
+                    key(&mut gm, &mut session, Command::PanelSides);
+                    frame(&mut gm, &mut session, 0.1);
+                    check_whole(&gm, &session, size, &format!("{what}: the sides panel"));
+                    key(&mut gm, &mut session, Command::PanelSides);
+                    key(&mut gm, &mut session, Command::Place);
+                    check_whole(&gm, &session, size, &format!("{what}: the catalog"));
+                    if let Some(row) = screen_at(&gm, &session, size)
+                        .panels
+                        .iter()
+                        .flat_map(|p| p.rows.iter())
+                        .find(|r| r.id == "prefab:crate")
+                        .map(|r| r.area)
+                    {
+                        let at = [
+                            f64::from(row.x + row.w * 0.5),
+                            f64::from(row.y + row.h * 0.5),
+                        ];
+                        click(&mut gm, &mut session, at);
+                        frame(&mut gm, &mut session, 0.1);
+                        cursor_in(&mut gm, &mut session, ground, size);
+                        frame(&mut gm, &mut session, 0.1);
+                        check_whole(
+                            &gm,
+                            &session,
+                            size,
+                            &format!("{what}: a ghost and its card"),
+                        );
+                    } else {
+                        panic!("{what}: the catalog has no crate");
+                    }
+                }
+            }
+        }
+        // The queue of a selection with the inspector scrolled (the still of batch19), in
+        // both languages at both sizes.
+        for lang in ["en", "nl-BE"] {
+            for size in [[960.0, 540.0], [640.0, 360.0]] {
+                let (mut gm, mut session) = inspector_with_a_queue(size);
+                session
+                    .run(
+                        "ui.setting",
+                        &json!({"lang": lang, "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+                    )
+                    .unwrap();
+                frame(&mut gm, &mut session, 0.1);
+                let what = format!("{lang} at {size:?}: the queue");
+                check_whole(&gm, &session, size, &what);
+                let panel = screen_at(&gm, &session, size)
+                    .panels
+                    .into_iter()
+                    .find(|p| !p.title.is_empty())
+                    .expect("the inspector");
+                cursor_in(
+                    &mut gm,
+                    &mut session,
+                    [
+                        f64::from(panel.area.x + panel.area.w * 0.5),
+                        f64::from(panel.area.y + panel.area.h * 0.5),
+                    ],
+                    size,
+                );
+                for _ in 0..4 {
+                    send(&mut gm, &mut session, Event::Wheel(false));
+                }
+                check_whole(&gm, &session, size, &format!("{what}, scrolled"));
+            }
+        }
+    }
+
     // ---- batch19: the head's buttons are as tall as the band's chips and stand apart ----
 
     /// The head of the left panel in a picture of `size`: its rectangle, its buttons as the
@@ -5326,8 +5786,12 @@ mod tests {
         let PanelRowKind::Head { segments, caps, .. } = row.kind else {
             panic!("the head is not a head");
         };
-        let buttons = panel::head_segments(&row.area, caps, &segments);
-        let chip = f64::from(panel::key_w("I", gm.band_caps(size[1]) as f32));
+        let buttons = panel::head_segments(&gm.screen.measure, &row.area, caps, &segments);
+        let chip = f64::from(panel::key_w(
+            &gm.screen.measure,
+            "I",
+            gm.band_caps(size[1]) as f32,
+        ));
         (row.area, buttons, chip)
     }
 

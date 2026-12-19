@@ -11,6 +11,7 @@
 use crate::spawn::Prefab;
 use gamecraft_project::locale::Translate;
 use gamecraft_render::inventory::Area;
+use gamecraft_render::menu::Measure;
 use gamecraft_render::panel::{Panel, PanelFrame, PanelRow, PanelRowKind, TileGlyph};
 use gamecraft_world::{Component, Prefab as WorldPrefab, World};
 
@@ -181,6 +182,8 @@ pub struct Shown<'a> {
     pub placing: Option<usize>,
     /// The language in use, for the panel's own words.
     pub texts: &'a dyn Translate,
+    /// The fonts the panel's words are measured with, as the painter draws them.
+    pub measure: &'a dyn Measure,
 }
 
 /// How many tiles are laid across the panel when its inner width is `inner_w` and its capitals
@@ -227,7 +230,20 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
     let across = across(inner_w, caps);
     let pitch = inner_w / across as f64;
     let side = (pitch - caps * TILE_GAP).max(caps);
-    let tile_h = side + caps * TILE_NAME + caps * TILE_GAP;
+    // A tile is its picture, its name's lines (as the font draws them, wrapped whole:
+    // [`gamecraft_render::panel::tile_name_lines`]) and a gap; a row of tiles is as tall as
+    // its tallest.
+    let tile_height = |name: &str| {
+        side + caps
+            * TILE_NAME
+            * gamecraft_render::panel::tile_name_lines(
+                shown.measure,
+                side as f32,
+                caps as f32,
+                name,
+            ) as f64
+            + caps * TILE_GAP
+    };
     // The lines of the whole list: a heading before the first prefab of each kind, then its
     // tiles, `across` to a line.
     let mut lines: Vec<Line> = Vec::new();
@@ -268,9 +284,12 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
         );
         if starts {
             lines.push(Line {
-                height: tile_h,
+                height: 0.0,
                 what: Liner::Tiles(Vec::new()),
             });
+        }
+        if let Some(Line { height, .. }) = lines.last_mut() {
+            *height = (*height).max(tile_height(name_of(prefab)));
         }
         if let Some(Line {
             what: Liner::Tiles(tiles),
@@ -287,9 +306,32 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
         height: row_h,
         what: Liner::Foot,
     });
+    // The search's row: a field is one line; the hint under a placing is as many as its
+    // words take (the panel's width is a share of the picture's), shown whole.
+    let search_text = if shown.placing.is_some() {
+        t.text("gm.catalog.click", &[])
+    } else {
+        t.text(
+            "gm.catalog.search",
+            &[("query", serde_json::json!(shown.query))],
+        )
+    };
+    let search_lines = if shown.placing.is_some() {
+        gamecraft_render::panel::line_lines(
+            shown.measure,
+            (inner_w - caps * 0.84) as f32,
+            caps as f32,
+            &search_text,
+            "",
+        )
+        .max(1)
+    } else {
+        1
+    };
+    let search_h = row_h * search_lines as f64;
     // The lines that fit under the search, round the chosen one (the foot is the last of
     // them): upward from it first, then on downward while there is room.
-    let most = h * HEIGHT - caps * TITLE_BAND - row_h - pad;
+    let most = h * HEIGHT - caps * TITLE_BAND - search_h - pad;
     let fits = |first: usize, last: usize| -> bool {
         lines
             .get(first..=last)
@@ -306,7 +348,7 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
     let shown_height = lines
         .get(first..=last)
         .map_or(0.0, |window| window.iter().map(|l| l.height).sum::<f64>());
-    let panel_h = caps * TITLE_BAND + row_h + shown_height + pad;
+    let panel_h = caps * TITLE_BAND + search_h + shown_height + pad;
     let area = Area {
         x: (w * LEFT) as f32,
         y: (h * TOP) as f32,
@@ -320,17 +362,14 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
         h: (row_h * 0.92) as f32,
     };
     let mut y = h * TOP + caps * TITLE_BAND;
+    let search_area = Area {
+        h: (row_h * 0.92 * search_lines as f64) as f32,
+        ..row_area(y)
+    };
     let mut rows = vec![PanelRow {
         id: "search".into(),
-        area: row_area(y),
-        text: if shown.placing.is_some() {
-            t.text("gm.catalog.click", &[])
-        } else {
-            t.text(
-                "gm.catalog.search",
-                &[("query", serde_json::json!(shown.query))],
-            )
-        },
+        area: search_area,
+        text: search_text,
         detail: String::new(),
         kind: if shown.placing.is_some() {
             PanelRowKind::Line
@@ -338,7 +377,7 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
             PanelRowKind::Field
         },
     }];
-    y += row_h;
+    y += search_h;
     for line in lines.into_iter().skip(first).take(last - first + 1) {
         match line.what {
             Liner::Heading { kind, count } => {
@@ -363,13 +402,9 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
                             x: x as f32,
                             y: y as f32,
                             w: side as f32,
-                            h: (side + caps * TILE_NAME) as f32,
+                            h: (tile_height(name_of(prefab)) - caps * TILE_GAP) as f32,
                         },
-                        text: if prefab.name.is_empty() {
-                            prefab.id.clone()
-                        } else {
-                            prefab.name.clone()
-                        },
+                        text: name_of(prefab).to_owned(),
                         detail: if prefab.instances > 0 {
                             t.text(
                                 "gm.catalog.count",
@@ -386,7 +421,7 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
                         },
                     });
                 }
-                y += tile_h;
+                y += line.height;
             }
             Liner::Foot => {
                 rows.push(PanelRow {
@@ -420,6 +455,15 @@ pub fn layout(shown: &Shown<'_>, size: [f64; 2], pointer: Option<[f64; 2]>) -> O
     })
 }
 
+/// What a tile says of a prefab: its name, or its id while it has none.
+fn name_of(prefab: &Prefab) -> &str {
+    if prefab.name.is_empty() {
+        &prefab.id
+    } else {
+        &prefab.name
+    }
+}
+
 /// The id of the prefab a row names, when it names one.
 pub fn prefab_of(row: &PanelRow) -> Option<&str> {
     row.id.strip_prefix(ROW_PREFAB)
@@ -429,6 +473,7 @@ pub fn prefab_of(row: &PanelRow) -> Option<&str> {
 mod tests {
     use super::*;
     use gamecraft_engine::Session;
+    use gamecraft_render::menu::EguiMeasure;
     use serde_json::json;
 
     fn prefab(id: &str, kind: Kind) -> Prefab {
@@ -462,6 +507,7 @@ mod tests {
         let lay = |session: &Session| {
             layout(
                 &Shown {
+                    measure: &EguiMeasure::default(),
                     list: &list,
                     shown: &shown,
                     query: "",
@@ -542,6 +588,7 @@ mod tests {
         // The same panel at twice the size: the same tile under twice the point.
         let big = layout(
             &Shown {
+                measure: &EguiMeasure::default(),
                 list: &list,
                 shown: &shown,
                 query: "",
@@ -586,6 +633,7 @@ mod tests {
         let at = |highlight: usize, placing: Option<usize>| {
             layout(
                 &Shown {
+                    measure: &EguiMeasure::default(),
                     list: &list,
                     shown: &shown,
                     query: "p",
@@ -645,6 +693,7 @@ mod tests {
         // A search nothing matches: the foot says so, and there is no tile.
         let none = layout(
             &Shown {
+                measure: &EguiMeasure::default(),
                 list: &list,
                 shown: &[],
                 query: "zzz",
@@ -666,6 +715,7 @@ mod tests {
         placed[0].instances = 3;
         let frame = layout(
             &Shown {
+                measure: &EguiMeasure::default(),
                 list: &placed,
                 shown: &grouped(&placed, vec![0, 1, 2]),
                 query: "",
@@ -682,6 +732,7 @@ mod tests {
             assert!(
                 layout(
                     &Shown {
+                        measure: &EguiMeasure::default(),
                         list: &list,
                         shown: &shown,
                         query: "",

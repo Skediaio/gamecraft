@@ -1517,6 +1517,7 @@ dependencies = [
 name = "gamecraft-gm"
 version = "0.1.0"
 dependencies = [
+ "egui",
  "gamecraft-engine",
  "gamecraft-math",
  "gamecraft-project",
