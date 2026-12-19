@@ -628,6 +628,14 @@ impl Rollback {
         self.inbox.push((peer, packet));
     }
 
+    /// Bytes came off the link of the peer `peer` that were not a packet at all (the host's
+    /// transport refused them before they were read): counted as received and bad, and
+    /// nothing else happens.
+    pub fn refuse_packet(&mut self) {
+        self.stats.packets_received = self.stats.packets_received.saturating_add(1);
+        self.stats.bad_packets = self.stats.bad_packets.saturating_add(1);
+    }
+
     /// The packets to send since the last look, each with the peer it is for.
     pub fn take_outbox(&mut self) -> Vec<(usize, PeerPacket)> {
         std::mem::take(&mut self.outbox)
@@ -1063,23 +1071,26 @@ impl Rollback {
             }
             confirmed = confirmed.min(self.final_tick(seat));
         }
-        let Some(hash) = self.hash_of(confirmed) else {
-            return;
-        };
-        self.confirmed = Some(ConfirmedHash {
-            tick: confirmed,
-            hash,
-        });
-        for peer in 0..self.links.len() {
-            let theirs = self
-                .links
-                .get(peer)
-                .and_then(|link| link.hashes.get(&confirmed).copied());
-            if let Some(theirs) = theirs {
-                if let Some(link) = self.links.get_mut(peer) {
-                    link.hashes.remove(&confirmed);
+        // Every tick the confirmed tick moved over is hashed and compared with what the
+        // peers told of it: after a lost packet the tick jumps, and a tick skipped would be a
+        // tick a parting peer is not found at.
+        let from = self.confirmed.map_or(0, |kept| kept.tick.saturating_add(1));
+        for tick in from..=confirmed {
+            let Some(hash) = self.hash_of(tick) else {
+                continue;
+            };
+            self.confirmed = Some(ConfirmedHash { tick, hash });
+            for peer in 0..self.links.len() {
+                let theirs = self
+                    .links
+                    .get(peer)
+                    .and_then(|link| link.hashes.get(&tick).copied());
+                if let Some(theirs) = theirs {
+                    if let Some(link) = self.links.get_mut(peer) {
+                        link.hashes.remove(&tick);
+                    }
+                    self.compared(tick, peer, hash, theirs);
                 }
-                self.compared(confirmed, peer, hash, theirs);
             }
         }
         // A peer's hash of a tick this peer no longer holds is late, not wrong.

@@ -1,0 +1,546 @@
+//! Two peers of a small session in one process, over the loopback, with time as data
+//! (`docs/design/rollback.md`). The oracle of every run is an equality: the state hash the
+//! peers end on is the hash of one session that plays both characters with the same records
+//! (`gamecraft-wasmcheck` pins the hashes natively and as wasm).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use gamecraft_engine::rollback::RollbackSettings;
+use gamecraft_engine::{Session, example_world};
+use gamecraft_net::{Counters, Duplex, Link, Loopback, Peer, Profile};
+use gamecraft_world::{Character, Component, EntityDraft, EntityId, World};
+use serde_json::{Value, json};
+
+/// The example world with a second character, `Walker`, two metres east of the `Scout`.
+fn two_characters() -> World {
+    let mut world = example_world();
+    world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [2.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+}
+
+fn playing() -> Session {
+    let mut session = Session::new(two_characters());
+    session.run("sim.start", &Value::Null).unwrap();
+    session
+}
+
+fn settings(delay: u8) -> RollbackSettings {
+    RollbackSettings {
+        input_delay_ticks: delay,
+        ..RollbackSettings::default()
+    }
+}
+
+/// A link that forwards to a loopback and lets the test put frames in by hand.
+#[derive(Clone, Debug)]
+struct Inject {
+    inner: Loopback,
+    extra: VecDeque<Vec<u8>>,
+}
+
+impl Link for Inject {
+    fn send(&mut self, now: u64, frame: Vec<u8>) -> Result<(), gamecraft_net::NetError> {
+        self.inner.send(now, frame)
+    }
+
+    fn receive(&mut self, now: u64) -> Option<Vec<u8>> {
+        self.extra.pop_front().or_else(|| self.inner.receive(now))
+    }
+}
+
+/// A link shared between a peer (which sends over it) and the test (which reads what the
+/// other peer sent, and puts frames in).
+#[derive(Clone, Debug)]
+struct Shared(Rc<RefCell<Inject>>);
+
+impl Shared {
+    fn new(profile: Profile, seed: u64) -> Shared {
+        Shared(Rc::new(RefCell::new(Inject {
+            inner: Loopback::new(profile, seed),
+            extra: VecDeque::new(),
+        })))
+    }
+
+    /// Puts `frame` on the link, to be read before what arrived over the loopback.
+    fn put(&self, frame: Vec<u8>) {
+        self.0.borrow_mut().extra.push_back(frame);
+    }
+
+    /// What arrived over the loopback by `now`.
+    fn receive(&self, now: u64) -> Option<Vec<u8>> {
+        self.0.borrow_mut().inner.receive(now)
+    }
+}
+
+impl Link for Shared {
+    fn send(&mut self, now: u64, frame: Vec<u8>) -> Result<(), gamecraft_net::NetError> {
+        self.0.borrow_mut().send(now, frame)
+    }
+
+    fn receive(&mut self, now: u64) -> Option<Vec<u8>> {
+        self.0.borrow_mut().receive(now)
+    }
+}
+
+/// Two peers over two links, and the tick the frame runs at.
+struct Pair {
+    a: Peer,
+    b: Peer,
+    now: u64,
+    scout: EntityId,
+    walker: EntityId,
+    /// The link to `a` (over which `b` sends), for frames the test puts in by hand.
+    to_a: Shared,
+}
+
+impl Pair {
+    /// Puts `frame` on the link to `a`, to be read before what `b` sent.
+    fn put_to_a(&self, frame: Vec<u8>) {
+        self.to_a.put(frame);
+    }
+
+    /// What `b` sent to `a` that arrived by now, taken off the link.
+    fn take_from_b(&self, now: u64) -> Option<Vec<u8>> {
+        self.to_a.receive(now)
+    }
+}
+
+fn pair(profile: Profile, delay: u8, seed: u64) -> Pair {
+    let mut a = Peer::new(playing(), settings(delay), 0, None).unwrap();
+    let mut b = Peer::new(playing(), settings(delay), 1, None).unwrap();
+    // One loopback each way, as the two one-way halves of a connection.
+    let to_b = Shared::new(profile, seed);
+    let to_a = Shared::new(profile, seed + 1);
+    a.connect(
+        1,
+        Box::new(Duplex::new(Box::new(to_b.clone()), Box::new(to_a.clone()))),
+        None,
+    )
+    .unwrap();
+    b.connect(
+        0,
+        Box::new(Duplex::new(Box::new(to_a.clone()), Box::new(to_b.clone()))),
+        None,
+    )
+    .unwrap();
+    let scout = a.session().rollback().unwrap().own()[0];
+    let walker = b.session().rollback().unwrap().own()[0];
+    Pair {
+        a,
+        b,
+        now: 0,
+        scout,
+        walker,
+        to_a,
+    }
+}
+
+/// The record the scout's peer sends at frame `at`, and that of the walker's peer (`None`
+/// before frame 5): the scout walks north and runs every seventh frame, the walker walks
+/// north-west from frame 5 and jumps at frame 10.
+fn records(at: u64) -> (Value, Option<Value>) {
+    let a = json!({"forward": 1, "run": at.is_multiple_of(7)});
+    let b = if at < 5 {
+        None
+    } else if at == 10 {
+        Some(json!({"forward": 1, "right": -1, "jump": true}))
+    } else {
+        Some(json!({"forward": 0.5, "right": -1}))
+    };
+    (a, b)
+}
+
+/// The input delay every run of these tests uses.
+const DELAY: u64 = 2;
+
+/// A session alone that plays both characters with the records of `inputs`: a record sent at
+/// frame `at` is for tick `at + DELAY` (the peers queue it so), so it is stored at frame
+/// `at + DELAY`, the frame that steps that tick.
+fn reference(inputs: &[(u64, char, Value)], frames: u64) -> Session {
+    let mut s = playing();
+    let ids: Vec<EntityId> = s
+        .live()
+        .unwrap()
+        .world()
+        .entities()
+        .filter(|entity| entity.character().is_some() && entity.parent.is_none())
+        .map(|entity| entity.id)
+        .collect();
+    for frame in 1..=frames {
+        for (at, who, input) in inputs {
+            if *at + DELAY == frame {
+                let mut input = input.clone();
+                input["entity"] = json!(if *who == 'a' { ids[0] } else { ids[1] }.0);
+                s.run("sim.input", &input).unwrap();
+            }
+        }
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    s
+}
+
+fn hash_of(session: &mut Session) -> String {
+    session
+        .run("sim.state", &Value::Null)
+        .unwrap()
+        .get("hash")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn hash_of_peer(peer: &mut Peer) -> String {
+    hash_of(peer.session_mut())
+}
+
+fn counted(peer: &Peer, name: &str) -> u64 {
+    peer.state()
+        .unwrap()
+        .get(name)
+        .and_then(Value::as_u64)
+        .unwrap()
+}
+
+/// One frame of both peers: a record each (for the character each plays, only for a peer
+/// that steps), a frame each (`a` first). A peer that does not step only reads its link. A
+/// step that waits for the other peer is not an error of the run: that peer stands still a
+/// frame, as its host would, and catches up later.
+fn frame(p: &mut Pair, input_a: Option<Value>, input_b: Option<Value>, step_a: bool, step_b: bool) {
+    if let (Some(input), true) = (input_a, step_a) {
+        let mut input = input;
+        input["entity"] = json!(p.scout.0);
+        p.a.session_mut().run("sim.input", &input).unwrap();
+    }
+    if let (Some(input), true) = (input_b, step_b) {
+        let mut input = input;
+        input["entity"] = json!(p.walker.0);
+        p.b.session_mut().run("sim.input", &input).unwrap();
+    }
+    p.now += 1;
+    let waiting = |e: &gamecraft_engine::CommandError| e.to_string().contains("waits for");
+    if step_a {
+        if let Err(e) = p.a.frame(p.now) {
+            assert!(waiting(&e), "a: {e}");
+        }
+    } else {
+        // A step of no tick reads the link and settles what it holds, and steps nothing.
+        p.a.read(p.now);
+        p.a.session_mut()
+            .run("sim.step", &json!({"ticks": 0}))
+            .unwrap();
+    }
+    if step_b {
+        if let Err(e) = p.b.frame(p.now) {
+            assert!(waiting(&e), "b: {e}");
+        }
+    } else {
+        p.b.read(p.now);
+        p.b.session_mut()
+            .run("sim.step", &json!({"ticks": 0}))
+            .unwrap();
+    }
+}
+
+/// Reads on until both peers confirmed the tick `ticks` (the last ticks of a run are stepped
+/// on a prediction; only a confirmed tick is one every peer must agree on).
+fn settle(p: &mut Pair, ticks: u64) {
+    let confirmed = |peer: &Peer| counted(peer, "confirmed_tick");
+    while confirmed(&p.a) < ticks || confirmed(&p.b) < ticks {
+        frame(p, None, None, false, false);
+        assert!(p.now < ticks * 8, "the last ticks are not confirmed");
+    }
+}
+
+fn script(frames: u64) -> Vec<(u64, char, Value)> {
+    let mut inputs = Vec::new();
+    for at in 1..=frames {
+        let (a, b) = records(at);
+        inputs.push((at, 'a', a));
+        if let Some(b) = b {
+            inputs.push((at, 'b', b));
+        }
+    }
+    inputs
+}
+
+/// Runs the script of `ticks` ticks on both peers, until both stepped them: the records of
+/// frame `at` while `at` is at most `ticks`, then frames without records until the peer that
+/// waited has caught up (nothing is queued for a tick beyond `ticks`, so none steps further).
+fn run(p: &mut Pair, ticks: u64) {
+    let mut at = 0;
+    while p.a.tick() < ticks || p.b.tick() < ticks {
+        at += 1;
+        let (a, b) = if at <= ticks {
+            let (a, b) = records(at);
+            (Some(a), b)
+        } else {
+            (None, None)
+        };
+        // A peer that stepped them all steps no further.
+        let step_a = p.a.tick() < ticks;
+        let step_b = p.b.tick() < ticks;
+        frame(p, a, b, step_a, step_b);
+        assert!(at < ticks * 4, "the peers do not catch up");
+    }
+    settle(p, ticks);
+}
+
+/// The link of the LAN and of the internet: no latency, and 120 ms with a tick of jitter and
+/// five frames in a hundred lost.
+fn profiles() -> Vec<(&'static str, Profile)> {
+    vec![
+        (
+            "0 ms",
+            Profile {
+                latency_ticks: 0,
+                jitter_ticks: 0,
+                loss_per_mille: 0,
+                duplicate_per_mille: 0,
+            },
+        ),
+        (
+            "120 ms, 5 % lost",
+            Profile {
+                latency_ticks: 7,
+                jitter_ticks: 1,
+                loss_per_mille: 50,
+                duplicate_per_mille: 0,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn two_peers_over_a_loopback_end_on_the_hash_of_one_session_playing_both() {
+    for (name, profile) in profiles() {
+        for seed in [1_u64, 2, 3] {
+            let mut p = pair(profile, 2, seed);
+            let inputs = script(120);
+            run(&mut p, 120);
+            let mut expected = reference(&inputs, 120);
+            let want = hash_of(&mut expected);
+            assert_eq!(p.a.tick(), 120, "{name}, seed {seed}");
+            assert_eq!(p.b.tick(), 120, "{name}, seed {seed}");
+            assert_eq!(hash_of_peer(&mut p.a), want, "{name}, seed {seed}: a");
+            assert_eq!(hash_of_peer(&mut p.b), want, "{name}, seed {seed}: b");
+            for (who, peer) in [("a", &p.a), ("b", &p.b)] {
+                let state = peer.state().unwrap();
+                assert!(
+                    state["desync"].is_null(),
+                    "{name}, seed {seed}, {who}: {state}"
+                );
+                assert_eq!(
+                    counted(peer, "hash_checks"),
+                    counted(peer, "hash_matched"),
+                    "{name}, seed {seed}, {who}"
+                );
+                assert!(
+                    counted(peer, "hash_checks") > 100,
+                    "{name}, seed {seed}, {who}"
+                );
+                assert_eq!(counted(peer, "bad_packets"), 0, "{name}, {who}");
+            }
+            if profile.latency_ticks == 0 {
+                assert_eq!(counted(&p.a, "rollbacks"), 0, "{name}, seed {seed}");
+                assert_eq!(counted(&p.b, "rollbacks"), 0, "{name}, seed {seed}");
+                assert_eq!(counted(&p.a, "predicted_ticks"), 1, "{name}, seed {seed}");
+                assert_eq!(counted(&p.b, "predicted_ticks"), 0, "{name}, seed {seed}");
+            } else {
+                // Seven ticks of latency against two of delay: most ticks are stepped on a
+                // prediction and stepped again, and lost packets lose nothing.
+                assert!(counted(&p.a, "rollbacks") > 20, "{name}, seed {seed}: a");
+                assert!(counted(&p.b, "rollbacks") > 20, "{name}, seed {seed}: b");
+                assert!(counted(&p.a, "late_inputs") > 100, "{name}, seed {seed}: a");
+                assert!(
+                    counted(&p.a, "resimulated_ticks") > 100,
+                    "{name}, seed {seed}: a"
+                );
+            }
+            // The links carried the packets, both ways.
+            for (who, peer) in [("a", &p.a), ("b", &p.b)] {
+                let other = usize::from(peer.seat() == 0);
+                let counters: Vec<&Counters> = peer.counters().iter().collect();
+                assert!(
+                    counters[other].packets_sent > 100,
+                    "{name}, seed {seed}, {who}"
+                );
+                assert!(
+                    counters[other].bytes_sent > 1_000,
+                    "{name}, seed {seed}, {who}"
+                );
+                assert!(
+                    counters[other].packets_received > 100,
+                    "{name}, seed {seed}, {who}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_peer_whose_hash_differs_is_a_desync_at_that_tick() {
+    let (_, profile) = profiles().remove(0);
+    let mut p = pair(profile, 2, 7);
+    for at in 1..=20 {
+        let (a, b) = records(at);
+        frame(&mut p, Some(a), b, true, true);
+    }
+    assert!(p.a.state().unwrap()["desync"].is_null());
+    // A peer whose simulation parted from ours tells another hash of a confirmed tick: its
+    // next packet says so (here the test says it in its place).
+    let mut lying: gamecraft_engine::rollback::PeerPacket = {
+        let frame = p.take_from_b(p.now).unwrap();
+        gamecraft_net::decode(&frame).unwrap()
+    };
+    let tick = lying.confirmed.unwrap().tick;
+    lying.confirmed.as_mut().unwrap().hash ^= 1;
+    p.put_to_a(gamecraft_net::encode(&lying).unwrap());
+    p.a.frame(p.now).unwrap();
+    let desync = p.a.state().unwrap()["desync"].clone();
+    assert_eq!(desync["peer"], 1);
+    assert_eq!(desync["tick"], tick);
+    assert_ne!(desync["mine"], desync["theirs"]);
+    // The first difference is kept: the frames that follow do not replace it.
+    for _ in 0..5 {
+        let (a, b) = records(1);
+        frame(&mut p, Some(a), b, true, true);
+    }
+    assert_eq!(p.a.state().unwrap()["desync"]["tick"], tick);
+    // b itself, whose hash is the truth, saw nothing: it is a that was lied to.
+    assert!(p.b.state().unwrap()["desync"].is_null());
+}
+
+#[test]
+fn bytes_that_are_not_a_packet_are_counted_and_never_a_panic() {
+    let (_, profile) = profiles().remove(0);
+    let mut p = pair(profile, 2, 11);
+    let bad: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"\0\0\0".to_vec(),
+        b"not json".to_vec(),
+        b"{}".to_vec(),
+        br#"{"tick": 1, "ack": 0, "inputs": [], "confirmed": null, "extra": 1}"#.to_vec(),
+        br#"{"tick": 1, "ack": 99, "inputs": [], "confirmed": null}"#.to_vec(),
+        // A record for a character the sender does not play (the scout is seat 0's own).
+        br#"{"tick": 1, "ack": 0, "inputs": [{"tick": 1, "records": [{"entity": 3, "input": {"forward": 1}}]}], "confirmed": null}"#.to_vec(),
+        // Says its sender is far ahead of this peer.
+        br#"{"tick": 1000, "ack": 0, "inputs": [], "confirmed": null}"#.to_vec(),
+        vec![b'x'; gamecraft_net::MAX_PACKET_BYTES + 1],
+        (0..=255_u8).collect(),
+    ];
+    let inputs = script(60);
+    let mut expected_bad = 0;
+    let mut bad = bad.into_iter();
+    let mut at = 0;
+    // The first ten frames carry one bad frame each, then the run goes on to the end.
+    while p.a.tick() < 60 || p.b.tick() < 60 {
+        at += 1;
+        let (a, b) = if at <= 60 {
+            let (a, b) = records(at);
+            (Some(a), b)
+        } else {
+            (None, None)
+        };
+        if let Some(bytes) = bad.next() {
+            // With the tick of the moment, so that it is not stale (an old packet is ignored
+            // whatever it holds).
+            let bytes = String::from_utf8(bytes)
+                .ok()
+                .filter(|text| text.contains("\"tick\": 1,"))
+                .map(|text| {
+                    text.replace("\"tick\": 1,", &format!("\"tick\": {},", p.a.tick() + 1))
+                });
+            p.put_to_a(bytes.map_or_else(Vec::new, |text| text.into_bytes()));
+            expected_bad += 1;
+        }
+        let step_a = p.a.tick() < 60;
+        let step_b = p.b.tick() < 60;
+        frame(&mut p, a, b, step_a, step_b);
+        assert_eq!(counted(&p.a, "bad_packets"), expected_bad, "frame {at}");
+    }
+    assert_eq!(expected_bad, 10);
+    let mut expected = reference(&inputs, 60);
+    assert_eq!(hash_of_peer(&mut p.a), hash_of(&mut expected));
+    assert_eq!(hash_of_peer(&mut p.b), hash_of(&mut expected));
+    assert!(p.a.state().unwrap()["desync"].is_null());
+    assert!(p.b.state().unwrap()["desync"].is_null());
+}
+
+#[test]
+fn a_peer_beyond_the_window_waits_and_names_the_peer() {
+    let profile = Profile {
+        latency_ticks: 100,
+        jitter_ticks: 0,
+        loss_per_mille: 0,
+        duplicate_per_mille: 0,
+    };
+    let mut p = pair(profile, 2, 5);
+    let (a, _) = records(1);
+    let mut input = a;
+    input["entity"] = json!(p.scout.0);
+    p.a.session_mut().run("sim.input", &input).unwrap();
+    for _ in 0..8 {
+        p.now += 1;
+        p.a.frame(p.now).unwrap();
+        // `b` keeps sending too: a hundred ticks out, nothing of it is in yet.
+        p.b.frame(p.now).unwrap();
+    }
+    assert_eq!(p.a.tick(), 8);
+    p.now += 1;
+    let error = p.a.frame(p.now).unwrap_err().to_string();
+    assert!(
+        error.contains("waits for peer 1") && error.contains("9 of 8 ticks back"),
+        "{error}"
+    );
+    let state = p.a.state().unwrap();
+    assert_eq!(state["waiting_for"], json!([1]));
+    assert_eq!(state["tick"], 8);
+    // A step of no tick reads the links and waits for nobody.
+    p.a.session_mut()
+        .run("sim.step", &json!({"ticks": 0}))
+        .unwrap();
+    assert_eq!(p.a.tick(), 8);
+    // The peer left: nothing waits for it.
+    p.a.disconnect(1).unwrap();
+    p.now += 1;
+    p.a.frame(p.now).unwrap();
+    assert_eq!(p.a.tick(), 9);
+}
+
+#[test]
+fn frames_that_arrive_twice_or_out_of_order_are_stale_not_bad() {
+    let profile = Profile {
+        latency_ticks: 2,
+        jitter_ticks: 3,
+        loss_per_mille: 0,
+        duplicate_per_mille: 400,
+    };
+    let mut p = pair(profile, 2, 3);
+    let inputs = script(80);
+    run(&mut p, 80);
+    let mut expected = reference(&inputs, 80);
+    assert_eq!(hash_of_peer(&mut p.a), hash_of(&mut expected));
+    assert_eq!(hash_of_peer(&mut p.b), hash_of(&mut expected));
+    for peer in [&p.a, &p.b] {
+        assert!(counted(peer, "stale_packets") > 0);
+        assert_eq!(counted(peer, "bad_packets"), 0);
+        assert!(peer.state().unwrap()["desync"].is_null());
+    }
+}

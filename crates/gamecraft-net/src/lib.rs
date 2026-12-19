@@ -25,6 +25,9 @@
 //! - [`predict`]: the client's prediction of what it plays (step 4): its own session stepped
 //!   on its own input at once, a ring of copies, and the server's exact state compared and,
 //!   when it differs, written and stepped again from ([`Predictor`]).
+//! - [`rollback`]: the second mode for a small session (`docs/design/rollback.md`): peers
+//!   that exchange input records only over [`Link`]s, predict a missing record and step again
+//!   from a snapshot when it differs ([`Peer`], the engine doing the rest).
 //! - [`ws`]: WebSocket framing (step 5), pure: the handshake and the frames a host's socket
 //!   carries the packets in.
 //! - [`plan`]: a seat's plan (step 10): what an agent playing over the network does, as data
@@ -76,6 +79,7 @@ pub mod reliable;
 pub mod replica;
 pub mod resident;
 pub mod rights;
+pub mod rollback;
 pub mod server;
 pub mod session;
 pub mod view;
@@ -96,13 +100,14 @@ pub use error::NetError;
 pub use identity::{Address, engine, fingerprint, parse_url, target};
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use knowledge::{Knowledge, KnowledgeIndex};
-pub use link::{Counters, Link, LinkStats, Loopback, Profile};
+pub use link::{Counters, Duplex, Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
 pub use plan::Plan;
 pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
 pub use replica::{Delta, Kind, Replica, capture};
 pub use resident::{Standing, check_agreement, standing_cell};
+pub use rollback::{Peer, decode, encode};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::{EPOCH_TICKS, Epoch, Serving};
 pub use server::{ClientId, Input, PeerStats, Server, ServerConfig, Work};
