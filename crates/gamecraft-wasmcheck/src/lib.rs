@@ -247,6 +247,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::tumble_person,
     },
     Scenario {
+        name: "lanterns-round",
+        run: scenarios::lanterns,
+    },
+    Scenario {
         name: "stackfall-playthrough",
         run: scenarios::stackfall,
     },
