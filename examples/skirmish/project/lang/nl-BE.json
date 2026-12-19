@@ -1,0 +1,9 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "skirmish.gm.title": "Schermutseling: de zetten van de spelleider",
+    "skirmish.gm.noon": "Middag",
+    "skirmish.gm.storm": "Storm"
+  }
+}

@@ -39,15 +39,18 @@ pub(crate) fn english() -> (&'static Catalog, String) {
 /// A command a row sends.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Act {
-    /// The command's id.
-    pub command: &'static str,
+    /// The command's id: the engine's, or one a pack's menu names (a quick move).
+    pub command: String,
     /// Its parameters.
     pub params: Value,
 }
 
 impl Act {
-    fn new(command: &'static str, params: Value) -> Option<Act> {
-        Some(Act { command, params })
+    pub(crate) fn new(command: impl Into<String>, params: Value) -> Option<Act> {
+        Some(Act {
+            command: command.into(),
+            params,
+        })
     }
 }
 
@@ -361,6 +364,29 @@ pub enum Control {
         /// The slider beside it.
         speed: Box<Number>,
     },
+    /// An order waiting behind the one a character follows: its number, what and where; a
+    /// click on its `×` (or Enter) takes it off with its command.
+    Cross { act: Act },
+    /// A side of the world (the sides panel): its name, `None` for no side, drawn with the
+    /// colour and the outline the badges give the side. A click selects the characters of the
+    /// side that are up; it sends nothing.
+    Side {
+        /// The side's name; `None`: no side.
+        side: Option<String>,
+        /// Its colour, as the badges wear it.
+        hue: gamecraft_render::overlay::Hue,
+        /// Its outline, as the badges wear it.
+        outline: gamecraft_render::overlay::Outline,
+    },
+    /// How two sides stand to each other (the sides panel): the two sides, each with its name,
+    /// its short name and the colour and outline the badges give it. Read-only: a click sends
+    /// nothing.
+    Relation {
+        /// The first side.
+        first: gamecraft_render::panel::SideMark,
+        /// The second side.
+        second: gamecraft_render::panel::SideMark,
+    },
 }
 
 impl Control {
@@ -389,6 +415,51 @@ pub struct Row {
     /// How it is drawn as a control, and what a click, a drag or a typed text sends. `None`:
     /// nothing to click (the keys alone change it).
     pub control: Option<Control>,
+    /// What the panel's foot line says while the pointer rests on the row, when the control's
+    /// own sentence does not say it (a rule that no command changes); `None`: its control's.
+    pub hint: Option<String>,
+}
+
+impl Row {
+    /// What the panel's foot line says while the pointer rests on the row: its own hint, or
+    /// what a click, a drag or the keys do with its control, and the command it sends.
+    pub fn hint(&self, texts: &dyn Translate) -> String {
+        if let Some(hint) = &self.hint {
+            return hint.clone();
+        }
+        let said = |key: &str, more: &[(&str, Value)]| {
+            texts.text(
+                key,
+                &[("label", json!(self.label))]
+                    .iter()
+                    .chain(more)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        match self.control.as_ref() {
+            Some(Control::Slider(_)) => said("gm.foot.slider", &[]),
+            Some(Control::Segmented { .. }) => said("gm.foot.segmented", &[]),
+            Some(Control::Step(_)) => said("gm.foot.step", &[]),
+            Some(Control::Button { act }) => {
+                said("gm.foot.button", &[("command", json!(act.command))])
+            }
+            Some(Control::Field { .. }) => said("gm.foot.field", &[]),
+            Some(Control::Dial { .. }) => said("gm.foot.dial", &[]),
+            Some(Control::Cross { act }) => {
+                said("gm.foot.cross", &[("command", json!(act.command))])
+            }
+            Some(Control::Side { side, .. }) => {
+                let side = side
+                    .clone()
+                    .unwrap_or_else(|| texts.text("gm.side.none", &[]));
+                texts.text("gm.foot.side", &[("side", json!(side))])
+            }
+            None | Some(Control::Readout) | Some(Control::Relation { .. }) => {
+                said("gm.foot.readout", &[])
+            }
+        }
+    }
 }
 
 impl Row {
@@ -413,15 +484,16 @@ impl Row {
         if self.act.is_some() || matches!(self.control, Some(Control::Field { .. })) {
             keys.push("Enter");
         }
-        if keys.is_empty() {
-            format!("{mark} {}: {}", self.label, self.value)
+        // A row that says only its label (a heading, an order with its cross) has no colon.
+        let said = if self.value.is_empty() {
+            self.label.clone()
         } else {
-            format!(
-                "{mark} {}: {}  [{}]",
-                self.label,
-                self.value,
-                keys.join(", ")
-            )
+            format!("{}: {}", self.label, self.value)
+        };
+        if keys.is_empty() {
+            format!("{mark} {said}")
+        } else {
+            format!("{mark} {said}  [{}]", keys.join(", "))
         }
     }
 }
@@ -454,6 +526,7 @@ pub(crate) fn number_row(label: String, number: Number, texts: &dyn Translate) -
         more: number.act(number.stepped(1, false)),
         act: None,
         control: Some(Control::Slider(number)),
+        hint: None,
     }
 }
 
@@ -486,6 +559,7 @@ pub(crate) fn choice_row(
         more: neighbour(1),
         act: None,
         control: Some(Control::Segmented { choices, lit }),
+        hint: None,
     }
 }
 
@@ -503,6 +577,7 @@ pub(crate) fn button_row(label: String, value: String, act: Option<Act>) -> Row 
         more: None,
         act,
         control: Some(control),
+        hint: None,
     }
 }
 
@@ -515,6 +590,7 @@ pub(crate) fn field_row(label: String, text: String, setter: Setter) -> Row {
         more: None,
         act: None,
         control: Some(Control::Field { text, setter }),
+        hint: None,
     }
 }
 
@@ -688,6 +764,7 @@ pub(crate) fn component_rows(one: &Entity, specs: &Specs, texts: &dyn Translate)
                         more,
                         act: None,
                         control: Some(Control::Step(number)),
+                        hint: None,
                     }
                 }
                 ("boolean", Value::Bool(on)) => {
@@ -746,8 +823,8 @@ pub(crate) fn component_rows(one: &Entity, specs: &Specs, texts: &dyn Translate)
     rows
 }
 
-/// The side of an entity: its behaviour's team, or the `team:` tag, or no side.
-fn side_of(entity: &Entity) -> String {
+/// The side of an entity: its behaviour's team, or the `team:` tag, or `none` for no side.
+pub(crate) fn side_of(entity: &Entity) -> String {
     entity
         .behaviour()
         .map(|b| b.team.clone())
@@ -792,7 +869,14 @@ fn side_row(entities: &[&Entity], teams: &[String], texts: &dyn Translate) -> Ro
         })
         .collect();
     let lit = all.iter().position(|t| *t == value);
-    choice_row(texts.text("gm.row.side", &[]), value, choices, lit)
+    let mut row = choice_row(texts.text("gm.row.side", &[]), value.clone(), choices, lit);
+    // The caption in the language in use: the side's own name, or no side, or mixed.
+    row.value = match value.as_str() {
+        "none" => texts.text("gm.side.none", &[]),
+        "mixed" => texts.text("gm.value.mixed", &[]),
+        name => name.to_owned(),
+    };
+    row
 }
 
 /// The health row of one entity: its current and most health, a slider from none to all.
@@ -816,9 +900,20 @@ fn health_row(entity: &Entity, texts: &dyn Translate) -> Option<Row> {
 
 /// What a character's order is called: a patrol of one point is a move.
 pub fn order_word(entity: &Entity) -> String {
+    let (word, waiting) = order_parts(entity);
+    if waiting == 0 {
+        word.into()
+    } else {
+        format!("{word}, {waiting} waiting")
+    }
+}
+
+/// A character's order as the inspector says it: its word (`hold`, `move`, `patrol`,
+/// `guard`; `none` without a behaviour) and how many orders wait behind it.
+pub fn order_parts(entity: &Entity) -> (&'static str, usize) {
     use gamecraft_world::BehaviourMode as Mode;
     let Some(b) = entity.behaviour() else {
-        return "none".into();
+        return ("none", 0);
     };
     let word = match b.mode {
         Mode::Idle => "hold",
@@ -826,11 +921,82 @@ pub fn order_word(entity: &Entity) -> String {
         Mode::Patrol if b.route.len() == 1 => "move",
         Mode::Patrol => "patrol",
     };
-    if b.queue.is_empty() {
-        word.into()
-    } else {
-        format!("{word}, {} waiting", b.queue.len())
+    (word, b.queue.len())
+}
+
+/// What the order row's caption says for the selected `characters`: the order's word in the
+/// language in use and how many wait behind it, `mixed` where they differ.
+fn order_said(characters: &[&Entity], texts: &dyn Translate) -> String {
+    let parts: Vec<(&'static str, usize)> = characters.iter().map(|e| order_parts(e)).collect();
+    let same_word = parts.windows(2).all(|w| matches!(w, [a, b] if a.0 == b.0));
+    let same_count = parts.windows(2).all(|w| matches!(w, [a, b] if a.1 == b.1));
+    if !same_word {
+        return texts.text("gm.value.mixed", &[]);
     }
+    let Some(&(word, count)) = parts.first() else {
+        return String::new();
+    };
+    let mut said = texts.text(&format!("gm.order_{word}"), &[]);
+    if !same_count {
+        said.push_str(", ");
+        said.push_str(&texts.text("gm.value.mixed", &[]));
+    } else if count > 0 {
+        said.push_str(", ");
+        said.push_str(&texts.text("gm.waiting", &[("count", json!(count))]));
+    }
+    said
+}
+
+/// What a segmented control's caption says for the word `value` the selection shares
+/// (`safe`, `stand`, `none`): the language's word under `prefix`, or `mixed`.
+fn word_said(prefix: &str, value: &str, texts: &dyn Translate) -> String {
+    if value == "mixed" {
+        texts.text("gm.value.mixed", &[])
+    } else {
+        texts.text(&format!("{prefix}.{value}"), &[])
+    }
+}
+
+/// The rows of the orders waiting behind the one `entity` follows: one per order, its
+/// number (`1.` the first that waits), what it is and where it goes; its `×` (a click, or
+/// Enter) takes it off (`gm.waypoint` with `remove`).
+fn queue_rows(entity: &Entity, texts: &dyn Translate) -> Vec<Row> {
+    use gamecraft_world::BehaviourMode as Mode;
+    let Some(queue) = entity.behaviour().map(|b| &b.queue) else {
+        return Vec::new();
+    };
+    queue
+        .iter()
+        .enumerate()
+        .map(|(at, order)| {
+            let index = json!(at + 1);
+            let label = match order.mode {
+                Mode::Patrol if order.route.len() == 1 => {
+                    let [x, z] = order.route.first().copied().unwrap_or([0.0; 2]);
+                    texts.text(
+                        "gm.row.queued_move",
+                        &[("index", index), ("x", json!(x)), ("z", json!(z))],
+                    )
+                }
+                Mode::Patrol => texts.text(
+                    "gm.row.queued_patrol",
+                    &[("index", index), ("points", json!(order.route.len()))],
+                ),
+                Mode::Idle => texts.text("gm.row.queued_hold", &[("index", index)]),
+                Mode::Guard => texts.text("gm.row.queued_guard", &[("index", index)]),
+            };
+            let act = Act::new(
+                "gm.waypoint",
+                crate::waypoints::remove(&[entity.id], at + 1),
+            );
+            Row {
+                control: act.clone().map(|act| Control::Cross { act }),
+                act,
+                label,
+                ..Row::default()
+            }
+        })
+        .collect()
 }
 
 /// The rows of the inspector for the selected entities `ids` of `world`; `teams` are the
@@ -912,18 +1078,19 @@ pub fn controls(
         .map(|order| Choice {
             word: texts.text(&format!("gm.order_{order}"), &[]),
             acts: vec![Act {
-                command: "gm.order",
+                command: "gm.order".into(),
                 params: json!({"entity": who, "order": order}),
             }],
         })
         .collect();
     let lit = POINTLESS_ORDERS.iter().position(|o| *o == word);
-    rows.push(choice_row(
-        texts.text("gm.row.order", &[]),
-        order,
-        choices,
-        lit,
-    ));
+    let mut order_row = choice_row(texts.text("gm.row.order", &[]), order, choices, lit);
+    order_row.value = order_said(&characters, texts);
+    rows.push(order_row);
+    // One character with orders waiting: a row per order of its queue, its × taking it off.
+    if let [one] = characters.as_slice() {
+        rows.extend(queue_rows(one, texts));
+    }
 
     let alertness = shared(characters.iter().map(|e| {
         e.behaviour()
@@ -936,18 +1103,20 @@ pub fn controls(
         .map(|state| Choice {
             word: texts.text(&format!("gm.alertness.{state}"), &[]),
             acts: vec![Act {
-                command: "ai.set",
+                command: "ai.set".into(),
                 params: json!({"entity": who, "state": state}),
             }],
         })
         .collect();
     let lit = Alertness::NAMES.iter().position(|s| *s == alertness);
-    rows.push(choice_row(
+    let mut alertness_row = choice_row(
         texts.text("gm.row.alertness", &[]),
-        alertness,
+        alertness.clone(),
         choices,
         lit,
-    ));
+    );
+    alertness_row.value = word_said("gm.alertness", &alertness, texts);
+    rows.push(alertness_row);
 
     let stance = shared(
         characters
@@ -959,18 +1128,20 @@ pub fn controls(
         .map(|stance| Choice {
             word: texts.text(&format!("gm.stance.{stance}"), &[]),
             acts: vec![Act {
-                command: "gm.group",
+                command: "gm.group".into(),
                 params: json!({"entity": who, "stance": stance}),
             }],
         })
         .collect();
     let lit = STANCES.iter().position(|s| *s == stance);
-    rows.push(choice_row(
+    let mut stance_row = choice_row(
         texts.text("gm.row.stance", &[]),
-        stance,
+        stance.clone(),
         choices,
         lit,
-    ));
+    );
+    stance_row.value = word_said("gm.stance", &stance, texts);
+    rows.push(stance_row);
 
     // The group is a name: the field is empty for none and for a selection that differs.
     let named_of = shared(
@@ -1009,18 +1180,20 @@ pub fn controls(
         .map(|formation| Choice {
             word: texts.text(&format!("gm.formation.{formation}"), &[]),
             acts: vec![Act {
-                command: "gm.group",
+                command: "gm.group".into(),
                 params: json!({"entity": who, "formation": formation}),
             }],
         })
         .collect();
     let lit = FORMATIONS.iter().position(|f| *f == formation);
-    rows.push(choice_row(
+    let mut formation_row = choice_row(
         texts.text("gm.row.formation", &[]),
-        formation,
+        formation.clone(),
         choices,
         lit,
-    ));
+    );
+    formation_row.value = word_said("gm.formation", &formation, texts);
+    rows.push(formation_row);
     // One character: the fields of its components follow, as far as their specs say what
     // they are.
     if let [one] = entities.as_slice() {
@@ -1141,12 +1314,13 @@ mod tests {
         assert_eq!(
             alert.more.as_ref().unwrap(),
             &Act {
-                command: "ai.set",
+                command: "ai.set".into(),
                 params: json!({"entity": [1], "state": "aware"})
             }
         );
         let stance = row(&rows, "Stance");
-        assert_eq!(stance.value, "crouch");
+        // The value is the state's word in the language in use: batch17's (`gm.stance.*`).
+        assert_eq!(stance.value, "crouched");
         assert_eq!(
             stance.more.as_ref().unwrap().params,
             json!({"entity": [1], "stance": "prone"})
@@ -1214,7 +1388,7 @@ mod tests {
         assert_eq!(
             setter.text("  Scout 2 ", text),
             Some(Act {
-                command: "entity.set",
+                command: "entity.set".into(),
                 params: json!({"id": 1, "name": "Scout 2"})
             })
         );
@@ -1282,14 +1456,14 @@ mod tests {
         assert_eq!(
             setter.text("bravo", text),
             Some(Act {
-                command: "gm.group",
+                command: "gm.group".into(),
                 params: json!({"entity": [1], "group": "bravo"})
             })
         );
         assert_eq!(
             setter.text("", text),
             Some(Act {
-                command: "gm.group",
+                command: "gm.group".into(),
                 params: json!({"entity": [1], "group": ""})
             })
         );

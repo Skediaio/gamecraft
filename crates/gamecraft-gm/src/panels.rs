@@ -82,8 +82,9 @@ fn caps_of(frame: &PanelFrame, id: &str) -> f32 {
         .map_or(0.0, |p| p.caps)
 }
 
-/// The index of a row of the inspector or the world panel in its id (`row:<n>`).
-fn row_index(row: &PanelRow) -> Option<usize> {
+/// The index of a row of the inspector, the world panel or the sides panel in its id
+/// (`row:<n>`).
+pub(crate) fn row_index(row: &PanelRow) -> Option<usize> {
     let (kind, id) = row.id.split_once(':')?;
     (kind == "row").then(|| id.parse().ok()).flatten()
 }
@@ -141,7 +142,7 @@ impl Gm {
             )
         };
         if let Some(Act { command, params }) = editing.setter.text(&editing.text, &editing.was) {
-            self.send(command, params, ctx, || label);
+            self.send(&command, params, ctx, || label);
             self.read_world(ctx);
             self.read_panel(ctx);
         }
@@ -384,6 +385,16 @@ impl Gm {
             return true;
         };
         let caps = caps_of(&frame, &row.id);
+        // A side selects the characters of it that are up; nothing is sent.
+        if let (panel::Control::Side { .. }, Some(Control::Side { side, .. })) = (
+            control,
+            self.panel_controls(ctx.session.current_world(), &ctx.session.texts())
+                .get(index)
+                .and_then(|r| r.control.as_ref()),
+        ) {
+            self.select_side(side.clone(), ctx);
+            return true;
+        }
         let acts: Vec<Act> = {
             let texts = ctx.session.texts();
             let typed = self.panel_controls(ctx.session.current_world(), &texts);
@@ -399,13 +410,15 @@ impl Gm {
                     .map(|choice| choice.acts.clone())
                     .unwrap_or_default(),
                 (panel::Control::Button, Some(Control::Button { act })) => vec![act.clone()],
+                // The × of a waiting order takes it off.
+                (panel::Control::Cross, Some(Control::Cross { act })) => vec![act.clone()],
                 _ => Vec::new(),
             }
         };
         let label = row.text.clone();
         let sent = !acts.is_empty();
         for Act { command, params } in acts {
-            self.send(command, params, ctx, || label.clone());
+            self.send(&command, params, ctx, || label.clone());
         }
         if sent {
             // What the rows say changed: it is read again at once.
@@ -448,7 +461,7 @@ impl Gm {
         };
         match act {
             Some(Act { command, params }) => {
-                self.send(command, params, ctx, || label);
+                self.send(&command, params, ctx, || label);
                 // What the rows say is read again at once.
                 self.read_world(ctx);
                 self.read_panel(ctx);
@@ -460,14 +473,17 @@ impl Gm {
     /// A number's command for `value`, when it is a change, told with the row's `label`.
     fn send_number(&mut self, number: &Number, value: f64, label: &str, ctx: &mut Ctx<'_>) {
         if let Some(Act { command, params }) = number.act(value) {
-            self.send(command, params, ctx, || label.to_owned());
+            self.send(&command, params, ctx, || label.to_owned());
             self.read_world(ctx);
             self.read_panel(ctx);
         }
     }
 
-    /// One notch of the wheel over the left panel scrolls it when its rows do not all fit.
-    /// Whether it was the panel's.
+    /// One notch of the wheel over the left panel scrolls it when its rows do not all fit:
+    /// the keys panel, and any other as well (an inspector with a queue is taller than its
+    /// room). The keys panel has no ring; in another panel the ring comes to the first row the
+    /// notch scrolls in, or to the last one shown, so that the keys keep acting on a row that
+    /// is seen. Whether it was the panel's.
     pub(crate) fn panel_wheel(&mut self, up: bool, ctx: &Ctx<'_>) -> bool {
         let Some(frame) = self.panel_here(ctx) else {
             return false;
@@ -488,27 +504,39 @@ impl Gm {
         let Some(size) = clean_size(self.size[0], self.size[1]) else {
             return false;
         };
-        let measures = {
-            let texts = ctx.session.texts();
-            let max_rows_h = self.left_room(size[1]);
-            self.left_unplaced(ctx.session.current_world(), size, &texts)
-                .map(|unplaced| (unplaced.rows.len(), fit(&unplaced.heights, 0, max_rows_h).0))
-        };
-        let Some((rows, fit_rows)) = measures else {
+        let texts = ctx.session.texts();
+        let world = ctx.session.current_world();
+        let max_rows_h = self.left_room(size, &texts);
+        let Some(unplaced) = self.left_unplaced(world, size, &texts) else {
             return false;
         };
-        if rows <= fit_rows {
+        let rows = unplaced.rows.len();
+        if rows <= fit(&unplaced.heights, 0, max_rows_h).0 {
             return false;
         }
         let scroll = self.screen.scroll;
-        self.screen.scroll = if up {
+        let scroll = if up {
             scroll.saturating_sub(WHEEL_ROWS)
         } else {
             scroll.saturating_add(WHEEL_ROWS)
         }
         .min(rows - 1);
-        let texts = ctx.session.texts();
-        self.keep_in_view(ctx.session.current_world(), &texts);
+        self.screen.scroll = scroll;
+        if !self.screen.help {
+            // The ring stays on a shown row: the first the notch scrolled in when it was
+            // above them, the last shown when it was under them.
+            let (count, _) = fit(&unplaced.heights, scroll, max_rows_h);
+            let last_shown = (scroll + count.max(1)).saturating_sub(1).min(rows - 1);
+            let chosen = self.chosen_row().min(rows - 1);
+            self.choose_row(if chosen < scroll {
+                scroll
+            } else if chosen > last_shown {
+                last_shown
+            } else {
+                chosen
+            });
+        }
+        self.keep_in_view(world, &texts);
         true
     }
 
@@ -526,7 +554,7 @@ impl Gm {
         let Some(size) = clean_size(self.size[0], self.size[1]) else {
             return;
         };
-        let max_rows_h = self.left_room(size[1]);
+        let max_rows_h = self.left_room(size, texts);
         let Some(unplaced) = self.left_unplaced(world, size, texts) else {
             self.screen.scroll = 0;
             return;

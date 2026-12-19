@@ -22,6 +22,7 @@
 //! out gives it that height.
 
 use crate::inventory::{Area, color32, text_at, text_right_cut, title_at};
+use crate::overlay::{Hue, Outline, outline_shape};
 use crate::theme::Theme;
 use gamecraft_project::palette::{Chrome, Role};
 
@@ -42,7 +43,7 @@ pub const CHAR_CAPS: f32 = 0.78;
 /// much room its text has on each side, and the gap between it and the verb.
 const KEY_FRAME: f32 = 1.9;
 const KEY_PAD: f32 = 0.25;
-const KEY_GAP: f32 = 0.6;
+const KEY_GAP: f32 = 0.4;
 const KEY_STROKE: f32 = 1.5;
 /// A row's padding, in capitals, and the insets of a chip's words: the gap before its note
 /// and what stays free at its right, as shares of that padding. [`chip_w`] counts the same,
@@ -58,11 +59,11 @@ pub const DIAL_LINES: usize = 3;
 /// The least width, in capitals, a slider's track or a field has to have to lie beside its
 /// label; under it the control takes a line of its own under the label.
 pub const MIN_BESIDE: f32 = 4.0;
-/// Room at the ends of a control row, inside a segment, a button and a field, in capitals; the
-/// gaps between a label, its control and its value.
-const ROW_END: f32 = 0.15;
+/// Room at the ends of a control row and of the head of the left panel, inside a segment, a
+/// button and a field, in capitals; the gaps between a label, its control and its value.
+pub const ROW_END: f32 = 0.15;
 const BOX_PAD: f32 = 0.5;
-const SEGMENT_PAD: f32 = 0.25;
+const SEGMENT_PAD: f32 = 0.2;
 const GAP: f32 = 0.7;
 /// How tall a slider's track is and its knob's diameter, in capitals, and by how much the knob
 /// grows while it is dragged.
@@ -77,6 +78,32 @@ const RING: f32 = 1.5;
 const CARET: f32 = 1.2;
 /// The focus ring's colour: white, a shape and not a role, so it reads under every palette.
 const FOCUS: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+/// A line of a wrapped row (the keys panel's rows) and of a panel's foot line, in capitals:
+/// whoever lays the panel out gives the row this times its lines ([`wrap_lines`]).
+pub const WRAP_LINE: f32 = 1.6;
+/// The most lines a panel's foot line is given: a longer sentence is cut on its last.
+pub const FOOT_LINES: usize = 3;
+/// A line of the head of the left panel, in capitals: a control's line, so that each of its
+/// buttons is as tall as a segment of a segmented control and as a chip's key frame in the
+/// band ([`KEY_FRAME`], in the same capitals), with its key frame ([`HEAD_KEY`]) a little
+/// under it. The head is drawn in the strip's capitals (`PanelRowKind::Head`), a little
+/// smaller than the panel's rows.
+pub const HEAD_LINE: f32 = CONTROL_LINE;
+/// The head's key frame, a side's swatch and a row's `×`, in capitals.
+const HEAD_KEY: f32 = 1.6;
+/// The room between two of the head's buttons on a line, in capitals: a segment's padding
+/// ([`SEGMENT_PAD`]), as much as inside each button, so that no two buttons touch and two
+/// words of different buttons never stand closer than in a segmented control.
+const HEAD_GAP: f32 = SEGMENT_PAD;
+const SWATCH: f32 = 1.3;
+const CROSS: f32 = 1.6;
+/// A relation row's parts, in capitals: its swatches, a little smaller than a side's own in
+/// its row so that two fit beside the names and the relation; the room between a swatch and
+/// its name, between the two sides and between the pair and their relation.
+const RELATION_SWATCH: f32 = 1.1;
+const SWATCH_GAP: f32 = 0.25;
+const SIDE_GAP: f32 = 0.4;
+const RELATION_GAP: f32 = 0.4;
 
 /// What a row of a panel is.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +175,55 @@ pub enum PanelRowKind {
         /// What it is drawn as.
         control: Control,
     },
+    /// The head of the left panel: its panels as segments side by side, each with its key
+    /// where the host binds one, over as many lines of [`HEAD_LINE`] capitals as they take
+    /// ([`head_lines`]: two and two rather than three and one); `lit` the panel that is open.
+    /// A click on a segment opens or closes its panel.
+    Head {
+        /// The segments, from the left.
+        segments: Vec<HeadSegment>,
+        /// The one open.
+        lit: Option<usize>,
+        /// The capitals its words and keys are drawn in: the strip's, as the mode lays the
+        /// head out (the head is the panel's chrome).
+        caps: f32,
+    },
+    /// A line whose words wrap over as many lines of [`WRAP_LINE`] capitals as its row is
+    /// tall, whole wherever they fit ([`wrapped_lines`]): its `detail` (a key cap) stands at
+    /// the right of the first line, which is shorter for it; the lines under it run the whole
+    /// width.
+    Wrapped,
+    /// The foot line of a panel: `text` says what a hover would do, wrapped over the row's
+    /// lines and cut with an ellipsis on the last; `warning`: a refusal, in the `warning`
+    /// role.
+    Foot {
+        /// Whether it is a refusal.
+        warning: bool,
+    },
+}
+
+/// One segment of the head of the left panel ([`PanelRowKind::Head`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadSegment {
+    /// The key as the host binds the panel's action (`I`); empty where none is bound.
+    pub key: String,
+    /// The panel's word, in the language in use.
+    pub word: String,
+}
+
+/// One side of a relation row ([`Control::Relation`]): its name as the side's own row says
+/// it, a shorter one for a row too narrow for both names and their relation, and the colour
+/// and the outline of its swatch, as the badges wear them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideMark {
+    /// The side's name.
+    pub name: String,
+    /// Its short name.
+    pub short: String,
+    /// The side's colour, as the badges wear it.
+    pub hue: Hue,
+    /// The side's outline, as the badges wear it.
+    pub outline: Outline,
 }
 
 /// What a control row is drawn as ([`PanelRowKind::Control`]). The row's `text` is the
@@ -188,12 +264,34 @@ pub enum Control {
         /// The pointer holds the slider's knob.
         sliding: bool,
     },
+    /// A side of the world: a readout with a swatch of the side's colour in the shape of its
+    /// outline before its label ([`swatch`]); a click selects the side's characters.
+    Side {
+        /// The side's colour, as the badges wear it.
+        hue: Hue,
+        /// The side's outline, as the badges wear it.
+        outline: Outline,
+    },
+    /// A waiting order: its label, and a `×` at the right of its row ([`cross_box`]) that
+    /// takes the order off.
+    Cross,
+    /// How two sides stand to each other: a readout whose label is the two sides, each a
+    /// swatch of its colour in the shape of its outline and its name ([`SideMark`]), and the
+    /// row's `detail` their relation ([`relation_layout`]). A long pair is named shortly, and
+    /// a row too narrow for both and their relation takes two lines: a name is never cut.
+    Relation {
+        /// The first side.
+        first: SideMark,
+        /// The second side.
+        second: SideMark,
+    },
 }
 
 impl Control {
-    /// Whether a click on the control is the control's (a readout only says something).
+    /// Whether a click on the control is the control's (a readout, and a relation, only say
+    /// something).
     pub fn takes_click(&self) -> bool {
-        !matches!(self, Control::Readout)
+        !matches!(self, Control::Readout | Control::Relation { .. })
     }
 
     /// Whether the keys act on it (the focus ring comes to it): the same, a readout excepted.
@@ -306,10 +404,13 @@ impl PanelRow {
             PanelRowKind::Choice { .. }
             | PanelRowKind::Tile { .. }
             | PanelRowKind::Chip { click: true, .. }
-            | PanelRowKind::Chosen { click: true, .. } => true,
+            | PanelRowKind::Chosen { click: true, .. }
+            | PanelRowKind::Head { .. } => true,
             PanelRowKind::Heading
             | PanelRowKind::Line
             | PanelRowKind::Warning
+            | PanelRowKind::Wrapped
+            | PanelRowKind::Foot { .. }
             | PanelRowKind::Field
             | PanelRowKind::Chip { .. }
             | PanelRowKind::Chosen { .. }
@@ -345,10 +446,113 @@ pub fn laid_w(text: &str, caps: f32) -> f32 {
 /// row is about.
 fn label_share(control: &Control) -> f32 {
     match control {
-        Control::Slider { .. } | Control::Step | Control::Button | Control::Field { .. } => 1.0,
+        Control::Slider { .. }
+        | Control::Step
+        | Control::Button
+        | Control::Cross
+        | Control::Field { .. } => 1.0,
         Control::Segmented { .. } => 0.75,
-        Control::Readout | Control::Dial { .. } => 0.5,
+        Control::Readout
+        | Control::Dial { .. }
+        | Control::Side { .. }
+        | Control::Relation { .. } => 0.5,
     }
+}
+
+/// How a relation row is drawn in a row `width` wide inside its ends ([`relation_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RelationLayout {
+    /// The row's lines: one, or two where the pair and their relation do not fit beside each
+    /// other (the pair over the relation).
+    pub lines: usize,
+    /// Whether the sides are named shortly.
+    pub short: bool,
+}
+
+/// How wide the two sides of a relation are, their swatches and their names (short, or as
+/// [`SideMark::name`] says them), in capitals `caps`.
+fn pair_w(caps: f32, first: &SideMark, second: &SideMark, short: bool) -> f32 {
+    let name = |mark: &SideMark| laid_w(if short { &mark.short } else { &mark.name }, caps);
+    RELATION_SWATCH * caps * 2.0
+        + SWATCH_GAP * caps * 2.0
+        + SIDE_GAP * caps
+        + name(first)
+        + name(second)
+}
+
+/// How a relation row is drawn in a row `width` wide inside its ends: on one line with both
+/// sides' names where they and their relation fit beside each other, else on one line with
+/// their short names, else on two lines, the pair over the relation, named as
+/// [`SideMark::name`] says where the pair fits a line and shortly else. A name is never cut.
+pub fn relation_layout(
+    width: f32,
+    caps: f32,
+    relation: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> RelationLayout {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let inner = (width - ROW_END * caps * 2.0).max(0.0);
+    let relation = laid_w(relation, caps * 0.8);
+    let one = |short: bool| pair_w(caps, first, second, short) + RELATION_GAP * caps + relation;
+    if one(false) <= inner {
+        RelationLayout {
+            lines: 1,
+            short: false,
+        }
+    } else if one(true) <= inner {
+        RelationLayout {
+            lines: 1,
+            short: true,
+        }
+    } else {
+        RelationLayout {
+            lines: 2,
+            short: pair_w(caps, first, second, false) > inner,
+        }
+    }
+}
+
+/// Where a relation row's two swatches are drawn: squares of [`RELATION_SWATCH`] capitals at
+/// the row's left on its first line, the first at the row's left, the second after the first
+/// side's name (as [`relation_layout`] names it).
+pub fn relation_swatches(
+    area: &Area,
+    caps: f32,
+    relation: &str,
+    first: &SideMark,
+    second: &SideMark,
+) -> [Area; 2] {
+    let laid = relation_layout(area.w, caps, relation, first, second);
+    let side = RELATION_SWATCH * caps;
+    let mid1 = area.y + (area.h / lines_in(area, caps).max(1) as f32) * 0.5;
+    let name = laid_w(
+        if laid.short {
+            &first.short
+        } else {
+            &first.name
+        },
+        caps,
+    );
+    let x = area.x + ROW_END * caps;
+    [
+        Area {
+            x,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+        Area {
+            x: x + side + SWATCH_GAP * caps + name + SIDE_GAP * caps,
+            y: mid1 - side * 0.5,
+            w: side,
+            h: side,
+        },
+    ]
 }
 
 /// The label's width on the first line of a control row: whole, within the share the control
@@ -432,6 +636,17 @@ pub fn control_lines(width: f32, caps: f32, label: &str, detail: &str, control: 
             }
         }
         Control::Dial { .. } => DIAL_LINES,
+        Control::Side { .. } => 1,
+        Control::Relation { first, second } => {
+            relation_layout(width, caps, detail, first, second).lines
+        }
+        Control::Cross => {
+            if room - CROSS * caps - BOX_PAD * caps - gap >= 0.0 {
+                1
+            } else {
+                2
+            }
+        }
     }
 }
 
@@ -790,6 +1005,106 @@ fn draw_control(
             label(dim);
             value(text);
         }
+        Control::Side { hue, outline } => {
+            // The swatch of the side's colour in the shape of its outline, then the label and
+            // the value as a readout's, in the room after it.
+            let s = swatch(&area, caps);
+            let [r, g, b] = hue.color(theme.palette);
+            outline_shape(
+                painter,
+                *outline,
+                s,
+                0.0,
+                Some(color32([r, g, b, 1.0], 1.0)),
+                Some((dim, FRAME)),
+            );
+            let after = area.w - s.w - GAP * 0.5 * caps;
+            let readout = Control::Readout;
+            text_at(
+                painter,
+                &row.text,
+                (s.x + s.w + GAP * 0.5 * caps, mid1),
+                caps,
+                text,
+                label_w(after, caps, &row.text, &readout),
+            );
+            text_right_cut(
+                painter,
+                &row.detail,
+                (right, mid1),
+                caps,
+                text,
+                value_w(after, caps, &row.text, &row.detail, &readout),
+            );
+        }
+        Control::Relation { first, second } => {
+            // The two sides, each a swatch of its colour in the shape of its outline and its
+            // name (shortly where the pair is long); their relation at the right of the row's
+            // last line, the size of a chip's note. A name is never cut: the pair takes the
+            // sides' short names, and a row too narrow for both and their relation takes two
+            // lines ([`relation_layout`]).
+            let laid = relation_layout(area.w, caps, &row.detail, first, second);
+            let [a, b] = relation_swatches(&area, caps, &row.detail, first, second);
+            let mid1 = a.y + a.h * 0.5;
+            let mut after = a.x;
+            for (mark, s) in [(first, a), (second, b)] {
+                let [r, g, b_] = mark.hue.color(theme.palette);
+                outline_shape(
+                    painter,
+                    mark.outline,
+                    s,
+                    0.0,
+                    Some(color32([r, g, b_, 1.0], 1.0)),
+                    Some((dim, FRAME)),
+                );
+                let name = if laid.short { &mark.short } else { &mark.name };
+                text_at(
+                    painter,
+                    name,
+                    (s.x + s.w + SWATCH_GAP * caps, mid1),
+                    caps,
+                    dim,
+                    laid_w(name, caps),
+                );
+                after = s.x + s.w + SWATCH_GAP * caps + laid_w(name, caps);
+            }
+            let value_mid = area.y + line_h * (lines - 0.5);
+            let room = if laid.lines == 1 {
+                (right - after - RELATION_GAP * caps).max(0.0)
+            } else {
+                right - left
+            };
+            text_right_cut(
+                painter,
+                &row.detail,
+                (right, value_mid),
+                caps * 0.8,
+                text,
+                room.min(laid_w(&row.detail, caps * 0.8)),
+            );
+        }
+        Control::Cross => {
+            label(text);
+            let b = cross_box(&area, caps);
+            let over = at.is_some_and(|p| b.contains(p));
+            if over {
+                painter.rect_filled(b.rect(), round, role(Role::Warning, 0.25));
+            }
+            painter.rect_stroke(
+                b.rect(),
+                round,
+                egui::Stroke::new(FRAME, dim),
+                egui::StrokeKind::Inside,
+            );
+            word_centred(
+                painter,
+                "\u{d7}",
+                &b,
+                caps,
+                b.w,
+                if over { role(Role::Warning, 1.0) } else { text },
+            );
+        }
         Control::Slider { share, drag } => {
             label(text);
             value(if *drag { text } else { dim });
@@ -820,30 +1135,7 @@ fn draw_control(
             }
             let areas = segments(&area, caps, words);
             // A frame round the segments of each line they take.
-            let mut run = 0;
-            while run < areas.len() {
-                let y = areas.get(run).map(|a| a.y).unwrap_or_default();
-                let end = run
-                    + areas
-                        .iter()
-                        .skip(run)
-                        .take_while(|a| (a.y - y).abs() < 0.01)
-                        .count();
-                if let (Some(first), Some(last)) =
-                    (areas.get(run), areas.get(end.saturating_sub(1)))
-                {
-                    painter.rect_stroke(
-                        egui::Rect::from_min_max(
-                            egui::Pos2::new(first.x, first.y + caps * 0.15),
-                            egui::Pos2::new(last.x + last.w, last.y + last.h - caps * 0.15),
-                        ),
-                        round,
-                        egui::Stroke::new(FRAME, dim),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                run = end.max(run + 1);
-            }
+            frame_runs(painter, &areas, caps * 0.15, round, dim);
             for (i, a) in areas.iter().enumerate() {
                 let word = words.get(i).map(String::as_str).unwrap_or_default();
                 let on = *lit == Some(i);
@@ -1136,6 +1428,461 @@ pub fn chip_w(key: &str, verb: &str, detail: &str, caps: f32) -> f32 {
     key_part + text_w(verb, caps) + note + pad * CHIP_RIGHT_INSET
 }
 
+/// A frame round the segments of each line of a segmented control or of a head: one
+/// rectangle per run of `areas` that shares a line, `inset` pixels inside its top and bottom.
+fn frame_runs(painter: &egui::Painter, areas: &[Area], inset: f32, round: f32, dim: egui::Color32) {
+    let mut run = 0;
+    while run < areas.len() {
+        let y = areas.get(run).map_or(0.0, |a| a.y);
+        let end = run
+            + areas
+                .iter()
+                .skip(run)
+                .take_while(|a| (a.y - y).abs() < 0.01)
+                .count();
+        if let (Some(first), Some(last)) = (areas.get(run), areas.get(end.saturating_sub(1))) {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(
+                    egui::Pos2::new(first.x, first.y + inset),
+                    egui::Pos2::new(last.x + last.w, last.y + last.h - inset),
+                ),
+                round,
+                egui::Stroke::new(FRAME, dim),
+                egui::StrokeKind::Inside,
+            );
+        }
+        run = end.max(run + 1);
+    }
+}
+
+// ---- the head of a panel, lines that wrap and the foot line ----
+
+/// The lines `text` wraps into in a width `width`: word by word, a line breaking before the
+/// next word that does not fit (as [`laid_w`] measures it), a word wider than the width alone
+/// on its line, where the painter cuts it. At most `most` lines: what is left stays on the
+/// last, where it is cut with an ellipsis. Empty for no word.
+pub fn wrap_lines(text: &str, width: f32, caps: f32, most: usize) -> Vec<String> {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let most = most.max(1);
+    let space = laid_w(" ", caps);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0.0;
+    for word in text.split_whitespace() {
+        let w = laid_w(word, caps);
+        if !line.is_empty() && used + space + w > width {
+            if lines.len() + 1 >= most {
+                // The last line: the rest of the text stays on it.
+                line.push(' ');
+                line.push_str(word);
+                continue;
+            }
+            lines.push(std::mem::take(&mut line));
+            used = 0.0;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+            used += space;
+        }
+        line.push_str(word);
+        used += w;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// How many lines of [`WRAP_LINE`] capitals a wrapped row or a foot line holds, as whoever
+/// laid the panel out sized it; one at least.
+pub fn wrapped_in(area: &Area, caps: f32) -> usize {
+    let unit = WRAP_LINE * caps;
+    if !(area.h.is_finite() && unit.is_finite() && unit > 0.0) {
+        return 1;
+    }
+    ((area.h / unit).round() as usize).max(1)
+}
+
+/// The lines `text` wraps into when only its first line is `first_w` wide and the lines under
+/// it `width`: as [`wrap_lines`] on each, the first line's words taken while they fit. A word
+/// wider than the first line but whole on a full one does not go alone on the first to be cut
+/// there: the first line stays empty (the key cap's alone) and every word runs over the full
+/// width under it; a word wider than the full width is alone on its line, where the painter
+/// cuts it. Empty for no word.
+pub fn wrap_lines_first(text: &str, first_w: f32, width: f32, caps: f32) -> Vec<String> {
+    let clean = |w: f32| if w.is_finite() && w > 0.0 { w } else { 1.0 };
+    let (first_w, width) = (clean(first_w), clean(width));
+    if let Some(word) = text.split_whitespace().next()
+        && laid_w(word, caps) > first_w
+        && laid_w(word, caps) <= width
+    {
+        let mut lines = vec![String::new()];
+        lines.extend(wrap_lines(text, width, caps, usize::MAX));
+        return lines;
+    }
+    let space = laid_w(" ", caps);
+    let mut first = String::new();
+    let mut used = 0.0;
+    let mut rest: Vec<&str> = Vec::new();
+    let mut on_first = true;
+    for word in text.split_whitespace() {
+        if on_first && (first.is_empty() || used + space + laid_w(word, caps) <= first_w) {
+            if !first.is_empty() {
+                first.push(' ');
+                used += space;
+            }
+            first.push_str(word);
+            used += laid_w(word, caps);
+        } else {
+            on_first = false;
+            rest.push(word);
+        }
+    }
+    let mut lines = Vec::new();
+    if !first.is_empty() {
+        lines.push(first);
+    }
+    lines.extend(wrap_lines(&rest.join(" "), width, caps, usize::MAX));
+    lines
+}
+
+/// What a wrapped row ([`PanelRowKind::Wrapped`]) shows: its text wrapped over the width its
+/// detail (a key cap at the right of its first line, cut where it is too wide) leaves on that
+/// first line, the lines under it the row's whole width inside its padding
+/// ([`wrap_lines_first`]; a first word too wide for that first line leaves it empty); and how
+/// wide that detail is drawn.
+pub fn wrapped_lines(area: &Area, caps: f32, text: &str, detail: &str) -> (Vec<String>, f32) {
+    let pad = caps * 0.7;
+    let left = area.x + pad * 0.6;
+    let right = area.x + area.w - pad * 0.6;
+    let detail_w = if detail.is_empty() {
+        0.0
+    } else {
+        (text_w(detail, caps * 0.8) + pad * 0.5).min(area.w.max(0.0) * 0.4)
+    };
+    (
+        wrap_lines_first(text, right - left - detail_w, right - left, caps),
+        detail_w,
+    )
+}
+
+/// How wide a segment of the head is: its key's frame and the gap where it has one, its word
+/// as laid out and its padding; never wider than the row (`width`, inside its ends).
+pub fn head_segment_w(width: f32, caps: f32, segment: &HeadSegment) -> f32 {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let key_part = if segment.key.is_empty() {
+        0.0
+    } else {
+        (text_w(&segment.key, caps) + KEY_PAD * 2.0 * caps).max(HEAD_KEY * caps) + KEY_GAP * caps
+    };
+    (key_part + laid_w(&segment.word, caps) + SEGMENT_PAD * 2.0 * caps).min(width)
+}
+
+/// Where the segment after `used` pixels of a line ends: [`HEAD_GAP`] after what is there,
+/// then its width ([`head_segment_w`]).
+fn head_ends(used: f32, width: f32, caps: f32, segment: &HeadSegment) -> f32 {
+    used + if used > 0.0 { HEAD_GAP * caps } else { 0.0 } + head_segment_w(width, caps, segment)
+}
+
+/// On which line of the head each segment goes, and how many lines they take, in a row
+/// `width` wide inside its ends: side by side in their order as many as fit, a gap between
+/// two; over more than one line, spread evenly over them (two and two reads as a grid, three
+/// and one as a leftover), a line breaking early where the next segment does not fit.
+fn head_layout(width: f32, caps: f32, segments: &[HeadSegment]) -> (usize, Vec<usize>) {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        1.0
+    };
+    let fits = |used: f32, segment: &HeadSegment| head_ends(used, width, caps, segment);
+    let mut lines = 0;
+    let mut used = width + 1.0;
+    for segment in segments {
+        if fits(used, segment) > width + 0.01 {
+            lines += 1;
+            used = 0.0;
+        }
+        used = fits(used, segment);
+    }
+    if lines <= 1 {
+        return (lines, vec![0; segments.len()]);
+    }
+    let per_line = segments.len().div_ceil(lines);
+    let mut places = Vec::with_capacity(segments.len());
+    let mut line = 0;
+    let mut used = 0.0;
+    let mut on_line = 0;
+    for segment in segments {
+        if on_line > 0 && (on_line >= per_line || fits(used, segment) > width + 0.01) {
+            line += 1;
+            used = 0.0;
+            on_line = 0;
+        }
+        places.push(line);
+        used = fits(used, segment);
+        on_line += 1;
+    }
+    (line + 1, places)
+}
+
+/// How many lines the head's segments take in a row `width` wide inside its ends
+/// ([`head_layout`]); none for none.
+pub fn head_lines(width: f32, caps: f32, segments: &[HeadSegment]) -> usize {
+    head_layout(width, caps, segments).0
+}
+
+/// How many lines of [`HEAD_LINE`] capitals the head's rectangle holds, as whoever laid the
+/// panel out sized it; one at least.
+pub fn head_lines_in(area: &Area, caps: f32) -> usize {
+    let unit = HEAD_LINE * caps;
+    if !(area.h.is_finite() && unit.is_finite() && unit > 0.0) {
+        return 1;
+    }
+    ((area.h / unit).round() as usize).max(1)
+}
+
+/// The head's buttons in its row, given [`HEAD_LINE`] capitals a line: side by side from
+/// the row's left on its first line, each as wide as [`head_segment_w`] says and a
+/// [`HEAD_GAP`] from the next, over as many lines as [`head_layout`] gives them; none past the
+/// row's lines. A button's rectangle is where it is drawn and where it takes a click. Empty
+/// for none.
+pub fn head_segments(area: &Area, caps: f32, segments: &[HeadSegment]) -> Vec<Area> {
+    let lines = head_lines_in(area, caps);
+    let left = area.x + ROW_END * caps;
+    let width = (area.x + area.w - ROW_END * caps - left).max(0.0);
+    let (_, places) = head_layout(width, caps, segments);
+    let mut used = 0.0;
+    let mut on = 0;
+    segments
+        .iter()
+        .zip(places)
+        .map(|(segment, line)| {
+            let w = head_segment_w(width, caps, segment);
+            if line != on {
+                used = 0.0;
+                on = line;
+            }
+            let strip = line_of(area, line.min(lines - 1) + 1, lines);
+            let at = Area {
+                x: left + used,
+                y: strip.y,
+                w,
+                h: strip.h,
+            };
+            used += w + HEAD_GAP * caps;
+            at
+        })
+        .collect()
+}
+
+/// The key frame inside the segment `area` of the head, for `key`: at its left, a square of
+/// [`HEAD_KEY`] capitals at least, about the middle of its line. `None` where the key is empty.
+pub fn head_key_box(area: &Area, caps: f32, key: &str) -> Option<Area> {
+    if key.is_empty() {
+        return None;
+    }
+    let w = (text_w(key, caps) + KEY_PAD * 2.0 * caps).max(HEAD_KEY * caps);
+    let mid = area.centre()[1];
+    Some(Area {
+        x: area.x + SEGMENT_PAD * caps,
+        y: mid - HEAD_KEY * caps * 0.5,
+        w,
+        h: HEAD_KEY * caps,
+    })
+}
+
+/// A side's swatch in its row ([`Control::Side`]): a square of [`SWATCH`] capitals at the
+/// row's left, about the middle of its first line.
+pub fn swatch(area: &Area, caps: f32) -> Area {
+    let side = SWATCH * caps;
+    let mid1 = area.y + (area.h / lines_in(area, caps) as f32) * 0.5;
+    Area {
+        x: area.x + ROW_END * caps,
+        y: mid1 - side * 0.5,
+        w: side,
+        h: side,
+    }
+}
+
+/// A row's `×` in its row ([`Control::Cross`]): a square of [`CROSS`] capitals at the right
+/// of its last line, where a button's box is.
+pub fn cross_box(area: &Area, caps: f32) -> Area {
+    let lines = lines_in(area, caps);
+    let line = line_of(area, lines, lines);
+    let side = line.h.min(CROSS * caps);
+    Area {
+        x: area.x + area.w - ROW_END * caps - side,
+        y: line.y + (line.h - side) * 0.5,
+        w: side,
+        h: side,
+    }
+}
+
+/// The head of the left panel ([`PanelRowKind::Head`]): a frame round the segments of each
+/// line they take and a divider between two of one line, the panel that is open lit and the
+/// segment under the pointer with a breath; each with its key in a frame where the host binds
+/// one, and its word.
+#[allow(clippy::too_many_arguments)]
+fn draw_head(
+    painter: &egui::Painter,
+    row: &PanelRow,
+    caps: f32,
+    segments: &[HeadSegment],
+    lit: Option<usize>,
+    at: Option<[f32; 2]>,
+    theme: &Theme,
+    text: egui::Color32,
+    dim: egui::Color32,
+) {
+    let area = row.area;
+    if !(area.w.is_finite() && area.h.is_finite() && area.w > 0.0 && area.h > 0.0) {
+        return;
+    }
+    let round = caps * 0.25;
+    let role = |which: Role, alpha: f64| color32(theme.palette.colors().role(which, alpha), 1.0);
+    let places = head_segments(&area, caps, segments);
+    for (i, (segment, place)) in segments.iter().zip(&places).enumerate() {
+        let on = lit == Some(i);
+        let over = at.is_some_and(|p| place.contains(p));
+        let ink = if on { role(Role::Objective, 1.0) } else { text };
+        // Each button is a button of its own: its frame, filled when it is the panel's or
+        // under the pointer.
+        if on {
+            painter.rect_filled(place.rect(), round, role(Role::Objective, 0.30));
+        } else if over {
+            painter.rect_filled(place.rect(), round, text.linear_multiply(0.10));
+        }
+        painter.rect_stroke(
+            place.rect(),
+            round,
+            egui::Stroke::new(FRAME, if on { ink } else { dim }),
+            egui::StrokeKind::Inside,
+        );
+        let mid = place.centre()[1];
+        let word_x = if let Some(key_box) = head_key_box(place, caps, &segment.key) {
+            painter.rect_stroke(
+                key_box.rect(),
+                0.0,
+                egui::Stroke::new(KEY_STROKE, ink),
+                egui::StrokeKind::Inside,
+            );
+            let g = crate::inventory::galley_capped(painter, &segment.key, caps, ink, usize::MAX);
+            let size = g.size();
+            painter.galley(
+                egui::Pos2::new(key_box.centre()[0] - size.x * 0.5, mid - size.y * 0.5),
+                g,
+                ink,
+            );
+            key_box.x + key_box.w + KEY_GAP * caps
+        } else {
+            place.x + SEGMENT_PAD * caps
+        };
+        text_at(
+            painter,
+            &segment.word,
+            (word_x, mid),
+            caps,
+            ink,
+            (place.x + place.w - SEGMENT_PAD * caps - word_x).max(0.0),
+        );
+    }
+}
+
+/// A line whose words wrap ([`PanelRowKind::Wrapped`]): each of its lines whole where it fits,
+/// its detail (a key cap) at the right of its first, cut where it is too wide.
+fn draw_wrapped(
+    painter: &egui::Painter,
+    row: &PanelRow,
+    caps: f32,
+    text: egui::Color32,
+    dim: egui::Color32,
+) {
+    let area = row.area;
+    if !(area.w.is_finite() && area.h.is_finite() && area.w > 0.0 && area.h > 0.0) {
+        return;
+    }
+    let pad = caps * 0.7;
+    let (lines, detail_w) = wrapped_lines(&area, caps, &row.text, &row.detail);
+    let line_h = area.h / lines.len().max(1) as f32;
+    if !row.detail.is_empty() {
+        text_right_cut(
+            painter,
+            &row.detail,
+            (area.x + area.w - pad * 0.6, area.y + line_h * 0.5),
+            caps * 0.8,
+            dim,
+            detail_w,
+        );
+    }
+    let left = area.x + pad * 0.6;
+    for (k, line) in lines.iter().enumerate() {
+        // The first line leaves the key cap its room; the lines under it run the whole width.
+        let beside = if k == 0 { detail_w } else { 0.0 };
+        text_at(
+            painter,
+            line,
+            (left, area.y + line_h * (k as f32 + 0.5)),
+            caps,
+            text,
+            area.w - pad * 1.2 - beside,
+        );
+    }
+}
+
+/// The foot line of a panel ([`PanelRowKind::Foot`]): a hairline parts it from the rows, and
+/// its sentence is wrapped over the row's lines of [`WRAP_LINE`] capitals, the last cut with
+/// an ellipsis; a refusal is in the `warning` role.
+fn draw_foot(
+    painter: &egui::Painter,
+    row: &PanelRow,
+    caps: f32,
+    warning: bool,
+    theme: &Theme,
+    dim: egui::Color32,
+) {
+    let area = row.area;
+    if !(area.w.is_finite() && area.h.is_finite() && area.w > 0.0 && area.h > 0.0) {
+        return;
+    }
+    let left = area.x + ROW_END * caps;
+    let width = area.w - ROW_END * caps * 2.0;
+    let lines = wrap_lines(&row.text, width, caps, wrapped_in(&area, caps));
+    if lines.is_empty() {
+        return;
+    }
+    let line_h = area.h / lines.len() as f32;
+    let ink = if warning {
+        color32(theme.palette.colors().role(Role::Warning, 1.0), 1.0)
+    } else {
+        dim
+    };
+    painter.line_segment(
+        [
+            egui::Pos2::new(area.x, area.y - caps * 0.04),
+            egui::Pos2::new(area.x + area.w, area.y - caps * 0.04),
+        ],
+        egui::Stroke::new(FRAME, dim.linear_multiply(0.5)),
+    );
+    for (k, line) in lines.iter().enumerate() {
+        text_at(
+            painter,
+            line,
+            (left, area.y + line_h * (k as f32 + 0.5)),
+            caps,
+            ink,
+            width,
+        );
+    }
+}
+
 /// Draws the panels on the picture. `image_of` gives the texture of a tile's picture by the
 /// path the panel names ([`PanelFrame::images`]), or `None` when it was not handed over: the
 /// tile then draws its glyph.
@@ -1167,7 +1914,12 @@ pub fn paint(
             egui::Stroke::new(1.0, dim.gamma_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
-        if !strip {
+        // A panel whose first row is the head of its panels draws no title: the head is it.
+        let head = panel
+            .rows
+            .first()
+            .is_some_and(|row| matches!(row.kind, PanelRowKind::Head { .. }));
+        if !strip && !head {
             title_at(
                 painter,
                 &panel.title,
@@ -1311,6 +2063,27 @@ pub fn paint(
                         text,
                         dim,
                     );
+                }
+                PanelRowKind::Head {
+                    segments,
+                    lit,
+                    caps: head_caps,
+                } => {
+                    draw_head(
+                        painter,
+                        row,
+                        *head_caps,
+                        segments,
+                        *lit,
+                        frame.pointer,
+                        theme,
+                        text,
+                        dim,
+                    );
+                }
+                PanelRowKind::Wrapped => draw_wrapped(painter, row, caps, text, dim),
+                PanelRowKind::Foot { warning } => {
+                    draw_foot(painter, row, caps, *warning, theme, dim)
                 }
                 PanelRowKind::Journal {
                     head,
@@ -2187,5 +2960,639 @@ mod tests {
             inside(&short),
             "the whole name leaves the tile's inset: {short:?}"
         );
+    }
+
+    /// A row of a kind, unplaced, as the tests place it.
+    fn kind_row(id: &str, text: &str, detail: &str, kind: PanelRowKind) -> PanelRow {
+        PanelRow {
+            id: id.into(),
+            area: Area::default(),
+            text: text.into(),
+            detail: detail.into(),
+            kind,
+        }
+    }
+
+    /// A panel with one row, as the inspector is placed at 960 x 540.
+    fn one_row(caps: f32, row: PanelRow) -> PanelFrame {
+        PanelFrame {
+            panels: vec![Panel {
+                area: Area {
+                    x: 11.5,
+                    y: 30.0,
+                    w: 219.0,
+                    h: 420.0,
+                },
+                title: "Inspector".into(),
+                caps,
+                rows: vec![row],
+            }],
+            pointer: None,
+        }
+    }
+
+    /// The texts the panel drew that are not its title.
+    fn words_of(frame: &PanelFrame) -> Vec<String> {
+        painted(frame)
+            .into_iter()
+            .filter(|t| t != "Inspector")
+            .collect()
+    }
+
+    #[test]
+    fn the_head_is_one_line_of_segments_and_wraps_at_two_hundred_without_losing_a_word() {
+        let segments = |keys: [&str; 4]| {
+            ["inspector", "world", "sides", "keys"]
+                .iter()
+                .zip(keys)
+                .map(|(word, key)| HeadSegment {
+                    key: key.into(),
+                    word: (*word).into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // The left panel at 960 x 540: 219 pixels wide, its rows 202.5 inside its padding;
+        // the head in the strip's capitals, its words a little smaller than the rows'.
+        let (caps, width) = (11.88f32, 202.5f32);
+        let head_caps = 9.72;
+        let free = segments(["", "", "", ""]);
+        let bound = segments(["I", "F2", "F3", "F1"]);
+        // At the text's own size the four panels unbound take one line; with every key bound
+        // two lines, two and two (a grid, not three and a leftover); every word and every key
+        // is drawn whole.
+        assert_eq!(head_lines(width, head_caps, &free), 1);
+        let lines = head_lines(width, head_caps, &bound);
+        assert_eq!(lines, 2, "bound: {lines} lines");
+        let row = Area {
+            x: 11.5,
+            y: 30.0,
+            w: 219.0,
+            h: HEAD_LINE * head_caps * lines as f32,
+        };
+        let frame = |row: Area, segments: Vec<HeadSegment>| {
+            one_row(
+                caps,
+                PanelRow {
+                    id: "head".into(),
+                    area: row,
+                    ..kind_row(
+                        "head",
+                        "",
+                        "",
+                        PanelRowKind::Head {
+                            segments,
+                            lit: Some(0),
+                            caps: head_caps,
+                        },
+                    )
+                },
+            )
+        };
+        let drawn = painted(&frame(row, bound.clone()));
+        for word in ["inspector", "world", "sides", "keys", "I", "F2", "F3", "F1"] {
+            assert!(
+                drawn.iter().any(|t| t == word),
+                "{word:?} is drawn; drawn: {drawn:?}"
+            );
+        }
+        // A panel whose first row is the head draws no title over it: the head is its title.
+        assert!(drawn.iter().all(|t| t != "Inspector"), "{drawn:?}");
+        // A segment takes a click (it opens or closes its panel).
+        let free_row = Area {
+            h: HEAD_LINE * head_caps,
+            ..row
+        };
+        assert!(
+            frame(free_row, free.clone())
+                .row("head")
+                .is_some_and(PanelRow::takes_click)
+        );
+        // On one line the four stand side by side, inside the row.
+        let places = head_segments(&free_row, head_caps, &free);
+        assert_eq!(places.len(), 4);
+        assert!((places[0].y - places[3].y).abs() < 0.01 && places[3].x > places[0].x);
+        for place in &places {
+            assert!(
+                place.x >= free_row.x
+                    && place.x + place.w <= free_row.x + free_row.w + 0.01
+                    && place.y >= free_row.y
+                    && place.y + place.h <= free_row.y + free_row.h + 0.01,
+                "{place:?}"
+            );
+        }
+        // Two and two: the first line holds the first two side by side, the second the other
+        // two, each inside the row.
+        let places = head_segments(&row, head_caps, &bound);
+        assert_eq!(places.len(), 4);
+        assert!((places[0].y - places[1].y).abs() < 0.01 && places[1].x > places[0].x);
+        assert!((places[2].y - places[3].y).abs() < 0.01 && places[3].x > places[2].x);
+        assert!(places[2].y > places[0].y);
+        for place in &places {
+            assert!(
+                place.x >= row.x
+                    && place.x + place.w <= row.x + row.w + 0.01
+                    && place.y >= row.y
+                    && place.y + place.h <= row.y + row.h + 0.01,
+                "{place:?}"
+            );
+        }
+        // At 200 % the segments take a line each, or two short ones share one, all inside the
+        // row; unbound, every word is still whole.
+        let big = head_caps * 2.0;
+        let lines = head_lines(width, big, &free);
+        assert!((2..=4).contains(&lines), "{lines}");
+        let tall = Area {
+            h: HEAD_LINE * big * lines as f32,
+            ..row
+        };
+        let places = head_segments(&tall, big, &free);
+        assert_eq!(places.len(), 4);
+        for place in &places {
+            assert!(
+                place.x >= tall.x
+                    && place.x + place.w <= tall.x + tall.w + 0.01
+                    && place.y >= tall.y
+                    && place.y + place.h <= tall.y + tall.h + 0.01,
+                "{place:?}"
+            );
+        }
+        let drawn = painted(&frame(tall, free));
+        for word in ["inspector", "world", "sides", "keys"] {
+            assert!(
+                drawn.iter().any(|t| t == word),
+                "{word:?} at 200 %; drawn: {drawn:?}"
+            );
+        }
+        // A bound key's frame lies inside its segment; an unbound segment has none.
+        let places = head_segments(&tall, big, &bound);
+        let key = head_key_box(places.first().unwrap(), big, "I").expect("a key frame");
+        let first = places.first().unwrap();
+        assert!(
+            key.x >= first.x && key.x + key.w <= first.x + first.w,
+            "{key:?}"
+        );
+        assert!(head_key_box(places.first().unwrap(), big, "").is_none());
+    }
+
+    #[test]
+    fn the_head_s_buttons_are_as_tall_as_the_band_s_chips_and_stand_apart() {
+        let segments = |keys: [&str; 4]| {
+            ["inspector", "world", "sides", "keys"]
+                .iter()
+                .zip(keys)
+                .map(|(word, key)| HeadSegment {
+                    key: key.into(),
+                    word: (*word).into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // The left panel at 960 x 540: 219 pixels wide, its rows 202.5 inside its padding;
+        // the head in the strip's capitals, the band's too (batch19, 2026-12-19).
+        let (width, head_caps) = (202.5f32, 9.72f32);
+        for (scale, keys) in [
+            (1.0, ["", "", "", ""]),
+            (1.0, ["I", "F2", "F3", "F1"]),
+            (2.0, ["", "", "", ""]),
+            (2.0, ["I", "F2", "F3", "F1"]),
+        ] {
+            let caps = head_caps * scale;
+            let head = segments(keys);
+            let lines = head_lines(width, caps, &head);
+            let row = Area {
+                x: 11.5,
+                y: 30.0,
+                w: 219.0,
+                h: HEAD_LINE * caps * lines as f32,
+            };
+            let places = head_segments(&row, caps, &head);
+            assert_eq!(places.len(), 4, "{keys:?} at {scale}");
+            // Every button is as tall as a chip's key frame in the band, in its capitals.
+            let chip = key_w("I", caps);
+            for place in &places {
+                assert!(
+                    place.h >= chip,
+                    "{place:?} at {scale} is shorter than a chip's {chip}"
+                );
+            }
+            // Two on one line stand apart, and one under another does not touch it: each
+            // button is a button of its own, inside the head.
+            for pair in places.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.y - b.y).abs() < 0.01 {
+                    assert!(a.x + a.w < b.x, "{a:?} touches {b:?} at {scale}");
+                } else {
+                    assert!(a.y + a.h <= b.y + 0.01, "{a:?} touches {b:?} at {scale}");
+                }
+            }
+            for place in &places {
+                assert!(
+                    place.x >= row.x
+                        && place.x + place.w <= row.x + row.w + 0.01
+                        && place.y >= row.y
+                        && place.y + place.h <= row.y + row.h + 0.01,
+                    "{place:?} at {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_row_keeps_every_word_at_the_text_s_size_and_at_two_hundred() {
+        // How the lines break: word by word before the one that does not fit; a word wider
+        // than the width alone on its line; at most `most`, the rest kept on the last.
+        assert!(wrap_lines("", 100.0, 10.0, 8).is_empty());
+        let lines = |lines: &[&str]| lines.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            wrap_lines("one two three four five six", 100.0, 10.0, 8),
+            lines(&["one two three", "four five six"])
+        );
+        assert_eq!(
+            wrap_lines("one two three four five six", 100.0, 10.0, 1),
+            lines(&["one two three four five six"])
+        );
+        assert_eq!(
+            wrap_lines("abcdefghij k", 30.0, 10.0, 8),
+            lines(&["abcdefghij", "k"])
+        );
+        // A first line narrower than the rest (it leaves a key cap its room): its words are
+        // taken while they fit in it, the others wrap over the full width.
+        assert_eq!(
+            wrap_lines_first("one two three four five six", 60.0, 100.0, 10.0),
+            lines(&["one two", "three four five", "six"])
+        );
+        assert_eq!(
+            wrap_lines_first("one two three", 100.0, 100.0, 10.0),
+            wrap_lines("one two three", 100.0, 10.0, 8)
+        );
+        assert!(wrap_lines_first("", 60.0, 100.0, 10.0).is_empty());
+        // A first word too wide for the narrow first line and whole on a full one: the first
+        // line stays empty and the words run over the full width (none is cut).
+        assert_eq!(
+            wrap_lines_first("abcdefghij k", 30.0, 100.0, 10.0),
+            lines(&["", "abcdefghij k"])
+        );
+        // The keys panel's rows, in English and in nl-BE, at the text's own size (capitals
+        // 9.72 pixels at 540) and at 200 %: every line fits and none is cut; the key cap at
+        // the right of the first line is whole.
+        let labels = [
+            "Game master: hold where they stand",
+            "Game master: the list of prefabs to place",
+            "Spelleider: de lijst te plaatsen prefabs",
+            "Game master: fly the camera freely",
+            "Game master: take the last edit back",
+        ];
+        for caps in [9.72, 19.44] {
+            for label in labels {
+                let area = Area {
+                    x: 20.0,
+                    y: 100.0,
+                    w: 207.0,
+                    h: 1000.0,
+                };
+                let (lines, _) = wrapped_lines(&area, caps, label, "Ctrl+D");
+                assert_eq!(lines.join(" ").trim(), label);
+                let row = PanelRow {
+                    id: "key:gm_hold".into(),
+                    area: Area {
+                        h: WRAP_LINE * caps * lines.len() as f32,
+                        ..area
+                    },
+                    ..kind_row("key:gm_hold", label, "Ctrl+D", PanelRowKind::Wrapped)
+                };
+                let texts = words_of(&one_row(caps, row));
+                assert!(
+                    texts.iter().all(|t| !t.ends_with('\u{2026}')),
+                    "{label:?} at {caps}: {texts:?}"
+                );
+                // (An empty first line is the key cap's alone: nothing is drawn for it.)
+                for line in lines.iter().filter(|line| !line.is_empty()) {
+                    assert!(texts.contains(line), "{line:?} at {caps}: {texts:?}");
+                }
+                assert!(texts.iter().any(|t| t == "Ctrl+D"), "{texts:?}");
+            }
+        }
+        // Only the first line leaves the key cap its room; the lines under it run the whole
+        // width, so a long label beside a wide cap ("not bound") takes about half the lines
+        // it would if every line left it the room, and is whole.
+        let area = Area {
+            x: 20.0,
+            y: 100.0,
+            w: 207.0,
+            h: 1000.0,
+        };
+        let label = "the keys panel, every action of the mode and its key";
+        let (lines, detail_w) = wrapped_lines(&area, 19.44, label, "not bound");
+        assert_eq!(lines.join(" ").trim(), label);
+        let inner = area.w - 2.0 * 19.44 * 0.7 * 0.6;
+        let narrow = wrap_lines(label, inner - detail_w, 19.44, usize::MAX);
+        assert!(lines.len() >= 3, "{lines:?}");
+        assert!(
+            lines.len() * 2 <= narrow.len() + 1,
+            "{:?} lines against {narrow:?}",
+            lines
+        );
+    }
+
+    #[test]
+    fn a_foot_line_is_wrapped_whole_and_cut_only_on_its_last_line() {
+        let caps = 11.88;
+        let foot = |text: &str, warning: bool| {
+            one_row(
+                caps,
+                PanelRow {
+                    area: Area {
+                        x: 11.5,
+                        y: 400.0,
+                        w: 219.0,
+                        h: WRAP_LINE * caps * FOOT_LINES as f32,
+                    },
+                    ..kind_row("foot", text, "", PanelRowKind::Foot { warning })
+                },
+            )
+        };
+        // A sentence that fits is drawn whole over its lines, at most three.
+        let short = "Up and down move the ring; Enter acts.";
+        let texts = words_of(&foot(short, false));
+        assert_eq!(texts.join(" "), short);
+        assert!(texts.len() <= FOOT_LINES);
+        // A longer one is cut on its last line only, a refusal in the warning role.
+        let long = "Game master: the place is 40 m outside the terrain, whose edge is the nearest \
+                     valid place; move the ring there.";
+        let texts = words_of(&foot(long, true));
+        assert_eq!(texts.len(), FOOT_LINES, "{texts:?}");
+        assert!(
+            texts[..FOOT_LINES - 1]
+                .iter()
+                .all(|t| !t.ends_with('\u{2026}'))
+                && texts.last().is_some_and(|t| t.ends_with('\u{2026}')),
+            "{texts:?}"
+        );
+        assert!(long.starts_with(&texts[0]), "{}", texts[0]);
+    }
+
+    #[test]
+    fn a_side_s_swatch_and_a_row_s_cross_lie_inside_their_row() {
+        let caps = 11.9;
+        let row = Area {
+            x: 10.0,
+            y: 100.0,
+            w: 202.5,
+            h: CONTROL_LINE * caps,
+        };
+        let s = swatch(&row, caps);
+        assert!(
+            s.x >= row.x
+                && s.x + s.w <= row.x + row.w * 0.2
+                && s.y >= row.y
+                && s.y + s.h <= row.y + row.h
+                && (s.w - s.h).abs() < 0.01,
+            "{s:?}"
+        );
+        let b = cross_box(&row, caps);
+        assert!(
+            (b.x + b.w - (row.x + row.w - ROW_END * caps)).abs() < 0.01
+                && b.y >= row.y
+                && b.y + b.h <= row.y + row.h
+                && (b.w - b.h).abs() < 0.01,
+            "{b:?}"
+        );
+        // A cross beside a label that leaves room and under a long one; a side is one line.
+        assert_eq!(
+            control_lines(400.0, caps, "1. move to (12, -48)", "", &Control::Cross),
+            1
+        );
+        assert!(control_lines(row.w, caps, "1. move to (12, -48)", "", &Control::Cross) <= 2);
+        assert_eq!(
+            control_lines(60.0, caps, "1. move to (12, -48)", "", &Control::Cross),
+            2
+        );
+        let side = Control::Side {
+            hue: Hue::Friend,
+            outline: Outline::Round,
+        };
+        assert_eq!(control_lines(row.w, caps, "blue", "3 up, 1 down", &side), 1);
+        // Both take a click: a side selects its characters, a cross takes the order off.
+        assert!(Control::Cross.takes_click());
+        assert!(
+            Control::Side {
+                hue: Hue::Foe,
+                outline: Outline::Bar
+            }
+            .takes_click()
+        );
+        // Painted: the side's word and its count after its swatch, the order and its ×.
+        let side_row = PanelRow {
+            id: "row:0".into(),
+            area: row,
+            ..kind_row(
+                "row:0",
+                "blue",
+                "3 up, 1 down",
+                PanelRowKind::Control {
+                    focused: false,
+                    control: side,
+                },
+            )
+        };
+        let texts = words_of(&one_row(caps, side_row));
+        for word in ["blue", "3 up, 1 down"] {
+            assert!(texts.iter().any(|t| t == word), "{word:?}: {texts:?}");
+        }
+        let cross_row = PanelRow {
+            id: "row:0".into(),
+            area: row,
+            ..kind_row(
+                "row:0",
+                "1. move to (12, -48)",
+                "",
+                PanelRowKind::Control {
+                    focused: false,
+                    control: Control::Cross,
+                },
+            )
+        };
+        let texts = words_of(&one_row(caps, cross_row));
+        assert!(
+            texts.iter().any(|t| t == "1. move to (12, -48)")
+                && texts.iter().any(|t| t == "\u{d7}"),
+            "{texts:?}"
+        );
+    }
+
+    /// A side of a relation row as the sides panel gives it: the blue side, the red side, and
+    /// no side, each with its name, its short name and the badges' colour and outline.
+    fn marks() -> ([SideMark; 3], [(String, String); 3]) {
+        let mark = |name: &str, short: &str, index: usize| SideMark {
+            name: name.into(),
+            short: short.into(),
+            hue: Hue::of_side(index),
+            outline: Outline::of_side(index),
+        };
+        (
+            [
+                mark("blue", "blue", 0),
+                mark("red", "red", 1),
+                mark("no side", "none", 2),
+            ],
+            [
+                ("blue and no side".to_string(), "neutral".to_string()),
+                ("blue and red".to_string(), "enemies".to_string()),
+                ("red and no side".to_string(), "neutral".to_string()),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_relation_row_names_both_sides_whole_however_long_the_pair_is() {
+        let (marks, pairs) = marks();
+        let relations = [
+            Control::Relation {
+                first: marks[0].clone(),
+                second: marks[2].clone(),
+            },
+            Control::Relation {
+                first: marks[0].clone(),
+                second: marks[1].clone(),
+            },
+            Control::Relation {
+                first: marks[1].clone(),
+                second: marks[2].clone(),
+            },
+        ];
+        // The sides panel at 960 x 540 (its rows 202.5 inside its padding, capitals 11.88), at
+        // 640 x 360 (132.5 wide, capitals 9) and with a text twice as tall (batch19, 2026-12-19).
+        for (caps, width) in [(11.88f32, 202.5f32), (9.0, 132.5), (23.76, 202.5)] {
+            for ((pair, value), control) in pairs.iter().zip(&relations) {
+                let lines = control_lines(width, caps, pair, value, control);
+                assert!(
+                    (1..=2).contains(&lines),
+                    "{pair:?} at {caps}: {lines} lines"
+                );
+                let area = row_area(width, caps, lines);
+                let row = PanelRow {
+                    id: "row:0".into(),
+                    area,
+                    ..kind_row(
+                        "row:0",
+                        pair,
+                        value,
+                        PanelRowKind::Control {
+                            focused: false,
+                            control: control.clone(),
+                        },
+                    )
+                };
+                let texts = words_of(&one_row(caps, row));
+                // Nothing is cut: never "blue and n...".
+                assert!(
+                    texts.iter().all(|t| !t.contains('\u{2026}')),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // The pair is not drawn as the sentence the console says: the swatches part
+                // the names.
+                assert!(
+                    !texts.iter().any(|t| t.contains(" and ")),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // Both sides are named, by its name or by its short one, and the relation is
+                // whole.
+                let (first, second) = match control {
+                    Control::Relation { first, second } => (first, second),
+                    other => panic!("{other:?}"),
+                };
+                for mark in [first, second] {
+                    assert!(
+                        texts.iter().any(|t| t == &mark.name || t == &mark.short),
+                        "{pair:?} at {caps}: {:?} is not named; {texts:?}",
+                        mark.name
+                    );
+                }
+                assert!(
+                    texts.iter().any(|t| t == value),
+                    "{pair:?} at {caps}: {texts:?}"
+                );
+                // The swatches lie inside the row, the second after the first, apart.
+                let [a, b] = relation_swatches(&area, caps, value, first, second);
+                assert!(
+                    a.x >= area.x
+                        && a.y >= area.y
+                        && b.x + b.w <= area.x + area.w
+                        && b.y + b.h <= area.y + area.h
+                        && a.x + a.w < b.x
+                        && (a.y - b.y).abs() < 0.01
+                        && (a.w - a.h).abs() < 0.01
+                        && (b.w - b.h).abs() < 0.01,
+                    "{pair:?} at {caps}: {a:?} {b:?} in {area:?}"
+                );
+            }
+        }
+        // At 960 x 540 every pair is one line with both names in English; at 640 x 360 the
+        // long one takes no side's short name to stay one line.
+        let (caps, width) = (11.88f32, 202.5f32);
+        for (value, control) in [("neutral", &relations[0]), ("enemies", &relations[1])] {
+            let (first, second) = match control {
+                Control::Relation { first, second } => (first, second),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(
+                relation_layout(width, caps, value, first, second),
+                RelationLayout {
+                    lines: 1,
+                    short: false
+                },
+                "{value}"
+            );
+        }
+        let (first, second) = match &relations[0] {
+            Control::Relation { first, second } => (first, second),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            relation_layout(132.5, 9.0, "neutral", first, second),
+            RelationLayout {
+                lines: 1,
+                short: true
+            }
+        );
+        // In Flemish Dutch no side's name is long: at 960 x 540 the pair takes its short word
+        // to stay one line.
+        let blauw = SideMark {
+            name: "blauw".into(),
+            short: "blauw".into(),
+            hue: Hue::of_side(0),
+            outline: Outline::of_side(0),
+        };
+        let geen_kant = SideMark {
+            name: "geen kant".into(),
+            short: "geen".into(),
+            hue: Hue::of_side(2),
+            outline: Outline::of_side(2),
+        };
+        assert_eq!(
+            relation_layout(width, caps, "neutraal", &blauw, &geen_kant),
+            RelationLayout {
+                lines: 1,
+                short: true
+            }
+        );
+        assert_eq!(
+            relation_layout(width, caps, "vijanden", &blauw, &marks[1]),
+            RelationLayout {
+                lines: 1,
+                short: false
+            }
+        );
+        // A relation takes no click.
+        assert!(!relations[0].takes_click());
+    }
+
+    /// A relation row `width` wide with `lines` lines.
+    fn row_area(width: f32, caps: f32, lines: usize) -> Area {
+        Area {
+            x: 10.0,
+            y: 100.0,
+            w: width,
+            h: CONTROL_LINE * caps * lines as f32,
+        }
     }
 }

@@ -1,14 +1,16 @@
 //! Steering from the window: the state and the handlers of what the game master directs with
 //! the mouse and a few keys on top of the selection and the plain orders: orders that wait
 //! (Shift), the waypoints drawn, dragged and taken off ([`crate::waypoints`]), groups, and the
-//! two panels of rows, the inspector ([`crate::attributes`]) and the world panel
-//! ([`crate::world_panel`]). Every change is a command of the engine, sent as an agent would.
+//! three panels of rows, the inspector ([`crate::attributes`]), the world panel
+//! ([`crate::world_panel`]) and the sides panel ([`crate::sides`]). Every change is a command
+//! of the engine, sent as an agent would.
 
-use crate::attributes::{self, Act, FORMATION_TAG_PREFIX, Row, tagged};
+use crate::attributes::{self, Act, FORMATION_TAG_PREFIX, Row, side_of, tagged};
 use crate::controls::Command;
 use crate::orders::Formation;
+use crate::sides;
 use crate::waypoints::{self, Chain, GROUP_VIEW_HEIGHT_M, Group};
-use crate::world_panel;
+use crate::world_panel::{self, QuickMove};
 use crate::{Ctx, Gm, PANEL_REFRESH_S};
 use gamecraft_engine::controls::Input;
 use gamecraft_math::DVec3;
@@ -29,8 +31,10 @@ pub enum Panel {
     Closed,
     /// The selection's attributes.
     Inspector,
-    /// The time, the weather, the objectives and the timers.
+    /// The time, the weather, the objectives and the timers, and the pack's quick moves.
     World,
+    /// The sides of the world, their counts and how they stand to each other.
+    Sides,
 }
 
 impl Panel {
@@ -40,6 +44,8 @@ impl Panel {
             Panel::Closed => Panel::Inspector,
             Panel::Inspector => Panel::World,
             Panel::World => Panel::Closed,
+            // Not in the key's cycle: its segment of the head opens it.
+            Panel::Sides => Panel::Closed,
         }
     }
 
@@ -49,6 +55,7 @@ impl Panel {
             Panel::Closed => "no panel",
             Panel::Inspector => "the inspector",
             Panel::World => "the world panel",
+            Panel::Sides => "the sides panel",
         }
     }
 }
@@ -81,6 +88,8 @@ pub(crate) struct Direct {
     read_at_s: Option<f64>,
     /// The fields of every component type (`component.list`), read once; empty until then.
     specs: crate::attributes::Specs,
+    /// The quick moves of the pack's `menus/game-master.json`, read once (`None` until then).
+    moves: Option<Vec<QuickMove>>,
 }
 
 impl Direct {
@@ -143,22 +152,38 @@ impl Gm {
             .then_some(self.direct.above_m)
     }
 
+    /// The side of the character the window plays, as [`side_of`] names it (`none` for none);
+    /// `None` while the window plays no character. The sides panel lists it first, as the
+    /// badges colour it first.
+    pub(crate) fn players_side(&self, world: &World) -> Option<String> {
+        world.entity(self.side_player?).map(side_of)
+    }
+
     /// The rows of the open panel, for `world`, in English (the console's and the page
     /// corner's text).
     pub fn panel_rows(&self, world: &World) -> Vec<Row> {
-        match self.direct.panel {
+        let player_side = self.players_side(world);
+        let mut rows = match self.direct.panel {
             Panel::Closed => Vec::new(),
             Panel::Inspector => {
                 attributes::rows(world, self.selection.as_slice(), &self.direct.teams)
             }
             Panel::World => world_panel::rows(&self.direct.overview),
+            Panel::Sides => sides::rows(&self.direct.overview, player_side.as_deref()),
+        };
+        if self.direct.panel == Panel::World {
+            rows.extend(world_panel::quick_rows(
+                self.direct.moves.as_deref().unwrap_or(&[]),
+                &attributes::english(),
+            ));
         }
+        rows
     }
 
     /// The rows of the open panel in the language `texts` gives, each with its control: the
     /// screen lays them out as controls and sends what they say.
     pub(crate) fn panel_controls(&self, world: &World, texts: &dyn Translate) -> Vec<Row> {
-        match self.direct.panel {
+        let mut rows = match self.direct.panel {
             Panel::Closed => Vec::new(),
             Panel::Inspector => attributes::controls(
                 world,
@@ -168,7 +193,18 @@ impl Gm {
                 texts,
             ),
             Panel::World => world_panel::controls(&self.direct.overview, texts),
+            Panel::Sides => {
+                let player_side = self.players_side(world);
+                sides::controls(&self.direct.overview, player_side.as_deref(), texts)
+            }
+        };
+        if self.direct.panel == Panel::World {
+            rows.extend(world_panel::quick_rows(
+                self.direct.moves.as_deref().unwrap_or(&[]),
+                texts,
+            ));
         }
+        rows
     }
 
     /// The chains of waypoints drawn: the orders of the selected characters.
@@ -266,6 +302,20 @@ impl Gm {
         let world = ctx.session.current_world();
         self.direct.groups =
             waypoints::groups(world.entities().filter(|e| e.character().is_some()));
+        // The pack's quick moves of the world panel, once: the buttons of its game master
+        // menu. A project without one has none; a menu that is not one gives none too.
+        if self.direct.moves.is_none() {
+            self.direct.moves = Some(
+                ctx.session
+                    .run("menu.get", &json!({"id": world_panel::MENU_ID}))
+                    .ok()
+                    .map(|menu| {
+                        let texts = ctx.session.texts();
+                        world_panel::quick_moves(&menu, &texts)
+                    })
+                    .unwrap_or_default(),
+            );
+        }
     }
 
     /// The overlay lines of the waypoints. A group is no line of the mode's: it is a badge
@@ -308,6 +358,9 @@ impl Gm {
             Panel::World => {
                 lines.push("World (up/down choose a row, left/right change it, Enter acts):".into())
             }
+            Panel::Sides => lines.push(
+                "Sides (up/down choose a row; a click on a side selects its characters):".into(),
+            ),
         }
         let chosen = self.direct.row.min(rows.len().saturating_sub(1));
         for (i, row) in rows.iter().enumerate() {
@@ -326,6 +379,9 @@ impl Gm {
                 self.direct.read_at_s = None;
                 self.tell(format!("Game master: {}.", self.direct.panel.said()));
             }
+            Command::PanelInspector => self.toggle_panel(Panel::Inspector),
+            Command::PanelWorld => self.toggle_panel(Panel::World),
+            Command::PanelSides => self.toggle_panel(Panel::Sides),
             Command::Group => self.group_key(ctx),
             Command::ListUp if open => self.direct.row = self.direct.row.saturating_sub(1),
             Command::ListDown if open => {
@@ -345,7 +401,7 @@ impl Gm {
                 match (row, act) {
                     (Some(row), Some(Act { command, params })) => {
                         let label = row.label.clone();
-                        self.send(command, params, ctx, move || label);
+                        self.send(&command, params, ctx, move || label);
                         // What the rows say is read again at once.
                         self.read_world(ctx);
                         self.read_panel(ctx);
@@ -361,6 +417,18 @@ impl Gm {
             _ => return false,
         }
         true
+    }
+
+    /// One panel of the left opens, or closes when it is the one open: the head's segment
+    /// and its key. The keys panel gives way to it, as to any panel.
+    fn toggle_panel(&mut self, panel: Panel) {
+        let next = if self.direct.panel == panel {
+            Panel::Closed
+        } else {
+            panel
+        };
+        self.set_panel(next);
+        self.tell(format!("Game master: {}.", self.direct.panel.said()));
     }
 
     /// The group key: the selected characters become a new group, or leave the one they all

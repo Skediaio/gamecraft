@@ -2,6 +2,7 @@
 //! workspace's own checks, the AppImage of a release and the export of a game.
 
 mod appimage;
+mod docs;
 mod export;
 mod gpu_tests;
 mod layers;

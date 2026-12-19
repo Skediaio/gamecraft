@@ -96,6 +96,7 @@ binary_id(=gamecraft::gm_controls_pictures) |
 binary_id(=gamecraft::gm_direct_pictures) |
 binary_id(=gamecraft::gm_frame_pictures) |
 binary_id(=gamecraft::gm_orders_pictures) |
+binary_id(=gamecraft::gm_panels_pictures) |
 binary_id(=gamecraft::gm_placing_pictures) |
 binary_id(=gamecraft::gm_pictures) |
 binary_id(=gamecraft::net_pictures) |

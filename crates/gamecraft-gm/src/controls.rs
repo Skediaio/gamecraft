@@ -66,6 +66,12 @@ pub mod actions {
     pub const HELP: &str = "gm_help";
     /// Show or hide the badges over the characters.
     pub const BADGES: &str = "gm_badges";
+    /// The inspector panel, open or closed.
+    pub const PANEL_INSPECTOR: &str = "gm_panel_inspector";
+    /// The world panel, open or closed.
+    pub const PANEL_WORLD: &str = "gm_panel_world";
+    /// The sides panel, open or closed.
+    pub const PANEL_SIDES: &str = "gm_panel_sides";
 }
 
 /// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
@@ -114,6 +120,12 @@ pub enum Command {
     Help,
     /// The badges, shown or hidden.
     Badges,
+    /// The inspector panel, open or closed.
+    PanelInspector,
+    /// The world panel, open or closed.
+    PanelWorld,
+    /// The sides panel, open or closed.
+    PanelSides,
 }
 
 impl Command {
@@ -140,6 +152,9 @@ impl Command {
         Command::Group,
         Command::Help,
         Command::Badges,
+        Command::PanelInspector,
+        Command::PanelWorld,
+        Command::PanelSides,
     ];
 
     /// The id of the action that fires this command.
@@ -166,6 +181,9 @@ impl Command {
             Command::Group => actions::GROUP,
             Command::Help => actions::HELP,
             Command::Badges => actions::BADGES,
+            Command::PanelInspector => actions::PANEL_INSPECTOR,
+            Command::PanelWorld => actions::PANEL_WORLD,
+            Command::PanelSides => actions::PANEL_SIDES,
         }
     }
 
@@ -201,6 +219,7 @@ impl Command {
 /// | `gm_group` | `KeyC` |
 /// | `gm_help` | nothing by default: the chips' last chip opens the keys panel |
 /// | `gm_badges` | nothing by default: the chips' `badges` chip hides and shows them |
+/// | `gm_panel_inspector`, `gm_panel_world`, `gm_panel_sides` | nothing by default: a segment of the left panel's head opens each |
 ///
 /// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
 /// conflict while the mode is on: both act, and nothing comes of `interact` while the
