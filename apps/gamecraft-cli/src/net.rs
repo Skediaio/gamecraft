@@ -250,12 +250,14 @@ fn take_notes(
     }
 }
 
-/// `gamecraft-cli serve --relay [--net ADDR] [--seats N] [--start-wait N] [--delay N]
-/// [--jitter N] [--loss P] [--dup P] [--ticks N]`: the server process as a relay of a session
-/// of peers (`docs/design/rollback.md`, *The relay*). It binds `addr` (any free port of
-/// 127.0.0.1 by default), checks each peer's hello, starts the session, forwards the peers'
-/// packets (with the faults given, to try the rollback against latency and loss) and hands a
-/// late joiner the records of the confirmed ticks. It simulates nothing. The address is said
+/// `gamecraft-cli serve --relay --world WORLD [--net ADDR] [--seats N] [--start-wait N]
+/// [--delay N] [--jitter N] [--loss P] [--dup P] [--ticks N]`: the server process as a relay
+/// of a session of peers (`docs/design/rollback.md`, *The relay*). It binds `addr` (any free
+/// port of 127.0.0.1 by default), checks each peer's hello against the world, starts the
+/// session, forwards the peers' packets (with the faults given, to try the rollback against
+/// latency and loss) and hands a late joiner the records of the confirmed ticks. It simulates
+/// nothing; the world is read for its fingerprint only, so that a peer of another world is
+/// refused before it is seated, whichever hello comes first (2026-12-19). The address is said
 /// on standard error first, then one line per event; with `ticks` its `net.state` is printed
 /// as JSON when it stops, else it relays until it is killed.
 pub fn relay(a: &Args) -> Res {
@@ -297,12 +299,32 @@ pub fn relay(a: &Args) -> Res {
             })?),
         };
     let addr = a.value("--net")?.unwrap_or("127.0.0.1:0");
-    let mut relay = gamecraft_net::Relay::bind(addr, seats)
+    // The world the session plays: the relay keeps another one out from the first connection
+    // on, so it must know it (the same file every peer opens with `--file`).
+    let world_file = a.value("--world")?.ok_or_else(|| {
+        CliError::Usage(
+            "name the world the session plays with --world WORLD: the relay refuses a peer of \
+             another world before it is seated, so it is told the world (the file every peer \
+             opens)"
+                .into(),
+        )
+    })?;
+    let world = crate::commands::opened(world_file, None, a.value("--pack")?)
+        .map_err(|e| match e {
+            CliError::Usage(why) => CliError::Usage(why),
+            other => other,
+        })?
+        .session()
+        .document()
+        .clone();
+    let mut relay = gamecraft_net::Relay::bind(addr, seats, &world)
         .map_err(|e| CliError::Failed(format!("cannot relay on {addr}: {e}")))?;
     relay.faults(profile);
     relay.start_wait(start_wait);
     crate::say!(
-        "gamecraft-cli: relaying a session of {seats} peers on {}",
+        "gamecraft-cli: relaying a session of {seats} peers over `{}` ({:016x}) on {}",
+        world.name,
+        gamecraft_net::fingerprint(&world),
         relay.url()
     );
     let started = Instant::now();
@@ -358,7 +380,8 @@ impl NetBackend for PeerHandle {
             }
             (false, "net.host") => Err(
                 "this host has no listening socket of its own for clients: `gamecraft-cli serve \
-                 --net ADDR` serves a world, `gamecraft-cli serve --relay` relays a session of \
+                 --net ADDR` serves a world, `gamecraft-cli serve --relay --world WORLD` relays \
+                 a session of \
                  peers, and this host joins one with net.join"
                     .to_string(),
             ),

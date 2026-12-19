@@ -5,11 +5,18 @@
 //! simulates and reads no record: the world is every peer's own, the inputs travel between
 //! them, and the relay is the post.
 //!
-//! What it does besides forwarding is the session's **handshake** and its **start**. Every
-//! connection is told at once what session the relay seats ([`Message::Relay`]); a peer
-//! answers with a [`Message::Hello`] that states the engine build, the world's fingerprint,
-//! its seat, the peers count and the input delay; the first hello is the session's, and one
-//! that differs is [`Message::Refused`] with a sentence naming what differs. The session
+//! What it does besides forwarding is the session's **handshake** and its **start**. The
+//! relay is told the world the session plays when it is bound ([`Relay::bind`]): every
+//! connection is told at once what session the relay seats ([`Message::Relay`]), the world's
+//! fingerprint from the first connection on, so that a peer of another world ends before it
+//! says hello; a peer answers with a [`Message::Hello`] that states the engine build, the
+//! world's fingerprint, its seat, the peers count and the input delay. The world's
+//! fingerprint is compared with every hello **before it is seated**, the first too: whatever
+//! order the hellos come in (on a slow, loaded machine another peer's hello can be the first
+//! the relay takes: CI run 50486896804, 2026-12-19), a peer of another world is
+//! [`Message::Refused`] and never plays. The first hello is the session's for the input delay
+//! and the engine build, and one that differs is refused with a sentence naming what differs.
+//! The session
 //! **starts** when every seat is taken, or [`START_WAIT_TICKS`] after the first hello with
 //! the seats that are there ([`Relay::start_wait`]; a connection that said no hello yet
 //! holds the start for as long as its hello may come); the seats absent at the start are
@@ -28,7 +35,7 @@ use std::collections::BTreeMap;
 
 use gamecraft_engine::rollback::{ConfirmedHash, PeerPacket, TickInputs};
 use gamecraft_engine::rollback::{MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS};
-use gamecraft_world::EntityId;
+use gamecraft_world::{EntityId, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,8 +67,9 @@ pub struct Other {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
-    /// The relay to a new connection, first of all: the session it seats. `None` for the
-    /// fingerprint and the engine until the first hello said them.
+    /// The relay to a new connection, first of all: the session it seats: the world's
+    /// fingerprint (a relay told no world, before 2026-12-19, said `None` until the first
+    /// hello), and the engine build once a hello said it.
     Relay {
         seats: u8,
         input_delay_ticks: u8,
@@ -216,21 +224,20 @@ enum Taken {
     OutOfTurn(String),
 }
 
-/// A peer's hello, as the relay took it.
+/// A peer's hello, as the relay took it (its world was the relay's: [`Relay::check_hello`]).
 struct Hello {
     seat: u8,
     engine: String,
-    fingerprint: u64,
     input_delay_ticks: u8,
     entities: Option<Vec<EntityId>>,
     name: String,
 }
 
-/// What the session is, as the first hello said it.
+/// What the session is, as the first hello said it: the world is the relay's own
+/// ([`Relay`]'s `world`), said when it was bound.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Card {
     input_delay_ticks: u8,
-    fingerprint: u64,
     engine: String,
 }
 
@@ -273,6 +280,10 @@ pub struct RelayStats {
 pub struct Relay {
     listener: Listener,
     seats: u8,
+    /// The fingerprint of the world the session plays, as the relay was told it: every hello
+    /// is compared with it before it is seated, the first too, and every connection is told
+    /// it at once.
+    world: u64,
     faults: Profile,
     start_wait: u64,
     pending: Vec<Pending>,
@@ -303,10 +314,13 @@ impl std::fmt::Debug for Relay {
 }
 
 impl Relay {
-    /// Relays a session of `seats` peers (2 to 4) on `addr` (`127.0.0.1:7000`, or
-    /// `127.0.0.1:0` for any free port, then [`Relay::url`] names it). The packets are
+    /// Relays a session of `seats` peers (2 to 4) over the world `world` on `addr`
+    /// (`127.0.0.1:7000`, or `127.0.0.1:0` for any free port, then [`Relay::url`] names it).
+    /// The relay simulates nothing, but it is told the world so that it keeps another one
+    /// out: every connection is told the world's fingerprint at once, and a hello of another
+    /// world is refused before it is seated, whichever hello comes first. The packets are
     /// forwarded as they come until [`Relay::faults`] says otherwise.
-    pub fn bind(addr: &str, seats: u8) -> Result<Relay, NetError> {
+    pub fn bind(addr: &str, seats: u8, world: &World) -> Result<Relay, NetError> {
         if !(MIN_PEERS..=MAX_PEERS).contains(&usize::from(seats)) {
             return Err(NetError::Config {
                 field: "seats",
@@ -322,6 +336,7 @@ impl Relay {
         Ok(Relay {
             listener,
             seats,
+            world: crate::fingerprint(world),
             faults: Profile::default(),
             start_wait: START_WAIT_TICKS,
             pending: Vec::new(),
@@ -409,7 +424,8 @@ impl Relay {
         events
     }
 
-    /// The relay's card: the first frame of every connection.
+    /// The relay's card: the first frame of every connection. It names the world from the
+    /// first connection on, and the input delay and the engine build once a hello said them.
     fn card(&self) -> Message {
         Message::Relay {
             seats: self.seats,
@@ -419,7 +435,7 @@ impl Relay {
                 .map_or(gamecraft_engine::rollback::INPUT_DELAY_TICKS, |card| {
                     card.input_delay_ticks
                 }),
-            fingerprint: self.session.as_ref().map(|card| card.fingerprint),
+            fingerprint: Some(self.world),
             engine: self.session.as_ref().map(|card| card.engine.clone()),
             started: self.started.is_some(),
         }
@@ -449,7 +465,7 @@ impl Relay {
             "url": self.url(),
             "seats": self.seats,
             "input_delay_ticks": self.session.as_ref().map(|card| card.input_delay_ticks),
-            "fingerprint": self.session.as_ref().map(|card| format!("{:016x}", card.fingerprint)),
+            "fingerprint": format!("{:016x}", self.world),
             "engine": self.session.as_ref().map(|card| card.engine.clone()),
             "started": self.started.is_some(),
             "start_tick": self.started,
@@ -518,7 +534,6 @@ impl Relay {
                         checked.map(|()| Hello {
                             seat,
                             engine,
-                            fingerprint,
                             input_delay_ticks,
                             entities,
                             name,
@@ -591,19 +606,20 @@ impl Relay {
                  {MAX_INPUT_DELAY_TICKS}"
             ));
         }
+        // Before any seat, and whatever hello came first: the world is the relay's own.
+        if self.world != fingerprint {
+            return Err(format!(
+                "the world differs: the session's fingerprint is {:016x} and the peer's \
+                 is {fingerprint:016x}; open the same world",
+                self.world
+            ));
+        }
         if let Some(card) = &self.session {
             if card.input_delay_ticks != input_delay_ticks {
                 return Err(format!(
                     "the session's input delay is {} ticks and the peer's is \
                      {input_delay_ticks}: the delay must be the same on every peer",
                     card.input_delay_ticks
-                ));
-            }
-            if card.fingerprint != fingerprint {
-                return Err(format!(
-                    "the world differs: the session's fingerprint is {:016x} and the peer's \
-                     is {fingerprint:016x}; open the same world",
-                    card.fingerprint
                 ));
             }
             if card.engine != engine {
@@ -643,7 +659,6 @@ impl Relay {
         let Hello {
             seat,
             engine,
-            fingerprint,
             input_delay_ticks,
             entities,
             name,
@@ -651,7 +666,6 @@ impl Relay {
         if self.session.is_none() {
             self.session = Some(Card {
                 input_delay_ticks,
-                fingerprint,
                 engine,
             });
             self.first_hello = Some(now);
@@ -993,9 +1007,9 @@ impl Relay {
 /// What a connection is told whose first frame is not a message.
 const NOT_A_RELAY_MESSAGE: &str = "this is a relay for a session of peers, not a server: its \
                                    first frame must be a peer's hello (net.join {url, seat, \
-                                   peers}; `gamecraft-cli serve --relay` runs a relay); a \
-                                   server's session is served with `serve --net` and joined \
-                                   with net.join {url} without `peers`";
+                                   peers}; `gamecraft-cli serve --relay --world WORLD` runs a \
+                                   relay); a server's session is served with `serve --net` and \
+                                   joined with net.join {url} without `peers`";
 
 #[cfg(test)]
 mod tests {
@@ -1130,7 +1144,8 @@ mod tests {
 
     #[test]
     fn a_relay_on_any_free_port_names_its_address_and_refuses_a_bad_seat_count() {
-        let relay = Relay::bind("127.0.0.1:0", 3).expect("a relay");
+        let world = World::new("relay-unit", 7);
+        let relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
         assert!(
             relay.url().starts_with("ws://127.0.0.1:"),
             "{}",
@@ -1142,7 +1157,51 @@ mod tests {
         assert_eq!(state["role"], "relay");
         assert_eq!(state["seats"], 3);
         assert_eq!(state["peers"][2]["state"], "absent");
-        let error = Relay::bind("127.0.0.1:0", 1).expect_err("one seat");
+        let error = Relay::bind("127.0.0.1:0", 1, &world).expect_err("one seat");
         assert!(error.to_string().contains("`seats` is 1"), "{error}");
+    }
+
+    /// The world is the relay's from the moment it is bound: its card names the fingerprint
+    /// before any hello, and a hello of another world is refused before it is seated, the
+    /// first hello too (CI run 50486896804: the stranger's hello came first).
+    #[test]
+    fn the_world_is_the_relays_before_any_hello_and_a_strangers_is_refused_first() {
+        let world = World::new("relay-unit", 7);
+        let mut other = World::new("relay-unit", 7);
+        other.name = "another-world".into();
+        let relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        match relay.card() {
+            Message::Relay {
+                fingerprint: Some(card),
+                engine: None,
+                ..
+            } => assert_eq!(card, crate::fingerprint(&world)),
+            other => panic!("the card names the world's fingerprint before any hello: {other:?}"),
+        }
+        assert_eq!(
+            relay.state_json()["fingerprint"],
+            format!("{:016x}", crate::fingerprint(&world))
+        );
+        // A hello of another world is refused before it is seated, with nothing seated yet.
+        let error = relay
+            .check_hello(
+                1,
+                3,
+                2,
+                crate::fingerprint(&other),
+                "gamecraft 0.1.0",
+                "stranger",
+            )
+            .expect_err("another world");
+        assert!(
+            error.contains("the world differs") && error.contains("open the same world"),
+            "{error}"
+        );
+        assert!(relay.peers.is_empty() && relay.session.is_none());
+        // The world's hello is one of the session.
+        let fingerprint = crate::fingerprint(&world);
+        relay
+            .check_hello(1, 3, 2, fingerprint, "gamecraft 0.1.0", "ana")
+            .expect("the world's peer");
     }
 }

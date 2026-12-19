@@ -144,10 +144,11 @@ struct Relay {
 }
 
 impl Relay {
-    /// Starts `serve --relay` with `args` on any free port, and reads its address.
-    fn start(args: &[&str]) -> Relay {
+    /// Starts `serve --relay --world FILE` with `args` on any free port, and reads its
+    /// address.
+    fn start(file: &str, args: &[&str]) -> Relay {
         let mut child = Command::new(BIN)
-            .args(["serve", "--relay", "--net", "127.0.0.1:0"])
+            .args(["serve", "--relay", "--world", file, "--net", "127.0.0.1:0"])
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -217,9 +218,12 @@ fn two_peers_play_the_seesaw_over_a_lossy_relay_to_the_pinned_hash() {
     let script_b = temp.write("b.json", &script('b', bob));
     // Every forwarded frame takes three to five ticks, a tenth is lost and a fiftieth comes
     // twice: the records of a peer come late, the others predict them and step again.
-    let relay = Relay::start(&[
-        "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
-    ]);
+    let relay = Relay::start(
+        file.to_str().unwrap(),
+        &[
+            "--delay", "3", "--jitter", "2", "--loss", "100", "--dup", "20",
+        ],
+    );
     let a = peer(
         &relay,
         file.to_str().unwrap(),
@@ -305,9 +309,10 @@ fn a_peer_of_another_world_or_peers_count_is_refused_naming_what_differs() {
     let mut other = world.clone();
     other.name = "another-world".into();
     let other = temp.write("other.gamecraft", &other.to_json().unwrap());
-    let relay = Relay::start(&[]);
-    // The peer that opens the session says hello first: its world is the session's. It waits
-    // for the second seat, and gives up after 400 frames (nobody comes).
+    let relay = Relay::start(file.to_str().unwrap(), &[]);
+    // The relay is told the world, so the stranger is refused whichever hello comes first;
+    // here the opener says hello first. It waits for the second seat, and gives up after
+    // 400 frames (nobody comes).
     let opener = peer(
         &relay,
         file.to_str().unwrap(),
@@ -402,7 +407,19 @@ fn a_peer_of_another_world_or_peers_count_is_refused_naming_what_differs() {
 
 #[test]
 fn a_relay_that_stops_prints_its_state() {
-    let ran = run(&["serve", "--relay", "--net", "127.0.0.1:0", "--ticks", "5"]);
+    let temp = Temp::new("net-relay-state");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let ran = run(&[
+        "serve",
+        "--relay",
+        "--world",
+        file.to_str().unwrap(),
+        "--net",
+        "127.0.0.1:0",
+        "--ticks",
+        "5",
+    ]);
     assert!(ran.code == 0, "{}", ran.err);
     let state: Value =
         serde_json::from_str(ran.out.trim()).unwrap_or_else(|e| panic!("`{}`: {e}", ran.out));
@@ -410,6 +427,71 @@ fn a_relay_that_stops_prints_its_state() {
     assert_eq!(state["seats"], 2, "{state}");
     assert_eq!(state["started"], false, "{state}");
     assert!(ran.err.contains("ws://127.0.0.1:"), "{}", ran.err);
+    // Without --world the relay does not start: it must know the world it keeps others out
+    // for.
+    let ran = run(&["serve", "--relay", "--net", "127.0.0.1:0", "--ticks", "5"]);
+    assert!(ran.code != 0, "{}", ran.out);
+    assert!(
+        ran.err
+            .contains("name the world the session plays with --world WORLD"),
+        "{}",
+        ran.err
+    );
+}
+
+/// A stranger at the relay before any peer of the world came (CI run 50486896804: on a slow,
+/// loaded runner the stranger's hello was the first the relay took): it is refused all the
+/// same, naming the world, and never steps. Before the relay was told the world, the first
+/// hello was the session's and the stranger opened it.
+#[test]
+fn a_stranger_whose_hello_is_the_first_is_refused_by_the_relay_told_the_world() {
+    let temp = Temp::new("net-relay-stranger-first");
+    let (world, _, _) = seesaw_world();
+    let file = temp.write("seesaw.gamecraft", &world.to_json().unwrap());
+    let mut other = world.clone();
+    other.name = "another-world".into();
+    let other = temp.write("other.gamecraft", &other.to_json().unwrap());
+    let relay = Relay::start(file.to_str().unwrap(), &["--start-wait", "60"]);
+    // No peer of the world is there: the stranger's hello is the relay's first.
+    let stranger = peer(
+        &relay,
+        other.to_str().unwrap(),
+        "1",
+        &["--ticks", "300", "--settle", "600", "--walk", "90"],
+    );
+    let (stranger, said, ok) = report(stranger);
+    assert!(
+        !ok,
+        "a peer of another world was not refused: {stranger}\n{said}"
+    );
+    assert!(
+        stranger["ended"]
+            .as_str()
+            .unwrap_or("")
+            .contains("the world differs"),
+        "{}",
+        stranger["ended"]
+    );
+    assert!(
+        stranger["net"]["tick"].as_u64().unwrap_or(999) < 60,
+        "the stranger played: {stranger}"
+    );
+    // The stranger ended on the relay's card, before it said hello; the relay sees the
+    // connection go without a hello and says so, and nothing started.
+    let mut log = relay.log.text();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !log.contains("was refused: it left before its hello") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the relay did not say the stranger left within 5 s: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        log = relay.log.text();
+    }
+    assert!(
+        !log.contains("was seated") && !log.contains("The session starts"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -439,18 +521,21 @@ fn a_late_joiner_replays_the_confirmed_ticks_and_ends_on_the_others_hash() {
     }
     let file = temp.write("walkers.gamecraft", &world.to_json().unwrap());
     // The session starts a second and a half after the first hello with whoever is there.
-    let relay = Relay::start(&[
-        "--seats",
-        "3",
-        "--start-wait",
-        "90",
-        "--delay",
-        "2",
-        "--jitter",
-        "1",
-        "--loss",
-        "50",
-    ]);
+    let relay = Relay::start(
+        file.to_str().unwrap(),
+        &[
+            "--seats",
+            "3",
+            "--start-wait",
+            "90",
+            "--delay",
+            "2",
+            "--jitter",
+            "1",
+            "--loss",
+            "50",
+        ],
+    );
     let join = |seat: &str, yaw: &str| {
         Command::new(BIN)
             .args([

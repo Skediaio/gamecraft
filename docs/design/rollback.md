@@ -435,15 +435,24 @@ compact packet, the picture over a rollback, and a game on the mode (no pack use
 ## As built over sockets (2026-12-19)
 
 **A relay seats peers.** `crates/gamecraft-net/src/relay.rs`: the server process in the role
-of a relay (`gamecraft-cli serve --relay`), which simulates nothing. A browser's page cannot
-accept a connection, so peers do not meet each other: each connects to the relay, whose
-card (the HTTP upgrade's answer) says the session's fingerprint, input delay and number of
-peers, so a peer of another world ends before it says hello. The first frame of a connection
-is its hello (the engine, the fingerprint, the seat asked for, the peers, the delay, the
-characters it plays and its name); the relay seats it, tells the others (`Joined`), and starts
-the session when every seat is taken or `START_WAIT_TICKS` (600) passed since the first hello,
-holding the start while a connection that said no hello yet may still say it
-(`HELLO_WAIT_TICKS`). A hello of another world, build, delay or number of peers, a taken seat
+of a relay (`gamecraft-cli serve --relay --world WORLD`), which simulates nothing and is told
+the world the session plays (the file every peer opens; it reads the fingerprint only). A
+browser's page cannot accept a connection, so peers do not meet each other: each connects to
+the relay, whose card (the HTTP upgrade's answer) says the world's fingerprint from the first
+connection on and the input delay and number of peers, so a peer of another world ends before
+it says hello. The first frame of a connection is its hello (the engine, the fingerprint, the
+seat asked for, the peers, the delay, the characters it plays and its name); the relay seats
+it, tells the others (`Joined`), and starts the session when every seat is taken or
+`START_WAIT_TICKS` (600) passed since the first hello, holding the start while a connection
+that said no hello yet may still say it (`HELLO_WAIT_TICKS`). **The world is checked twice,
+in no order:** the fingerprint of every hello is compared with the relay's *before it is
+seated, the first hello too*, and a peer checks the card before it says hello. Until
+2026-12-19 the first hello taken was the session's, and on a slow, loaded machine another
+peer's hello can be the first the relay takes (GitHub's quick-tests, run 50486896804: a
+stranger of another world opened the session, the right peers were refused and it ran to
+tick 300; 14 of 50 runs with the test pinned to two cores under load). The first hello is the
+session's for the input delay and the engine build only. A hello of another world, build,
+delay or number of peers, a taken seat
 or a blank name is refused with a sentence, and a connection that is no peer's (a server
 client's, garbage) is refused and counted. A seated peer that says hello again, or sends a
 frame that is no message, is refused with a sentence and told left to the others, as a peer
@@ -470,8 +479,8 @@ hash `138825fe3854d3c8` (`crates/gamecraft-net/tests/relay.rs`,
 **The commands.** `net.open {relay, name}` and `net.join {url, seat, peers, name}` make a
 relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` and
 `net.peer.*` are refused, since the relay carries the packets and says who joined.
-`net.state` and `net.profile` answer with the peer's session. The CLI has `serve --relay`,
-and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`, `--script` or
-`--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
+`net.state` and `net.profile` answer with the peer's session. The CLI has `serve --relay
+--world WORLD`, and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`,
+`--script` or `--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs
