@@ -106,9 +106,11 @@ const SWATCH_GAP: f32 = 0.25;
 const SIDE_GAP: f32 = 0.4;
 const RELATION_GAP: f32 = 0.4;
 /// How tall the capitals of a relation row's segments are, as a share of its row's: a
-/// relation's segments are drawn smaller than a segmented control's, so that the three of the
-/// sides panel (friends, neutral, enemies) share one line where a segmented control's would
-/// wrap.
+/// relation's chips are drawn smaller than a segmented control's, so that the three of the
+/// sides panel (friends, neutral, enemies) share one line where a segmented control's wrap
+/// (at 960 x 540 "enemies" took a line of its own, batch20). The least share at which the
+/// words are still nine pixels at 960 x 540 (11.88 x 0.8 = 9.5), and at which the three fit
+/// one line of the 132.5 the row is wide at 640 x 360.
 pub const RELATION_CAPS: f32 = 0.8;
 
 /// What a row of a panel is.
@@ -254,9 +256,9 @@ pub enum Control {
     /// the two sides, each a swatch of its colour in the shape of its outline and its name
     /// ([`SideMark`]), their short names where the pair is long and never cut, with the row's
     /// `detail` at its right where there is room; the segments of a segmented control sit under
-    /// it from the second line on, as many lines as they need ([`relation_segments`]). With no
-    /// segments (a pair with no side, which has no relation to set) it is the label line alone,
-    /// and nothing to click.
+    /// it from the second line on, as many lines as they need, drawn smaller than a segmented
+    /// control's ([`RELATION_CAPS`], [`relation_segments`]). With no segments (a pair with no
+    /// side, which has no relation to set) it is the label line alone, and nothing to click.
     Relation {
         /// The first side.
         first: SideMark,
@@ -315,11 +317,15 @@ impl Control {
     /// control's ([`segments`]), a relation's, drawn smaller ([`relation_segments`]); none for
     /// every other control. The mode hit-tests the very rectangles [`paint`] draws.
     pub fn segments_in(&self, area: &Area, caps: f32) -> Vec<Area> {
-        let words = match self {
-            Control::Segmented { segments, .. } | Control::Relation { segments, .. } => segments,
-            _ => return Vec::new(),
-        };
-        segments(area, caps, words)
+        match self {
+            Control::Segmented {
+                segments: words, ..
+            } => segments(area, caps, words),
+            Control::Relation {
+                segments: words, ..
+            } => relation_segments(area, caps, words),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the keys act on it (the focus ring comes to it): the same, a readout excepted.
@@ -527,7 +533,8 @@ fn segment_w(width: f32, caps: f32, word: &str) -> f32 {
 /// How many lines a control's row is, `width` being what it has inside the panel's padding:
 /// one for a readout; one for a slider, a button or a field that fits beside the label, and
 /// two for one that does not (it takes a line of its own under the label); one line and as
-/// many as its segments need for a segmented control; [`DIAL_LINES`] for a dial. Whoever lays
+/// many as its segments need for a segmented control, and for a relation row (whose chips are
+/// smaller, [`RELATION_CAPS`]); [`DIAL_LINES`] for a dial. Whoever lays
 /// the panel out gives the row this many times [`CONTROL_LINE`] capitals ([`lines_in`] reads
 /// it back); the painter and a hit-test take a row's lines from its rectangle, so a value
 /// that widens as a slider is dragged never re-lays the row.
@@ -543,8 +550,15 @@ pub fn control_lines(width: f32, caps: f32, label: &str, detail: &str, control: 
                 2
             }
         }
-        Control::Segmented { segments, .. } | Control::Relation { segments, .. } => {
+        Control::Segmented { segments, .. } => {
             1 + segment_lines((width - ROW_END * caps * 2.0).max(0.0), caps, segments)
+        }
+        Control::Relation { segments, .. } => {
+            1 + segment_lines(
+                (width - ROW_END * caps * 2.0).max(0.0),
+                caps * RELATION_CAPS,
+                segments,
+            )
         }
         Control::Step => {
             if room - laid_w(detail, caps) - STEP_SIDE * 2.0 * caps - gap * 2.0 >= 0.0 {
@@ -660,25 +674,45 @@ pub fn share_at(track: &Area, x: f32) -> f32 {
 /// second line, each as wide as its word and its padding, wrapped to the next line when the
 /// next word does not fit ([`segment_lines`]). Empty for none.
 pub fn segments(area: &Area, caps: f32, segments: &[String]) -> Vec<Area> {
+    segments_at(area, caps, caps, segments)
+}
+
+/// The segments of a relation row in its row: as a segmented control's, but sized by their own
+/// smaller capitals ([`RELATION_CAPS`] times the row's): a chip is as wide as its word and its
+/// padding at that size, as tall, and centred on its line.
+pub fn relation_segments(area: &Area, caps: f32, segments: &[String]) -> Vec<Area> {
+    segments_at(area, caps, caps * RELATION_CAPS, segments)
+}
+
+/// [`segments`] for words drawn with capitals `word_caps` in a row whose line is `caps`
+/// tall: a segment's box is as tall as its words are big, in share of the line, and lies
+/// centred on the line.
+fn segments_at(area: &Area, caps: f32, word_caps: f32, segments: &[String]) -> Vec<Area> {
     let lines = lines_in(area, caps);
     let left = area.x + ROW_END * caps;
     let width = (area.x + area.w - ROW_END * caps - left).max(0.0);
+    let share = if caps.is_finite() && caps > 0.0 && word_caps.is_finite() {
+        (word_caps / caps).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let mut line = 2;
     let mut used = 0.0;
     segments
         .iter()
         .map(|word| {
-            let w = segment_w(width, caps, word);
+            let w = segment_w(width, word_caps, word);
             if used > 0.0 && used + w > width + 0.01 {
                 line += 1;
                 used = 0.0;
             }
             let on = line_of(area, line.min(lines), lines);
+            let h = on.h * share;
             let area = Area {
                 x: left + used,
-                y: on.y,
+                y: on.y + (on.h - h) * 0.5,
                 w,
-                h: on.h,
+                h,
             };
             used += w;
             area
@@ -1167,9 +1201,18 @@ fn draw_control(
                     laid_w(&row.detail, caps),
                 );
             }
-            let areas = segments(&area, caps, words);
+            let areas = relation_segments(&area, caps, words);
             draw_segments(
-                painter, &areas, words, *lit, at, caps, round, text, dim, &role,
+                painter,
+                &areas,
+                words,
+                *lit,
+                at,
+                caps * RELATION_CAPS,
+                round,
+                text,
+                dim,
+                &role,
             );
         }
         Control::Step => {
@@ -3662,6 +3705,118 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_three_segments_of_a_relation_share_one_line_at_960_x_540_and_at_640_x_360() {
+        let [blue, red, _none] = marks();
+        let relation = |segments: Vec<String>| Control::Relation {
+            first: blue.clone(),
+            second: red.clone(),
+            segments,
+            lit: Some(2),
+        };
+        // The sides panel at 960 x 540 and at 640 x 360, in English: the label line and one
+        // line of segments, the three side by side, inside the row's ends, each smaller than
+        // the line and whole.
+        for (caps, width) in [SIZES[0], SIZES[1]] {
+            let control = relation(choices(false));
+            let lines = control_lines(width, caps, "blue and red", "enemies", &control);
+            assert_eq!(
+                lines, 2,
+                "caps {caps}: the label line and one line of chips"
+            );
+            let row = relation_row(
+                width,
+                caps,
+                lines,
+                kind_row(
+                    "row:0",
+                    "blue and red",
+                    "enemies",
+                    PanelRowKind::Control {
+                        focused: false,
+                        control: control.clone(),
+                    },
+                ),
+            );
+            let areas = control.segments_in(&row.area, caps);
+            assert_eq!(areas.len(), 3, "caps {caps}");
+            let line = CONTROL_LINE * caps;
+            for a in &areas {
+                assert!(
+                    a.w > 0.0 && a.h > 0.0 && a.h < line && a.y >= row.area.y + line - 0.01,
+                    "caps {caps}: a chip is smaller than its line, under the label: {a:?}"
+                );
+                assert!(
+                    a.x >= row.area.x && a.x + a.w <= row.area.x + row.area.w + 0.01,
+                    "caps {caps}: {a:?}"
+                );
+            }
+            assert!(
+                areas.iter().all(|a| (a.y - areas[0].y).abs() < 0.01)
+                    && areas[0].x + areas[0].w <= areas[1].x + 0.01
+                    && areas[1].x + areas[1].w <= areas[2].x + 0.01,
+                "caps {caps}: the three share one line, side by side: {areas:?}"
+            );
+            let texts = words_of(&one_row(caps, row));
+            for word in choices(false) {
+                assert!(texts.contains(&word), "caps {caps}: {texts:?}");
+            }
+            assert!(
+                texts.iter().all(|t| !t.contains('\u{2026}')),
+                "caps {caps}: {texts:?}"
+            );
+        }
+        // A segmented control's own chips are the row's size, and the same three words do not
+        // fit one line of the panel at 960 x 540: they wrap (what the sides panel showed
+        // before, enemies on a line of its own).
+        let (caps, width) = SIZES[0];
+        let plain = Control::Segmented {
+            segments: choices(false),
+            lit: Some(2),
+        };
+        assert_eq!(
+            control_lines(width, caps, "blue and red", "enemies", &plain),
+            3
+        );
+        // In Flemish Dutch the words are longer: one line at 960 x 540, a chip a line at
+        // 640 x 360, each whole.
+        let dutch = relation(choices(true));
+        assert_eq!(
+            control_lines(SIZES[0].1, SIZES[0].0, "blue en red", "vijanden", &dutch),
+            2
+        );
+        assert_eq!(
+            control_lines(SIZES[1].1, SIZES[1].0, "blue en red", "vijanden", &dutch),
+            3
+        );
+        let (caps, width) = SIZES[1];
+        let row = relation_row(
+            width,
+            caps,
+            3,
+            kind_row(
+                "row:0",
+                "blue en red",
+                "vijanden",
+                PanelRowKind::Control {
+                    focused: false,
+                    control: dutch.clone(),
+                },
+            ),
+        );
+        let texts = words_of(&one_row(caps, row));
+        for word in choices(true) {
+            assert!(texts.contains(&word), "{texts:?}");
+        }
+        // With a text twice as tall the chips do not fit one line either: one each, whole.
+        let (caps, width) = SIZES[2];
+        let tall = relation(choices(false));
+        assert_eq!(
+            control_lines(width, caps, "blue and red", "enemies", &tall),
+            4
+        );
     }
 
     #[test]

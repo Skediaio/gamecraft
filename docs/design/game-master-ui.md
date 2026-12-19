@@ -437,8 +437,13 @@ and the control sends the row's command:
 - **Relations** (2026-12-19, with `side.relation`): for every two sides a **relation row**
   (`panel::Control::Relation`): its first line is the pair, each side a swatch in its colour
   and the shape of its outline and its name (their short names where the pair is long; a name
-  is never cut), with the relation at the right of the line; under it a **segmented control**,
-  friends · neutral · enemies, the one in use lit from the last `gm.overview`'s `relations`.
+  is never cut), with the relation at the right of the line where it fits whole; under it a
+  **segmented control**, friends · neutral · enemies, the one in use lit from the last
+  `gm.overview`'s `relations`, its chips smaller than a segmented control's (0.8 of the row's
+  capitals, `RELATION_CAPS`: the least at which the words are still nine pixels at 960 × 540),
+  so that the three share one line at 960 × 540 and at 640 × 360 where the row is 132.5 wide
+  (at 640 × 360 the chips are 7.2 pixels, under the mode's nine: three English words at nine
+  pixels are 126 wide and a chip needs its padding; in Dutch they wrap there, one chip a line).
   A click on a segment sends `side.relation {a, b, relation}`, on the document and on a
   running world, and the segment is lit after; the arrows walk the choices. A side and no side
   is the pair alone, and takes no click (`none`): a character without a side is nobody's

@@ -4453,6 +4453,55 @@ mod tests {
         }
     }
 
+    /// The three chips of a relation (friends, neutral, enemies) share one line under the
+    /// pair at 960 x 540 and at 640 x 360 (batch20): the row is two lines, the chips side by
+    /// side on the second, inside the row's ends, each as wide as its word and whole.
+    #[test]
+    fn the_three_chips_of_a_relation_share_one_line_at_960_x_540_and_at_640_x_360() {
+        for size in [[960.0, 540.0], [640.0, 360.0]] {
+            let (_gm, _session, left, row) = relation_row_at(size);
+            let control = control_of_row(&row).expect("a control");
+            // Two lines: the pair, then the chips. The row is as tall as its lines (a hair
+            // under, as every row is laid out).
+            assert_eq!(
+                panel::lines_in(&row.area, left.caps),
+                2,
+                "{size:?}: the pair and one line of chips"
+            );
+            assert!(
+                (row.area.h - left.caps * (panel::CONTROL_LINE * 2.0 - 0.08)).abs() < 0.01,
+                "{size:?}: {:?}",
+                row.area
+            );
+            let line = left.caps * panel::CONTROL_LINE;
+            let places = control.segments_in(&row.area, left.caps);
+            assert_eq!(places.len(), 3, "{size:?}");
+            for (place, word) in places.iter().zip(["friends", "neutral", "enemies"]) {
+                assert!(
+                    place.w >= panel::laid_w(word, left.caps * panel::RELATION_CAPS)
+                        && place.h > 0.0
+                        && place.h < line
+                        && place.x >= row.area.x
+                        && place.x + place.w <= row.area.x + row.area.w + 0.01
+                        && place.y >= row.area.y + line - 0.01
+                        && place.y + place.h <= row.area.y + row.area.h + 0.01,
+                    "{size:?}: {word:?} in {place:?}"
+                );
+            }
+            assert!(
+                places
+                    .iter()
+                    .all(|place| (place.y - places[0].y).abs() < 0.01)
+                    && places
+                        .iter()
+                        .skip(1)
+                        .enumerate()
+                        .all(|(i, place)| { place.x >= places[i].x + places[i].w - 0.01 }),
+                "{size:?}: the three chips share one line: {places:?}"
+            );
+        }
+    }
+
     /// The control of a control row.
     fn control_of_row(row: &PanelRow) -> Option<panel::Control> {
         match &row.kind {

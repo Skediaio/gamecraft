@@ -370,7 +370,12 @@ queue keeps Stance and Group reachable; the head's buttons are as tall as the ba
 stand apart; and a relation of two sides names both with their swatches, shortly where the
 pair is long, and is never cut. Since 2026-12-19 how two sides stand to each other is data of
 the world (`sides`, `side.relation`, `design/ai.md`, *Sides*), and the relation rows of the
-sides panel are segmented controls that send the command, on a running world too.
+sides panel are segmented controls that send the command, on a running world too. batch20
+(2026-12-19) merged that (`feat/side-relations`) with the rollback peer mode
+(`design/rollback.md`), and fixed what the review of the first found: a relation row is the
+pair again, each a swatch and its name, with the segmented control under it, and its chips are
+smaller than a segmented control's, so that the three share one line at 960 x 540 and at
+640 x 360.
 
 Scenarios, and the game master who steers them.
 

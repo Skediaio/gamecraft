@@ -815,6 +815,15 @@ fn the_sides_panel_lists_the_sides_and_a_click_selects_one() {
     );
     let places = control(&relation).segments_in(&relation.area, left_panel(&game).caps);
     assert_eq!(places.len(), 3);
+    // The three chips share one line under the pair (batch20): the row is two lines, and no
+    // chip is on a line of its own.
+    assert_eq!(panel::lines_in(&relation.area, left_panel(&game).caps), 2);
+    assert!(
+        places
+            .iter()
+            .all(|place| (place.y - places[0].y).abs() < 0.01),
+        "{places:?}"
+    );
     let [fx, fy] = places[0].centre();
     click_at(&mut game, [f64::from(fx), f64::from(fy)]);
     frames(&mut game, 2);
