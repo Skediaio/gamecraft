@@ -328,7 +328,8 @@ impl Control {
         }
     }
 
-    /// Whether the keys act on it (the focus ring comes to it): the same, a readout excepted.
+    /// Whether the keys act on it (the focus ring comes to it): the same, a readout and a
+    /// relation with nothing to set excepted.
     pub fn takes_focus(&self) -> bool {
         self.takes_click()
     }
@@ -3780,8 +3781,8 @@ mod tests {
             control_lines(width, caps, "blue and red", "enemies", &plain),
             3
         );
-        // In Flemish Dutch the words are longer: one line at 960 x 540, a chip a line at
-        // 640 x 360, each whole.
+        // In Flemish Dutch the words are longer: one line at 960 x 540; at 640 x 360 the
+        // third word takes a line of its own under the first two, each whole.
         let dutch = relation(choices(true));
         assert_eq!(
             control_lines(SIZES[0].1, SIZES[0].0, "blue en red", "vijanden", &dutch),

@@ -443,7 +443,8 @@ and the control sends the row's command:
   capitals, `RELATION_CAPS`: the least at which the words are still nine pixels at 960 × 540),
   so that the three share one line at 960 × 540 and at 640 × 360 where the row is 132.5 wide
   (at 640 × 360 the chips are 7.2 pixels, under the mode's nine: three English words at nine
-  pixels are 126 wide and a chip needs its padding; in Dutch they wrap there, one chip a line).
+  pixels are 126 wide and a chip needs its padding; in Dutch the words are longer, and at
+  640 × 360 the third takes a line of its own under the first two).
   A click on a segment sends `side.relation {a, b, relation}`, on the document and on a
   running world, and the segment is lit after; the arrows walk the choices. A side and no side
   is the pair alone, and takes no click (`none`): a character without a side is nobody's
