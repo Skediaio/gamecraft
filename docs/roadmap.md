@@ -328,7 +328,10 @@ cards, 1, the frame, 2, the badges and 4, the controls, are built, 2026-12-18: t
 chips, the journal line and the left panels as rows, the badges over the characters in view that
 stay out of the screen's rectangles, and the inspector and the world panel as controls with a
 focus ring (a slider dragged sends one command when let go, a field typed into silences the mode's
-keys, the keys panel scrolls); cards 3 and 5 are built apart): the screen as data the mode lays out and the renderer
+keys, the keys panel scrolls), and the rest of card 4, 2026-12-19: the head of the left panel (the
+panels as segments with their keys, the open one lit), the selection's queue as rows with a cross
+that takes an order off, the sides panel, quick moves from a pack's `menus/game-master.json` (the
+Skirmish example gives noon and storm), the foot line; cards 3 and 5 are built apart): the screen as data the mode lays out and the renderer
 paints, two strips, chips and a journal line at the edges, panels with controls at the left, the
 world clear in the middle; badges over every character that read from 25 m and from 150 m up (side,
 order state, health, group); an order bar at the cursor on a held right button, the formation and

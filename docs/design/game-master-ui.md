@@ -114,10 +114,11 @@ HUD's `prompt` widget draws a key (`design/hud.md`, the kinds table).
 
 | Panel | Opens | Where |
 |---|---|---|
-| **Inspector** | `I`, a click on the selection segment of the top strip, a double-click on a badge | left, under the top strip |
-| **World panel** | `I` again, a click on the clock or the weather | left |
+| **Inspector** | `I`, a click on the *inspector* segment of the left panel's head, a double-click on a badge | left, under the top strip |
+| **World panel** | `I` again, a click on the head's *world* segment, a click on the clock or the weather | left |
+| **Sides** | a click on the head's *sides* segment (not in the `I` key's cycle), or the key the host binds | left: every side with a swatch in its colour and its up and down, then how every two sides stand to each other |
 | **Catalog** | `Tab`, as today | left; it stands in for the inspector while open |
-| **Keys** | a click on the chips' last chip (`gm_help`, unbound by default) | left: every action of the game master's group and its key, read from `input.actions` |
+| **Keys** | a click on the chips' last chip (`gm_help`, unbound by default) or on the head's *keys* segment | left: every action of the game master's group and its key, read from `input.actions` |
 | **Order bar** | the right button held on the ground (§3) | at the cursor |
 | **Cursor card** | the pointer resting on a badge, a stop or a ghost | at the pointer |
 | **Roster** (after the five cards, §7) | a key to bind | right: the teams with alive and down, the groups with counts; a click selects, a double-click travels |
@@ -125,6 +126,22 @@ HUD's `prompt` widget draws a key (`design/hud.md`, the kinds table).
 One panel of the left at a time, as `Panel` cycles today (`crates/gamecraft-gm/src/direct.rs:25-50`).
 A panel is as tall as its rows, at most 86 % of the height and 27 % wide (`feat/gm-place`
 `catalog.rs:13-16`), and it does not dim the picture.
+
+The left panel has a **head**: the four panels as segments (*inspector · world · sides · keys*),
+the open one lit, each with the key the host binds its action (`I` for the inspector; the
+others' actions are unbound by default, `docs/design/controls.md`), in the language in use and
+in the strip's text size (the head is the panel's chrome). A click on a segment opens its panel,
+or closes it when it is the one open. The segments take as many lines as they need, two and two
+rather than three and one, and never leave the window. With no panel open there is no left
+panel, as before: the picture is clear but for the strips, `I` opens the inspector, and the
+sides panel opens from a panel's head or from a key the host binds. Under the rows stands the
+**foot line** (`PanelRowKind::Foot`): what a hover over the head or over a row would do (the
+row's label, its hint and the command it sends), else the last refusal while it stands, in the
+`warning` role, else the panel's own hint. It is one line; a longer sentence (a refusal, a
+hover's words, a text twice as tall) takes the room the last row left, up to three lines, and is
+cut on its last line beyond that; the panel's own hint shows only whole, so a panel whose rows
+fill it has none. The keys panel has no foot: its rows want the room. At 200 % text the band of
+the chips shrinks its capitals so its three rows stay inside the window.
 
 ### How it is drawn
 
@@ -353,9 +370,22 @@ and the control sends the row's command:
   middle, the arrows stepping 10°; how far one sees as a readout.
 - **Objectives**: each with a segmented `open · done · failed` (`objective.set`).
 - **Timers**: each a row with a start or stop button and its time left as a thin bar that empties.
-- **Sides**: the teams with alive and down (from `teams`); a click selects the side's living
-  characters and a double-click travels to them. It sends nothing.
-- **Quick moves** (§8): the pack's own buttons, if it gives any.
+- **Quick moves** (§8): the pack's own buttons, the command buttons of the first screen of its
+  `menus/game-master.json`, read once when the game master's mode opens (a pack gives none: no
+  rows). The Skirmish example (`examples/skirmish/project/menus/game-master.json`) gives *Noon*
+  and *Storm*, each one `environment.set`.
+
+### The sides panel
+
+- **Each side**: a row with a swatch in the side's colour (the player's side in the `friend`
+  colour, another in `foe`, no side in `neutral`, each with its outline: round, a lozenge, a
+  triangle, as the badges), its name as the world gives it, and `up · down` from `gm.overview`'s
+  `teams` (`1 up · 0 down`). The player's side comes first (`set_players_side`).
+- **A click on a side** selects its characters that are up, as a click on a badge does; it sends
+  nothing.
+- **Relations**: a readout for every two sides: `blue and red: enemies`, a side and no side:
+  `neutral`. A rule of the simulation, not a command's: no engine command changes them yet, and
+  the foot line says so.
 
 ### Keyboard
 
@@ -474,7 +504,7 @@ inspector's head say so.
 | 1 | **Frame** | `crates/gamecraft-gm/src/screen.rs` (new), `hud.rs`, `controls.rs`; `crates/gamecraft-render/src/panel.rs`; `apps/gamecraft/src/game/gm.rs`; `crates/gamecraft-project/src/lang/en.json`, `nl-BE.json` | the strips, the chips, the journal line, the take-back chips, the keys panel; the rows of the inspector and the world panel as plain rows of the left panel, no control yet; `Hud` as text | stills with nothing selected, with a selection, after an order; a test that a chip's click is its key's command |
 | 2 | **Badges** | `crates/gamecraft-gm/src/badges.rs` (new), `lib.rs` (`markers`), `waypoints.rs` (`group_marks`); `crates/gamecraft-render/src/overlay.rs` (new) | badges with side, glyph, health and beak; name lines; spokes and the group's badge; the box far up; the decluttering; the mode's lines as segments; hover | stills 25 m and 150 m up with two sides, a group, a downed character and a hover; a test that a badge is as many pixels high at both heights, and one that far up the click target is the badge |
 | 3 | **Orders** | `crates/gamecraft-gm/src/order_bar.rs` (new), `orders.rs`, `waypoints.rs`, `direct.rs`; `crates/gamecraft-engine/src/gm_cmds.rs` (`query.plan`); `docs/control-protocol.md` | the order bar; the preview; numbers on stops, the way round walls, chevrons, the blocked end | stills of the bar open over a squad, of the preview before release, of a chain with numbers round a wall; tests that a release on each chip sends its command; `query.plan`'s example and refusal |
-| 4 | **Controls** | `crates/gamecraft-gm/src/attributes.rs`, `world_panel.rs`, `panels.rs` (new); `crates/gamecraft-render/src/panel.rs` | sliders, segmented controls, buttons, fields, the dial, the focus ring, the foot line; the queue rows; the name field; the quick moves (§8) | stills of the inspector with a slider dragged and of the world panel with the dial, in English and in Flemish Dutch; tests that a click on a segment sends its command and that a drag sends one |
+| 4 | **Controls** | `crates/gamecraft-gm/src/attributes.rs`, `world_panel.rs`, `panels.rs` (new), `sides.rs` (new), `screen.rs` (the head, the foot line); `crates/gamecraft-render/src/panel.rs` | sliders, segmented controls, buttons, fields, the dial, the focus ring, the foot line; the head with the panels as segments; the queue rows with their crosses; the sides panel; the name field; the quick moves (§8) | stills of the inspector with a slider dragged and of the world panel with the dial, in English and in Flemish Dutch; stills of the head, the queue, the sides panel, the quick moves and the keys panel at 200 % (`gm_panels_pictures.rs`); tests that a click on a segment sends its command and that a drag sends one |
 | 5 | **Placing** | `crates/gamecraft-gm/src/catalog.rs`, `place.rs`, `spawn.rs`; `crates/gamecraft-automation` and the window (`prefab.picture`, a `Pictures` of the window's own); `crates/gamecraft-render/src/panel.rs` | tiles with pictures and the glyph of a kind; the bold front and the arrowhead; the box footprint; the reason and the blocker at the cursor | stills of the catalog with pictures, of the ghost turned 90° from 25 m and from 150 m, of a blocked spot with the cursor card; a test that `prefab.picture` gives the same bytes twice |
 
 1 first, then 2: 3 and 5 build on the badges and may run side by side (they meet only in
