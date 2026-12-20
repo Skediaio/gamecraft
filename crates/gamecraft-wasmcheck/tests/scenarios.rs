@@ -1908,8 +1908,10 @@ fn the_tumble_playthrough_is_won() {
 
 /// The state hash after the Kindle Isle round (Senne's middle brazier, Liese's three) and 24 s in
 /// all, as the CLI test of the example pins it (`apps/gamecraft-cli/tests/kindle_isle.rs`), and
-/// its two peers over the relay with it: both hosts step the same world.
-const KINDLE_ISLE_END_HASH: &str = "b669103ba0c9cfae";
+/// its two peers over the relay with it: both hosts step the same world. It moved on
+/// 2026-12-20, from `b669103ba0c9cfae`, when the lantern prefab said it is carried in one hand
+/// (a word of the document, which the hash is taken over; the round is the same tick for tick).
+const KINDLE_ISLE_END_HASH: &str = "ffc5f1ef97436f5b";
 
 #[test]
 fn the_kindle_isle_round_is_won() {

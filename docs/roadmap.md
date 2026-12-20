@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-19. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-20. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -1562,7 +1562,10 @@ body taller than 16 cm is beyond a straight arm at the hand point's height, whic
 the hold point. batch23 (2026-12-20) merged the carry pose and its grip with the text field of
 data menus (M10): the hold point and the let-go point stay apart (`decisions.md`), and Kindle
 Isle's round is the same tick for tick (its lantern hangs 0.26 m nearer while it is carried, in
-both hands by the default rule, and its end hash does not move).
+both hands by the default rule, and its end hash does not move). Since feat/kindle-name
+(2026-12-20) the lantern's prefab says `carry: "one_hand"`: the left hand by its handle, the
+right free; the round is the same tick for tick and the hash moved once, every pin re-pinned
+(`decisions.md`).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
 feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and

@@ -11583,6 +11583,15 @@ an item is let go of should move with it; the orchestrator decided it should not
   (the lantern hangs 0.26 m nearer than before), and the round is the same tick for tick (lit
   at 438, 738, 1068 and 1410, 3 to 1), so its end hash at tick 1440, `b669103ba0c9cfae`, stays:
   no lantern is left there. No other pin moved (`cargo xtask wasm-hash`, batch23's gate).
+- **The lantern of Kindle Isle is carried in one hand** (2026-12-20, feat/kindle-name): its
+  prefab's `body` says `carry: "one_hand"`, the lantern by its handle in the left hand, the right
+  free for a throw's charge. Left out, the engine chose two hands for it: the glass box reaches
+  0.223 m from its centre, over `CARRY_ONE_HAND_MAX_M` (0.2), whatever it weighs. The word is in
+  the document, so the hash moved (`b669103ba0c9cfae` to `ffc5f1ef97436f5b`, every pin in one
+  commit: this file, `rollback.md`, the CLI test, the wasm scenario, the example's README) while
+  the round is the same tick for tick (the same four lit ticks, the same eight takings and
+  put-downs, the same poses on all 1440 ticks): the way a body is carried changes what the window
+  draws from `held.carry`, not a step of the simulation.
 
 Why: rule 3 (the hash is the oracle: a point in the simulation is a named constant, and a pin
 that moves is re-pinned in one commit with its reason), rule 8 (metres, named constants with

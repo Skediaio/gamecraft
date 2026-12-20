@@ -604,10 +604,11 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   one-session playthrough (`playthrough.json`, each input given the tick before the tick it
   steps) and as the records of the two seats (`plans/seat0.json` Liese's, `plans/seat1.json`
   Senne's, each two ticks before that: a record sent at frame *f* is for tick *f + 2*, the
-  input delay). One session ends on the hash `b669103ba0c9cfae` at tick 1440, 3 to 1 (it was
+  input delay). One session ends on the hash `ffc5f1ef97436f5b` at tick 1440, 3 to 1 (it was
   `89dc7a18364c3f6f` until 2026-12-19, when the game's world got its models, its lantern prefab,
-  its bowls and flames and its rematch action; stepped tick by tick with the same records, the
-  old world and the new one light the same brazier at the same tick); two
+  its bowls and flames and its rematch action, and `b669103ba0c9cfae` until 2026-12-20, when the
+  lantern said it is carried in one hand; stepped tick by tick with the same records, the old
+  world and the new one light the same brazier at the same tick); two
   headless peers over a relay with three to five ticks of delay, a tenth of loss and a
   fiftieth of duplication end on it too, the one with 7 rollbacks, the other with 20
   (`apps/gamecraft-cli/tests/kindle_isle.rs`); the wasm scenario `kindle-isle-round` pins it natively
@@ -621,6 +622,7 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   wait shows the world, on every target since the page is a peer's end.
 - **The relay's address is the game's, and it is told the game.** The start menu names
   `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
+  the address `gamecraft-cli serve --relay --world examples/kindle-isle
   --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
   `--world` the folder both windows open, the relay seats them and would refuse a peer of
   another world before its hello (`a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows`,

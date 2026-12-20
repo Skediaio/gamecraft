@@ -144,7 +144,8 @@
           "type": "body",
           "mass_kg": 2.0,
           "friction": 0.8,
-          "restitution": 0.15
+          "restitution": 0.15,
+          "carry": "one_hand"
         },
         {
           "type": "light",

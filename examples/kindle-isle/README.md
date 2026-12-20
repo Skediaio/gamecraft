@@ -57,8 +57,9 @@ nobody pressing Play).
 | Jump | Space | South button |
 | Pause | Escape | Start |
 
-Stand a step and a half from the lantern, look at it and press E: it is in your hands, in front
-of you, and lights the ground round you. Press E again to set it down; hold the left mouse button
+Stand a step and a half from the lantern, look at it and press E: it is in your left hand, by
+its handle, in front of you, and lights the ground round you; the right hand stays free (the
+prefab's `body` says `carry: "one_hand"`). Press E again to set it down; hold the left mouse button
 and the charge climbs for 0.6 s, let go and the lantern leaves along the look, 15 degrees up over
 it, at 4 m/s for a tap and 12 m/s for a full charge. A lantern only lights a brazier when it
 lies still within 0.8 m of the brazier's centre, so set it down from a metre and a fifth away,
@@ -142,13 +143,17 @@ gamecraft-cli play examples/kindle-isle/world.gamecraft \
     --script examples/kindle-isle/playthrough.json --ticks 1440
 ```
 
-The state hash at tick 1440 is `b669103ba0c9cfae`, the same on every run, every machine and in
-the browser (`apps/gamecraft-cli/tests/kindle_isle.rs`, the `kindle-isle-round` scenario of
-`gamecraft-wasmcheck`), and the same for the two peers over the relay. It is taken over the
+The state hash at tick 1440 is `ffc5f1ef97436f5b`, the same on every run, every machine
+and in the browser (`apps/gamecraft-cli/tests/kindle_isle.rs`, the `kindle-isle-round` scenario
+of `gamecraft-wasmcheck`), and the same for the two peers over the relay. It is taken over the
 world's text too, so any change to the world, even a comment in a script, moves it: it was
 `89dc7a18364c3f6f` until 2026-12-19, when the world got the players' models, the lantern
 prefab, the braziers' bowls and flames and the rematch action (the round itself plays tick for
-tick as before: the test file says how that was checked).
+tick as before: the test file says how that was checked), and `b669103ba0c9cfae` until
+2026-12-20, when the lantern prefab said it is carried in one hand (`carry` of its `body`).
+The way it is carried is a read of the simulation, in no state on its own: the round is the same
+tick for tick (the braziers are lit at 438, 738, 1068 and 1410, every lantern taken and put
+down at the same tick, the players on the same poses), and only the document's text differs.
 
 The round as the agents play it: a run is a twelfth of a metre a tick, so the ticks come from
 the geometry. Senne runs to the stone (70 ticks), takes the first lantern at 5 s, brings it to
@@ -245,7 +250,9 @@ x ±11 and z −4, 0 and 4, a bronze bowl 0.8 m across and 0.2 m deep on it, the
 13 m) 1.25 m over the ground, and a flame of 0.34 m hidden over the bowl; nothing of it
 collides. Stone: a slab 1.4 m across, 0.08 m high, at the origin; a lantern appears 1.4 m above
 it. Lantern: a glass box 0.22 by 0.32 by 0.22 m, 2 kg, a light of 110 cd and a glow, in an iron
-frame 0.27 m across and 0.33 m high with a handle up to 0.44 m. Players: Liese at [−7, 0]
+frame 0.27 m across and 0.33 m high with a handle up to 0.44 m; carried in one hand (the left)
+by its handle, as its `body` says (`carry: "one_hand"`: left out, the engine would give a box
+that reaches 0.223 m from its centre to both hands). Players: Liese at [−7, 0]
 facing east and Senne at [7, 0] facing west, the mannequin 1.8 m tall (Liese in sea blue, Senne
 in ember red, each shirt with a 150th of its colour as a glow), a run of 5 m/s, a jump of
 4.5 m/s; they take bodies up to 5 kg, throw

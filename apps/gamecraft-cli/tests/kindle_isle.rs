@@ -83,7 +83,14 @@ const END_TICKS: &str = "1440";
 /// tick by tick with the same records light the same brazier at the same tick (438, 738,
 /// 1068, 1410), bring and take every lantern at the same tick, and end every thirtieth tick
 /// on the same poses (`lanternspolish-report.md`).
-const KINDLE_ISLE_HASH: &str = "b669103ba0c9cfae";
+///
+/// It moved on 2026-12-20, from `b669103ba0c9cfae`, when the lantern prefab said it is carried
+/// in one hand (`carry: "one_hand"` of its `body`): the hash is taken over the document's text,
+/// and the word is in it. The round plays as before, stepped over the control channel: the same
+/// four lit ticks, every lantern taken and put down at the same tick, the same poses on every
+/// tick; what differs is `held.carry` of `sim.state` and `entity.get` (`one_hand`, it said
+/// `two_hands`), which the window draws (`kindlename-report.md`).
+const KINDLE_ISLE_HASH: &str = "ffc5f1ef97436f5b";
 
 #[test]
 fn kindle_isle_world_is_what_its_build_script_builds() {
@@ -396,6 +403,107 @@ fn the_project_folder_keeps_the_lantern_prefab() {
         assert_eq!(part["components"][0]["solid"], json!(false));
     }
     assert_eq!(file["components"][0]["solid"], json!(true));
+}
+
+/// The lantern is carried in **one hand**, by its handle, as a lantern is: the pack says so
+/// (`carry: "one_hand"` on the prefab's `body`; 2026-12-20). The engine's default would give it
+/// to both hands, however light it is: a box of 0.22 x 0.32 x 0.22 m reaches 0.223 m from its
+/// centre, over `CARRY_ONE_HAND_MAX_M` (0.2 m). The style is a read of the simulation
+/// (`Sim::carry`), in no state on its own; but the word is in the document and the state hash
+/// is taken over the document's text, so the round's pinned hash moved with it (`KINDLE_ISLE_HASH`
+/// says when and why: the round itself is the same tick for tick).
+#[test]
+fn the_lantern_is_carried_in_one_hand() {
+    // The script that builds the world, the world it built and the project's file of the
+    // prefab all say so, in the body the glass box is.
+    let script: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("build.json")).unwrap()).unwrap();
+    let step = script
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s[0] == "prefab.add" && s[1]["id"] == "lantern")
+        .unwrap_or_else(|| panic!("no prefab.add of the lantern: build.json"));
+    let world: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("world.gamecraft")).unwrap())
+            .unwrap();
+    let in_world = world["prefabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lantern")
+        .unwrap();
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(game().join("prefabs").join("lantern.json")).unwrap(),
+    )
+    .unwrap();
+    for (path, prefab) in [
+        ("build.json", &step[1]),
+        ("world.gamecraft", in_world),
+        ("prefabs/lantern.json", &file),
+    ] {
+        let body = prefab["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "body")
+            .unwrap_or_else(|| panic!("the lantern has no body: {path}"));
+        assert_eq!(body["carry"], json!("one_hand"), "{path}");
+        assert_eq!(body["mass_kg"], 2.0, "{path}");
+    }
+
+    // And the simulation says so while a player holds one: Liese runs to the stone with the
+    // records of her seat, takes the first lantern, and what she holds is carried in one
+    // hand, in the world as a file and in the project's folder alike.
+    let plan: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(game().join("plans/seat0.json")).unwrap())
+            .unwrap();
+    let press = plan
+        .iter()
+        .position(|r| r["input"]["interact"] == json!(true))
+        .unwrap();
+    assert_eq!(plan[press + 1]["input"]["interact"], json!(false));
+    let file_dir = Temp::new("kindle-isle-carry");
+    let mut as_file = Server::start(
+        "serve",
+        &["--file", &text(&game().join("world.gamecraft"))],
+        &file_dir.0,
+    );
+    let project_dir = Temp::new("kindle-isle-carry-project");
+    let root = project_dir.0.display().to_string();
+    let mut as_project = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &project_dir.0,
+    );
+    copy_tree(&game(), &project_dir.path("kindle-isle"));
+    as_project.ok("project.open", json!({"path": "kindle-isle"}));
+    fn carried_in_one_hand(s: &mut Server, plan: &[Value], press: usize) {
+        s.ok("sim.start", json!({}));
+        give_records(s, &plan[..=press + 1]);
+        s.ok("sim.step", json!({"ticks": 2}));
+        let state = s.ok("sim.state", json!({}));
+        let liese = state["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Liese")
+            .unwrap_or_else(|| panic!("no Liese in sim.state: {state}"));
+        let lantern = s.ok("entity.get", json!({"id": "Lantern 1"}))["id"].clone();
+        assert_eq!(liese["held"]["body"], lantern, "{state}");
+        assert_eq!(liese["held"]["carry"]["style"], "one_hand", "{state}");
+        let liese = s.ok("entity.get", json!({"id": "Liese"}));
+        assert_eq!(liese["held"]["carry"]["style"], "one_hand", "{liese}");
+    }
+    carried_in_one_hand(&mut as_file, &plan, press);
+    assert!(as_file.finish(), "serve did not end well");
+    carried_in_one_hand(&mut as_project, &plan, press);
+    assert!(as_project.finish(), "serve did not end well");
 }
 
 /// The ids of the elements of a list of a menu's view.
