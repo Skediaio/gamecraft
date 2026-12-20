@@ -11588,3 +11588,42 @@ Why: rule 3 (the hash is the oracle: a point in the simulation is a named consta
 that moves is re-pinned in one commit with its reason), rule 8 (metres, named constants with
 their range in `limits.rs`), rule 11 (the trace of a round tick by tick is the evidence that
 a moved point changed the picture and not the game).
+
+### 2026-12-20: A zone keeps the health it has now and a tyre the air it has, as data of the document; the engine's torque and the tyre's spring follow, and a world without it hashes as before
+
+- **The kept health of a zone is `health_now`**, the health it has now (0 to its `health`),
+  absent where the zone is whole; not a `damage` the zone took. A document holds `health`, and
+  health minus a damage in floating point does not come back as the same bits; the health
+  itself does. A kept run writes it beside what a tank has (`fuel_l`) and what a punctured
+  tyre has (`tyre_pressure_kpa`), and a start reads the three (`design/physics.md`, *Partial
+  damage*).
+- **A curve is points of shares, in any order.** `torque_at_health` is 1 to 16 points of
+  `[health, torque]`, each a share 0 to 1 of the zone's whole health and of the torque the
+  engine keeps there, read in any order and kept by rising health; between two points the share
+  is linear. The weakest engine zone with a curve sets the engine's power. With the engine as a
+  force the throttle's force is scaled; with a `drivetrain` block only the engine's curve is
+  (`Drive::power`), never its braking, its idle or its limiter, so the clutch and the gearbox
+  decide as ever and the closed forms of the top speed hold with the engine's power times the
+  share. Chosen over a curve keyed on damage: a zone that is hurt without a curve drives as
+  before, to the bit, and a pack writes a curve in the units it thinks in.
+- **A slow puncture is a rate and a threshold.** `puncture_below` (a share of the health, 1
+  where nothing is said: any loss) with `leak_kpa_per_s` (above 0 to 1500) on a wheel's tyre;
+  the tyre loses that much air a second below the threshold and is flat at none, while its zone
+  keeps its health. Its spring is the tyre's law at the pressure it has, in every tick and as
+  `vehicle.inspect` reads it before the first and after a repair.
+- **What a run leaves is the document's, heard again.** `sim.stop {keep: true}` writes the
+  three; `vehicle.set` that says else of them than the document did is heard from the next
+  tick while the world plays, and what it says as before stays the run's; a `vehicle.repair`
+  empties them. A start from a document whose tank is less than full counts its litres gone
+  again from the capacity: equal to the last of them, not to the bit, as the incremental leak
+  arithmetic stays so no pinned hash moves.
+- **Proven by** the tests of `vehicle_wear` (`gamecraft-world`, `gamecraft-sim`,
+  `gamecraft-engine`) and of `vehicle_damage`: the closed forms of the top speed within
+  percent of the simulation, the leak to the bit, a kept world read back to the bit and one
+  hash on two starts, and a world without the fields driving and hashing as before.
+
+Why: rule 2 (the document is the source of truth and holds only what cannot be recomputed:
+what a run left), rule 3 (the hash is the oracle, and nothing moves for a world without the
+data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
+rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
+engine, tyre and tank).

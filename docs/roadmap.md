@@ -1308,6 +1308,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
   `vehicle_hit` and `vehicle_disabled` (`design/physics.md`, *Vehicle damage*; fire is open);
+- partial damage of a zone and the damage kept in a saved world (**done 2026-12-20**): an
+  `engine` zone's `torque_at_health` curve makes the engine's torque fall with its health
+  (the force model and the drivetrain, against the closed forms of the top speed), a tyre's
+  `puncture_below` and `leak_kpa_per_s` lose its air until it is flat, its spring following,
+  and `health_now`, a tank's `fuel_l` and a punctured tyre's `tyre_pressure_kpa` are written by
+  `sim.stop` with `keep` and read back to the bit (`design/physics.md`, *Partial damage*);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file (**done 2026-12-08**: the driving mode's layer, W,
   S as the back pedal, A and D with a steering rate, Space the handbrake);
