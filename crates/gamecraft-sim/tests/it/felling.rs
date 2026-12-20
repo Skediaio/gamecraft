@@ -677,3 +677,283 @@ fn a_stump_is_a_solid_a_character_stops_at() {
     assert_eq!(sim.world().entity_count(), 3);
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
+
+/// The events of the kinds `kinds` in `events`, as (tick, kind), in order.
+fn said(events: &[gamecraft_sim::Event], kinds: &[&str]) -> Vec<(u64, &'static str)> {
+    events
+        .iter()
+        .filter(|e| kinds.contains(&e.kind.name()))
+        .map(|e| (e.tick, e.kind.name()))
+        .collect()
+}
+
+/// The one event of the kind `name` in `events`.
+fn one(events: &[gamecraft_sim::Event], name: &str) -> gamecraft_sim::EventKind {
+    let found: Vec<&gamecraft_sim::Event> =
+        events.iter().filter(|e| e.kind.name() == name).collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{name}: {:?}",
+        said(events, &["plant_felled", "trunk_landed", "hit"])
+    );
+    found[0].kind.clone()
+}
+
+/// A launcher on a post 20 m south of the origin, firing a pistol-class round north along -z
+/// from `height` metres up: 8 g at 360 m/s, no spread, and `damage_per_joule` the launcher's.
+fn gun(world: &mut World, height: f64, damage_per_joule: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [0.0, GROUND, 20.0],
+            components: vec![Component::Launcher(gamecraft_world::Launcher {
+                muzzle_velocity_mps: 360.0,
+                mass_kg: 0.008,
+                ballistic_coefficient: 70.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.1,
+                magazine: 17,
+                reload_s: 2.0,
+                damage_per_joule,
+                muzzle_height_m: height,
+                max_flight_s: 10.0,
+                sound_range_m: 0.0,
+                ..gamecraft_world::Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_felled_plant_is_said_once_on_the_tick_of_the_cut_and_its_trunk_once_when_it_lies() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    assert!(sim.take_events().is_empty());
+    // The cut: said at once, on the tick it was made (the tick the simulation stands on),
+    // with the plant, the trunk it made and the way it falls; nobody did it.
+    let trunk = sim.fell(oak, 90.0).unwrap();
+    let events = sim.take_events();
+    let gamecraft_sim::EventKind::PlantFelled {
+        target,
+        trunk: made,
+        direction_deg,
+        who,
+    } = one(&events, "plant_felled")
+    else {
+        panic!("a plant_felled: {events:?}")
+    };
+    assert_eq!((target, made, direction_deg, who), (oak, trunk, 90.0, None));
+    assert_eq!(events[0].tick, sim.tick(), "{events:?}");
+    // Tick by tick: the trunk is said to land exactly once, on the tick it first sleeps,
+    // after its release, and nothing is said again.
+    let mut landed: Option<(u64, gamecraft_sim::EventKind)> = None;
+    let mut cuts = 0;
+    let mut awake_before = true;
+    for _ in 0..1200 {
+        awake_before = !sim.rigid_body(trunk).unwrap().sleeping;
+        sim.step(1);
+        for event in sim.take_events() {
+            match event.kind {
+                gamecraft_sim::EventKind::PlantFelled { .. } => cuts += 1,
+                gamecraft_sim::EventKind::TrunkLanded { .. } => {
+                    assert!(landed.is_none(), "said twice: {landed:?}");
+                    landed = Some((event.tick, event.kind));
+                }
+                _ => {}
+            }
+        }
+        if landed.is_some() {
+            break;
+        }
+    }
+    assert_eq!(cuts, 0, "the cut was said again while the trunk fell");
+    let (tick, kind) = landed.expect("the trunk never landed");
+    let gamecraft_sim::EventKind::TrunkLanded {
+        target,
+        trunk: lying,
+    } = kind
+    else {
+        panic!("a trunk_landed")
+    };
+    assert_eq!((target, lying), (oak, trunk));
+    assert_eq!(tick, sim.tick(), "said on the tick it first sleeps");
+    assert!(sim.rigid_body(trunk).unwrap().sleeping);
+    assert!(
+        awake_before,
+        "the trunk was asleep the tick before it landed"
+    );
+    assert!(!felled(&sim, oak).hinged, "said to land before its release");
+    // Nothing more while it lies, and nothing when it is pushed and comes to rest again.
+    sim.step(120);
+    assert!(said(&sim.take_events(), &["plant_felled", "trunk_landed"]).is_empty());
+    sim.impulse_body(trunk, [0.0, 0.0, 2000.0], [0.0; 3], None)
+        .unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+    sim.step(60);
+    assert!(
+        said(&sim.take_events(), &["plant_felled", "trunk_landed"]).is_empty(),
+        "a trunk that is pushed and lies again is said to land again"
+    );
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_trunk_a_document_brings_says_only_what_happens_in_the_run_that_opens_it() {
+    // A saved world whose trunk lies: neither the cut nor the landing is its run's.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 45.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 900);
+    let mut again = simulation(sim.world().clone());
+    again.step(120);
+    assert!(
+        said(&again.take_events(), &["plant_felled", "trunk_landed"]).is_empty(),
+        "a trunk that lies in the document is said"
+    );
+    // A saved world whose trunk still hangs on its stump: the cut was another run's, but the
+    // trunk falls and lands in this one, and that is said once.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 0.0).unwrap();
+    sim.step(20);
+    assert!(felled(&sim, oak).hinged);
+    let mut again = simulation(sim.world().clone());
+    again.take_events();
+    let (mut cuts, mut landings) = (0, 0);
+    for _ in 0..900 {
+        again.step(1);
+        for (_, kind) in said(&again.take_events(), &["plant_felled", "trunk_landed"]) {
+            if kind == "trunk_landed" {
+                landings += 1;
+            } else {
+                cuts += 1;
+            }
+        }
+        if again.rigid_body(trunk).is_some_and(|body| body.sleeping) {
+            break;
+        }
+    }
+    assert!(
+        again.rigid_body(trunk).unwrap().sleeping,
+        "the trunk never landed"
+    );
+    assert_eq!(cuts, 0, "the cut of another run is said");
+    assert_eq!(
+        landings, 1,
+        "the hanging trunk's landing in the run that opens it"
+    );
+    assert!(again.problems().is_empty(), "{:?}", again.problems());
+}
+
+#[test]
+fn a_trunk_that_goes_before_it_lies_is_said_by_nobody() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 0.0).unwrap();
+    until(&mut sim, |sim| !felled(sim, oak).hinged, 600);
+    sim.take_events();
+    let mut next = sim.world().clone();
+    next.remove_entity(trunk).unwrap();
+    sim.replace_world(next).unwrap();
+    sim.step(120);
+    assert!(
+        said(&sim.take_events(), &["trunk_landed"]).is_empty(),
+        "a trunk that is gone landed"
+    );
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    // A stump that goes before its trunk lands: the trunk lies unsaid, a body like any other.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 0.0).unwrap();
+    until(&mut sim, |sim| !felled(sim, oak).hinged, 600);
+    sim.take_events();
+    let mut next = sim.world().clone();
+    next.remove_entity(oak).unwrap();
+    sim.replace_world(next).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+    sim.step(60);
+    assert!(said(&sim.take_events(), &["trunk_landed"]).is_empty());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_plant_a_round_brought_down_is_said_on_the_tick_of_the_hit_by_the_shooter() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Health(Health::default()));
+    // A round meets a standing plant only where the plant has a shape of its own (the
+    // projectile's cast passes the trunk column through): the oak's trunk is one here.
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Shape(gamecraft_world::Shape {
+            kind: ShapeKind::Cylinder,
+            size: [2.0 * OAK.radius_m, OAK.length_m, 2.0 * OAK.radius_m],
+            solid: true,
+            ..gamecraft_world::Shape::default()
+        }));
+    let gun = gun(&mut world, 1.0, 1.0);
+    let mut sim = simulation(world);
+    sim.step(5);
+    sim.take_events();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let mut all = Vec::new();
+    let mut at = None;
+    for _ in 0..120 {
+        sim.step(1);
+        all.extend(sim.take_events());
+        if at.is_none() {
+            at = all.iter().position(|e| e.kind.name() == "hit");
+        }
+        if at.is_some() {
+            break;
+        }
+    }
+    let at = at.expect("the round never hit");
+    assert!(
+        matches!(all[at].kind, gamecraft_sim::EventKind::Hit { target: Some(t), .. } if t == oak)
+    );
+    // Said once, in the tick of the hit, after the round's `hit`, by the shooter, falling the
+    // way the round was going: away from the gun, towards -z.
+    let gamecraft_sim::EventKind::PlantFelled {
+        target,
+        trunk,
+        direction_deg,
+        who,
+    } = one(&all, "plant_felled")
+    else {
+        panic!("a plant_felled: {all:?}")
+    };
+    assert_eq!((target, who), (oak, Some(gun)));
+    // The way the round was going: -z, 0 degrees to within the hit's own angle.
+    assert!(
+        (direction_deg - 360.0).abs() < 0.2 || direction_deg.abs() < 0.2,
+        "{direction_deg}"
+    );
+    let after = all
+        .iter()
+        .position(|e| matches!(e.kind, gamecraft_sim::EventKind::PlantFelled { .. }))
+        .unwrap();
+    assert!(after > at, "the felling comes before its hit: {all:?}");
+    assert_eq!(all[after].tick, all[at].tick, "{all:?}");
+    assert_eq!(felled(&sim, oak).trunk, Some(trunk));
+    // Not said again while it falls and lands.
+    sim.take_events();
+    let mut again = 0;
+    for _ in 0..900 {
+        sim.step(1);
+        again += said(&sim.take_events(), &["plant_felled"]).len();
+    }
+    assert_eq!(again, 0);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}

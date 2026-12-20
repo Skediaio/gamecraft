@@ -3,7 +3,9 @@
 //! breaking make: a felled plant records its felling and gets its stump, and its trunk is a new
 //! entity with a body; a broken entity goes and its pieces stand in its place, each with a
 //! body. While playing, the running world takes the change over at once: the trunk falls
-//! hinged to its stump from the next tick, and the pieces fly.
+//! hinged to its stump from the next tick, and the pieces fly. Each says its event once, from
+//! the `after` of its take-over, between the ticks: `plant_felled` and `entity_broken`, with
+//! the character `who` names as the one that did, when one is named.
 
 use crate::error::{CommandError, bad, failed};
 use crate::mount_cmds::why;
@@ -11,7 +13,7 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::breaking::break_entity;
-use gamecraft_sim::felling::{fell, trunk_of};
+use gamecraft_sim::felling::{fell, felled_event, trunk_of};
 use gamecraft_world::{Entity, EntityId};
 use serde_json::{Value, json};
 
@@ -45,10 +47,14 @@ fn fell_spec() -> CommandSpec {
          the trunk to the stump's edge from the next tick: it falls the way `direction_deg` \
          says (design/physics.md, *Felling and breaking*), in the time its own equation of \
          motion gives, and lies; from then on it is a body a machine or a character may push \
-         (sim.state's `fellings` says how far each leans). A plant of a species without a trunk \
+         (sim.state's `fellings` says how far each leans). While playing, `plant_felled` is \
+         raised on the tick of the cut, with `who` when one is named; a trigger on it counts \
+         what is cut, and one on `trunk_landed` knows when the trunk lies still. A plant of a \
+         species without a trunk \
          (a shrub, grass, a hedge) cannot be felled. Refused, naming the parameter and the \
          nearest valid value, for an entity that is no plant or is felled already, a point with \
-         no plant to fell near it, and a direction that is not a number.",
+         no plant to fell near it, a direction that is not a number, and a `who` that is no \
+         character.",
         vec![
             param(
                 "plant",
@@ -76,6 +82,12 @@ fn fell_spec() -> CommandSpec {
                  -x. Left out: the way the plant faces.",
             )
             .unit("deg"),
+            param(
+                "who",
+                T::Entity,
+                "The character that cuts it: its id or name, the `who` of the `plant_felled` \
+                 event. Left out, the game master does, and nobody needs to be near.",
+            ),
         ],
         "{plant: id, trunk: id, direction_deg, trunk_length_m, trunk_radius_m, trunk_mass_kg, \
          stump_height_m}",
@@ -91,11 +103,22 @@ fn break_spec() -> CommandSpec {
          its place, each a cube with a `body`, as many as the component's `count` says, their \
          volumes added up the volume of what broke, laid out as its seed says (the same seed \
          the same pieces; design/physics.md, *Felling and breaking*). While playing, the \
-         pieces fly from the next tick, thrown as the breaking throws them, and land. A \
+         pieces fly from the next tick, thrown as the breaking throws them, and land. While \
+         playing, `entity_broken` is raised on the tick of the breaking, with `who` when one is \
+         named: a trigger on it counts what broke. A \
          breakable with a `health` component at 0 breaks by itself when a hit brings it there. \
          Refused, naming the entity, for one without a `breakable` component (entity.set_component \
-         gives one), without a shape of a positive size to share out, and for an unknown entity.",
-        vec![param("entity", T::Entity, "The entity to break: its id or name.").required()],
+         gives one), without a shape of a positive size to share out, for an unknown entity, and \
+         for a `who` that is no character.",
+        vec![
+            param("entity", T::Entity, "The entity to break: its id or name.").required(),
+            param(
+                "who",
+                T::Entity,
+                "The character that breaks it: its id or name, the `who` of the \
+                 `entity_broken` event. Left out, the game master does.",
+            ),
+        ],
         "{entity: id, name, volume_m3, pieces: [{entity, side_m, volume_m3, velocity_mps, \
          angular_velocity_dps}]}",
         json!({"entity": "Crate"}),
@@ -162,8 +185,31 @@ fn nearest_plant(edit: &Edit<'_>, at: [f64; 3], reach_m: f64) -> Result<EntityId
     }
 }
 
+/// The character `who` names, for the event of what the command does; `None` when left out
+/// (the game master does it). Refused, naming `who`, for an entity that is no character.
+fn cutter(p: &Params<'_>, edit: &Edit<'_>) -> Result<Option<EntityId>, CommandError> {
+    let Some(who) = p.entity_named("who", &edit.world)? else {
+        return Ok(None);
+    };
+    match edit.world.entity(who) {
+        Some(entity) if entity.character().is_some() => Ok(Some(who)),
+        Some(entity) => Err(bad(format!(
+            "`who`: entity {} ({}) is no character, so it cannot be the one that did it; name a \
+             character, or leave `who` out for the game master",
+            who.0,
+            crate::spec::excerpt(&entity.name)
+        ))),
+        None => Err(bad(format!(
+            "`who`: no entity {} in the world; name the character that does it, or leave `who` \
+             out for the game master",
+            who.0
+        ))),
+    }
+}
+
 fn fell_a_plant(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let plant = plant_to_fell(&p, edit)?;
+    let who = cutter(&p, edit)?;
     let direction_deg = match p.f64("direction_deg")? {
         Some(direction_deg) => direction_deg,
         None => {
@@ -197,6 +243,15 @@ fn fell_a_plant(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErro
             .and_then(Entity::shape)
             .map_or(Value::Null, |stump| json!(stump.size[1])),
     });
+    // While playing, the cut is said once the running world took it over: with the next
+    // events, on this tick.
+    edit.after(move |_, session| {
+        if let Some(sim) = session.live_mut()
+            && let Some(kind) = felled_event(sim.world(), plant, who)
+        {
+            sim.raise(kind);
+        }
+    });
     Ok(result)
 }
 
@@ -204,12 +259,15 @@ fn break_an_entity(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
     let id = p
         .entity_named("entity", &edit.world)?
         .ok_or_else(|| bad("missing `entity` (the id or name of the entity to break)"))?;
+    let who = cutter(&p, edit)?;
     let broken = break_entity(&mut edit.world, id).map_err(why)?;
-    // While playing, the pieces fly once the running world took them over.
+    // While playing, the pieces fly once the running world took them over, and the breaking
+    // is said once: with the next events, on this tick.
     let thrown = broken.clone();
     edit.after(move |_, session| {
         if let Some(sim) = session.live_mut() {
             sim.throw_pieces(&thrown);
+            sim.raise(thrown.event(who));
         }
     });
     Ok(json!({

@@ -452,6 +452,9 @@ impl Happening {
             | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
             | (Happening::Sim(EventKind::VehicleHit { .. }), When::VehicleHit { .. })
             | (Happening::Sim(EventKind::VehicleDisabled { .. }), When::VehicleDisabled { .. })
+            | (Happening::Sim(EventKind::PlantFelled { .. }), When::PlantFelled { .. })
+            | (Happening::Sim(EventKind::TrunkLanded { .. }), When::TrunkLanded { .. })
+            | (Happening::Sim(EventKind::EntityBroken { .. }), When::EntityBroken { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -963,6 +966,29 @@ fn passes(
     }
 }
 
+/// Whether the `target` filter of a trigger on `entity_broken` names what broke, `target`:
+/// the entity is gone from the world when the event comes, so its id or the `name` the event
+/// keeps says it, as `World::find` reads a reference: a whole number is an id, anything else
+/// a name. A `tag:` filter never passes: the entity's tags went with it. Never an error: an
+/// id or name that is not this entity's is no match, not a dangling reference.
+fn names_the_broken(
+    filter: Option<&EntityRef>,
+    target: EntityId,
+    name: &str,
+) -> Result<bool, String> {
+    let Some(filter) = filter else {
+        return Ok(true);
+    };
+    if filter.tag().is_some() {
+        return Ok(false);
+    }
+    let wanted = filter.0.trim();
+    if let Ok(id) = wanted.parse::<u64>() {
+        return Ok(id == target.0);
+    }
+    Ok(wanted.to_lowercase() == name.trim().to_lowercase())
+}
+
 /// Whether the item `item` passes an `item` filter of a trigger: as any entity filter, and a
 /// `prefab:<id>` filter matches the items made from that prefab; a `tag:<tag>` filter matches
 /// an item's own tags (what the slots accept by) as well as an entity tag.
@@ -1114,6 +1140,24 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
                 && passes(world, Some(*actor), by.as_ref(), "who")?)
             .then_some((Some(*actor), Some(*item))));
         }
+        // What broke is gone from the world when the event comes: its id or the name the event
+        // keeps says it, not a lookup (a tag went with the entity).
+        (
+            When::EntityBroken {
+                target: want,
+                who: by,
+            },
+            EventKind::EntityBroken {
+                target,
+                name,
+                who: actor,
+                ..
+            },
+        ) => {
+            return Ok((names_the_broken(want.as_ref(), *target, name)?
+                && passes(world, *actor, by.as_ref(), "who")?)
+            .then_some((*actor, Some(*target))));
+        }
         _ => {}
     }
     // An `action` or `lamp` event waits for its turn: on, off, or both.
@@ -1133,14 +1177,17 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Weapon { who, .. }
         | When::ClipEnded { who, .. }
         | When::Fall { who } => (None, who.as_ref(), "who"),
-        // About a character, with nobody acting.
-        When::LimbLost { target } => (target.as_ref(), None, "target"),
+        // About a character or a felled plant, with nobody acting.
+        When::LimbLost { target } | When::TrunkLanded { target } => {
+            (target.as_ref(), None, "target")
+        }
         When::Interact { target, who }
         | When::Reperfused { who, target }
         | When::Entered { who, target }
         | When::Exited { who, target }
         | When::VehicleHit { who, target }
         | When::VehicleDisabled { who, target }
+        | When::PlantFelled { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }

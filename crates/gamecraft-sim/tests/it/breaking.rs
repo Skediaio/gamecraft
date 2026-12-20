@@ -494,3 +494,187 @@ fn what_cannot_be_broken_is_refused_and_changes_nothing() {
     assert_eq!(broken.pieces.len(), 8);
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
+
+/// The one event of the kind `name` in `events`.
+fn one(events: &[gamecraft_sim::Event], name: &str) -> gamecraft_sim::EventKind {
+    let found: Vec<&gamecraft_sim::Event> =
+        events.iter().filter(|e| e.kind.name() == name).collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{name}: {:?}",
+        events.iter().map(|e| e.kind.name()).collect::<Vec<_>>()
+    );
+    found[0].kind.clone()
+}
+
+/// A launcher on a post 20 m south of the origin, firing a pistol-class round north along -z
+/// from `height` metres up: 8 g at 360 m/s, no spread, and `damage_per_joule` the launcher's.
+fn gun(world: &mut World, height: f64, damage_per_joule: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [0.0, GROUND, 20.0],
+            components: vec![Component::Launcher(gamecraft_world::Launcher {
+                muzzle_velocity_mps: 360.0,
+                mass_kg: 0.008,
+                ballistic_coefficient: 70.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.1,
+                magazine: 17,
+                reload_s: 2.0,
+                damage_per_joule,
+                muzzle_height_m: height,
+                max_flight_s: 10.0,
+                sound_range_m: 0.0,
+                ..gamecraft_world::Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_broken_crate_is_said_once_on_the_tick_of_the_breaking_naming_its_pieces_count() {
+    let (world, b, _, _, _) = yard();
+    let mut sim = Sim::new(world).unwrap();
+    let tick = sim.tick();
+    let broken = sim.break_entity(b).unwrap();
+    let events = sim.take_events();
+    let gamecraft_sim::EventKind::EntityBroken {
+        target,
+        name,
+        pieces,
+        who,
+    } = one(&events, "entity_broken")
+    else {
+        panic!("an entity_broken: {events:?}")
+    };
+    // What broke, its name (the pieces'), how many pieces, and nobody: the game master's own.
+    assert_eq!(target, b);
+    assert_eq!(name, "Box");
+    assert_eq!(pieces, broken.pieces.len());
+    assert_eq!(pieces, 8);
+    assert_eq!(who, None);
+    assert_eq!(events[0].tick, tick, "{events:?}");
+    // Not said again while the pieces fly and lie.
+    let mut again = 0;
+    for _ in 0..240 {
+        sim.step(1);
+        again += sim
+            .take_events()
+            .iter()
+            .filter(|e| e.kind.name() == "entity_broken")
+            .count();
+    }
+    assert_eq!(again, 0);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_breakable_a_round_brought_to_no_health_is_said_on_the_tick_of_the_hit_by_the_shooter() {
+    let mut world = field();
+    let crate_ = breakable(
+        &mut world,
+        "Crate",
+        ShapeKind::Box,
+        [1.0; 3],
+        [1.0; 3],
+        [0.0, GROUND, 0.0],
+        0.0,
+        8,
+        0,
+    );
+    world
+        .entity_mut(crate_)
+        .unwrap()
+        .set_component(Component::Health(Health::default()));
+    let gun = gun(&mut world, 0.5, 1.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(5);
+    sim.take_events();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let mut all = Vec::new();
+    let mut at = None;
+    for _ in 0..120 {
+        sim.step(1);
+        all.extend(sim.take_events());
+        if at.is_none() {
+            at = all.iter().position(|e| e.kind.name() == "hit");
+        }
+        if at.is_some() {
+            break;
+        }
+    }
+    let at = at.expect("the round never hit");
+    assert!(
+        matches!(all[at].kind, gamecraft_sim::EventKind::Hit { target: Some(t), .. } if t == crate_)
+    );
+    let gamecraft_sim::EventKind::EntityBroken {
+        target,
+        name,
+        pieces,
+        who,
+    } = one(&all, "entity_broken")
+    else {
+        panic!("an entity_broken: {all:?}")
+    };
+    assert_eq!(
+        (target, name.as_str(), pieces, who),
+        (crate_, "Crate", 8, Some(gun))
+    );
+    let after = all
+        .iter()
+        .position(|e| matches!(e.kind, gamecraft_sim::EventKind::EntityBroken { .. }))
+        .unwrap();
+    assert!(after > at, "the breaking comes before its hit: {all:?}");
+    assert_eq!(all[after].tick, all[at].tick, "{all:?}");
+    assert!(sim.world().entity(crate_).is_none());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+
+    // A breakable a change brings to no health (no round did it): said once, by nobody.
+    let mut world = field();
+    let crate_ = breakable(
+        &mut world,
+        "Chest",
+        ShapeKind::Box,
+        [1.0; 3],
+        [1.0; 3],
+        [0.0, GROUND, 0.0],
+        0.0,
+        3,
+        1,
+    );
+    world
+        .entity_mut(crate_)
+        .unwrap()
+        .set_component(Component::Health(Health::default()));
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(2);
+    sim.take_events();
+    let mut next = sim.world().clone();
+    next.entity_mut(crate_)
+        .unwrap()
+        .set_component(Component::Health(Health {
+            current: 0.0,
+            ..Health::default()
+        }));
+    sim.replace_world(next).unwrap();
+    sim.step(1);
+    let events = sim.take_events();
+    let gamecraft_sim::EventKind::EntityBroken {
+        target,
+        name,
+        pieces,
+        who,
+    } = one(&events, "entity_broken")
+    else {
+        panic!("an entity_broken: {events:?}")
+    };
+    assert_eq!(
+        (target, name.as_str(), pieces, who),
+        (crate_, "Chest", 3, None)
+    );
+    assert_eq!(events[0].tick, sim.tick(), "{events:?}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}

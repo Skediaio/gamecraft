@@ -327,6 +327,38 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A plant was cut (`docs/design/physics.md`, *Felling and breaking*): its shape is a
+    /// stump and the trunk the felling made falls from the next tick. Said once, on the tick
+    /// of the cut. `target` is the plant, `who` the character that cut it when one did (the
+    /// game master's `plant.fell` without a `who` has none).
+    PlantFelled {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this plant, or plants with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// The trunk of a felled plant came to rest (`docs/design/physics.md`, *Felling and
+    /// breaking*): it lies still from that tick. Said once, after its fall. `target` is the
+    /// plant; nobody acts in it, so there is no `who`.
+    TrunkLanded {
+        /// Only this plant, or plants with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// An entity broke into its pieces (`docs/design/physics.md`, *Felling and breaking*):
+    /// it is gone and its pieces stand in its place. Said once, on the tick of the breaking.
+    /// `target` is what broke, by its id or its name (the entity being gone, a tag cannot name
+    /// it, and is refused), `who` the character that broke it when one did.
+    EntityBroken {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this entity, by its id or its name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A door finished opening: its panel stands open. `target` is the door (any door when
     /// left out), `who` the character whose `interact` or `door.open` opened it, when a
     /// character did (`docs/design/navigation.md`, *Doors*).
@@ -850,6 +882,9 @@ impl When {
             When::Exited { .. } => "exited",
             When::VehicleHit { .. } => "vehicle_hit",
             When::VehicleDisabled { .. } => "vehicle_disabled",
+            When::PlantFelled { .. } => "plant_felled",
+            When::TrunkLanded { .. } => "trunk_landed",
+            When::EntityBroken { .. } => "entity_broken",
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
@@ -912,6 +947,8 @@ impl When {
                 | When::Exited { .. }
                 | When::VehicleHit { .. }
                 | When::VehicleDisabled { .. }
+                | When::PlantFelled { .. }
+                | When::EntityBroken { .. }
                 | When::DoorOpened { .. }
                 | When::DoorClosed { .. }
                 | When::DoorLockedRefused { .. }
@@ -961,9 +998,9 @@ impl When {
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
     /// An `action`, a `weapon`, a `clip_ended` or a `fall` event is about its character alone.
     pub fn has_target(&self) -> bool {
-        // `limb_lost` is about a character and has nobody acting: the one with a `$target`
-        // and no `$who`.
-        matches!(self, When::LimbLost { .. })
+        // `limb_lost` is about a character and `trunk_landed` about a felled plant, and nobody
+        // acts in either: the two with a `$target` and no `$who`.
+        matches!(self, When::LimbLost { .. } | When::TrunkLanded { .. })
             || (self.has_who()
                 && !matches!(
                     self,
@@ -988,6 +1025,7 @@ impl When {
             | When::Exited { who, target }
             | When::VehicleHit { who, target }
             | When::VehicleDisabled { who, target }
+            | When::PlantFelled { who, target }
             | When::DoorOpened { target, who }
             | When::DoorClosed { target, who }
             | When::DoorLockedRefused { target, who }
@@ -1031,9 +1069,27 @@ impl When {
                     who.validate(ctx, &field("who"))?;
                 }
             }
-            When::LimbLost { target } => {
+            When::LimbLost { target } | When::TrunkLanded { target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
+                }
+            }
+            When::EntityBroken { target, who } => {
+                if let Some(target) = target {
+                    target.validate(ctx, &field("target"))?;
+                    // What broke is gone when the event comes, and its tags went with it: a tag
+                    // could never name it.
+                    if let Some(tag) = target.tag() {
+                        return Err(ctx.invalid(
+                            field("target"),
+                            format!("tag:{tag}"),
+                            "the id or the name of what breaks: it is gone when the event comes, \
+                             and its tags went with it, so a tag cannot name it",
+                        ));
+                    }
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
                 }
             }
             When::Lamp { target, who, .. } => {
