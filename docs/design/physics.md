@@ -1662,6 +1662,26 @@ branch stubs a real trunk has. The ground's grip turns a slide back into a roll,
 together. `Physics::slow_down` sets a body's velocity without waking it or setting its sleep
 back, as `set_velocity` would. A trunk a machine pushes later is a cylinder like any other.
 
+**Events (2026-12-20).** A felling, a trunk at rest and a breaking are events a trigger can
+wait for (`control-protocol.md`, *Events*), each said once and never again: `plant_felled
+{target, trunk, direction_deg, who}`, on the tick of the cut; `trunk_landed {target, trunk}`,
+on the tick the physics puts the trunk to sleep; `entity_broken {target, name, pieces, who}`,
+on the tick of the breaking. `target` is the plant or what broke, `who` the character that did
+it (the command's `who` or the shooter), absent when nobody did; a trunk at rest is nobody's
+doing, as a limb lost, so it has no `who`. They are said on the tick of the cut, not of the
+impact: what a trigger wants is to know that the tree is going down while it goes down, and a
+round that uses up a plant's `health` says it after that round's `hit`, in the tick of the hit.
+A state a document brings is never an event: a saved world with a felled tree opens without a
+word, and a trunk the document brings lying says nothing; a trunk it brings still hanging
+(from a world saved mid-fall) says its landing in the run that brings it to rest, because that
+happens in that run. The simulation keeps the list of trunks it may still speak for: a felling
+it made or a hinge it opened, each with its plant, until the trunk has slept once (so the tick
+does not walk the world to find the plant) or the trunk or its stump is gone. A breaking's
+`target` is an entity that no longer exists when the event comes: the event keeps the `name`
+what broke had, and a trigger's `target` matches the id or that name, never a tag (the
+document's validation refuses one, saying why). The events are not state: they are found the
+same way on every target and no pinned hash moved.
+
 **Breaking.** A `breakable` component (`count` 1 to 64, default 8; `seed`, default 0;
 `material`, optional) on an entity with a `shape` that is a box, a sphere or a cylinder, never
 on a character. `entity.break`, or a hit that brings its `health` to 0, replaces it: the
@@ -1682,7 +1702,10 @@ of its take-over (`Sim::throw_pieces`), as `Sim::break_entity` does in one.
 notes the entity it hit, when that is a `breakable` or a standing plant with a `health`
 component, and a change taken over notes the same among the entities it touched; the tick
 breaks and fells among those, in the order of their ids, and the list is spent. A world command
-on a running world costs what it changed.
+on a running world costs what it changed, and says what it brought about: each felling and
+breaking of the tick raises its event, in the order of the ids, after the round's `hit` and
+its sounds (`EventKind::PlantFelled`, `EventKind::EntityBroken`), and the tick says
+`EventKind::TrunkLanded` for each trunk of its list that first sleeps.
 
 **The hash.** Both are text of the document (a record, a stump, a trunk, pieces) and the bodies
 they become: a world without a felled tree or a broken crate hashes as before, and every
@@ -1691,13 +1714,18 @@ pinned hash stayed. The scene `felling-and-breaking` of `gamecraft-wasmcheck` (a
 `entity.break` twelve seconds later) is the oracle that the fall, the release, the settling and
 the layout from the seed give the same bits natively and in wasm; its checkpoints are saved and
 resumed in the middle of the pieces' flight to the same hash (`save-resume`, as every long
-scene's). The take-over of a felling is the whole take-over to the bit. A released trunk's
+scene's); since 2026-12-20 it also pins the events the scene says, each with its tick (the cut
+on tick 0, the trunk at rest on the tick the physics sleeps it, the breaking on tick 720). The take-over of a felling is the whole take-over to the bit. A released trunk's
 settling is not state of its own: the replay of the commands brings its list back, and what is
 damped is the bodies' velocities.
 
 **Open.** A trunk is a smooth cylinder between its release and its rest, without a crown's
 drag or a real trunk's taper; a breaking's pieces are cubes; the damage a tree takes before it
-falls is the `health` component a pack puts on it (no species gives one).
+falls is the `health` component a pack puts on it (no species gives one), and a round meets a
+standing plant only where the plant has a shape of its own: the projectile's cast passes the
+trunk column through (`gamecraft-sim/src/ray.rs`, `strike_in` casts with `no_plants`), so a
+tree as the flora draws it, without a shape, cannot be shot down (found while testing the
+events, 2026-12-20; whether a round should meet the trunk column is for the developer).
 
 ### Performance and limits (2026-12-06)
 
