@@ -238,6 +238,18 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         fields.insert("attachment_factors".into(), factors);
     }
     // Only a launcher with held parts lists their state.
+    // Where a kept world has the character sit (`character.seated`, which sim.stop with
+    // `keep` writes; since 2026-12-20), while nothing plays: while the world plays the
+    // simulation's `seated` below says where it sits, and the running document has none of it.
+    if session.live().is_none()
+        && let Some(seated) = entity.character().and_then(|c| c.seated.as_ref())
+        && let Value::Object(fields) = &mut answer
+    {
+        fields.insert(
+            "seated".to_owned(),
+            json!({"vehicle": seated.vehicle.0, "seat": seated.seat}),
+        );
+    }
     if let Some(sim) = session.live()
         && let Value::Object(fields) = &mut answer
     {

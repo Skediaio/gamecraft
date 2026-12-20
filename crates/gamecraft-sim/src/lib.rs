@@ -250,7 +250,7 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
-    LoadFactors, Part, PartRole, PartStates, Relation, Task, WalkStyle, World,
+    LoadFactors, Part, PartRole, PartStates, Relation, SeatTaken, Task, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -1088,8 +1088,9 @@ pub struct Body {
 }
 
 /// Where a character sits: the vehicle and the place of its seat in the vehicle's list
-/// ([`seats`] docs). State of the simulation, not of the document: a kept world has nobody
-/// seated.
+/// ([`seats`] docs). State of the simulation while the world plays; a run kept with
+/// [`Sim::into_world`] writes it into the document, by the seat's id
+/// (`gamecraft_world::SeatTaken`), and the next start seats the character there again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Seated {
     /// The vehicle.
@@ -1885,7 +1886,8 @@ fn flyby_event(
 
 impl Sim {
     /// Starts a simulation of `world` at tick 0: validates it, builds its ground, and
-    /// gives every character a body at rest.
+    /// gives every character a body at rest; one a kept world has seated
+    /// (`Character::seated`) begins in that seat ([`Sim::restore_seats`]).
     pub fn new(world: World) -> Result<Sim, SimError> {
         Sim::with_ground(world, None)
     }
@@ -2071,10 +2073,48 @@ impl Sim {
 
     /// Ends the simulation and hands back the running world, with the ruts its wheels left in
     /// soft ground as they stand (AGENTS.md rule 6: the document keeps the result of the run
-    /// where the session says so).
+    /// where the session says so), and what the run left of every vehicle's zones
+    /// ([`crate::vehicle_damage`]): a hurt zone's `health_now`, a tank's `fuel_l` and a
+    /// punctured tyre's `tyre_pressure_kpa`, each the number the simulation kept, and none of
+    /// them where the zone is whole. And who sits where ([`seats`] docs): each character the
+    /// run leaves in a seat gets `character.seated {vehicle, seat}`, the seat by its id, the
+    /// characters in id order, and no character the run leaves on foot has the field.
     pub fn into_world(mut self) -> World {
         self.world.deformation = self.ruts.document(self.tick);
+        let Sim { physics, world, .. } = &mut self;
+        for (id, damage, cards) in physics.with_zones() {
+            if let Some(vehicle) = world.entity_mut(id).and_then(Entity::vehicle_mut) {
+                damage.document(cards, &mut vehicle.zones);
+            }
+        }
+        self.keep_seats_in_document();
         self.world
+    }
+
+    /// Writes who sits where into the document of the running world, as a kept world keeps
+    /// it ([`Sim::into_world`]; `docs/design/physics.md`, *Seats*): for every seated body,
+    /// in id order, the `seated` of its entity's `character`, the seat named by its id. The
+    /// running document had none of it ([`Sim::take_kept_seats`]): this is the one place the
+    /// field is written.
+    fn keep_seats_in_document(&mut self) {
+        let riders: Vec<(EntityId, Seated)> = self
+            .bodies
+            .iter()
+            .filter_map(|(who, body)| body.seated.map(|seated| (*who, seated)))
+            .collect();
+        for (who, seated) in riders {
+            // The id of the seat as the vehicle's component has it now: stable while the
+            // list changes, where the index is not.
+            let Some(id) = self.seat_of(seated).map(|(_, seat)| seat.id.clone()) else {
+                continue;
+            };
+            if let Some(character) = self.world.entity_mut(who).and_then(Entity::character_mut) {
+                character.seated = Some(SeatTaken {
+                    vehicle: seated.vehicle,
+                    seat: id,
+                });
+            }
+        }
     }
 
     /// The deformation layer of the running world: the cells its wheels pressed, as they
@@ -5992,7 +6032,7 @@ impl Sim {
                 throws.push(kind);
             }
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
-            self.step_rigids();
+            let ran_out = self.step_rigids();
             self.contact_hits();
             // The loose items that came to rest in the step lie still from now on.
             let landed = self.settle_loose();
@@ -6041,6 +6081,10 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in held_events {
+                self.push_event(tick, kind);
+            }
+            // The tyres that ran out of air in the step, each once.
+            for kind in ran_out {
                 self.push_event(tick, kind);
             }
             for kind in landed {
@@ -7135,6 +7179,78 @@ impl Sim {
         (world.terrain == self.world.terrain && same_assets).then_some(changes)
     }
 
+    /// Takes the `seated` off the characters of `world` that a kept world has seated
+    /// (`Character::seated`; `docs/design/physics.md`, *Seats*): from the start on the seat is
+    /// the run's, and the running document has none of it ([`Sim::keep_seats_in_document`]
+    /// writes it back when the run is kept). What is taken is handed back, in id order, as
+    /// the characters whose body this take-over makes: everybody at a start, and a character
+    /// new to a running world; one the running world already has keeps the seat the run gave
+    /// it, and its document's word is dropped. `touched` is what a listed change touched
+    /// (the running world needs no look); `None` is every entity.
+    fn take_kept_seats(
+        &self,
+        world: &mut World,
+        touched: Option<&[EntityId]>,
+    ) -> Vec<(EntityId, SeatTaken)> {
+        let mut taken = Vec::new();
+        let ids: Vec<EntityId> = touched.map_or_else(
+            || world.entities().map(|entity| entity.id).collect(),
+            |touched| touched.to_vec(),
+        );
+        for id in ids {
+            let Some(character) = world.entity_mut(id).and_then(Entity::character_mut) else {
+                continue;
+            };
+            if let Some(seat) = character.seated.take()
+                && !self.bodies.contains_key(&id)
+            {
+                taken.push((id, seat));
+            }
+        }
+        taken
+    }
+
+    /// Seats the characters whose body a take-over made where the document they came from
+    /// had them sit, as a kept world keeps it ([`Sim::take_kept_seats`]): posed by the seat
+    /// as an entry poses ([`Sim::seat_body`]), moving with the vehicle, and with no event,
+    /// for nobody got in.
+    /// A seat the vehicle has not cannot be: the document was validated. A vehicle the physics
+    /// could not make leaves the character on its feet where the document put it, and says so.
+    fn restore_seats(&mut self, kept: Vec<(EntityId, SeatTaken)>) {
+        for (who, taken) in kept {
+            let index = self
+                .world
+                .entity(taken.vehicle)
+                .and_then(Entity::vehicle)
+                .and_then(|vehicle| vehicle.seat(&taken.seat))
+                .map(|(index, _)| index);
+            let Some(index) = index else {
+                self.problem(format!(
+                    "entity {who} was left seated in seat {:?} of entity {}, which has no such \
+                     seat; it stands where the document put it",
+                    taken.seat, taken.vehicle
+                ));
+                continue;
+            };
+            if self.physics.vehicle(taken.vehicle).is_err() {
+                self.problem(format!(
+                    "entity {who} was left seated in seat {:?} of entity {}, whose vehicle is \
+                     not in the physics (vehicle.inspect says why); it stands where the \
+                     document put it",
+                    taken.seat, taken.vehicle
+                ));
+                continue;
+            }
+            if let Err(why) = self.seat_body(who, taken.vehicle, index) {
+                self.problem(format!(
+                    "entity {who} could not be seated in seat {:?} of entity {} as its \
+                     document has it ({why}); it stands where the document put it",
+                    taken.seat, taken.vehicle
+                ));
+            }
+        }
+    }
+
     /// The take-over (see [`Sim::replace_world`]): of the change `changes` from the running
     /// world, or of everything when it is `None`; with `keep_ground` the ground is taken as
     /// it stands (the caller hands over the world it was built for).
@@ -7164,6 +7280,12 @@ impl Sim {
                 .map_err(to_sim)
                 .map(|()| world.entity_count())?,
         };
+        // The seats a kept world gives its characters (`docs/design/physics.md`, *Seats*) are
+        // read here, where the world is validated and nothing is derived from it yet: out of
+        // the document before the still hash is taken (a kept world hashes as the same world
+        // without the field), and seated again once the bodies are made ([`Sim::restore_seats`]).
+        let kept_seats =
+            self.take_kept_seats(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
         // `None`: keep the current ground. It is taken as it stands when the caller hands it
         // over as built, and it is the same when it follows from the same recipe: the same
         // terrain and, for every entity the change touched, the same flattening road or none.
@@ -7597,6 +7719,8 @@ impl Sim {
         // fixed colliders, which exist while a body does. `running` is the world before.
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
+        // Who a kept world has seated, where the physics holds the vehicle now.
+        self.restore_seats(kept_seats);
         self.move_door_colliders();
         // The children the ticks carry, below the movers of the world taken over.
         self.sync_carries(&running, touched.as_deref());
@@ -7896,13 +8020,15 @@ impl Sim {
     }
 
     /// The rigid bodies move: one step of the physics, then every body's pose is written
-    /// into its entity ([`Sim::settle_rigids`]).
-    fn step_rigids(&mut self) {
+    /// into its entity ([`Sim::settle_rigids`]). What the step hands back: the tyres that ran
+    /// out of air in it ([`crate::physics::Physics::take_flat_tyres`]), to be said in the
+    /// tick as `vehicle_tyre_flat`.
+    fn step_rigids(&mut self) -> Vec<EventKind> {
         if !self.physics.has_dynamic() {
             // Nothing stepped: the tick's work of the physics is none, not what the last
             // step it ever made did.
             self.physics.stepped_nothing();
-            return;
+            return Vec::new();
         }
         let riders = self.place_character_colliders();
         self.carry_rigids();
@@ -7943,6 +8069,17 @@ impl Sim {
             &mut self.ruts,
             self.tick,
         );
+        // The tyres that ran out of air in the step: said once, in this tick.
+        let ran_out: Vec<EventKind> = self
+            .physics
+            .take_flat_tyres()
+            .into_iter()
+            .map(|flat| EventKind::VehicleTyreFlat {
+                target: flat.vehicle,
+                zone: flat.zone,
+                wheel: flat.wheel,
+            })
+            .collect();
         // The ruts that sprang back whole leave the layer.
         self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.
@@ -7950,6 +8087,7 @@ impl Sim {
         self.settle_rigids();
         self.carry_characters(&riders);
         self.seat_riders();
+        ran_out
     }
 
     /// The vehicle's own input with what its drivers ask added, each share clamped.
@@ -10690,7 +10828,12 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
         zones: vehicle
             .zones
             .iter()
-            .map(crate::vehicle_damage::ZoneCard::of)
+            .map(|zone| {
+                crate::vehicle_damage::ZoneCard::of(
+                    zone,
+                    zone.wheel.and_then(|index| vehicle.wheels.get(index)),
+                )
+            })
             .collect(),
     }
 }

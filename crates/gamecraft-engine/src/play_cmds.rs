@@ -767,7 +767,9 @@ fn start_spec() -> CommandSpec {
          world, not the document, until sim.stop. Triggers and scripts waiting for `start` run. \
          A new journal starts (journal.get): it records the commands sent to change the running \
          world and rederives rule actions on replay. The entities with a `body` component become the rigid bodies \
-         (body.add). Refused while the terrain names a heightmap that has no samples yet: \
+         (body.add). A character the document has seated (the `seated` of its character, as a \
+         kept run leaves it) begins the run in that seat, posed and seen from it as before, and \
+         its input drives at once. Refused while the terrain names a heightmap that has no samples yet: \
          there is no ground to stand on.",
         vec![],
         "{tick: 0, hash, characters: [ids], bodies: [ids], problems: [sentences], \
@@ -832,7 +834,9 @@ fn stop_spec() -> CommandSpec {
         "sim.stop",
         "Stop",
         "Stops the simulation and throws the running world away, or with `keep` makes it the \
-         document, as one undo step; a `once` trigger the run disabled is enabled again in \
+         document, as one undo step, with what the run left of the vehicles' zones and of who \
+         sits in which seat (each seated character's `seated`); a `once` trigger the run \
+         disabled is enabled again in \
          that document (it had run in that run; a world that starts again from the document is \
          a new run). Its journal stays readable until the next sim.start.",
         vec![

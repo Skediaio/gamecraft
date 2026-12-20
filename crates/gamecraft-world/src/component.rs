@@ -31,7 +31,7 @@ use crate::task::{Task, Worker};
 use crate::team::Team;
 use crate::tilemap::TileMap;
 use crate::treatment::Treatment;
-use crate::vehicle::Vehicle;
+use crate::vehicle::{SeatTaken, Vehicle};
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -840,6 +840,16 @@ pub struct Character {
     /// and is followed by the camera: the unseen driver of a car (`entity.set {visible}`).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub visible: bool,
+    /// Where it sits, while a kept world holds it seated in a vehicle (since 2026-12-20;
+    /// `docs/design/physics.md`, *Seats*): the vehicle and its seat by id
+    /// ([`SeatTaken`]). `sim.stop {keep: true}` writes it for every character the run left in
+    /// a seat, and a start reads it: the character begins seated there, posed and seen from
+    /// the seat as it was. While the world plays the running document has none of it: who
+    /// sits where is the run's state (`entity.get`'s `seated`). The vehicle must be in the
+    /// world with that seat, and one seat holds one character ([`crate::World::validate`]).
+    /// Left out: it sits nowhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seated: Option<SeatTaken>,
 }
 
 impl Default for Character {
@@ -863,6 +873,7 @@ impl Default for Character {
             sway: None,
             vault: None,
             visible: true,
+            seated: None,
         }
     }
 }
@@ -920,6 +931,17 @@ impl Character {
                 crate::transfer::REACH_MAX_M,
                 " metres",
             )?;
+        }
+        if let Some(seated) = &self.seated
+            && !crate::limits::is_action_name(&seated.seat)
+        {
+            return Err(ctx.invalid(
+                "character.seated.seat",
+                format!("{:?}", seated.seat),
+                "it must be 1 to 64 characters, a lowercase letter, then lowercase letters, \
+                 digits and `_`, as a seat's id is (such as `driver`); name one of the \
+                 vehicle's seats, or take `seated` off the character",
+            ));
         }
         if let Some(can) = &self.can {
             for (i, kind) in can.iter().enumerate() {

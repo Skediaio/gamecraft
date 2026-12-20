@@ -15,6 +15,7 @@
 
 use crate::WorldError;
 use crate::drivetrain::{Brakes, Drivetrain};
+use crate::entity::EntityId;
 use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
@@ -24,23 +25,25 @@ use crate::limits::{
     STEER_INERTIA_DEFAULT_KG_M2, STEER_INERTIA_MAX_KG_M2, STEER_INERTIA_MIN_KG_M2,
     STEER_RATE_MAX_DPS, STEER_RATE_MIN_DPS, TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
     TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN,
-    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX, TYRE_PEAK_FRICTION_MAX,
-    TYRE_PEAK_FRICTION_MIN, TYRE_PNEUMATIC_TRAIL_MAX_M, TYRE_PNEUMATIC_TRAIL_MIN_M,
-    TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N, TYRE_REFERENCE_LOAD_MIN_N,
-    TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M, TYRE_SHAPE_MAX, TYRE_SHAPE_MIN,
-    TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M, TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN,
-    TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT,
-    VEHICLE_DRAG_MAX, VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT,
-    VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N,
-    VEHICLE_MAX_STEER_DEFAULT_DEG, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT,
-    VEHICLE_SEATS_MAX, VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX,
-    VEHICLE_WHEELS_MAX, VEHICLE_ZONES_MAX, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT,
-    WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG,
-    WHEEL_MASS_MIN_KG, WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
-    WHEEL_SPRING_MAX_N_PER_M, WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX,
-    WHEEL_SUSPENSION_DEFAULT_M, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM,
-    ZONE_BOX_MAX_M, ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS,
-    ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL, ZONE_PARTS, ZONE_RICOCHET_DEFAULT_DEG,
+    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LEAK_MAX_KPA_PER_S, TYRE_LOAD_SENSITIVITY_MAX,
+    TYRE_PEAK_FRICTION_MAX, TYRE_PEAK_FRICTION_MIN, TYRE_PNEUMATIC_TRAIL_MAX_M,
+    TYRE_PNEUMATIC_TRAIL_MIN_M, TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N,
+    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M,
+    TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M,
+    TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M,
+    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
+    VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
+    VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
+    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
+    VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX,
+    VEHICLE_ZONES_MAX, WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX,
+    WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG,
+    WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
+    WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
+    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM, ZONE_BOX_MAX_M,
+    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_ENGINE,
+    ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL, ZONE_PARTS, ZONE_PUNCTURE_DEFAULT_BELOW,
+    ZONE_RICOCHET_DEFAULT_DEG, ZONE_TORQUE_POINTS_MAX,
 };
 use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
@@ -714,6 +717,134 @@ impl ArmourFaces {
     }
 }
 
+/// How the torque of an engine falls with the health of the zone that is the engine
+/// (`docs/design/physics.md`, *Vehicle damage*): points of `[health, torque]`, each a share
+/// from 0 to 1, of the zone's whole health and of the torque the engine gives there. Between
+/// two points the share is linear; below the first a zone gives what it gives, and a whole
+/// zone gives the whole torque: the curve passes through `[1, 1]` whether or not a point says
+/// so. A zone at no health is disabled, whatever the curve says just above it. The points are
+/// read in any order and kept by rising health: so a document writes them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<[f64; 2]>", into = "Vec<[f64; 2]>")]
+pub struct TorqueAtHealth(pub Vec<[f64; 2]>);
+
+impl From<Vec<[f64; 2]>> for TorqueAtHealth {
+    /// The points by rising health, as they came where their health is the same.
+    fn from(mut points: Vec<[f64; 2]>) -> TorqueAtHealth {
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        TorqueAtHealth(points)
+    }
+}
+
+impl From<TorqueAtHealth> for Vec<[f64; 2]> {
+    fn from(curve: TorqueAtHealth) -> Vec<[f64; 2]> {
+        curve.0
+    }
+}
+
+impl TorqueAtHealth {
+    /// The share of its torque an engine gives while its zone has `health` of its whole
+    /// health: 0 at no health or where `health` is not a number, 1 at a whole zone, and between
+    /// what the points say. A point that is not a number or not between 0 and 1 is passed over,
+    /// so an unchecked curve gives a number that is finite.
+    pub fn at(&self, health: f64) -> f64 {
+        if !(health.is_finite() && health > 0.0) {
+            return 0.0;
+        }
+        if health >= 1.0 {
+            return 1.0;
+        }
+        // The point at or below `health` with the most health, and the one above it with the
+        // least: the whole zone stands in for the last point.
+        let mut below: Option<(f64, f64)> = None;
+        let mut above = (1.0, 1.0);
+        for point in self.0.iter() {
+            let [at, torque] = *point;
+            let valid = at.is_finite()
+                && torque.is_finite()
+                && (0.0..=1.0).contains(&at)
+                && (0.0..=1.0).contains(&torque);
+            if !valid {
+                continue;
+            }
+            if at <= health {
+                if below.is_none_or(|(lowest, _)| at >= lowest) {
+                    below = Some((at, torque));
+                }
+            } else if at < above.0 {
+                above = (at, torque);
+            }
+        }
+        let Some((at, torque)) = below else {
+            return above.1;
+        };
+        if above.0 > at {
+            torque + (health - at) / (above.0 - at) * (above.1 - torque)
+        } else {
+            torque
+        }
+    }
+
+    /// Its points, each within its range, no two at one health (they come in any order: a
+    /// document is read by rising health), a point at the whole zone's giving the whole torque:
+    /// a fault names `field`, and a point `field[j]`.
+    pub(crate) fn validate(
+        &self,
+        ctx: Ctx,
+        field: &str,
+        at: impl Fn(usize) -> String,
+    ) -> Result<(), WorldError> {
+        let count = self.0.len();
+        if count == 0 || count > ZONE_TORQUE_POINTS_MAX {
+            return Err(ctx.invalid(
+                field,
+                format!("{count} points"),
+                format!(
+                    "it needs 1 to {ZONE_TORQUE_POINTS_MAX} points of [health, torque], shares \
+                     from 0 to 1, such as [[0.5, 0.6], [0, 0]]: 60 % of the torque at half the \
+                     health, none just above no health"
+                ),
+            ));
+        }
+        for (index, point) in self.0.iter().enumerate() {
+            let [health, torque] = *point;
+            ctx.range(
+                || at(index),
+                health,
+                0.0,
+                1.0,
+                " as the first of [health, torque]: a share of the zone's whole health",
+            )?;
+            ctx.range(
+                || at(index),
+                torque,
+                0.0,
+                1.0,
+                " as the second of [health, torque]: a share of the engine's torque",
+            )?;
+            // One torque at one health: the first point before it that has the same health.
+            if let Some([same, _]) = self.0.iter().take(index).find(|[at, _]| *at == health) {
+                return Err(ctx.invalid(
+                    at(index),
+                    format!("[{health}, {torque}]"),
+                    format!(
+                        "its health must be above the {same} of the point before: one torque at \
+                         one health, and the curve rises with the health"
+                    ),
+                ));
+            }
+            if health == 1.0 && torque != 1.0 {
+                return Err(ctx.invalid(
+                    at(index),
+                    format!("[1, {torque}]"),
+                    "a whole zone gives the whole torque: give [1, 1], or leave the point out",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A hit zone of a vehicle (`docs/design/physics.md`, *Vehicle damage*): a part of it a
 /// round can meet, with its armour and its health. It is either a wheel's tyre (`wheel`: the
 /// wheel's place in the vehicle's `wheels`) or a box in the entity's own frame (`box`). What
@@ -788,6 +919,42 @@ pub struct VehicleZone {
     /// [`crate::limits::FUEL_LEAK_DEFAULT_L_PER_S`]. Written only when not the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leak_l_per_s: Option<f64>,
+    /// How the torque of an `engine` zone falls with its health, since 2026-12-20
+    /// ([`TorqueAtHealth`]): the share of the engine's torque for a share of the zone's whole
+    /// health, linear between the points. Only for a zone whose `part` is `engine` and that is
+    /// no wheel. Left out: the engine gives its whole torque until the zone has no health, then
+    /// none. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub torque_at_health: Option<TorqueAtHealth>,
+    /// Below this share of its whole health the tyre of the zone loses air, since 2026-12-20
+    /// (`docs/design/physics.md`, *Vehicle damage*): 0 to 1. Only for a wheel's tyre that has
+    /// a tyre and a `leak_kpa_per_s`. Left out: [`crate::limits::ZONE_PUNCTURE_DEFAULT_BELOW`],
+    /// so any loss of health punctures it. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub puncture_below: Option<f64>,
+    /// How fast the tyre loses air below `puncture_below`, kilopascals per second, above 0 and
+    /// at most [`crate::limits::TYRE_LEAK_MAX_KPA_PER_S`]: its spring follows its pressure
+    /// down to no air, where it is flat. Only for a wheel's tyre that has a tyre. Left out: it
+    /// holds its air. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leak_kpa_per_s: Option<f64>,
+    /// The health it has now, 0 to `health`: the running world writes it into the document
+    /// when a session keeps the run (`sim.stop` with `keep`), and a world may start with it (a
+    /// zone at 0 is disabled from the first tick). Left out: whole. Written only when hurt, as
+    /// the number the simulation kept, so a kept world reads back as it was left, to the bit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_now: Option<f64>,
+    /// Its litres left, 0 to `capacity_l`: as `health_now`, what a kept run leaves and a world may
+    /// start with. Only for a `fuel` zone with a `capacity_l`. Left out: full. Written only
+    /// when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_l: Option<f64>,
+    /// The pressure of the tyre now, kilopascals, 0 to [`crate::limits::TYRE_PRESSURE_MAX_KPA`]:
+    /// as `health_now`, what a kept run leaves of a puncture and a world may start with. Only for a
+    /// zone with a `leak_kpa_per_s`. Left out: the wheel's own `tyre_pressure_kpa`. Written
+    /// only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre_pressure_kpa: Option<f64>,
 }
 
 impl VehicleZone {
@@ -806,6 +973,12 @@ impl VehicleZone {
             health: default_zone_health(),
             capacity_l: None,
             leak_l_per_s: None,
+            torque_at_health: None,
+            puncture_below: None,
+            leak_kpa_per_s: None,
+            health_now: None,
+            fuel_l: None,
+            tyre_pressure_kpa: None,
         }
     }
 
@@ -857,8 +1030,58 @@ impl VehicleZone {
         self.leak_l_per_s.unwrap_or(FUEL_LEAK_DEFAULT_L_PER_S)
     }
 
+    /// The health it has: `health_now` where the document gives it (never below 0), else
+    /// whole.
+    pub fn health_left(&self) -> f64 {
+        match self.health_now {
+            Some(now) if now.is_finite() => now.max(0.0),
+            _ => self.health,
+        }
+    }
+
+    /// The share of its whole health it has left, 0 to 1.
+    pub fn health_share(&self) -> f64 {
+        if self.health.is_finite() && self.health > 0.0 {
+            (self.health_left() / self.health).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the zone is a wheel's tyre that can puncture: it says how fast it loses air.
+    pub fn punctures(&self) -> bool {
+        self.wheel.is_some() && self.leak_kpa_per_s.is_some()
+    }
+
+    /// The share of its whole health below which its tyre loses air: its `puncture_below`, or
+    /// any loss of health.
+    pub fn puncture_below_or_default(&self) -> f64 {
+        self.puncture_below.unwrap_or(ZONE_PUNCTURE_DEFAULT_BELOW)
+    }
+
+    /// The share of the engine's torque an `engine` zone leaves it as its health is now: what
+    /// its curve says at the share of its whole health, or the whole torque without a curve.
+    pub fn torque_share(&self) -> f64 {
+        self.torque_at(self.health_share())
+    }
+
+    /// The share of the engine's torque the zone's curve leaves it at `health`, a share of its
+    /// whole health: the whole torque without a curve.
+    pub fn torque_at(&self, health: f64) -> f64 {
+        self.torque_at_health
+            .as_ref()
+            .map_or(1.0, |curve| curve.at(health))
+    }
+
     /// Its own fields, each within its range, named as the `index`th of the vehicle's zones.
-    pub(crate) fn validate(&self, ctx: Ctx, index: usize, wheels: usize) -> Result<(), WorldError> {
+    /// `wheels` are the vehicle's, for the wheel a zone is the tyre of.
+    pub(crate) fn validate(
+        &self,
+        ctx: Ctx,
+        index: usize,
+        wheels: &[Wheel],
+    ) -> Result<(), WorldError> {
+        let count = wheels.len();
         let at = |field: &str| format!("vehicle.zones[{index}].{field}");
         if !crate::limits::is_action_name(&self.name) {
             return Err(ctx.invalid(
@@ -882,14 +1105,14 @@ impl VehicleZone {
         }
         match (self.wheel, &self.boxed, &self.node) {
             (Some(wheel), None, None) => {
-                if wheel >= wheels {
+                if wheel >= count {
                     return Err(ctx.invalid(
                         at("wheel"),
                         wheel,
                         format!(
-                            "it must be the place of a wheel, below the vehicle's {wheels} wheels: \
+                            "it must be the place of a wheel, below the vehicle's {count} wheels: \
                              give 0 to {}",
-                            wheels.saturating_sub(1)
+                            count.saturating_sub(1)
                         ),
                     ));
                 }
@@ -1053,6 +1276,115 @@ impl VehicleZone {
                 " litres per second",
             )?;
         }
+        // How an engine's torque falls with its health, how a tyre loses air, and what a kept
+        // run leaves of a zone.
+        let engine = self.wheel.is_none() && self.part.as_deref() == Some(ZONE_PART_ENGINE);
+        if let Some(curve) = &self.torque_at_health {
+            if !engine {
+                return Err(ctx.invalid(
+                    at("torque_at_health"),
+                    "set",
+                    "only the torque of an engine falls with its health: give \"engine\" as its \
+                     `part`, or leave `torque_at_health` out",
+                ));
+            }
+            curve.validate(ctx, &at("torque_at_health"), |point| {
+                at(&format!("torque_at_health[{point}]"))
+            })?;
+        }
+        if let Some(below) = self.puncture_below {
+            if self.leak_kpa_per_s.is_none() {
+                return Err(ctx.invalid(
+                    at("puncture_below"),
+                    below,
+                    "it says below what health the tyre loses the air that `leak_kpa_per_s` \
+                     names: give that too, or leave `puncture_below` out",
+                ));
+            }
+            ctx.range(
+                at("puncture_below"),
+                below,
+                0.0,
+                1.0,
+                " as a share of the zone's whole health",
+            )?;
+        }
+        if let Some(leak) = self.leak_kpa_per_s {
+            let tyre = self
+                .wheel
+                .and_then(|wheel| wheels.get(wheel))
+                .is_some_and(|wheel| wheel.has_tyre());
+            if !tyre {
+                let expected = if self.wheel.is_none() {
+                    "only a wheel's tyre holds air: give `wheel`, or leave `leak_kpa_per_s` out"
+                } else {
+                    "that wheel has no tyre to lose air: give it one (`wheel_mass_kg` or a \
+                     `tyre_...` field), or leave `leak_kpa_per_s` out"
+                };
+                return Err(ctx.invalid(at("leak_kpa_per_s"), leak, expected));
+            }
+            ctx.range(
+                at("leak_kpa_per_s"),
+                leak,
+                0.0,
+                TYRE_LEAK_MAX_KPA_PER_S,
+                " kilopascals per second",
+            )?;
+            if leak == 0.0 {
+                return Err(ctx.invalid(
+                    at("leak_kpa_per_s"),
+                    leak,
+                    "it must be above 0: a tyre that loses no air does not puncture; leave \
+                     `leak_kpa_per_s` out",
+                ));
+            }
+        }
+        if let Some(now) = self.health_now
+            && !(now.is_finite() && now >= 0.0 && now <= self.health)
+        {
+            return Err(ctx.invalid(
+                at("health_now"),
+                now,
+                format!(
+                    "it must be a finite number from 0 to the zone's health of {}: the health \
+                     it has now",
+                    self.health
+                ),
+            ));
+        }
+        if let Some(fuel) = self.fuel_l {
+            match self.capacity_l {
+                Some(capacity) if fuel.is_finite() && (0.0..=capacity).contains(&fuel) => {}
+                _ => {
+                    return Err(ctx.invalid(
+                        at("fuel_l"),
+                        fuel,
+                        format!(
+                            "it must be a finite number from 0 to the tank's `capacity_l` of {} \
+                             litres: only the tank of a fuel zone holds fuel",
+                            self.capacity_l.unwrap_or(0.0)
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(pressure) = self.tyre_pressure_kpa {
+            if !self.punctures() {
+                return Err(ctx.invalid(
+                    at("tyre_pressure_kpa"),
+                    pressure,
+                    "only a tyre that can puncture has a pressure of its own: give \
+                     `leak_kpa_per_s`, or leave `tyre_pressure_kpa` out",
+                ));
+            }
+            ctx.range(
+                at("tyre_pressure_kpa"),
+                pressure,
+                0.0,
+                TYRE_PRESSURE_MAX_KPA,
+                " kilopascals",
+            )?;
+        }
         Ok(())
     }
 }
@@ -1175,6 +1507,21 @@ impl SeatPosture {
     pub fn is_sit(&self) -> bool {
         *self == SeatPosture::Sit
     }
+}
+
+/// Where a character sits as a kept world holds it (`docs/design/physics.md`, *Seats*, since
+/// 2026-12-20): the vehicle and its seat, by id. A run kept with `sim.stop {keep: true}`
+/// writes it into the `seated` of every character it left in a seat
+/// ([`crate::Character::seated`]), and a start seats the character there again. While the
+/// world plays who sits where is the run's state; the document has none of it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatTaken {
+    /// The vehicle.
+    pub vehicle: EntityId,
+    /// The id of the seat in the vehicle's `seats` ([`Seat::id`]): it stays the seat's while
+    /// the list changes around it.
+    pub seat: String,
 }
 
 /// The highest a seat's `cushion` stands over its floor, metres: a bar stool's.
@@ -1938,7 +2285,7 @@ impl Vehicle {
             ));
         }
         for (index, zone) in self.zones.iter().enumerate() {
-            zone.validate(ctx, index, self.wheels.len())?;
+            zone.validate(ctx, index, &self.wheels)?;
             // A name given twice: the first is kept, the second refused, naming the first.
             if let Some(first) = self
                 .zones

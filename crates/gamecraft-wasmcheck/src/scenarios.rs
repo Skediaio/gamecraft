@@ -13,7 +13,8 @@ use gamecraft_world::{
     Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
     GridHeights, Health, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider,
     ModelHull, ModelHulls, ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Tags,
-    Team, Terrain, TerrainSource, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
+    Team, Terrain, TerrainSource, TorqueAtHealth, TriMesh, VarValue, Vehicle, VehicleZone, Wheel,
+    World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -14144,6 +14145,396 @@ pub fn vehicle_damage(hashes: &mut Hashes) -> Result<(), String> {
         return Err(format!(
             "engine mended on a flat rear-left tyre: runs {engine_runs}, went {went_m} m, \
              {left_m} m to the side"
+        ));
+    }
+    Ok(())
+}
+
+/// The seed of the vehicle wear scene.
+const VEHICLE_WEAR_SEED: u64 = 0x5645_4843_4E41_5231;
+
+/// The rate the rear-left tyre of the vehicle wear scene loses air at, kilopascals a second.
+const VEHICLE_WEAR_LEAK_KPA_PER_S: f64 = 20.0;
+
+/// The vehicle wear scene (`docs/design/physics.md`, *Partial damage*): the car of the damage
+/// scene on tyres, its engine's torque falling with its health by a curve and its rear-left
+/// tyre puncturing at 20 kPa/s, its driver seated and the throttle held open. A heavy round
+/// into the engine leaves it hurt, with the share of its torque the curve says, and a
+/// pistol-class round opens the rear-left tyre; the car drives on what it has, losing air. At
+/// two seconds the run is kept (`sim.stop {keep: true}`): the document says the engine's
+/// health and the tyre's air, each the number the simulation kept, and who sits where (the
+/// driver's seat, since 2026-12-20: a kept world keeps its seats, *Seats*). The kept world is
+/// started again, its driver seated by the document without getting in, and it is driven on:
+/// it reads the same torque and the same air, to the bit, goes on losing air at the rate, and
+/// the tyre runs out in that run, said once by `vehicle_tyre_flat` on the tick the closed
+/// form names. The state hash at tick 0, after each command and every second of both runs,
+/// the hash of the kept document, and at the end the readings with the text of every event of
+/// the kept world's run.
+///
+/// This is the oracle that a kept world's wear is the same bits on every target: what the
+/// document keeps of a zone is written and read as the same numbers, and the tick a tyre runs
+/// out of air is the same. `cargo xtask wasm-hash` and CI compare these hashes natively and
+/// in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicle_wear(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("vehicle-wear", VEHICLE_WEAR_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.zones = vec![
+        VehicleZone::of_wheel("front_left", 0),
+        VehicleZone::of_wheel("front_right", 1),
+        VehicleZone {
+            health: 1000.0,
+            leak_kpa_per_s: Some(VEHICLE_WEAR_LEAK_KPA_PER_S),
+            ..VehicleZone::of_wheel("rear_left", 2)
+        },
+        VehicleZone::of_wheel("rear_right", 3),
+        VehicleZone {
+            health: 800.0,
+            armour_mm: 10.0,
+            // Nothing just above no health, 60 % at half of it, the whole torque whole.
+            torque_at_health: Some(TorqueAtHealth(vec![[0.0, 0.0], [0.5, 0.6]])),
+            ..VehicleZone::boxed("engine", [0.0, 0.45, -1.5], [1.4, 0.5, 1.0]).with_part("engine")
+        },
+    ];
+    vehicle.seats = vec![Seat {
+        id: "driver".to_owned(),
+        role: "driver".to_owned(),
+        position: [-0.4, 0.1, -0.5],
+        exit: [-1.6, 0.0, -0.5],
+        yaw_deg: 0.0,
+        camera: None,
+        eye: None,
+        door: true,
+        weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
+        mount: None,
+    }];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let driver = world
+        .add_entity(EntityDraft {
+            name: "Driver".into(),
+            position: [-1.6, 0.0, 99.5],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the driver is not a valid entity: {e}"))?;
+    let gun = |world: &mut World, name: &str, at: [f64; 3], launcher: Launcher| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_owned(),
+                position: at,
+                components: vec![Component::Launcher(launcher)],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    // The heavy machine gun's ball round 40 m in front of the car, into its engine: a fortieth
+    // of a joule's worth of the zone's health, so it is hurt and not dead.
+    let heavy = gun(
+        &mut world,
+        "Heavy",
+        [0.0, 0.0, 60.0],
+        Launcher {
+            muzzle_velocity_mps: 820.0,
+            mass_kg: 0.04,
+            ballistic_coefficient: 500.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 30,
+            damage_per_joule: 0.02,
+            muzzle_height_m: 1.1,
+            sound_range_m: 0.0,
+            diameter_mm: Some(12.7),
+            penetrator: 1.9,
+            penetration_mm: Some(20.0),
+            penetration_ref_mps: Some(800.0),
+            ..Launcher::default()
+        },
+    )?;
+    // A pistol-class round behind the car, into its rear-left tyre: its 500 J open it.
+    let pistol = gun(
+        &mut world,
+        "Pistol",
+        [-0.8, 0.0, 112.0],
+        Launcher {
+            muzzle_velocity_mps: 360.0,
+            mass_kg: 0.008,
+            ballistic_coefficient: 70.0,
+            dispersion_mrad: 0.0,
+            rate_s: 0.1,
+            magazine: 17,
+            damage_per_joule: 1.0,
+            muzzle_height_m: 0.35,
+            sound_range_m: 0.0,
+            diameter_mm: Some(9.0),
+            penetrator: 1.0,
+            penetration_mm: Some(10.0),
+            penetration_ref_mps: Some(360.0),
+            ..Launcher::default()
+        },
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the vehicle wear scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // The engine's torque and the rear-left tyre's air as `vehicle.inspect` reads them.
+    let read = |play: &mut Play<'_>, what: &str| -> Result<f64, String> {
+        let shown = run(
+            play.session_mut(),
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        let zone = |name: &str| {
+            shown
+                .get("zones")
+                .and_then(Value::as_array)
+                .and_then(|zones| zones.iter().find(|z| z["name"] == name))
+                .ok_or_else(|| format!("vehicle.inspect does not list the zone {name}: {shown}"))
+        };
+        let value = match what {
+            "torque" => zone("engine")?.get("torque"),
+            "air" => zone("rear_left")?.get("tyre_pressure_kpa"),
+            "speed" => shown.get("speed_mps"),
+            _ => None,
+        };
+        value
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("vehicle.inspect does not say the {what}: {shown}"))
+    };
+    let base = |play: &mut Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entity(car).map(|entity| entity.position))
+            .ok_or_else(|| "the car is not in the running world".to_owned())
+    };
+    // Steps on to the tick `to`, a checkpoint at every second (named by the run and the tick,
+    // as both runs count from 0) and every event kept.
+    let step = |play: &mut Play<'_>,
+                name: &str,
+                to: u64,
+                events: &mut Vec<String>|
+     -> Result<(), String> {
+        let (mut tick, _) = play.state()?;
+        while tick < to {
+            let next = ((tick / CHECKPOINT_TICKS) + 1) * CHECKPOINT_TICKS;
+            let answer = run(
+                play.session_mut(),
+                "sim.step",
+                &json!({"ticks": next - tick, "hash": false}),
+            )?;
+            for event in answer
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                events.push(event.to_string());
+            }
+            let (now, hash) = play.state()?;
+            play.hashes.push((format!("{name}: tick {now}"), hex(hash)));
+            tick = now;
+        }
+        Ok(())
+    };
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": driver, "vehicle": car, "seat": "driver"}),
+    )?;
+    play.mark("driver seated")?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    play.mark("tick 1")?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": heavy, "yaw_deg": 180, "pitch_deg": 0}),
+    )?;
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": pistol, "yaw_deg": 0, "pitch_deg": 0}),
+    )?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 1.0}),
+    )?;
+    play.mark("the rounds fired, the throttle open")?;
+    let mut first: Vec<String> = Vec::new();
+    step(&mut play, "run", 120, &mut first)?;
+    // What the run leaves at two seconds: the engine's torque by its curve, the tyre's air.
+    let torque = read(&mut play, "torque")?;
+    let air = read(&mut play, "air")?;
+    // Kept: the document says what the run left. Then started again, to the bit.
+    run(play.session_mut(), "sim.stop", &json!({"keep": true}))?;
+    let kept = play.session.document();
+    let document = kept
+        .to_json()
+        .map_err(|e| format!("the kept world is not written: {e}"))?;
+    play.hashes
+        .push(("the kept document".to_owned(), hash_text(&document)));
+    run(play.session_mut(), "sim.start", &json!({}))?;
+    play.mark("the kept world, started again")?;
+    let (torque_again, air_again) = (read(&mut play, "torque")?, read(&mut play, "air")?);
+    if torque_again.to_bits() != torque.to_bits() || air_again.to_bits() != air.to_bits() {
+        return Err(format!(
+            "the kept world reads the engine's torque {torque_again} and the tyre's air {air_again}, \
+             the run left {torque} and {air}"
+        ));
+    }
+    let start = base(&mut play)?;
+    // A seat is the document's since 2026-12-20: the start seated the driver where the run
+    // left it, without getting in.
+    let shown = run(play.session_mut(), "entity.get", &json!({"id": driver}))?;
+    let in_seat = shown
+        .get("seated")
+        .and_then(|seated| seated.get("seat"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if in_seat != "driver" {
+        return Err(format!(
+            "the kept world starts its driver out of the driver's seat: {shown}"
+        ));
+    }
+    run(
+        play.session_mut(),
+        "sim.input",
+        &json!({"entity": driver, "throttle": 1.0}),
+    )?;
+    play.mark("the throttle open again")?;
+    let mut second: Vec<String> = Vec::new();
+    step(&mut play, "kept", 600, &mut second)?;
+    let end = base(&mut play)?;
+    let speed = read(&mut play, "speed")?;
+    let said = |events: &[String]| -> Vec<(u64, String)> {
+        events
+            .iter()
+            .filter_map(|e| {
+                let event: Value = serde_json::from_str(e).ok()?;
+                let is_one = event
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name == "vehicle_tyre_flat");
+                is_one.then(|| {
+                    (
+                        event.get("tick").and_then(Value::as_u64).unwrap_or(0),
+                        event.to_string(),
+                    )
+                })
+            })
+            .collect()
+    };
+    let told = said(&second);
+    // The closed form: the air the document kept, at the rate, rounded up to the tick; the
+    // leak of a kept world starts with its first tick.
+    let ticks_of_air = (air / (VEHICLE_WEAR_LEAK_KPA_PER_S / TICK_HZ as f64)).ceil() as u64;
+    play.hashes.push((
+        "the engine's torque left after the heavy round, thousandths".to_owned(),
+        thousandths(torque),
+    ));
+    play.hashes.push((
+        "the rear-left tyre's air when the run was kept, thousandths of a kilopascal".to_owned(),
+        thousandths(air),
+    ));
+    play.hashes.push((
+        "the tick the rear-left tyre ran out of air in the kept world".to_owned(),
+        told.first()
+            .map(|(tick, _)| tick.to_string())
+            .unwrap_or_else(|| "never".to_owned()),
+    ));
+    play.hashes.push((
+        "the metres the base went in ten seconds of the kept world, thousandths".to_owned(),
+        thousandths(end[2] - start[2]),
+    ));
+    play.hashes.push((
+        "the speed at the end of the kept world's run, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(speed),
+    ));
+    play.hashes.push((
+        "the seat the kept world starts its driver in".to_owned(),
+        in_seat.to_owned(),
+    ));
+    let mut all = StateHasher::new();
+    for event in &second {
+        all.write_str(event);
+    }
+    play.hashes.push((
+        format!("{} events of the kept world", second.len()),
+        hex(all.finish()),
+    ));
+    // What the scene promises, or the hashes say nothing.
+    if !said(&first).is_empty() {
+        return Err(format!(
+            "the tyre ran out of air before the run was kept: {:?}",
+            said(&first)
+        ));
+    }
+    if torque <= 0.6 || torque >= 1.0 {
+        return Err(format!(
+            "the engine's curve says {torque} of its torque after the heavy round"
+        ));
+    }
+    if !(100.0..220.0).contains(&air) {
+        return Err(format!(
+            "the rear-left tyre had {air} kPa when the run was kept"
+        ));
+    }
+    let Some((tick, event)) = told.first().filter(|_| told.len() == 1) else {
+        return Err(format!(
+            "the rear-left tyre was said {:?} times in the kept world: {:?}",
+            told.len(),
+            second
+        ));
+    };
+    let event: Value = serde_json::from_str(event).map_err(|e| e.to_string())?;
+    let (zone, wheel) = (event.get("zone"), event.get("wheel"));
+    if *tick != ticks_of_air
+        || zone.and_then(Value::as_str) != Some("rear_left")
+        || wheel.and_then(Value::as_u64) != Some(2)
+    {
+        return Err(format!(
+            "the tyre ran out at tick {tick} (the closed form says {ticks_of_air}): {event}"
+        ));
+    }
+    if (speed - 0.0).abs() < 1.0 {
+        return Err(format!(
+            "the kept world's car barely drives on a flat rear-left tyre: {speed} m/s"
         ));
     }
     Ok(())

@@ -215,7 +215,9 @@ fn enter_spec() -> CommandSpec {
          value, for a seat that is taken, out of reach or unknown, a vehicle without seats \
          or without a body in the physics, a character that is down or seated already. While \
          playing only; the event `entered` fires for triggers. Nothing of it is in the \
-         document: a kept world has nobody seated. The answer's `weapons` (since 2026-12-09) \
+         document while the world plays: a run kept with sim.stop {keep: true} writes who sits \
+         where into it (the character's `seated`), and a kept world starts seated (since \
+         2026-12-20). The answer's `weapons` (since 2026-12-09) \
          says whether the seat lets the one in it use its own weapon: false keeps it quiet \
          while the character sits there, whatever its input's `fire`, `aiming` and `reload` say \
          (the weapon stays held, drawn lowered where the character has a pose); a seat's ring \

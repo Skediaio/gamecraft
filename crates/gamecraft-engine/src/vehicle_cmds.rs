@@ -53,10 +53,11 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a zone in the parameters' documentation.
 const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
-     ricochet_deg?, health?, capacity_l?, leak_l_per_s?}";
+     ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, \
+     leak_l_per_s?, health_now?, fuel_l?, tyre_pressure_kpa?}";
 
 /// The fields of a zone, as its object in `zones` may name them.
-const ZONE_FIELDS: [&str; 11] = [
+const ZONE_FIELDS: [&str; 17] = [
     "name",
     "wheel",
     "box",
@@ -66,8 +67,14 @@ const ZONE_FIELDS: [&str; 11] = [
     "faces_mm",
     "ricochet_deg",
     "health",
+    "torque_at_health",
+    "puncture_below",
+    "leak_kpa_per_s",
     "capacity_l",
     "leak_l_per_s",
+    "health_now",
+    "fuel_l",
+    "tyre_pressure_kpa",
 ];
 
 const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, *Vehicle \
@@ -93,8 +100,22 @@ const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, 
      20) between its path and the surface it bounces off. A round that goes in takes `health` \
      (above 0 to 1e6, 100) off the zone; at 0 the zone is disabled until vehicle.repair. A \
      vehicle with zones is not a wall to a round: the round meets its zones and passes where \
-     there is none. While playing, what the zones lost is kept while they are the same. Left \
-     out, none; null or [] takes them away.";
+     there is none. Before that, a zone can have lost something and still work \
+     (*Partial damage*): an `engine` zone's `torque_at_health` makes the engine's torque fall \
+     with its health, 1 to 16 points of `[health, torque]`, each a share 0 to 1 of the zone's \
+     whole health and of the torque it leaves, the health rising; linear between the points, \
+     below the first what it gives there, and through [1, 1] (a whole zone gives the whole \
+     torque); the weakest `engine` zone with a curve sets the engine. Without a curve the \
+     engine gives the whole torque until the zone has no health. The tyre of a wheel's zone \
+     with `leak_kpa_per_s` (above 0 to 1500) punctures: below `puncture_below` (0 to 1 of its \
+     whole health; 1, any loss) it loses that many kilopascals a second down to none, and at \
+     none it is flat; its `tyre_pressure_kpa` is read by vehicle.inspect and in each wheel. \
+     What a kept run leaves is data too: `health_now` (0 to `health`), a tank's `fuel_l` (0 to \
+     `capacity_l`) and a punctured tyre's `tyre_pressure_kpa` (0 to 1500) start the zone where \
+     they say, and `sim.stop` with `keep` writes them, none of them where the zone is whole. \
+     While playing, what the zones lost is kept while they are the same, and a set that says \
+     else of `health_now`, `fuel_l` or `tyre_pressure_kpa` than it did is heard. Left out, \
+     none; null or [] takes them away.";
 
 /// The notation of a wheel in the parameters' documentation.
 const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, friction_slip, \
@@ -259,10 +280,14 @@ fn zones_json(zones: Vec<gamecraft_sim::ZoneRead>) -> Value {
                     "name": zone.name,
                     "part": zone.part,
                     "hollow": zone.hollow,
+                    "wheel": zone.wheel,
+                    "flat": zone.flat,
                     "health": zone.health,
                     "health_max": zone.health_max,
+                    "torque": zone.torque,
                     "fuel_l": zone.fuel_l,
                     "leaked_l": zone.leaked_l,
+                    "tyre_pressure_kpa": zone.tyre_pressure_kpa,
                 })
             })
             .collect(),
@@ -281,7 +306,8 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, \
      eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
-     health?, capacity_l?, leak_l_per_s?}], \
+     health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, \
+     fuel_l?, tyre_pressure_kpa?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering, sound}";
 
@@ -893,7 +919,8 @@ fn repair_spec() -> CommandSpec {
         "Mends the hit zones of the vehicle while a simulation runs (design/physics.md, \
          *Vehicle damage*): each zone's health back to what its component gives, so a flat tyre \
          is whole again from the next tick, a disabled engine gives torque and a leaking tank \
-         holds; a tank is filled again too. `zone` names one zone to mend; left out, every one \
+         holds; a tank is filled again too, a punctured tyre inflated to its wheel's pressure \
+         and an engine's curve leaves it the whole torque. `zone` names one zone to mend; left out, every one \
          is. Nothing of it is in the document. Refused, naming the parameter and the nearest \
          valid value, for a zone the vehicle does not have, and for an entity whose vehicle has \
          no zones or that has none. Not for a world that is not being played: a zone of the \
@@ -906,8 +933,8 @@ fn repair_spec() -> CommandSpec {
                 "The zone to mend, by its name. Left out: every zone.",
             ),
         ],
-        "{entity, zone, repaired: [name], zones: [{name, part, hollow, health, health_max, fuel_l, \
-         leaked_l}], engine_runs}",
+        "{entity, zone, repaired: [name], zones: [{name, part, hollow, wheel, flat, health, health_max, \
+         torque, fuel_l, leaked_l, tyre_pressure_kpa}], engine_runs}",
         json!({"entity": "Crate", "zone": "engine"}),
     )
     .play()
@@ -1012,11 +1039,14 @@ fn inspect_spec() -> CommandSpec {
          the one in it has its eyes while it is taken, as the simulation has them (`Sim::eye`: \
          over a `cushion`, at a seat's `eye`, else a standing body's over the seat), null when \
          free. With hit zones (design/physics.md, *Vehicle \
-         damage*): each wheel's `flat` (its zone at no health), `engine_runs` (false while an \
-         engine zone is at no health or a tank is empty), and its `zones`: each by `name`, what \
-         it is for (`part`), whether a round goes on into it (`hollow`), its `health` and \
-         `health_max`, and for a tank its `fuel_l` left and `leaked_l`. Before the first step \
-         the wheels are not on the ground.",
+         damage*): each wheel's `flat` (its zone at no health, or a punctured tyre with no air \
+         left), `engine_runs` (false while an engine zone is at no health or a tank is empty), \
+         and its `zones`: each by `name`, what it is for (`part`; `wheel`, the place of the \
+         wheel whose tyre it is), whether it is `flat`, its `health` and `health_max`, the share \
+         of the engine's torque an `engine` zone's `torque_at_health` curve leaves it (`torque`; \
+         null without a curve), for a tank its `fuel_l` left and `leaked_l`, and for a tyre that \
+         can puncture its `tyre_pressure_kpa`. Before the first step the wheels are not on the \
+         ground.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
         "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, steer_deg, drivetrain: null | \
          {engine_rpm, engine_torque_nm, gear, gears, automatic, shifting, clutch, \
@@ -1029,8 +1059,8 @@ fn inspect_spec() -> CommandSpec {
          drive_torque_nm, brake_torque_nm, tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
-         seats: [{id, role, weapons, occupant, eye_m, mount}], zones: [{name, part, hollow, health, health_max, fuel_l, \
-         leaked_l}], engine_runs, enter_reach_m, enter_prompt}",
+         seats: [{id, role, weapons, occupant, eye_m, mount}], zones: [{name, part, hollow, wheel, flat, health, \
+         health_max, torque, fuel_l, leaked_l, tyre_pressure_kpa}], engine_runs, enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -1061,7 +1091,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         zones.as_ref().is_some_and(|zones| {
             zones
                 .iter()
-                .any(|zone| zone.wheel == Some(index) && zone.health <= 0.0)
+                .any(|zone| zone.wheel == Some(index) && zone.flat)
         })
     };
     let wheels: Vec<Value> = state

@@ -1201,7 +1201,9 @@ them: off they are nothing, on they are refused, by name, where there is nothing
 ### Vehicle damage (2026-12-08)
 
 A vehicle takes hits by zone: the `vehicle` component lists `zones: [{name, wheel | box: {at,
-size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}]`,
+size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, torque_at_health?,
+puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, fuel_l?,
+tyre_pressure_kpa?}]`,
 at most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A
 zone is a wheel's tyre (`wheel`: its place in `wheels`, a cylinder of the wheel's radius about
 its axle, standing where the component hangs it at rest), `box` {at, size} (a box, metres
@@ -1258,12 +1260,83 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
     drivetrain), so the vehicle coasts;
   - a tank leaks `leak_l_per_s` a second; at 0 litres the engine gives no torque as well, and
     nothing more comes out.
+- **Partial damage (2026-12-20).** A zone that still has health may already have lost
+  something, by data of the zone (`vehicle_damage.rs`, *Wear*):
+  - **An engine's torque falls with its health** where an `engine` zone has `torque_at_health`:
+    1 to 16 points of `[health, torque]`, each a share 0 to 1 (of the zone's whole health, and
+    of the torque the engine keeps there), the health rising with the points; between two
+    points the share is linear, below the first a zone gives what it gives there, at a whole
+    zone the whole torque (the curve passes through [1, 1] whether or not a point says so: a
+    point at health 1 must say torque 1). The points are read in any order and kept by rising
+    health. Where the engine has more than one `engine` zone with a curve, the least of them
+    sets it. Without a curve nothing changes: the engine gives the whole torque until the zone
+    has no health (`engine_runs` above), and a world without the field drives and hashes as
+    before, to the bit. With the engine as a force the force is the throttle's share of
+    `engine_force_n` times the share; with a `drivetrain` block the engine's curve is worth
+    that share (`Drive::power`): the throttle's part of it is less, the engine's braking, its
+    idle and its limiter are its own, so the clutch, the launch and the gearbox decide as
+    ever, and the closed forms of the top speed hold with the engine's power times the share.
+  - **A tyre punctures** where the zone of a wheel with a tyre has `leak_kpa_per_s` (above 0 to
+    1500): below `puncture_below` (0 to 1 of its whole health; 1, any loss) its tyre loses that
+    many kilopascals a second, and at none it is flat as a zone at no health is (the rule
+    above: the radius, the grip, the drag), while the zone keeps its health. The tyre's spring
+    follows its pressure: its stiffness is the tyre's law (*Step 1*) at the pressure it has,
+    its rim's stop with it, and `vehicle.inspect` reads both on the wheel. `tyre_pressure_kpa`
+    is read on the zone too. A tyre whose zone has no leak never runs out of air, and a zone
+    without `wheel` cannot puncture. The tick the last of its air goes is said once, as
+    `vehicle_tyre_flat` (*Events*).
+  - **What a run leaves is kept in the document.** Each zone may say `health_now` (0 to its
+    `health`), a tank `fuel_l` (0 to `capacity_l`) and a punctured tyre `tyre_pressure_kpa` (0
+    to 1500): the simulation starts the zone there, and `sim.stop {keep: true}` writes them as
+    the run left them (`Sim::into_world`), each the number the simulation kept, so a kept world
+    reads back to the bit, and none of them where the zone is whole, whatever the document
+    said before (`vehicle.repair` first, and nothing of the wear is left). The health of a zone
+    at no health is 0, not a guess from the damage it took. A start from a document that says
+    a tank is less than full counts its litres gone again from the capacity (`leaked_l`): equal
+    to the last of them, not to the bit. While the world plays, `vehicle.set` that says else of
+    `health_now`, `fuel_l` or `tyre_pressure_kpa` (or of the wheel's own `tyre_pressure_kpa`)
+    than the document did is heard from the next tick; what it says as before stays the run's,
+    and zones that are not the same as before are taken as the document says.
+  - **Proven by** (`gamecraft-sim`, `tests/it/vehicle_wear.rs`; the unit tests of
+    `vehicle_damage`; `gamecraft-world`'s `vehicle_wear`; the engine's `vehicle_wear`): a heavy
+    round leaves an engine at more than half and less than four fifths of its health, the curve
+    (nothing just above no health, 60 % at half of it) says the share of its torque, the car
+    is within a tenth of the closed form's speed after a second and settles at the closed
+    form's top speed for that share of its force, within five percent, and with the default
+    drivetrain within three percent of `drivetrain.rs`'s closed form with the engine's power
+    times the share; a zone
+    hurt without a curve drives at the whole engine's top speed; a tyre under half its health
+    loses 20 kPa a second to the bit until none is left, then is flat while its zone keeps its
+    health, and its spring is the tyre's law at each pressure; a tyre below 80 % only leaks
+    under 80 %; the same shots and drive on zones with the wear's data and without them hash
+    the same while whole; a run hurt in the engine, a tyre and the tank and stopped writes
+    `health_now`, `tyre_pressure_kpa` and `fuel_l` into the document, the text round-trips,
+    and a new start reads the same health, litres and pressure to the bit, leaks on at the
+    same rate, reaches the same speed in three seconds as the run that was not stopped (within
+    two percent), starts twice to one hash, while a whole car of the same model pulls away
+    more than a tenth faster;
+    a repair empties the fields again; a `replace_world` saying else is heard.
+    The event: a punctured tyre is said once, on the tick the closed form names (the first
+    tick of the leak plus 220 kPa / 20 kPa/s, in ticks, less one: 660 ticks of leak after the
+    round was booked, to the tick), with the pressure the closed form leaves the tick before
+    and none on it, not again in the three seconds after, again after a repair and a second
+    round on the tick the same form names from the wheel's pressure; a tyre whose zone has no
+    leak is never said, killed by a round or not (`vehicle_disabled` says it, once); a kept
+    world with air left is said on the tick the form names from what the document kept, and
+    one kept with no air never (`gamecraft-sim`, `tests/it/vehicle_wear.rs`). The engine's
+    `vehicle_wear`: a trigger on `vehicle_tyre_flat` counts it (once in the 760 ticks after the
+    round, with `once: false`), a game master's trigger mends the tyre in the tick it is said, a `who`
+    filter of its trigger and a `$who` in its `do` are refused by name, and the journal
+    replays it all to the same hash, the rule and the mending re-derived.
 - **Commands and state.** `vehicle.add` and `vehicle.set` take `zones` (null takes them away);
   `vehicle.repair {entity, zone?}` is a play command (journaled, allowed in a trigger's `do`)
-  that mends one zone by name or every one: health whole again and a tank full. Refused, naming
-  `zone` and the nearest, for a zone the vehicle does not have. `vehicle.inspect` and
-  `sim.state` list `zones` (each its `name`, `part`, `hollow`, `health`, `health_max`, and for
-  a tank `fuel_l` and `leaked_l`), `engine_runs`, and each wheel's `flat`. The state hash
+  that mends one zone by name or every one: health whole again, a tank full, a punctured tyre
+  inflated to its wheel's pressure and an engine's curve leaving it the whole torque. Refused,
+  naming `zone` and the nearest, for a zone the vehicle does not have. `vehicle.inspect` and
+  `sim.state` list `zones` (each its `name`, `part`, `wheel`, `flat`, `health`, `health_max`,
+  the `torque` an `engine` zone's curve leaves it (null without a curve), and for a tank
+  `fuel_l` and `leaked_l`, for a tyre that can puncture `tyre_pressure_kpa`), `engine_runs`,
+  and each wheel's `flat`. The state hash
   writes what is hurt, only while anything is (`HASH_MARK_VEHICLE_DAMAGE`): a vehicle whose
   zones are whole moves as one without zones, to the bit (their state hashes differ in the
   world's own text alone, which lists the zones).
@@ -1271,7 +1344,16 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   energy_j, penetrated, damage, outcome: ricochet | stopped | through}` for every face of a
   zone a round meets, and
   `vehicle_disabled {who, target, zone}` when a zone reaches no health, after that round's
-  `vehicle_hit`; a trigger waits for either (`scenario.md`).
+  `vehicle_hit`; a trigger waits for either (`scenario.md`). And (since 2026-12-20)
+  `vehicle_tyre_flat {target, zone, wheel}` on the tick a punctured tyre's last of air goes,
+  said once a running-out: not again while it stays flat, and again after `vehicle.repair`
+  and a new puncture, or when a `vehicle.set` gives it air it loses again. It is the
+  vehicle's doing and nobody's (`$target` the vehicle, and no `$who`: the round that opened
+  the tyre may have landed long before, or in a run that was kept), and a trigger waits for
+  it with `{"event": "vehicle_tyre_flat", "target"?}`. A kept world that starts with no air
+  in a tyre is not said: it ran out in another run, and what it reads is `flat`. A tyre that
+  went flat because its zone has no health is said by `vehicle_disabled` alone: it kept its
+  air, and had none to lose.
 - **Proven by.** The sim's `vehicle_damage` tests: a pistol-class round (a card of 10 mm at
   360 m/s) does not go through 10 mm at 50 m and a heavy machine gun's ball round (20 mm at
   800 m/s) does at 100 m, losing what the armour took; a round along the chassis outside every
@@ -1287,16 +1369,24 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   `vehicle_damage` tests: the refusals by name (a field that is not a zone's with the nearest,
   a wrong shape, the document's check, a half-given card), `vehicle.inspect` and `sim.state`
   before and after, `vehicle.repair` by name and all, its refusals, a trigger on
-  `vehicle_hit` and one whose `do` repairs, the journal and its replay.
+  `vehicle_hit` and one whose `do` repairs, the journal and its replay. The `vehicle-wear`
+  scene of `gamecraft-wasmcheck` (2026-12-20): an engine hurt to its curve's share and a
+  tyre punctured, two seconds of driving, the run kept, the kept world started again and
+  driven by its driver (seated by the document the start reads: a kept world keeps its
+  seats, *Seats*) until its tyre runs out, said
+  once on the tick the closed form names from the air the document kept; the kept document's
+  text, every second of both runs and the readings hashed, the same bits natively and as
+  wasm.
 - **Open.** Fire: a tank at no health leaks, and whether it burns is an event and a point a
   game decides (a `vehicle_disabled` is what a trigger has today). No spall behind armour, no
   overpressure, no cumulation: a shaped charge's card would be a number at one speed like any
-  other, but the rule of a hollow charge is not a round's. A zone's health is one number: no
-  partial damage of an engine (less torque) or of a wheel (a slow puncture). A round's
-  deflection in armour is a seeded cone, not a function of the obliquity. Nothing of it is in
-  the document: a kept world has every zone whole. A vehicle without a dynamic body (a static
+  other, but the rule of a hollow charge is not a round's. A round's
+  deflection in armour is a seeded cone, not a function of the obliquity. A vehicle without a
+  dynamic body (a static
   prop with a `vehicle` component) keeps a chassis that stops rounds: the zones are met only
-  of a vehicle the physics drives.
+  of a vehicle the physics drives. *(Closed 2026-12-20: partial damage of an engine, less
+  torque by `torque_at_health`, and of a wheel, a slow puncture by `puncture_below` and
+  `leak_kpa_per_s`; and a kept world keeps `health_now`, `fuel_l` and `tyre_pressure_kpa`.)*
 
 ### Seats (2026-12-05)
 
@@ -1350,6 +1440,23 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   goes takes its riders off or frees its seat. The state hash carries who sits where, and what a
   driver asks, only while anybody sits (`HASH_MARK_SEATS`), so every world without seats hashes
   as before.
+- **A kept world keeps its seats (2026-12-20).** Who sits where is the run's while the world
+  plays, and a run kept with `sim.stop {keep: true}` writes it into the document: every
+  character the run left in a seat gets `seated {vehicle, seat}` on its `character` component,
+  the vehicle and the seat by id (never the seat's place in the list, which `vehicle.set` may
+  change), and nothing is written where nobody sits, so a world without it is the text and the
+  hash it always was. A start reads it: the character begins the run seated in that seat,
+  posed by it as `vehicle.enter` poses, seen from the seat's `eye` or `cushion` and with its
+  camera, and its input drives at once; it is at rest, as the vehicle is (the velocities, the
+  engine's rpm and the suspension start from rest, as ever), and no `entered` event is raised,
+  for nobody got in. From the start on the running document has none of it again (the seat is
+  the run's), and the next keep writes it afresh. A kept seat is checked with the document: a
+  vehicle that is gone, an entity that is no vehicle, a seat the vehicle has not (renamed or
+  taken out under its occupant) and two characters in one seat are refused, naming
+  `character.seated.vehicle` or `character.seated.seat`, the seat and the way out (take
+  `seated` off the character); a character that goes frees its seat. A save slot (`save.md`)
+  is a checkpoint of the running session, bodies and seats included: a save made with
+  characters seated loads them seated, at the saved tick and hash, as before this change.
 - **A seat's `weapons` (2026-12-09).** A seat says whether the one in it may use the weapon it
   carries of its own: `weapons`, true unless the document says else, for a driver, a passenger
   and a gunner alike. False keeps that weapon quiet from the tick the character sits there:
@@ -1398,7 +1505,20 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   is refused by `sim.fire` naming the seat, its mount is fired as ever, and the weapon is back
   the tick after `vehicle.exit`; the engine's: the refusals and the fields of `entity.get`,
   `sim.state`, `vehicle.enter` and `sim.input`'s note; the world's: the field read with its
-  default and written only when false.
+  default and written only when false; the kept seats (2026-12-20): the world's `seat_keep`
+  (the field written only when given and read back; a vehicle that is gone or no vehicle, a
+  seat the vehicle has not and two characters in one seat refused by name; a change that takes
+  the vehicle or the seat away refused where one that leaves them is not), the sim's
+  `seat_keep` (a driver and a gunner kept under way and started again in the same seats at
+  tick 0, posed and seen from the seat's eye as before, at rest, no event, the running
+  document without the field, the input driving at once, two starts to one hash and another
+  than the same characters on foot; a run that leaves nobody seated writing no field; a
+  character that joins a running world taking the seat its document names), the engine's
+  `seat_keep` (`entity.get` on the kept document, the new start seated at tick 0 and driving
+  at once, a save and its load, and `entity.remove` and `vehicle.set` refused by name on a
+  kept document), the automation's `seat_keep` (a save slot of one host loaded by another,
+  both seated at the saved tick and hash) and the kept-wear scene of `gamecraft-wasmcheck`
+  (its driver seated across the keep, the same bits natively and in wasm).
   The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the

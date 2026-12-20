@@ -1310,6 +1310,25 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   and the cabin, a round's penetration card against the armour along its path, a flat tyre that
   pulls to its side, a dead engine that coasts, a tank that leaks, `vehicle.repair`, the events
   `vehicle_hit` and `vehicle_disabled` (`design/physics.md`, *Vehicle damage*; fire is open);
+- partial damage of a zone and the damage kept in a saved world (**done 2026-12-20**): an
+  `engine` zone's `torque_at_health` curve makes the engine's torque fall with its health
+  (the force model and the drivetrain, against the closed forms of the top speed), a tyre's
+  `puncture_below` and `leak_kpa_per_s` lose its air until it is flat, its spring following,
+  and `health_now`, a tank's `fuel_l` and a punctured tyre's `tyre_pressure_kpa` are written by
+  `sim.stop` with `keep` and read back to the bit (`design/physics.md`, *Partial damage*);
+- the event of a tyre that runs out of air and the kept-wear scene (**done 2026-12-20**):
+  `vehicle_tyre_flat {target, zone, wheel}`, said once on the tick a punctured tyre's last of
+  air goes (the tick the closed form of the leak names), again after a repair and a new
+  puncture, with no `who`, for triggers and scripts; and the `vehicle-wear` scene of the wasm
+  check: an engine hurt to its curve's share and a punctured tyre, the run kept, the kept world
+  started again and driven on until its tyre runs out, the same bits natively and as wasm
+  (`design/physics.md`, *Vehicle damage*);
+- a kept world keeps who sits in which seat (**done 2026-12-20**): `sim.stop` with `keep`
+  writes each seated character's seat into its `character` (`seated {vehicle, seat}`, by id,
+  nothing where nobody sits) and `sim.start` seats the character there again, posed and seen
+  from the seat as before and driving at once, from rest; a vehicle that is gone, a seat the
+  vehicle has not and two characters in one seat are refused by name, and a save slot made
+  with characters seated loads them seated (`design/physics.md`, *Seats*);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file (**done 2026-12-08**: the driving mode's layer, W,
   S as the back pedal, A and D with a steering rate, Space the handbrake);
