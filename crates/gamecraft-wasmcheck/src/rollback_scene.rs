@@ -1,6 +1,7 @@
 //! The rollback scene (`docs/design/rollback.md`): two peers in one process, each its own
 //! `Session` of the same world, exchanging the engine's packets by hand over a link of three
-//! frames, over a world with a seesaw.
+//! frames, over a world with a seesaw. The pace is off in it: a peer steps a tick a frame
+//! whatever the other said, as the scene has no hosts' clocks to catch up with.
 
 use crate::Hashes;
 use gamecraft_engine::Session;
@@ -156,6 +157,10 @@ impl Peers {
         let settings = RollbackSettings {
             input_delay_ticks: u8::try_from(INPUT_DELAY_TICKS)
                 .map_err(|_| "the input delay does not fit a byte".to_owned())?,
+            // Off: these peers step a tick a frame whatever the other said. They have no
+            // hosts' clocks, and the pace (a host that waits, and catches up) is the command
+            // line's and the window's to play (`net_relay`, `relay_page`).
+            pace_ticks: 0,
             ..RollbackSettings::default()
         };
         let (world, ann, bob, _) = seesaw_world()?;

@@ -891,6 +891,52 @@ impl Input {
         }
         a == b
     }
+
+    /// This record with every control let go, as a player who presses nothing asks: the
+    /// buttons off, the axes at rest, the presses spent, and a held `face` let go (it keeps
+    /// `yaw_deg`). Where the character looks and the levels it keeps stay (`is_idle`'s
+    /// exceptions): it stands as it stood, facing where it faced. A record that is idle
+    /// already, or differs from one only in where it looks, is its own released record.
+    pub fn released(&self) -> Input {
+        Input {
+            forward: 0.0,
+            right: 0.0,
+            run: false,
+            jump: false,
+            interact: false,
+            fire: false,
+            aiming: false,
+            face: None,
+            stance_adjust: 0,
+            lean: 0.0,
+            lean_adjust: 0,
+            vault: false,
+            pace_adjust: 0,
+            fire_mode: false,
+            zero_adjust: 0,
+            hold_breath: false,
+            flashlight: false,
+            actions: actions::On::default(),
+            weapon: None,
+            weapon_slot: None,
+            weapon_switch: false,
+            weapon_previous: false,
+            reload: false,
+            raise_held: false,
+            throttle: 0.0,
+            steer: 0.0,
+            brake: 0.0,
+            handbrake: 0.0,
+            clutch: 0.0,
+            gear_up: false,
+            gear_down: false,
+            diff_lock: false,
+            seat_next: false,
+            seat_previous: false,
+            ..self.clone()
+        }
+    }
+
     pub fn is_idle(&self) -> bool {
         self.forward == 0.0
             && self.right == 0.0
@@ -11077,6 +11123,65 @@ mod tests {
         let mut sim = Sim::new(world).expect("a valid world");
         sim.step(120);
         (sim, cube)
+    }
+
+    #[test]
+    fn a_released_record_lets_every_control_go_and_keeps_where_the_character_looks() {
+        let idle = Input::default();
+        assert_eq!(idle.released(), idle, "an idle record is its own");
+        let mut everything = Input {
+            yaw_deg: 123.0,
+            pitch_deg: -20.0,
+            head_yaw_deg: 30.0,
+            head_pitch_deg: 10.0,
+            stance: Stance::Crouch,
+            stance_height: 0.25,
+            pace: 0.5,
+            forward: 1.0,
+            right: -0.5,
+            run: true,
+            jump: true,
+            interact: true,
+            fire: true,
+            aiming: true,
+            face: Some(Face::Point([4.0, 4.0])),
+            stance_adjust: 1,
+            lean: 0.4,
+            lean_adjust: -1,
+            vault: true,
+            pace_adjust: 1,
+            fire_mode: true,
+            zero_adjust: -1,
+            hold_breath: true,
+            flashlight: true,
+            throttle: 0.7,
+            steer: 0.2,
+            brake: 0.3,
+            handbrake: 1.0,
+            clutch: 0.4,
+            gear_up: true,
+            diff_lock: true,
+            seat_next: true,
+            reload: true,
+            raise_held: true,
+            ..Input::default()
+        };
+        everything.actions.insert("sprint".to_owned(), 1.0);
+        let released = everything.released();
+        assert!(released.is_idle(), "a control stayed on: {released:?}");
+        // What is not a control stays: where it looks and the levels it keeps.
+        assert_eq!(released.yaw_deg, 123.0);
+        assert_eq!(released.pitch_deg, -20.0);
+        assert_eq!(released.head_yaw_deg, 30.0);
+        assert_eq!(released.head_pitch_deg, 10.0);
+        assert_eq!(released.stance, Stance::Crouch);
+        assert_eq!(released.stance_height, 0.25);
+        assert_eq!(released.pace, 0.5);
+        assert_eq!(
+            released.released(),
+            released,
+            "released once, released for good"
+        );
     }
 
     #[test]

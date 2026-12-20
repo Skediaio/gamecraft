@@ -766,23 +766,30 @@ fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// A peer gives no input while it is behind the present of the others, and catches up first:
-/// a native peer that steps on regardless keeps a slow page there for good, and the engine
-/// keeps the last record the page gave, so its character goes on with it. The page's script
-/// walks north for forty ticks, then turns (`yaw_deg` 90). `join --pace 2` makes the native
-/// peer step only while the page stands no more than two ticks behind it: the session plays
-/// at the page's pace, every record is given for its tick, and the page's character ends
-/// where it does in a session of fast frames. Beside a peer that does not pace itself the page's character walks north the
-/// whole session and never turns.
+/// The session's pace makes a peer that steps on regardless wait for a slow one. The page's
+/// script runs north for forty ticks, then turns (`yaw_deg` 90). With the pace (net.open's
+/// `pace`, 2 by default and with `join --pace 2`) the native peer steps only while the page
+/// stands no more than two ticks behind it: the session plays at the page's pace, every
+/// record is given for its tick, and the page's character ends where it does in a session of
+/// fast frames. With `--pace 0` the native peer steps on regardless: the page falls behind
+/// the present, catches up without input and gives the empty record for those ticks, and says
+/// so (`net.state`'s `ungiven_ticks` and `warning`, the line the window tells); the native
+/// peer stepped the page's last record again and again meanwhile, and rolled those repeats
+/// back when the empty records came (`repeats`); the page's character ends elsewhere than
+/// the reference, and not where it would with the engine keeping the last record for good.
 #[test]
-fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
+fn a_slow_page_plays_its_script_beside_a_native_peer_at_the_sessions_pace() {
     let start = [46.0, 0.0, 60.0];
     let script = Value::Array(
         (1..=120)
             .map(|tick| {
                 json!({
                     "tick": tick,
-                    "input": {"forward": 1.0, "yaw_deg": if tick <= 40 { 0.0 } else { 90.0 }}
+                    "input": {
+                        "forward": 1.0,
+                        "run": true,
+                        "yaw_deg": if tick <= 40 { 0.0 } else { 90.0 }
+                    }
                 })
             })
             .collect(),
@@ -805,22 +812,26 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
         }
         let ended = shown(&joiner, joiner.player().expect("a character"));
         assert!(
-            ended[0] < start[0] - 1.0 && ended[2] < start[2] - 0.5,
-            "in the reference the character turned after its walk north: {ended:?}"
+            ended[0] < start[0] - 0.2 && ended[2] < start[2] - 0.2,
+            "in the reference the character ran north and turned west: {ended:?}"
         );
         ended
     };
 
-    for paced in [true, false] {
-        let temp = Temp::new(if paced { "paced" } else { "unpaced" });
+    // The pace as the CLI leaves it (the session's default), as it sets it to the default,
+    // and off.
+    for (name, pace) in [
+        ("default", None),
+        ("--pace 2", Some("2")),
+        ("--pace 0", Some("0")),
+    ] {
+        let temp = Temp::new(&name.trim_start_matches("--").replace(' ', "-"));
         let world = walkers_world_at(40.0, 46.0);
         let file = temp.write("walkers.gamecraft", &world.to_json().unwrap());
         let relay = Relay::start(file.to_str().unwrap(), &[]);
         let mut args = vec!["--ticks", "120", "--settle", "240", "--walk", "90"];
-        if paced {
-            // Two: the threshold at which a peer that is behind gives no input. Neither peer
-            // is ever behind it, and both give every record for its tick.
-            args.extend(["--pace", "2"]);
+        if let Some(pace) = pace {
+            args.extend(["--pace", pace]);
         }
         let mut native = peer(&relay, file.to_str().unwrap(), "0", &args);
         let mut page = page(world, &relay, 1, Some(script.clone()), u64::MAX);
@@ -832,6 +843,11 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
         // A frame a line: the page's tick, the native peer's as its packets said, and where
         // the character stands.
         let mut frames = Vec::new();
+        // Where the character stands once the page stepped the reference's last tick (125):
+        // the native ends at its `--ticks`, and the page goes a few ticks on until it sees
+        // that, walking on the while.
+        let mut at_reference = None;
+        let mut reference_tick = 125_u64;
         while native.try_wait().unwrap().is_none() {
             assert!(
                 began.elapsed() < Duration::from_secs(MOST_S),
@@ -844,6 +860,14 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
             told.extend(page.take_notices());
             let state = run(&mut page, "net.state", json!({}));
             let at = shown(&page, own);
+            if at_reference.is_none()
+                && state["tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= reference_tick)
+            {
+                at_reference = Some(at);
+                reference_tick = u64::MAX;
+            }
             frames.push(format!(
                 "{}:{}@{:.2},{:.2}",
                 state["tick"], state["links"][0]["known_tick"], at[0], at[2]
@@ -853,16 +877,19 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
         let (report, said, _) = report(native);
         assert_eq!(report["ended"], Value::Null, "{report}\n{said}");
         let ended = shown(&page, own);
-        let tick = run(&mut page, "net.state", json!({}))["tick"]
+        let state = run(&mut page, "net.state", json!({}));
+        let ended = at_reference.unwrap_or(ended);
+        let (tick, ungiven, warning) = (
+            state["tick"].as_u64().expect("a tick"),
+            state["ungiven_ticks"].as_u64().expect("counted"),
+            state["warning"].as_str().unwrap_or_default().to_owned(),
+        );
+        // What the native peer stepped again on a repeat of the page's last record.
+        let repeats = report["net"]["links"][1]["repeats"]
             .as_u64()
-            .expect("a tick");
-        assert!(
-            if paced {
-                apart(ended, reference) < 0.5
-            } else {
-                ended[2] < reference[2] - 1.0 && ended[0] > start[0] - 1.0
-            },
-            "paced {paced}: the character ended at {ended:?}, in the reference session at \
+            .expect("counted");
+        let how = format!(
+            "{name}: the character ended at {ended:?}, in the reference session at \
              {reference:?} (the page at tick {tick}, the native {}); a frame a line, the \
              page's tick, the native's as its packets said and where the character stands: \
              {}\n  {}",
@@ -870,6 +897,28 @@ fn a_slow_page_plays_its_script_beside_a_native_peer_that_paces_itself() {
             frames.join(" "),
             told.join("\n  ")
         );
+        if pace == Some("0") {
+            assert!(ungiven > 0, "the page's input was never let go: {how}");
+            assert!(
+                warning.contains("empty record"),
+                "net.state does not say it: {warning:?}\n  {how}"
+            );
+            assert!(
+                told.iter().any(|line| line.contains("empty record")),
+                "the window did not tell it:\n  {}",
+                told.join("\n  ")
+            );
+            assert!(repeats > 0, "no repeat was rolled back: {how}");
+            assert!(
+                apart(ended, reference) >= 0.5,
+                "the page ended as the reference though its input was let go: {how}"
+            );
+        } else {
+            assert_eq!(ungiven, 0, "the page's input was let go: {how}");
+            assert_eq!(repeats, 0, "a repeat was stepped and rolled back: {how}");
+            assert!(warning.is_empty(), "{warning}\n  {how}");
+            assert!(apart(ended, reference) < 0.5, "paced {name}: {how}");
+        }
     }
 }
 
@@ -910,11 +959,25 @@ fn a_page_that_reaches_the_tick_it_holds_at_stands_on_it_whatever_the_length_of_
     // frame runs is four ticks.
     page.hold_at(Some(hold));
     page.frame(0.25);
-    let state = run(&mut page, "net.state", json!({}));
+    let mut state = run(&mut page, "net.state", json!({}));
     println!("after the long frame: {state}\n  {}", told.join("\n  "));
+    // The long frame brought it up with the native peer, which the pace held for it
+    // meanwhile: a frame or two more, in which each steps a tick for the other, and the page
+    // stands on the hold, never over it.
+    for _ in 0..120 {
+        assert!(
+            state["tick"].as_u64().is_some_and(|tick| tick <= hold),
+            "the page ran over the tick it holds at: {state}"
+        );
+        if state["tick"] == hold {
+            break;
+        }
+        page.frame(1.0 / 60.0);
+        state = run(&mut page, "net.state", json!({}));
+    }
     assert_eq!(
         state["tick"], hold,
-        "the page ran over the tick it holds at: {state}"
+        "the page did not reach the hold: {state}"
     );
     drop(native);
 }

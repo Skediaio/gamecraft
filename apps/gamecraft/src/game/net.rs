@@ -64,7 +64,7 @@ fn lead_for(round_trip: Option<u64>, frame: u64) -> u64 {
 /// A frame's seconds in ticks: a frame that took longer than the lead counts
 /// as one of the lead's cap (the window's own stepping counts at most four, but its lead
 /// covers what the frame really took).
-fn frame_ticks(frame_s: f64) -> u64 {
+pub(super) fn frame_ticks(frame_s: f64) -> u64 {
     if !frame_s.is_finite() || frame_s <= 0.0 {
         return 0;
     }

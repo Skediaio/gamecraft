@@ -199,6 +199,30 @@ fn reference(inputs: &[(u64, char, Value)], frames: u64) -> Session {
     s
 }
 
+/// A session alone that steps the records a peer's log holds (`log_since`): what it stepped
+/// each confirmed tick with, at the tick it stepped them. A peer that waits by the pace
+/// samples the tick its host aims at again, so its records are not the script's per frame
+/// but its last samples; two peers that stepped the same records end on this hash.
+fn reference_of_log(log: &[gamecraft_engine::rollback::TickInputs], ticks: u64) -> Session {
+    let mut s = playing();
+    for tick in 1..=ticks {
+        for changes in log.iter().filter(|changes| changes.tick == tick) {
+            for record in &changes.records {
+                // The script's fields (`sim.input` takes no `stance_height` and the like).
+                let all = serde_json::to_value(&record.input).unwrap();
+                let mut input = serde_json::Map::new();
+                for field in ["forward", "right", "run", "jump"] {
+                    input.insert(field.into(), all[field].clone());
+                }
+                input.insert("entity".into(), json!(record.entity.0));
+                s.run("sim.input", &Value::Object(input)).unwrap();
+            }
+        }
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    s
+}
+
 fn hash_of(session: &mut Session) -> String {
     session
         .run("sim.state", &Value::Null)
@@ -227,15 +251,26 @@ fn counted(peer: &Peer, name: &str) -> u64 {
 /// step that waits for the other peer is not an error of the run: that peer stands still a
 /// frame, as its host would, and catches up later.
 fn frame(p: &mut Pair, input_a: Option<Value>, input_b: Option<Value>, step_a: bool, step_b: bool) {
+    // A peer that stands more than two behind the present has its input refused and catches
+    // up first (it gives the empty record for those ticks, and says so): over a link that
+    // delivers in bursts that happens to the one that waited, for a frame.
+    let refused = |e: &gamecraft_engine::CommandError| {
+        e.to_string()
+            .contains("behind the present of the others and catches up first")
+    };
     if let (Some(input), true) = (input_a, step_a) {
         let mut input = input;
         input["entity"] = json!(p.scout.0);
-        p.a.session_mut().run("sim.input", &input).unwrap();
+        if let Err(e) = p.a.session_mut().run("sim.input", &input) {
+            assert!(refused(&e), "a: {e}");
+        }
     }
     if let (Some(input), true) = (input_b, step_b) {
         let mut input = input;
         input["entity"] = json!(p.walker.0);
-        p.b.session_mut().run("sim.input", &input).unwrap();
+        if let Err(e) = p.b.session_mut().run("sim.input", &input) {
+            assert!(refused(&e), "b: {e}");
+        }
     }
     p.now += 1;
     let waiting = |e: &gamecraft_engine::CommandError| e.to_string().contains("waits for");
@@ -336,9 +371,11 @@ fn two_peers_over_a_loopback_end_on_the_hash_of_one_session_playing_both() {
     for (name, profile) in profiles() {
         for seed in [1_u64, 2, 3] {
             let mut p = pair(profile, 2, seed);
-            let inputs = script(120);
             run(&mut p, 120);
-            let mut expected = reference(&inputs, 120);
+            // The oracle is the log of what they stepped: over a link that loses packets a
+            // peer may wait by the pace, and sample the tick its host aims at again.
+            let log = p.a.session().rollback().unwrap().log_since(1);
+            let mut expected = reference_of_log(&log, 120);
             let want = hash_of(&mut expected);
             assert_eq!(p.a.tick(), 120, "{name}, seed {seed}");
             assert_eq!(p.b.tick(), 120, "{name}, seed {seed}");
@@ -544,9 +581,11 @@ fn frames_that_arrive_twice_or_out_of_order_are_stale_not_bad() {
         duplicate_per_mille: 400,
     };
     let mut p = pair(profile, 2, 3);
-    let inputs = script(80);
     run(&mut p, 80);
-    let mut expected = reference(&inputs, 80);
+    // The oracle is the log of what they stepped: `b` waited by the pace five frames, and
+    // sampled the tick its host aimed at again each time.
+    let log = p.a.session().rollback().unwrap().log_since(1);
+    let mut expected = reference_of_log(&log, 80);
     assert_eq!(hash_of_peer(&mut p.a), hash_of(&mut expected));
     assert_eq!(hash_of_peer(&mut p.b), hash_of(&mut expected));
     for peer in [&p.a, &p.b] {

@@ -694,6 +694,35 @@ pub fn join(raw: &[String]) -> Res {
     }
 }
 
+/// Whether the session of peers of `host` takes this peer's input now: not while it stands
+/// behind the present of the others by more than the session lets, when it catches up first
+/// without input ([`gamecraft_engine::rollback::Rollback::plays_now`]). `true` alone.
+fn plays_now(host: &Host) -> bool {
+    host.session()
+        .rollback()
+        .is_none_or(|rollback| rollback.plays_now())
+}
+
+/// Gives the script's records of the tick `at` (`sim.input` keeps them for the tick they are
+/// for). A record refused because this peer fell behind the present since the frame asked
+/// is let go for that tick: the peer catches up without input, the tick steps on the empty
+/// record (counted `ungiven_ticks`), and the script goes on from the tick it plays from. Any
+/// other refusal ends the run, naming the tick.
+fn give_records(
+    host: &mut Host,
+    at: u64,
+    records: impl IntoIterator<Item = Value>,
+) -> Result<(), String> {
+    for input in records {
+        match host.session_mut().run("sim.input", &input) {
+            Ok(_) => {}
+            Err(_) if !plays_now(host) => {}
+            Err(e) => return Err(format!("the record for tick {at}: {e}")),
+        }
+    }
+    Ok(())
+}
+
 /// `gamecraft-cli join ws://RELAY/ --file WORLD --peers N --seat S [--pack DIR] [--name NAME]
 /// [--ticks N] [--settle N] [--delay D] [--pace N] [--script FILE | --walk YAW]`: a headless
 /// peer of a
@@ -748,7 +777,9 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     }
     let ticks = number("--ticks", 600)?.clamp(1, 3_600_000);
     let settle = number("--settle", 12)?.min(3_600);
-    // `--pace N`: step only while no peer stands more than N ticks behind (none without it).
+    // `--pace N`: the session's pace, how many ticks this peer may stand ahead of the peer
+    // furthest behind before it steps nothing for a frame (net.open's `pace`; the engine's
+    // default of two without the flag, 0 to step on regardless).
     let pace = match a.value("--pace")? {
         None => None,
         Some(text) => Some(
@@ -757,6 +788,8 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                 .ok_or_else(|| CliError::Usage(format!("`--pace {text}`: not a whole number")))?,
         ),
     };
+    let pace =
+        pace.map(|pace| json!(pace.min(u64::from(gamecraft_engine::rollback::MAX_PACE_TICKS))));
     let wait = number("--wait", 1800)?.min(36_000);
     let script = match (a.value("--script")?, a.value("--walk")?) {
         (Some(path), None) => Some(script(path)?),
@@ -784,13 +817,23 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     let (command, params) = if seat == 0 {
         (
             "net.open",
-            json!({"relay": url, "peers": peers, "input_delay_ticks": delay, "name": name}),
+            json!({"relay": url, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name}),
         )
     } else {
         (
             "net.join",
-            json!({"url": url, "seat": seat, "peers": peers, "input_delay_ticks": delay, "name": name}),
+            json!({"url": url, "seat": seat, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name}),
         )
+    };
+    // Without `--pace` the parameter is left out: the session's default.
+    let params = match params {
+        Value::Object(mut fields) => {
+            if pace.is_none() {
+                fields.remove("pace");
+            }
+            Value::Object(fields)
+        }
+        other => other,
     };
     let first = host
         .execute(command, &params)
@@ -815,6 +858,11 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     let mut now = 0_u64;
     let mut ended = None;
     let (mut stepped, mut settled) = (0_u64, 0_u64);
+    // The time each frame took, in ticks of the clock of the session (`sim.step
+    // {frame_ticks}`): the wall time since the frame before, kept with its fraction, so
+    // that a loop that falls behind sixty a second under load still counts the time.
+    let mut owed = 0.0_f64;
+    let mut then = Instant::now();
     while ended.is_none() {
         now += 1;
         // Sixty ticks a second of wall time, from the start.
@@ -822,6 +870,11 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
+        let moment = Instant::now();
+        owed += moment.duration_since(then).as_secs_f64() * RATE as f64;
+        then = moment;
+        let frame_ticks = (owed.floor() as u64).min(3600);
+        owed -= frame_ticks as f64;
         let running = handle
             .0
             .try_borrow()
@@ -855,7 +908,7 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
             settled += 1;
             pump_peer(&handle, now, &mut host, |host| {
                 host.session_mut()
-                    .run("sim.step", &json!({"ticks": 0}))
+                    .run("sim.step", &json!({"ticks": 0, "frame_ticks": frame_ticks}))
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             })
@@ -868,18 +921,16 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     .session()
                     .rollback()
                     .is_some_and(|rollback| !rollback.plays_now());
-                // `--pace N`: this peer steps only while no peer stands more than N ticks
-                // behind it (`Rollback::furthest_behind`): beside a slow peer, a page on a
-                // software adapter for one, the session then plays at that peer's pace. A
-                // peer that is behind the present by more than two ticks gives no input, so
-                // N is two in practice: neither peer is ever behind it. A frame that steps
-                // nothing gives none and keeps the script's records of the tick for when it
-                // steps.
-                let paced = pace.is_some_and(|pace| {
-                    host.session()
-                        .rollback()
-                        .is_some_and(|rollback| rollback.furthest_behind(next) > pace)
-                });
+                // The session's pace (`--pace N`, net.open's `pace`): while this peer stands
+                // more than the pace ahead of the peer furthest behind, the session steps
+                // nothing for its frame (`Rollback::pacing_for`); beside a slow peer, a page
+                // on a software adapter for one, the session then plays at that peer's pace.
+                // Such a frame gives no input and keeps the script's records of the tick
+                // for when it steps.
+                let paced = host
+                    .session()
+                    .rollback()
+                    .is_some_and(|rollback| !rollback.pacing_for(next).is_empty());
                 let mut records = Vec::new();
                 if !paced {
                     // The records of ticks that went by are dropped: a late joiner stands
@@ -914,12 +965,7 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     input.insert("yaw_deg".to_string(), json!(yaw));
                     records.push(Value::Object(input));
                 }
-                for input in records {
-                    host.session_mut()
-                        .run("sim.input", &input)
-                        .map(|_| ())
-                        .map_err(|e| format!("the record for tick {next}: {e}"))?;
-                }
+                give_records(host, next, records)?;
                 // A peer that waits for another within the rollback window steps nothing
                 // this frame (a late joiner's handshake, a slow peer), but reads what came.
                 let waiting = host
@@ -932,19 +978,66 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     .session()
                     .rollback()
                     .map_or(0, |rollback| rollback.catch_up_ticks());
-                let ticks = if waiting || paced { 0 } else { 1 + catch_up };
-                host.session_mut()
-                    .run("sim.step", &json!({"ticks": ticks}))
-                    .map(|answer| {
-                        if answer
-                            .get("tick")
-                            .and_then(Value::as_u64)
-                            .is_some_and(|tick| tick >= next)
-                        {
-                            stepped += 1;
+                // A catch-up step ends on `--ticks`, not over it.
+                let left = ticks - host.session().live().map_or(0, |sim| sim.tick());
+                let ticks = if waiting || paced {
+                    0
+                } else {
+                    (1 + catch_up).min(left)
+                };
+                // One step a tick, the record of each tick before it: a catch-up frame steps
+                // up to three ticks, and the script's records of the second and third are
+                // given too (a step of them all at once would leave them without input). A
+                // frame that steps nothing reads and sends as one of `ticks: 0`.
+                let mut said_ticks = frame_ticks;
+                for _ in 0..ticks.max(1) {
+                    if host.session().live().is_some_and(|sim| sim.tick() >= next) {
+                        let at = host.session().live().map_or(0, |sim| sim.tick()) + 1;
+                        // The pace or the window may end the frame at this tick: its record
+                        // is kept for the frame that steps it (given now, it would be the one
+                        // the tick after steps on).
+                        let held = host.session().rollback().is_some_and(|rollback| {
+                            !rollback.pacing_for(at).is_empty()
+                                || !rollback.waiting_for(at).is_empty()
+                        });
+                        if held {
+                            break;
                         }
-                    })
-                    .map_err(|e| e.to_string())
+                        let mut of_tick = Vec::new();
+                        while script.first().is_some_and(|(tick, _)| *tick < at) {
+                            script.remove(0);
+                        }
+                        while script.first().is_some_and(|(tick, _)| *tick == at) {
+                            if let Some((_, input)) = script.first().cloned() {
+                                of_tick.push(input);
+                            }
+                            script.remove(0);
+                        }
+                        // Asked again after the step before, which read what the others said:
+                        // a peer that fell behind the present meanwhile catches up without
+                        // input (the tick gets the empty record, counted `ungiven_ticks`).
+                        if plays_now(host) {
+                            give_records(host, at, of_tick)?;
+                        }
+                    }
+                    host.session_mut()
+                        .run(
+                            "sim.step",
+                            &json!({"ticks": u64::from(ticks > 0), "frame_ticks": said_ticks}),
+                        )
+                        .map(|answer| {
+                            if answer
+                                .get("tick")
+                                .and_then(Value::as_u64)
+                                .is_some_and(|tick| tick >= next)
+                            {
+                                stepped += 1;
+                            }
+                        })
+                        .map_err(|e| e.to_string())?;
+                    said_ticks = 0;
+                }
+                Ok(())
             })
         };
     }

@@ -199,8 +199,8 @@ server's session, a client's and a peer's.
 
 | Command | In a session of peers |
 |---|---|
-| `net.open {peers? = 2, input_delay_ticks? = 2, entities?}` | Opens the session: this host is peer 0 and plays `entities` (default: the seat's character). The world plays already (`sim.start`), at tick 0, by the clock; a host in a session already refuses it (`net.leave` first). A step waits, refused and naming the peer, until every peer is told joined (`net.peer.joined`). The answer is the peer's first `net.state`. |
-| `net.join {url?, seat?, peers?, input_delay_ticks?, entities?}` | With `url`, the server's session as ever. Without, with `seat` 1 or more: joins the session of peers at that seat, playing `entities` (default: the seat's character), with the same `peers` and delay as the one who opened it. The handshake that tells a peer session from a server's *(planned)* with the sockets. |
+| `net.open {peers? = 2, input_delay_ticks? = 2, entities?, pace? = 2}` | Opens the session: this host is peer 0 and plays `entities` (default: the seat's character). The world plays already (`sim.start`), at tick 0, by the clock; a host in a session already refuses it (`net.leave` first). A step waits, refused and naming the peer, until every peer is told joined (`net.peer.joined`). `pace` is the session's pace (*As built: the session's pace and the empty record*). The answer is the peer's first `net.state`. |
+| `net.join {url?, seat?, peers?, input_delay_ticks?, entities?, pace? = 2}` | With `url`, the server's session as ever. Without, with `seat` 1 or more: joins the session of peers at that seat, playing `entities` (default: the seat's character), with the same `peers` and delay as the one who opened it, and the pace (`pace`). The handshake that tells a peer session from a server's *(planned)* with the sockets. |
 | `net.peer.joined {seat, entities?}` | The host's transport heard the peer at `seat` join: it plays `entities` or the seat's character. Refused for a seat that would play a character another seat plays. |
 | `net.peer.left {seat}` | The host's transport heard the peer leave: its characters keep their records, nothing waits for it, its seat is not given again. |
 | `net.send {}` | Takes the packets made since the last call, one per peer per frame, each `{seat, packet}`. |
@@ -258,9 +258,11 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 
 - **A peer that is behind gives no input** (`CATCH_UP_BEHIND_TICKS`, two): beside a peer
   that steps on regardless, a slow peer, a page on a software adapter, never plays (2026-12-19,
-  *As built: the page as a peer*). Until the engine takes input for the ticks a peer catches
-  up through, the fast peers pace themselves (`gamecraft-cli join --pace`); a native window
-  has no such pace yet.
+  *As built: the page as a peer*). Since 2026-12-20 the session's pace has every host wait
+  for it, and a peer that is behind anyway gives the empty record for the ticks it catches up
+  through, and says so (*As built: the session's pace and the empty record*). Open still: a
+  peer that catches up does not play those ticks (its player's input is refused until it is
+  within two of the present).
 - **A page in a background tab pumps nothing**: its frames stop, and the others wait for its
   inputs at the rollback window, naming it. The session has no idle timeout yet.
 
@@ -586,8 +588,14 @@ slow peer's pace. `N` is two in practice, the threshold itself: with `0` the pac
 never ahead of the slowest, but then it trails a page that bursts four ticks a frame, is
 behind the present itself, and drops its own script's records while it catches up (the
 seesaw's second browser run ended on another hash for that). The browser smoke and the
-pacing test use two; a native window beside a slow page needs the same pace until the engine
-lets a peer that catches up give its input (*Limits and open*).
+pacing test use two. Since 2026-12-20 the pace is the session's, in the engine (*As built:
+the session's pace and the empty record*): the window and the page have it too, the flag
+routes through it, and a peer that is behind anyway gives the empty record instead of going
+on with its last one. A command line peer whose record is refused that way goes on: the tick
+gets the empty record, and the script continues from the tick it plays from. (Before, the run
+ended with the refusal; under load the seesaw's native peer did. The peer also asks again,
+after each tick it steps, whether it plays: that step read what the others said, and it may
+have fallen behind the present meanwhile.)
 
 ## A game on the peer mode (2026-12-19)
 
@@ -637,3 +645,145 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
 
 [`Peer`]: ../../crates/gamecraft-net/src/rollback.rs
 [`Link`]: ../../crates/gamecraft-net/src/link.rs
+
+## As built: the session's pace and the empty record (2026-12-20)
+
+Until this day the pace was the command line's (`join --pace N`), and a native window or a
+page beside a slow peer stepped on regardless: the slow one fell behind the present, its
+input was refused while it caught up, and the engine kept its last record for the ticks it
+gave none, so its character went on walking with an input nobody gave, on every peer, and
+nothing said so. Two changes, in the engine, so that every host has them.
+
+**The pace is the session's.** `net.open` and `net.join` take `pace` (0 to 8, 2 by default,
+the threshold at which a peer that is behind gives no input; `RollbackSettings::pace_ticks`).
+A frame steps nothing while this peer stands more than the pace ahead of a peer that keeps up
+(`Rollback::pacing_for`), reads what came and sends its packets as a frame of `ticks: 0` does,
+and counts the frame in `pace_waits`. So beside a peer that steps less often, a page on a
+software adapter, a background tab, the session plays at that peer's pace, and its input is
+never let go: it never stands more than the pace behind the present. `gamecraft-cli join
+--pace N` routes through it (the flag sets the parameter; without it the default stands), and
+the window and the page pace themselves as the engine says. `pace: 0` steps on regardless, as
+before this day.
+
+*Where a peer stands* is not what its last packet says, literally: a packet takes the link's
+delay to come, and over a link of 120 ms two peers that keep up each stood seven ticks behind
+the other by their packets, and paced at two they would have waited for each other for good.
+So a peer's place is its packet's tick and what it stepped since its packet travelled
+(`Rollback::stood`). The time that took is measured in the *clock* of a host: the ticks of time its frames
+took since the session's first tick, as its host says them with `sim.step {frame_ticks}`
+(`Rollback::clock`): one a frame for a host that frames at the tick rate, thirty for a page
+that frames twice a second. The clocks must be the same time on every host and start
+together, or each takes the other for hundreds of ticks ahead (a page that waited for its
+peer to join, and then said one a frame, did). Each packet says the
+sender's clock (`clock`) and the clock of the receiver it last saw (`seen`); the round trip is
+the difference, averaged over the peer's last sixteen packets (a host whose clock runs slow,
+one that steps a tick every few frames, reads a short round trip as nought or one), half of it
+is the link's delay, and the peer is credited with its rate's share of that (`Link::rate`:
+the ticks it stepped per tick of the receiver's clock over its last packets; a peer that fell
+silent keeps it). Not of the clock since the round trip was last measured: a peer the pace
+holds steps nothing meanwhile, and credited with a round trip more it is taken further ahead
+than it stands, so the other runs that far ahead of it and it falls behind the present (a
+page over a lossy relay did). Nor beyond five ticks ahead of this one while its packets say
+it stands no further ahead than that (`CREDIT_AHEAD_TICKS`): a peer that catches up steps
+three ticks a frame, is measured at a tick a tick, and credited with half a round trip more
+it is taken for further ahead than it will ever stand, for it stops at the present, which is
+this one. Under load (a round trip of twelve ticks and more) this one was then behind that
+present, refused its own input and caught up in turn, and two command line peers that stood
+level each gave the empty record (the load recipe, 2026-12-20). A peer that is ahead says so
+in its packets, and is credited whole. A peer that keeps
+up stepped a tick a tick and is taken to stand the delay on; one that steps less often, a page
+on a software adapter that bursts and then stands still, is credited with what it bursts and
+its packet says the rest; one that waits the frame out says so (`held`: by the pace, `paced`,
+or at the window) and stands where its packet says, while that packet is younger than a round
+trip (its clock is at least the one of the receiver it last saw): an older one said it of a
+frame gone by, and the peer is taken to step on as its rate says. So two peers that keep up
+never stand behind each other, whatever the link's delay (counted from the packets alone,
+each stood the delay behind the other, and two peers pacing themselves at two ticks stepped
+one frame in two over a relay of three), and a peer
+that waited is not taken further ahead than it is while the other waits for it. Not frames:
+two hosts count frames each at their own rate (a page draws frames without stepping, and took
+the other for three hundred ticks ahead over a relay), and not ticks alone: a peer that waits
+steps none, and would never see a silent one come further. A packet that shows the peer
+stepped less than half a tick per tick of this one's clock over three or more brings its
+rate to nought at once, so a peer that stopped (it steps none while it goes on sending) is
+not taken for one that keeps up while it stands. Until the peer saw a tick of this peer there
+is no round trip, its packet's tick stands, and the pace does not hold for it: the window
+decides there, as it always did.
+
+*Who is waited for*: a peer that waits itself is not (its packets say `held`): it is not
+coming, and is not slow. Two peers that each took the other for behind over a delay would
+else each wait for the other's next packet, which says they stepped nothing, forever.
+
+*Who is behind the present*: a peer more than two behind the furthest present catches up
+without input. A peer the *pace* holds (`paced`) is not that present: it waits for the slow
+one as often as not, and the slow one three behind it, within the link's delay and the
+rounding of the credit, gives its records while the other stands. A peer held at the *window*
+is one the other is beyond, and the other catches up. Before a packet of a peer said what it
+saw of this one (`seen`) there is no round trip, and this peer is not taken for behind it.
+
+**A peer that is behind gives an empty record.** A peer more than two behind the present still
+catches up without input (`sim.input` is refused, naming the tick it plays from again; six in
+a session with a pace, `PACED_BEHIND_TICKS`: the others hold themselves no more than the pace
+ahead of where its packets say it stands, credited with what it stepped since they were sent,
+and for a peer that bursts, a page that steps four ticks twice a second, that credit
+overshoots its place by a burst; within the rollback window its records are never late), and
+now gives, for every tick it steps without input through its input delay (the horizon a
+playing host samples for), the record with every control let go (`Input::released`: the look
+and the pace kept, the controls off), a real record, sent as any record is
+(`Rollback::give_empty`). The prediction of a missing record stays the last one given, as in
+every rollback engine, but it no longer stays for good: the empty record comes, and a peer
+that stepped those ticks on the repeat rolls them back. So the character stands still on every
+peer for the ticks its player gave nothing, which is what happened. The ticks are counted per
+peer (`ungiven_ticks`).
+
+**It is said.** `net.state` of a peer has `pace_ticks`, `pacing_for` (the peers it stands more
+than the pace ahead of), `pace_waits`, `ungiven_ticks` and `warning`, null or a sentence that
+says what is wrong and what to do: this peer is behind and catches up without input (it has
+given the empty record for so many ticks, and its input is refused until it is within two:
+the others step on regardless, `pace_ticks` says the pace here, `net.open {pace: N}` sets it);
+this peer was behind and gave the empty record for so many ticks, and caught up; peer N gave
+no input for so many ticks this peer stepped on a repeat of its last record, which came and
+rolled them back (`repeats`, per link: the ticks stepped again for it); this peer waits, it
+stands more than the pace ahead of peer N (so many frames waited so far). Per link `net.state`
+says whether a packet came (`heard`), whether its newest packet said it waits (`held`), its
+frame in it (`frame`), the clock of this peer it saw then (`seen`), where it is taken to stand
+now (`stood`), how far behind this peer that is (`behind`), its rate and its repeats; and the
+peer's own `clock` (its tick and the frames it waited in) since 2026-12-20. The window tells the sentence once each time a warning
+starts, as a notice (`Game::tell_peer_warning`), and the page shows it beside the canvas; an
+agent reads `net.state`.
+
+**A record sampled again while a peer waits is replaced, in order.** A peer that waits a
+frame (by the pace or at the window) samples the tick its host aims at again, and what it says
+last is what it steps with. The first went out with the held frame's packet; the other peer
+held it for that tick and, until this day, took the changed record for one it held already,
+and stepped the tick on a record nobody stepped with (a desync; found over the loopback with
+duplicates and jitter, where a pace that misfired held a peer). A record that differs from the
+one held for a tick replaces it when it comes in a later packet of the peer than the one that
+set it (`Link::sampled_at`): an older packet that arrives after it, over a link that jitters,
+says the first sample again and does not put it back. One that comes for a tick already stepped
+is late as any record is, and asks for a rollback when it differs from what the tick stepped
+with, the sample or the repeat before it. So a tick's hash may change after the tick stepped,
+and a peer that waits says one tick less in `final_tick`: the record of the tick its host
+aims at is final only once it steps, and the others confirm and compare the tick after that.
+An empty record is given for what the tick would step on otherwise, the newest record kept for
+a tick up to it, not for what the simulation stores before the catch-up: a peer that was
+refused two ticks in a row still walked on the second.
+
+**Proof.** In `gamecraft-engine`'s `rollback` tests: a slow peer beside a fast one gives every
+record and both end on the hash of one session given them (`ungiven_ticks` 0); a late joiner
+and a peer whose script idles fall behind, give the empty record and are counted, and the
+sentence says so; two peers that keep up never wait for each other over links of one to seven
+frames; a peer that waits is not waited for, and two peers that each said they wait step
+again within a round trip; two peers starved as two command line peers on two loaded cores
+are (uneven frames, four ticks a frame at most, with hosts that drop what they waited and
+such that make it up), and a page beside a starved one, never fall behind the present over a
+link of two ticks, and end on the hash of one session walking both; a record sampled again
+while a peer waits is the one the other steps with. In `gamecraft-net`, two peers over the loopback with 120 ms, a tick
+of jitter and five frames in a hundred lost end on the hash of one session, with no wait; with three frames
+of jitter and four packets in ten doubled each waits five frames, and both still end on the
+hash of one session given the records they stepped. In
+`apps/gamecraft`, a slow page beside the native peer at the session's pace (the default, and
+`--pace 2`) plays its script whole; beside `--pace 0` it falls behind, gives the empty record
+and says so in `net.state` and in the line the window tells, the native peer rolls the repeats
+back, and the page's character ends elsewhere than the reference; the seesaw still ends on
+`138825fe3854d3c8` at tick 180.
