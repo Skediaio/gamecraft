@@ -1003,6 +1003,12 @@ mod tests {
         PeerPacket {
             tick: 12,
             final_tick: 12,
+            clock: 0,
+            seen: None,
+            held: false,
+            paced: false,
+            frame: 0,
+            waited: 0,
             ack: 9,
             inputs: vec![TickInputs {
                 tick: 10,

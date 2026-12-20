@@ -5,9 +5,14 @@
 //! have not acknowledged; a record it has not received for a tick it must step is predicted as
 //! the tick before (nothing is written: the simulation keeps its record); when the real record
 //! arrives and differs, the snapshot before that tick is put back and the ticks since are
-//! stepped again. The state hash of a tick every peer's input is known for (a *confirmed*
-//! tick) travels with every packet and is compared, so a peer that parted from the others is
-//! found at the first confirmed tick after it.
+//! stepped again. A peer that is behind the present of the others gives no input while it
+//! catches up, and for those ticks it gives the record with the controls let go, an empty
+//! record that is a real one ([`Rollback::give_empty`]): nothing stays predicted for good. The
+//! state hash of a tick every peer's input is known for (a *confirmed* tick) travels with every
+//! packet and is compared, so a peer that parted from the others is found at the first confirmed
+//! tick after it. A peer that stands more than the session's pace ([`RollbackSettings::pace_ticks`])
+//! ahead of another steps nothing and waits ([`Rollback::pacing_for`]), so every peer plays at
+//! the pace of the slowest.
 //!
 //! A [`Rollback`] is the state of one peer, beside the session's simulation: the ring of
 //! snapshots (the simulation whole after each tick, as `sim.undo` keeps a turn), the records
@@ -87,12 +92,45 @@ pub const MAX_LATE_JOIN_TICKS: u64 = 36_000;
 /// while the others wait for the peer that joined late.
 pub const CATCH_UP_BEHIND_TICKS: u64 = 2;
 
+/// How much further behind the present a peer gives its input in a session with a pace
+/// ([`RollbackSettings::pace_ticks`]): the others hold themselves no more than the pace
+/// ahead of where its packets say it stands, credited with what it stepped since they were
+/// sent, and for a peer that bursts (a page that steps four ticks twice a second) that
+/// credit overshoots its place by a burst. Within the rollback window its records are never
+/// late, so it plays; further behind it catches up first, as without a pace.
+pub const PACED_BEHIND_TICKS: u64 = 6;
+
 /// The most ticks a peer that is behind steps in one frame to catch up, beyond the one it
 /// steps anyway: enough to close a late join's distance in a few frames, and few enough
 /// that a record of a tick it steps into, lost once and sent again a frame later, is no
 /// further behind than the rollback window (every frame of the catch-up adds so many
 /// ticks to its distance).
 pub const CATCH_UP_TICKS_PER_FRAME: u64 = 2;
+
+/// How many ticks a peer may stand ahead of the one furthest behind before it waits, by
+/// default: the threshold at which a peer that is behind gives no input
+/// ([`CATCH_UP_BEHIND_TICKS`]), so beside peers that keep the pace no peer ever falls behind
+/// it. The pace of a session ([`RollbackSettings::pace_ticks`]).
+pub const PACE_TICKS: u8 = CATCH_UP_BEHIND_TICKS as u8;
+
+/// The most a session may set its pace to: the rollback window. A peer that paces itself by
+/// the window only ever waits where the barrier would make it wait anyway.
+pub const MAX_PACE_TICKS: u8 = ROLLBACK_WINDOW_TICKS as u8;
+
+/// Over how many packets of a peer what it stepped per tick of this one is measured, at
+/// most: a packet a frame, so about sixteen; enough that a link that delivers in bursts (a
+/// relay, a slow socket, a tick of jitter) averages out to what the peer stepped, and few
+/// enough that a peer that became slow shows so within a few ticks.
+const RATE_WINDOW_PACKETS: usize = 16;
+
+/// Over how many ticks of this peer's clock the window must span, at the least, to say what
+/// the peer stepped: one says nothing (a burst arrives with one, none with the next).
+const RATE_MIN_TICKS: u64 = 2;
+
+/// Over how many ticks of this one's clock a packet that shows the peer stepped less than
+/// half a tick a tick says at once that it is not coming: a peer that stopped (none at all)
+/// is seen stopped with its next packet, not after the window.
+const RATE_STALL_TICKS: u64 = 3;
 
 /// Whether the records of tick `tick` are kept for a late join.
 pub fn log_keeps(tick: u64) -> bool {
@@ -107,6 +145,13 @@ pub struct RollbackSettings {
     pub peers: u8,
     /// The ticks a peer's own input is delayed by, 0 to [`MAX_INPUT_DELAY_TICKS`].
     pub input_delay_ticks: u8,
+    /// The pace: how many ticks a peer may stand ahead of the one furthest behind before it
+    /// steps nothing for a frame and waits ([`Rollback::furthest_behind`]), 0 to
+    /// [`MAX_PACE_TICKS`]; 0 is off. Every peer of a session with a pace then plays at the
+    /// pace of the slowest, as rollback engines do with their frame advantage, and a slow
+    /// peer's input is never let go for it. A peer's pace is its own: a host may set another
+    /// than the session's (`gamecraft-cli join --pace`), and the others are not told.
+    pub pace_ticks: u8,
 }
 
 impl Default for RollbackSettings {
@@ -114,6 +159,7 @@ impl Default for RollbackSettings {
         RollbackSettings {
             peers: MIN_PEERS as u8,
             input_delay_ticks: INPUT_DELAY_TICKS,
+            pace_ticks: PACE_TICKS,
         }
     }
 }
@@ -131,6 +177,12 @@ impl RollbackSettings {
             return Err(format!(
                 "`input_delay_ticks` is {}; it must be 0 to {MAX_INPUT_DELAY_TICKS}",
                 self.input_delay_ticks
+            ));
+        }
+        if self.pace_ticks > MAX_PACE_TICKS {
+            return Err(format!(
+                "`pace_ticks` is {}; it must be 0 to {MAX_PACE_TICKS} (0 is off)",
+                self.pace_ticks
             ));
         }
         Ok(())
@@ -180,8 +232,51 @@ pub struct PeerPacket {
     /// delay, or sampled its input for it (`sim.input` of the frame). A peer that waits
     /// (a late joiner makes the others) samples nothing until it steps again, and what it
     /// samples then is a record the receiver did not have: the tick is not final before.
+    /// A frame that waits says one tick less than its horizon: its host may sample the tick
+    /// it aims at again before the peer steps.
     #[serde(default)]
     pub final_tick: u64,
+    /// The sender's frame, the count of frames it ran (`Rollback::frames`): a count that only
+    /// grows, so that the receiver knows which of two packets is the newer whatever order
+    /// they arrive in (a link's jitter), and which record the sender sampled last. 0 in a
+    /// frame of an older build.
+    #[serde(default)]
+    pub frame: u64,
+    /// The sender's clock: its tick and the frames it waited in ([`Rollback::clock`]), the
+    /// time of the session as its hosts count it, whether they step or wait. 0 in a packet
+    /// of an older build (then no round trip is measured).
+    #[serde(default)]
+    pub clock: u64,
+    /// The receiver's clock as the sender last saw it in a packet of the receiver: the
+    /// receiver measures the round trip (its clock now less this one), and so the link's
+    /// delay, half of it, since the latency is the same both ways; what the sender stepped
+    /// since it saw that is what its packets since say it did ([`Rollback::stood`]). The
+    /// clock, not the frame: a page draws frames without stepping, and two hosts' frames
+    /// say nothing of each other. `None` when the sender holds no packet of the receiver
+    /// yet: there is no round trip then, and where the sender is taken to stand is its
+    /// packet's tick.
+    #[serde(default)]
+    pub seen: Option<u64>,
+    /// Whether the sender steps nothing for the frame: it waits, by the session's pace
+    /// ([`RollbackSettings::pace_ticks`]) or at the rollback window for a peer. A peer that
+    /// waits is not behind, whatever its tick says: the receiver does not wait for it by
+    /// the pace ([`Rollback::pacing_for`]), so two peers that each took the other for behind
+    /// over a link's delay step on instead of standing still for good.
+    #[serde(default)]
+    pub held: bool,
+    /// Whether the pace holds the sender ([`Rollback::pacing_for`]): one of the two reasons
+    /// `held` says. A peer the pace holds is not behind a present that moves on: it waits
+    /// for the receiver as often as not, so the receiver is not taken for behind it
+    /// ([`Rollback::behind_present`]); a peer held at the window, for a peer beyond it, is
+    /// one that peer is behind. false in a packet of an older build.
+    #[serde(default)]
+    pub paced: bool,
+    /// How many frames the sender waited in so far ([`Rollback::held_frames`]), by the pace
+    /// or at the window: with `frame`, the receiver measures the sender's pace per frame of
+    /// its own in which it did not wait ([`Link::rate`]), whatever the receiver itself did,
+    /// and however the link delivers in bursts. 0 in a frame of an older build.
+    #[serde(default)]
+    pub waited: u64,
     /// The newest tick of the receiver's inputs the sender holds, records of ticks to come
     /// included: the receiver sends nothing older again.
     pub ack: u64,
@@ -243,6 +338,14 @@ pub struct RollbackStats {
     pub stale_packets: u64,
     /// The ticks a late joiner stepped again from the records of the confirmed ticks.
     pub catch_up_ticks: u64,
+    /// The ticks this peer gave the empty record for, with the controls let go, because it
+    /// was behind the present of the others and gave no input ([`Rollback::give_empty`]):
+    /// an empty record is a real one, so nothing stays predicted for good.
+    pub ungiven_ticks: u64,
+    /// The frames this peer stepped nothing because it stood more than the session's pace
+    /// ahead of a peer ([`RollbackSettings::pace_ticks`]): it waits, and the session plays at
+    /// that peer's pace.
+    pub pace_waits: u64,
 }
 
 /// What this peer knows of one other peer.
@@ -268,6 +371,51 @@ struct Link {
     hashes: BTreeMap<u64, u64>,
     /// Its records by tick that differ from the tick before, within the ring.
     changes: BTreeMap<u64, Vec<EntityInput>>,
+    /// The frame of the peer's packet that set each held record ([`PeerPacket::frame`]): a
+    /// record the peer sampled again comes in a later packet, and an older one that arrives
+    /// after it (a link's jitter) does not put the first back.
+    sampled_at: BTreeMap<u64, u64>,
+    /// The peer's clock in its newest packet ([`PeerPacket::clock`]), and the clock of this
+    /// peer it saw then ([`PeerPacket::seen`]): `None` until its packet said one.
+    known_clock: Option<u64>,
+    seen: Option<u64>,
+    /// How many ticks the peer stepped per tick of this one's clock over its last packets, in
+    /// thousandths (1000: it keeps up; a page bursting
+    /// three ticks every half second beside a host that steps sixty: 100; a peer that
+    /// waited the time out: 0), and 0 until two of its packets a tick of this one apart
+    /// came. Ticks are the measure, since the question is whether the peer goes on stepping
+    /// while this one does, and two hosts' frames say nothing of each other. A peer that
+    /// keeps up is taken to step on while its packet travels ([`Rollback::stood`]), at this
+    /// share. A packet that shows the peer stepped less than half a tick per tick of this
+    /// one's clock over [`RATE_STALL_TICKS`] or more brings it to 0 at once and starts the
+    /// window again, so a peer that stopped (it steps none while it goes on sending) is not
+    /// taken for one that keeps up while it stands. A peer that falls silent keeps the rate its last packets showed: its packets
+    /// may be lost, and the window decides how far the others run. Until its first two
+    /// packets were measured it is taken to keep up (1000): taken for stopped instead, the
+    /// others would wait for it by the link's delay at the start, it would run that far
+    /// ahead of them, and they would fall behind it.
+    rate: i64,
+    /// This peer's clock when each of the peer's packets was read, the peer's tick then, and
+    /// the round trip of the clock each measured (this peer's clock less what the packet
+    /// said the peer saw of it; `None` when it saw nothing), the oldest first (at most
+    /// [`RATE_WINDOW_PACKETS`]).
+    samples: VecDeque<(u64, u64, Option<u64>)>,
+    /// Whether a packet of the peer came, and in which frame of this peer the last one did:
+    /// where the peer stands is known from its packets alone, not from what a relay's
+    /// welcome said ([`Rollback::behind`]).
+    heard: Option<u64>,
+    /// Whether the peer's newest packet said it waits the frame out ([`PeerPacket::held`]).
+    held: bool,
+    /// Whether the pace holds the peer, as its newest packet says ([`PeerPacket::paced`]).
+    paced: bool,
+    /// The peer's frame in its newest packet ([`PeerPacket::frame`]).
+    frame: Option<u64>,
+    /// The ticks this peer stepped on a repeat of the peer's last record for which the
+    /// peer's empty record then came and rolled them back: the peer had given none, it was
+    /// behind and caught up ([`Rollback::give_empty`]). A record of a player who lets go
+    /// of everything that comes late for a tick stepped on a repeat counts too: the two
+    /// are the same record.
+    repeats: u64,
 }
 
 impl Link {
@@ -282,6 +430,16 @@ impl Link {
             confirmed_tick: None,
             hashes: BTreeMap::new(),
             changes: BTreeMap::new(),
+            sampled_at: BTreeMap::new(),
+            known_clock: None,
+            seen: None,
+            held: false,
+            paced: false,
+            frame: None,
+            rate: 1000,
+            samples: VecDeque::new(),
+            heard: None,
+            repeats: 0,
         }
     }
 }
@@ -375,6 +533,15 @@ pub struct Rollback {
     log: BTreeMap<u64, Vec<EntityInput>>,
     inbox: Vec<(usize, PeerPacket)>,
     outbox: Vec<(usize, PeerPacket)>,
+    /// The frames of this peer, stepped or not ([`Link::rate`]).
+    frames: u64,
+    /// How many of them this peer waited in (by the pace or at the window).
+    held_frames: u64,
+    /// The ticks of time the frames took since the session's first tick, as the host said
+    /// them with `sim.step {frame_ticks}` ([`Rollback::clock`]).
+    clock_ticks: u64,
+    /// The frame in which the pace last held this peer.
+    last_pacing: Option<u64>,
     stats: RollbackStats,
     desync: Option<Desync>,
     last_rollback: Option<Resimulation>,
@@ -452,6 +619,10 @@ impl Rollback {
             log: BTreeMap::new(),
             inbox: Vec::new(),
             outbox: Vec::new(),
+            frames: 0,
+            held_frames: 0,
+            clock_ticks: 0,
+            last_pacing: None,
             stats: RollbackStats::default(),
             desync: None,
             last_rollback: None,
@@ -806,13 +977,14 @@ impl Rollback {
         // A peer that is behind catches up first: its record of a tick the others passed
         // by more than the rollback window could not be stepped again there.
         let behind = self.behind_present();
-        if behind > CATCH_UP_BEHIND_TICKS {
+        let plays_from = self.plays_behind();
+        if behind > plays_from {
             return Err(format!(
                 "this peer is {behind} ticks behind the present of the others and catches \
                  up first ({} ticks a frame, without input): its input is taken again from tick \
                  {}, the tick it plays from",
                 CATCH_UP_TICKS_PER_FRAME,
-                self.tick().saturating_add(behind - CATCH_UP_BEHIND_TICKS)
+                self.tick().saturating_add(behind - plays_from)
             ));
         }
         self.sampled_through = Some(
@@ -852,6 +1024,67 @@ impl Rollback {
             .map(|change| &change.input)
     }
 
+    /// Gives the record of tick `tick` for this peer's characters when the host gave none
+    /// and the peer is behind the present of the others (`!plays_now`): the record each of
+    /// them stores with every control let go ([`Input::released`]), an empty input that is a
+    /// real one, sent as any record is. The prediction of a missing record stays the last one
+    /// given (the common choice of rollback engines, corrected when the real one comes), but
+    /// a peer that catches up gives no input, and without this its last record would be
+    /// stepped for good on every peer: its character would go on walking with an input
+    /// nobody gave, and nothing would say so. With the empty record the character stands
+    /// still on every peer once the record comes, and a peer that stepped those ticks on the
+    /// repeat rolls them back (counted `repeats`). The tick is counted `ungiven_ticks`.
+    /// The empty record goes for the ticks up to the one a playing host would have sampled
+    /// for, `tick` plus the input delay, as a host samples a record ahead: so what the peer
+    /// says final is what it gave, and the others never stand further from its records than
+    /// the window allows them to roll back. A tick the host sampled for, changed or not, is
+    /// left alone. `stored` is what each of this peer's characters has in the simulation, the
+    /// record the tick would step on.
+    pub(crate) fn give_empty(&mut self, tick: u64, stored: &[(EntityId, Input)]) {
+        let through = tick.saturating_add(u64::from(self.settings.input_delay_ticks));
+        if self.sampled_through.is_some_and(|kept| kept >= through) {
+            return;
+        }
+        let first = self
+            .sampled_through
+            .map_or(0, |kept| kept.saturating_add(1))
+            .max(tick);
+        self.sampled_through = Some(through);
+        self.stats.ungiven_ticks = self
+            .stats
+            .ungiven_ticks
+            .saturating_add(through.saturating_sub(first).saturating_add(1));
+        for at in first..=through {
+            for (id, stored) in stored {
+                if !self.owns(*id) {
+                    continue;
+                }
+                // What the tick would step on without a record: the newest record this peer
+                // kept for a tick up to it, else what the simulation stores.
+                let base = self
+                    .own_changes
+                    .range(..=at)
+                    .rev()
+                    .find_map(|(_, changes)| changes.iter().find(|change| change.entity == *id))
+                    .map_or(stored, |change| &change.input);
+                let empty = base.released();
+                if &empty == base {
+                    // No change to send: the receiver steps the tick on the same record.
+                    continue;
+                }
+                let tick_changes = self.own_changes.entry(at).or_default();
+                match tick_changes.iter_mut().find(|change| change.entity == *id) {
+                    Some(change) => change.input = empty.clone(),
+                    None => tick_changes.push(EntityInput {
+                        entity: *id,
+                        input: empty.clone(),
+                    }),
+                }
+                tick_changes.sort_by_key(|change| change.entity);
+            }
+        }
+    }
+
     /// A packet from the peer `peer` arrived; it is read at the next frame.
     pub fn push_inbox(&mut self, peer: usize, packet: PeerPacket) {
         self.inbox.push((peer, packet));
@@ -872,6 +1105,7 @@ impl Rollback {
 
     /// Everything the peer knows, as `sim.state` and `net.state` show it (AGENTS.md rule 4).
     pub fn json(&self) -> Value {
+        let tick = self.tick();
         let links: Vec<Value> = self
             .links
             .iter()
@@ -885,25 +1119,43 @@ impl Rollback {
                     "known_tick": link.known_tick,
                     "acked_tick": link.acked_tick,
                     "confirmed_tick": link.confirmed_tick,
+                    "frame": link.frame,
+                    "seen": link.seen,
+                    "heard": link.heard.is_some(),
+                    "held": link.held,
+                    "paced": link.paced,
+                    // Where it is taken to stand (`Rollback::stood`), how far behind this
+                    // peer that is (`Rollback::behind`), how many ticks a tick of this one's
+                    // clock it stepped over its last packets, and the ticks this peer stepped
+                    // on a repeat of its last record that its empty record then rolled back.
+                    "stood": self.stood(seat),
+                    "behind": self.behind(seat, tick.saturating_add(1)),
+                    "rate": link.rate,
+                    "repeats": link.repeats,
                 })
             })
             .collect();
-        let waiting = self.waiting_for(self.tick().saturating_add(1));
+        let waiting = self.waiting_for(tick.saturating_add(1));
+        let pacing = self.pacing_for(tick.saturating_add(1));
         json!({
             "seat": self.seat,
             "peers": self.settings.peers,
             "input_delay_ticks": self.settings.input_delay_ticks,
+            "pace_ticks": self.settings.pace_ticks,
             "window_ticks": ROLLBACK_WINDOW_TICKS,
-            "tick": self.tick(),
+            "tick": tick,
             "confirmed_tick": self.confirmed_tick(),
             "own": self.own.iter().map(|id| id.0).collect::<Vec<u64>>(),
             "links": links,
             "waiting_for": waiting,
+            "pacing_for": pacing,
             "predicted_ticks": self.stats.predicted_ticks,
             "rollbacks": self.stats.rollbacks,
             "resimulated_ticks": self.stats.resimulated_ticks,
             "late_inputs": self.stats.late_inputs,
             "catch_up_ticks": self.stats.catch_up_ticks,
+            "ungiven_ticks": self.stats.ungiven_ticks,
+            "pace_waits": self.stats.pace_waits,
             "log_kept_to_tick": self.log.last_key_value().map_or(0, |(tick, _)| *tick),
             "last_rollback": self.last_rollback.map(|last| json!({
                 "to_tick": last.to_tick,
@@ -918,12 +1170,93 @@ impl Rollback {
                 "mine": crate::journal::hash_text(desync.mine),
                 "theirs": crate::journal::hash_text(desync.theirs),
             })),
+            // What is wrong or worth acting on, in a sentence; `null` when nothing is.
+            "warning": self.warning(),
+            "frame": self.frames,
+            "clock": self.clock(),
             "frames": self.stats.frames,
             "packets_sent": self.stats.packets_sent,
             "packets_received": self.stats.packets_received,
             "bad_packets": self.stats.bad_packets,
             "stale_packets": self.stats.stale_packets,
         })
+    }
+
+    /// The sentence an agent can act on (AGENTS.md rule 4): this peer giving no input while
+    /// it is behind, a peer whose records were repeated because it gave none, a peer waited
+    /// for by the pace; `None` when the session steps as it should. A desync is its own
+    /// field.
+    pub fn warning(&self) -> Option<String> {
+        let tick = self.tick();
+        if self.stats.ungiven_ticks > 0 {
+            let behind = self.behind_present();
+            let how = if behind == u64::MAX {
+                "not known how many".to_owned()
+            } else {
+                behind.to_string()
+            };
+            if !self.plays_now() {
+                return Some(format!(
+                    "this peer is {how} behind the present of the others and catches up without \
+                     input: it has given the empty record for {} tick(s) so far (the controls let \
+                     go: its characters stand still on every peer), and its player's input is \
+                     refused until it is within {}. A host falls behind when \
+                     its frames are long (a page on a software adapter, a background tab) beside \
+                     peers that step on regardless: with the session's pace (pace_ticks, {} \
+                     here) they wait for it instead, so it never falls behind (net.open {{pace: \
+                     N}} sets it, 2 by default)",
+                    self.stats.ungiven_ticks,
+                    self.plays_behind(),
+                    self.settings.pace_ticks,
+                ));
+            }
+            return Some(format!(
+                "this peer was behind the present of the others and gave the empty record for \
+                 {} tick(s) (the controls let go: its player's input was let go for them, and its \
+                 characters stood still on every peer). It caught up; a host falls behind when \
+                 its frames are long (a page on a software adapter, a background tab) beside \
+                 peers that step on: they wait for it with the session's pace (pace_ticks, {} \
+                 here; net.open {{pace: N}} sets it)",
+                self.stats.ungiven_ticks, self.settings.pace_ticks,
+            ));
+        }
+        for (seat, link) in self.links.iter().enumerate() {
+            if seat == self.seat || !link.joined || link.left {
+                continue;
+            }
+            if link.repeats > 0 {
+                return Some(format!(
+                    "peer {seat} gave no input for {} ticks this peer stepped on a repeat of \
+                     its last record (it fell behind the present and caught up): its real \
+                     records came and rolled them back. It stands {} ticks behind as its \
+                     packets say; this peer waited {} frames for it by the pace. Peers that \
+                     keep the pace never fall behind: net.open {{pace: N}} sets it ({} \
+                     here)",
+                    link.repeats,
+                    self.behind(seat, tick.saturating_add(1)),
+                    self.stats.pace_waits,
+                    self.settings.pace_ticks,
+                ));
+            }
+        }
+        if self.stats.pace_waits > 0 && !self.pacing_for(tick.saturating_add(1)).is_empty() {
+            let peers = self.pacing_for(tick.saturating_add(1));
+            return Some(format!(
+                "this peer waits: it stands more than the pace ({}) ahead of peer{} {}; the \
+                 session plays at that peer's pace ({} frames waited so far). A peer that \
+                 steps less often than this one is waited for, not run from, so its input is \
+                 never let go; net.open {{pace: 0}} steps on regardless",
+                self.settings.pace_ticks,
+                if peers.len() > 1 { "s" } else { "" },
+                peers
+                    .iter()
+                    .map(|seat| seat.to_string())
+                    .collect::<Vec<String>>()
+                    .join(", "),
+                self.stats.pace_waits,
+            ));
+        }
+        None
     }
 
     /// Reads the inbox and returns the first tick whose real input differs from what was
@@ -1050,25 +1383,64 @@ impl Rollback {
                 confirmed.tick, packet.tick
             ));
         }
+        if let Some(seen) = packet.seen
+            && seen > self.clock()
+        {
+            return Err(format!(
+                "the packet says the peer saw clock {seen} of this peer, which stands at {}",
+                self.clock()
+            ));
+        }
         // Every check passed: the packet is taken.
         let since = link.known_tick;
         let mut first_bad: Option<u64> = None;
         let mut taken: Vec<(u64, Vec<EntityInput>)> = Vec::new();
+        let mut repeats: u64 = 0;
+        let oldest = self.oldest_tick();
+        let hashes_from = tick.saturating_sub(HASH_KEEP_TICKS);
+        let now = (
+            self.clock(),
+            packet.tick,
+            packet.seen.map(|seen| self.clock().saturating_sub(seen)),
+        );
+        // What the link holds, read while the packet is gone through (the snapshots it
+        // asks for borrow the whole rollback); the link is changed once that is done.
+        let held = self
+            .links
+            .get(peer)
+            .ok_or_else(|| format!("no seat {peer}"))?;
         for changes in packet.inputs {
             // A record this peer holds already (a packet repeats what was not acknowledged)
-            // changes nothing. One for a tick already stepped, not held, is late: it counts,
-            // and when it differs from what the tick stepped with it asks for a rollback. What
-            // the tick stepped with is the record the simulation stored after the tick before;
-            // a character whose record was never written stepped idle, and any record come for
-            // it differs from that.
+            // changes nothing, unless the peer sampled the tick again meanwhile and says
+            // another record for it, in a later packet than the one that set it: a peer
+            // that waits a frame (by the pace or at the window) samples the tick its host
+            // aims at twice, and what it says last is what it steps with. An older packet
+            // that arrives after it (a link's jitter) says the first sample again, and does
+            // not put it back. One for a tick already stepped, not held, is late: it counts,
+            // and when it differs from what the tick stepped with it asks for a rollback.
+            // What the tick stepped with is the record the simulation stored once it
+            // stepped; a character whose record was never written stepped idle, and any
+            // record come for it differs from that. So it is for a tick that stepped on a
+            // record the peer sampled first and then again: what it stepped with is what the
+            // tick stored, the sample or the repeat before it.
+            let resampled = held
+                .changes
+                .get(&changes.tick)
+                .is_some_and(|kept| *kept != changes.records)
+                && held
+                    .sampled_at
+                    .get(&changes.tick)
+                    .is_none_or(|sampled| packet.frame > *sampled);
             let new = since.is_none_or(|since| changes.tick > since)
-                && !link.changes.contains_key(&changes.tick);
-            if new && changes.tick <= tick {
+                && (!held.changes.contains_key(&changes.tick) || resampled);
+            // A record for a tick the ring no longer resimulates from is beyond the
+            // budget: it is not a late input, whatever it says.
+            if new && changes.tick <= tick && tick - changes.tick < RESIM_BUDGET_TICKS {
                 self.stats.late_inputs = self
                     .stats
                     .late_inputs
                     .saturating_add(u64::try_from(changes.records.len()).unwrap_or(u64::MAX));
-                if let Some(kept) = self.snapshot(changes.tick.saturating_sub(1))
+                if let Some(kept) = self.snapshot(changes.tick)
                     && changes.records.iter().any(|record| {
                         kept.sim
                             .input(record.entity)
@@ -1077,6 +1449,21 @@ impl Rollback {
                 {
                     first_bad =
                         Some(first_bad.map_or(changes.tick, |bad: u64| bad.min(changes.tick)));
+                    // The record with every control let go came for a tick this peer
+                    // stepped on the peer's last record: the peer was behind and gave none
+                    // for it (it gives the empty record then), and this peer stepped the
+                    // repeat as the player's own.
+                    if changes.records.iter().any(|record| {
+                        record.input.is_idle()
+                            && kept
+                                .sim
+                                .input(record.entity)
+                                .is_some_and(|input| !input.is_idle())
+                    }) {
+                        // Every tick from the record's to this peer's was stepped on the
+                        // repeat, and is stepped again.
+                        repeats = repeats.saturating_add(tick - changes.tick + 1);
+                    }
                 }
             }
             if new {
@@ -1084,14 +1471,42 @@ impl Rollback {
             }
         }
         let confirmed = packet.confirmed;
-        let oldest = self.oldest_tick();
-        let hashes_from = tick.saturating_sub(HASH_KEEP_TICKS);
         let link = self
             .links
             .get_mut(peer)
             .ok_or_else(|| format!("no seat {peer}"))?;
         for (tick, records) in taken {
             link.changes.insert(tick, records);
+            link.sampled_at.insert(tick, packet.frame);
+        }
+        link.repeats = link.repeats.saturating_add(repeats);
+        // What the peer steps per tick of this one, from every well-formed packet (a peer
+        // that stands still sends packets that say so too), over its last packets: a peer
+        // that waited meanwhile stepped little, and one that keeps up a tick a tick. A
+        // packet that shows it stepped less than half a tick per tick of this one's clock,
+        // over the stall's ticks of it (a peer that stopped steps none at all), says at once
+        // that it is not coming, and the window starts again. An older packet that arrives after a newer one (a link's jitter) is no
+        // sample.
+        if link.samples.back().is_none_or(|last| now.1 >= last.1) {
+            if let Some(last) = link.samples.back()
+                && now.0.saturating_sub(last.0) >= RATE_STALL_TICKS
+                && now.1.saturating_sub(last.1) * 2 < now.0.saturating_sub(last.0)
+            {
+                link.samples.clear();
+                link.rate = 0;
+            }
+            link.samples.push_back(now);
+            while link.samples.len() > RATE_WINDOW_PACKETS {
+                link.samples.pop_front();
+            }
+            if let (Some(from), Some(to)) = (link.samples.front(), link.samples.back())
+                && to.0 - from.0 >= RATE_MIN_TICKS
+            {
+                // At most a tick a tick: a burst of a catch-up is not a peer that steps
+                // faster than this one.
+                let rate = (to.1 - from.1) * 1000 / (to.0 - from.0);
+                link.rate = i64::try_from(rate).unwrap_or(1000).min(1000);
+            }
         }
         if let Stale::No = stale {
             link.known_tick = Some(packet.tick);
@@ -1100,6 +1515,18 @@ impl Rollback {
             if let Some(confirmed) = confirmed {
                 link.confirmed_tick = Some(confirmed.tick);
             }
+        }
+        // What the packet says of the sender itself, stale or not: a peer that waits steps
+        // no tick and its packets of one tick are stale, but each says what it saw of this
+        // one's clock (`seen`: the round trip) and whether it waits, and the link must follow
+        // the newest (a stale one kept, the round trip grew by every frame the other waited,
+        // and the waiting peer was credited with hundreds of ticks).
+        if link.frame.is_none_or(|frame| packet.frame >= frame) {
+            link.known_clock = Some(packet.clock);
+            link.seen = packet.seen;
+            link.held = packet.held;
+            link.paced = packet.paced;
+            link.frame = Some(packet.frame);
         }
         if let Some(confirmed) = confirmed {
             // The newest packet's hash of a tick is the one that stands: a peer tells the
@@ -1116,6 +1543,7 @@ impl Rollback {
             }
         }
         link.changes.retain(|kept, _| *kept > oldest);
+        link.sampled_at.retain(|kept, _| *kept > oldest);
         link.hashes.retain(|kept, _| *kept >= hashes_from);
         Ok((stale, first_bad))
     }
@@ -1139,33 +1567,62 @@ impl Rollback {
         confirmed
     }
 
-    /// How many ticks this peer is behind the present of the others: the newest tick a
-    /// peer's packet said it stepped to, the least over the peers that joined and did not
-    /// leave, less this peer's tick. A peer that is behind by more than
+    /// How many ticks this peer is behind the present of the others: where the peer that
+    /// lags most is taken to stand ([`Rollback::stood`]), the least over the peers that
+    /// joined, did not leave and said where they stand, less this peer's tick. The same
+    /// measure as the pace's ([`Rollback::pacing_for`]), so a peer the pace keeps at the
+    /// session's pace is never behind the present: counted from the packets alone, a peer
+    /// that keeps up over a link with a delay would stand that delay behind the other, and
+    /// catch up without input while the other waits for it. A peer that joined and sent
+    /// nothing yet stands at the tick the session started from, which puts nobody behind it,
+    /// unless this peer joined late: then where it stands is not known yet, and this peer is
+    /// behind until its first packet says. A peer that is behind by more than
     /// [`CATCH_UP_BEHIND_TICKS`] catches up before it plays ([`Rollback::catch_up_ticks`]).
     pub fn behind_present(&self) -> u64 {
+        let tick = self.tick();
         let mut present: Option<u64> = None;
-        for (seat, link) in self.links.iter().enumerate() {
-            if seat == self.seat || !link.joined || link.left {
+        for seat in 0..self.links.len() {
+            if !self.joined(seat) {
                 continue;
             }
-            match link.known_tick {
-                Some(known) => present = Some(present.map_or(known, |kept| kept.min(known))),
-                // A peer that joined and sent nothing yet stands at the tick the session
-                // started from, unless this peer joined late: then where it stands is not
-                // known yet, and this peer is behind until its first packet says.
+            // Before a packet of a peer said what it saw of this one (`seen`), where it
+            // stands is not known: the pace does not hold for it either
+            // ([`Rollback::pacing_for`]), and this peer is not taken for behind it. Nor
+            // behind a peer that waits: its packet says it holds (`held`), for this one as
+            // often as not (the pace: a slow peer three behind one that waits for it is not
+            // behind a present that moves on; its records come while the other stands).
+            if !self.joined_late
+                && self
+                    .links
+                    .get(seat)
+                    .is_some_and(|link| link.seen.is_none() || self.holds_now(link))
+            {
+                continue;
+            }
+            match self.stood(seat) {
+                Some(stood) => present = Some(present.map_or(stood, |kept| kept.min(stood))),
                 None if self.joined_late => return u64::MAX,
                 None => present = Some(present.unwrap_or(0)),
             }
         }
-        present.map_or(0, |present| present.saturating_sub(self.tick()))
+        present.map_or(0, |present| present.saturating_sub(tick))
     }
 
     /// Whether this peer gives input this frame: not while it is behind the present by more
     /// than [`CATCH_UP_BEHIND_TICKS`], when it catches up first
     /// ([`Rollback::queue_input`] refuses it there).
     pub fn plays_now(&self) -> bool {
-        self.behind_present() <= CATCH_UP_BEHIND_TICKS
+        self.behind_present() <= self.plays_behind()
+    }
+
+    /// How far behind the present this peer still gives its input
+    /// ([`CATCH_UP_BEHIND_TICKS`], [`PACED_BEHIND_TICKS`] with a pace).
+    fn plays_behind(&self) -> u64 {
+        if self.settings.pace_ticks > 0 {
+            PACED_BEHIND_TICKS
+        } else {
+            CATCH_UP_BEHIND_TICKS
+        }
     }
 
     /// The ticks this peer steps this frame to catch up with the present, beyond the one it
@@ -1187,29 +1644,142 @@ impl Rollback {
     }
 
     /// How many ticks the peer furthest behind stands behind `tick`: over the peers that
-    /// joined and did not leave, `tick` less the newest tick the peer's packets said it
-    /// stepped to, at the least 0. A peer that joined and sent nothing yet stands at the
-    /// tick the session started from, as [`Rollback::behind_present`] counts it, unless this
-    /// peer joined late: then where it stands is not known yet, and the answer is
-    /// `u64::MAX` (infinitely behind) until its first packet says. A host paces itself with
-    /// it (`gamecraft-cli join --pace`): a peer gives no input while it is behind the
-    /// present by more than [`CATCH_UP_BEHIND_TICKS`] ([`Rollback::plays_now`]), so beside a
-    /// peer that steps on regardless of it, a page on a software adapter for one, it never
-    /// plays.
+    /// joined and did not leave, the most of [`Rollback::behind`]. A host that paces itself
+    /// steps nothing while it is more than the session's pace ahead so
+    /// ([`Rollback::pacing_for`]), so a slow peer is waited for and never falls behind the
+    /// present: beside a peer that steps on regardless it would, and its input would be let
+    /// go while it catches up.
     pub fn furthest_behind(&self, tick: u64) -> u64 {
         let mut behind = 0;
-        for (seat, link) in self.links.iter().enumerate() {
-            if seat == self.seat || !link.joined || link.left {
+        for seat in 0..self.links.len() {
+            if seat == self.seat {
                 continue;
             }
-            let known = match link.known_tick {
-                Some(known) => known,
-                None if self.joined_late => return u64::MAX,
-                None => 0,
-            };
-            behind = behind.max(tick.saturating_sub(known));
+            behind = behind.max(self.behind(seat, tick));
         }
         behind
+    }
+
+    /// The peers this peer stands more than the session's pace ahead of at `tick`: a frame
+    /// steps nothing while there is one. Empty with no pace, and for a peer that is behind,
+    /// left, whose place is not measured yet (no round trip of packets: where its packets say
+    /// it stands is then behind by the link's delay, which would have every peer wait for
+    /// every other at the start, so the window decides as it always did), or that waits
+    /// itself ([`PeerPacket::held`]: a peer that waits is not coming, and is not slow).
+    pub fn pacing_for(&self, tick: u64) -> Vec<usize> {
+        let pace = u64::from(self.settings.pace_ticks);
+        if pace == 0 {
+            return Vec::new();
+        }
+        (0..self.links.len())
+            .filter(|seat| {
+                *seat != self.seat
+                    && self.links.get(*seat).is_some_and(|link| {
+                        link.joined && !link.left && link.seen.is_some() && !self.holds_now(link)
+                    })
+                    && self.behind(*seat, tick) > pace
+            })
+            .collect()
+    }
+
+    /// The tick the peer `seat` is taken to stand at now: the newest tick its packets said
+    /// it stepped to, and what it stepped since its packet travelled. The round trip is
+    /// measured in the clock ([`Rollback::clock`]: what the peer last saw of this one,
+    /// [`PeerPacket::seen`]), half of it rounded up is the link's delay, and the peer is
+    /// credited with its rate's share of that ([`Link::rate`]: what it stepped per tick of
+    /// this one's clock over its last packets). A peer that keeps up stepped a tick a tick,
+    /// and is taken to stand the delay on; one that steps less often, a page on a software
+    /// adapter that bursts and then stands still, is credited with what it bursts, and its
+    /// packet says the rest; one that waits the frame out says so ([`Link::held`]) and stands
+    /// where its packet says. So two peers that keep up never stand behind each other,
+    /// whatever the link's delay (counted from the packets alone, each stood the delay behind
+    /// the other, and two peers pacing themselves at two ticks stepped one frame in two over
+    /// a relay of three), and a peer that waited is not taken further ahead than it is while
+    /// the other waits for it. Until the peer saw the clock of this peer there is no round
+    /// trip, and its packet's tick stands. `None` for this peer's own seat, a seat that did
+    /// not join or left, and a peer that joined and sent nothing yet: where it stands is not
+    /// known from its packets, whatever a relay's welcome said, and the barrier holds this
+    /// peer for it as it always did.
+    /// Whether the peer of `link` waits now, as its newest packet says ([`PeerPacket::held`])
+    /// while that packet is younger than a round trip: its clock is at least the one of this
+    /// peer it last saw. An older packet said it of a frame gone by (the peer's packets may
+    /// be lost), and the peer is taken to step on as its rate says.
+    fn holds_now(&self, link: &Link) -> bool {
+        link.paced
+            && link
+                .known_clock
+                .zip(link.seen)
+                .is_some_and(|(known_clock, seen)| known_clock >= seen)
+    }
+
+    fn stood(&self, seat: usize) -> Option<u64> {
+        let link = self.links.get(seat)?;
+        if seat == self.seat || !link.joined || link.left {
+            return None;
+        }
+        let known = link.known_tick?;
+        let round = link
+            .seen
+            .map_or(0, |seen| self.clock().saturating_sub(seen));
+        if self.holds_now(link) {
+            // The peer's newest packet said it waits the frame out: it is not coming, and
+            // stands where the packet says (a peer held by the pace for a slow one would
+            // else be taken a delay further ahead, and the slow one for behind the present
+            // while the other waits for it).
+            Some(known)
+        } else if round > 0 {
+            // What the peer stepped since its packet: half the round trip (the link's
+            // delay) at its rate. The round trip is the average of what its last packets
+            // measured, in whole ticks of this one's clock, rounded to the nearest tick: what
+            // a peer that steps whole ticks stepped. Not what it may have stepped since the
+            // round trip was last measured (a packet lost): a peer the pace holds steps
+            // nothing meanwhile, and credited with a round trip more it is taken further
+            // ahead than it stands, so this one runs that far ahead of it and it falls behind
+            // the present (a page over a lossy relay did, and the other gave an empty record).
+            let rate = u64::try_from(link.rate.max(0)).unwrap_or(0);
+            let measured: Vec<u64> = link
+                .samples
+                .iter()
+                .filter_map(|(_, _, round)| *round)
+                .collect();
+            let travelled = if measured.is_empty() {
+                0
+            } else {
+                let count = u128::try_from(measured.len()).unwrap_or(1);
+                let sum: u64 = measured.iter().sum();
+                // (sum / count) * rate / 2000, rounded half up.
+                let numer = u128::from(sum) * u128::from(rate);
+                let denom = 2 * count * 1000;
+                u64::try_from((numer + denom / 2) / denom).unwrap_or(0)
+            };
+            Some(known.saturating_add(travelled))
+        } else {
+            Some(known)
+        }
+    }
+
+    /// How many ticks the peer `seat` stands behind `tick`: `tick` less where it is taken to
+    /// stand ([`Rollback::stood`]). A peer that joined and sent nothing yet stands at the
+    /// tick the session started from, unless this peer joined late: then where it stands is
+    /// not known yet, and the answer is `u64::MAX` until its first packet says.
+    fn behind(&self, seat: usize, tick: u64) -> u64 {
+        if !self.joined(seat) {
+            return 0;
+        }
+        match self.stood(seat) {
+            Some(stood) => tick.saturating_sub(stood),
+            None if self.joined_late => u64::MAX,
+            None => tick,
+        }
+    }
+
+    /// Whether the seat is another peer's of this session that joined and did not leave.
+    fn joined(&self, seat: usize) -> bool {
+        seat != self.seat
+            && self
+                .links
+                .get(seat)
+                .is_some_and(|link| link.joined && !link.left)
     }
 
     /// Notes a comparison of this peer's hash `mine` of `tick` with `theirs` of `peer`.
@@ -1229,6 +1799,15 @@ impl Rollback {
         }
     }
 
+    /// This peer's clock: the ticks of time its frames took since the session's first tick,
+    /// as its host said them with `sim.step {frame_ticks}` (one a frame unless said). The
+    /// time of the session as this host counts it, whether it steps or waits, and the same
+    /// for every host (a page that frames twice a second says thirty a frame): the round trip
+    /// of a link is measured in it ([`PeerPacket::clock`], [`PeerPacket::seen`]).
+    pub fn clock(&self) -> u64 {
+        self.clock_ticks
+    }
+
     /// The tick of the oldest snapshot kept.
     fn oldest_tick(&self) -> u64 {
         self.ring.front().map_or(0, |kept| kept.tick)
@@ -1237,6 +1816,15 @@ impl Rollback {
     /// The snapshot of `tick`, while the ring holds it.
     fn snapshot(&self, tick: u64) -> Option<&Snapshot> {
         self.ring.iter().find(|kept| kept.tick == tick)
+    }
+
+    /// The state hash of `tick` as this peer stepped it, from the cache or the snapshot;
+    /// `None` for a tick the ring no longer holds and the cache forgot.
+    pub fn hash_of_tick(&self, tick: u64) -> Option<u64> {
+        if let Some(hash) = self.hashes.get(&tick) {
+            return Some(*hash);
+        }
+        self.snapshot(tick).map(|kept| kept.sim.state_hash())
     }
 
     /// What is kept of `tick`, to put back (a clone, which becomes the running one). `None`
@@ -1279,6 +1867,7 @@ impl Rollback {
         self.stepped.retain(|kept, _| *kept >= oldest);
         for link in &mut self.links {
             link.changes.retain(|kept, _| *kept > oldest);
+            link.sampled_at.retain(|kept, _| *kept > oldest);
             let hashes_from = tick.saturating_sub(HASH_KEEP_TICKS);
             link.hashes.retain(|kept, _| *kept >= hashes_from);
         }
@@ -1533,14 +2122,28 @@ impl Rollback {
                 }
                 inputs.reverse();
             }
+            // A peer that waits this frame samples the tick its host aims at again before
+            // it steps (the tick after `tick`, less the input delay): that record is final
+            // only once it steps, so a frame that waits vouches for one tick less than it
+            // sampled through.
+            let horizon = tick.saturating_add(u64::from(self.settings.input_delay_ticks));
+            let paced = !self.pacing_for(tick.saturating_add(1)).is_empty();
+            let held = paced || !self.waiting_for(tick.saturating_add(1)).is_empty();
             self.outbox.push((
                 peer,
                 PeerPacket {
                     tick,
-                    final_tick: self
-                        .sampled_through
-                        .unwrap_or(0)
-                        .max(tick.saturating_add(u64::from(self.settings.input_delay_ticks))),
+                    final_tick: if held {
+                        horizon
+                    } else {
+                        self.sampled_through.unwrap_or(0).max(horizon)
+                    },
+                    held,
+                    paced,
+                    frame: self.frames,
+                    clock: self.clock(),
+                    seen: link.known_clock,
+                    waited: self.held_frames,
                     ack: self.held_of(peer),
                     inputs,
                     confirmed: self.confirmed,
@@ -1561,7 +2164,29 @@ fn count_predicted(rollback: &mut Rollback) {
 /// and the ticks since step again, without the host's notes (`play_cmds::step_one_tick`), with
 /// the events of the frame as every peer runs them. `step` tells whether a tick steps after
 /// this (`ticks: 1`): then a peer beyond the window is an error that names it.
-pub(crate) fn prepare(session: &mut Session, ticks: u64) -> Result<(), CommandError> {
+pub(crate) fn prepare(
+    session: &mut Session,
+    ticks: u64,
+    frame_ticks: u64,
+) -> Result<(), CommandError> {
+    if let Some(rollback) = session.rollback.as_mut() {
+        rollback.frames = rollback.frames.saturating_add(1);
+        // The clock counts the frame's time once the session runs (its first tick stepped):
+        // the hosts' clocks must start together, or each takes the other for hundreds of
+        // ticks ahead (a page that waited for its peer to join did).
+        if rollback.tick() > 0 {
+            rollback.clock_ticks = rollback.clock_ticks.saturating_add(frame_ticks);
+        }
+        // The frame this peer waits in is not one it could step in, and its packets say so
+        // ([`PeerPacket::waited`]): by the pace, or at the window. A host that waits for the
+        // session to start, before its first tick, lives no time of the session.
+        let next = rollback.tick().saturating_add(1);
+        let held_now = rollback.tick() > 0
+            && (!rollback.pacing_for(next).is_empty() || !rollback.waiting_for(next).is_empty());
+        if held_now {
+            rollback.held_frames = rollback.held_frames.saturating_add(1);
+        }
+    }
     let present = session
         .rollback
         .as_ref()
@@ -1662,8 +2287,11 @@ fn resimulate(session: &mut Session, from: u64, to: u64) -> Result<(), CommandEr
 /// *The frame loop*), none when `ticks` is 0 (the confirmed tick is hashed, compared, and the
 /// packets sent), and the ticks of a catch-up with the present when more
 /// ([`Rollback::catch_up_ticks`]): each on the records the others sent of it, and the last
-/// ones dropped when the barrier says wait half way. `shots` collects what the launchers
-/// fired, for the answer.
+/// ones dropped when the barrier says wait half way. A peer that stands more than the
+/// session's pace ahead of another steps nothing and waits ([`Rollback::pacing_for`]): the
+/// frame reads and sends as one of `ticks: 0`, and counts `pace_waits`. A peer that is
+/// behind the present gives the empty record for the ticks it steps without input
+/// ([`Rollback::give_empty`]). `shots` collects what the launchers fired, for the answer.
 pub(crate) fn frame(
     session: &mut Session,
     ticks: u64,
@@ -1681,24 +2309,65 @@ pub(crate) fn frame(
         rollback.after_no_step();
         return Ok(());
     }
-    if ticks > 1 {
-        let Some(rollback) = session.rollback.as_mut() else {
-            return Ok(());
-        };
-        rollback.stats.catch_up_ticks = rollback.stats.catch_up_ticks.saturating_add(ticks - 1);
-    }
+    let mut stepped = 0;
     for _ in 0..ticks {
-        let (next, inputs, predicted) = {
+        let next = {
             let Some(rollback) = session.rollback.as_ref() else {
                 break;
             };
             let next = rollback.tick().saturating_add(1);
             // The barrier holds for every tick of a catch-up too: a tick that waits for a
-            // peer is not stepped; the frame ends there.
-            if !rollback.waiting_for(next).is_empty() {
+            // peer is not stepped; the frame ends there. The pace ends the frame at a tick
+            // this peer would stand more than it ahead of a peer.
+            if !rollback.waiting_for(next).is_empty() || !rollback.pacing_for(next).is_empty() {
                 break;
             }
-            (next, rollback.inputs_for(next), rollback.is_predicted(next))
+            next
+        };
+        stepped += 1;
+        // A peer that is behind the present catches up without input: the tick gets the
+        // record with the controls let go, a real one, for each of its characters.
+        let catches_up = {
+            let Some(rollback) = session.rollback.as_ref() else {
+                break;
+            };
+            !rollback.plays_now()
+        };
+        if catches_up {
+            // What each of its characters has in the simulation, the record the tick would
+            // step on.
+            let sim = session.live();
+            let stored: Vec<(EntityId, Input)> = {
+                let Some(rollback) = session.rollback.as_ref() else {
+                    break;
+                };
+                rollback
+                    .own()
+                    .iter()
+                    .map(|id| {
+                        let facing = sim
+                            .and_then(|sim| sim.world().entity(*id))
+                            .map_or(0.0, |entity| entity.rotation_y_deg);
+                        (
+                            *id,
+                            sim.and_then(|sim| sim.input(*id).cloned())
+                                .unwrap_or_else(|| Input {
+                                    yaw_deg: facing,
+                                    ..Input::default()
+                                }),
+                        )
+                    })
+                    .collect()
+            };
+            if let Some(rollback) = session.rollback.as_mut() {
+                rollback.give_empty(next, &stored);
+            }
+        }
+        let (inputs, predicted) = {
+            let Some(rollback) = session.rollback.as_ref() else {
+                break;
+            };
+            (rollback.inputs_for(next), rollback.is_predicted(next))
         };
         write_inputs(session, &inputs)?;
         crate::play_cmds::step_one_tick(session, true, shots)?;
@@ -1717,6 +2386,25 @@ pub(crate) fn frame(
         }
         rollback.after_step(next, &snapshot, &pending_vars, &inputs);
         session.play_mut().pending_vars = pending_vars;
+    }
+    if stepped > 1
+        && let Some(rollback) = session.rollback.as_mut()
+    {
+        // The ticks of a catch-up beyond the one a frame steps anyway.
+        rollback.stats.catch_up_ticks = rollback.stats.catch_up_ticks.saturating_add(stepped - 1);
+    }
+    if stepped == 0 {
+        let Some(rollback) = session.rollback.as_mut() else {
+            return Ok(());
+        };
+        let next = rollback.tick().saturating_add(1);
+        if !rollback.pacing_for(next).is_empty() {
+            rollback.last_pacing = Some(rollback.frames);
+            // The pace held the whole frame: the confirmed tick is settled and the packets
+            // of the frame went out in `prepare` already, as for a frame of `ticks: 0`.
+            rollback.stats.pace_waits = rollback.stats.pace_waits.saturating_add(1);
+            rollback.after_no_step();
+        }
     }
     Ok(())
 }
@@ -2057,6 +2745,38 @@ mod tests {
         s
     }
 
+    /// A session alone that steps the records a peer's log holds ([`Rollback::log_since`]):
+    /// what it stepped each confirmed tick with, the empty records a peer that was behind
+    /// gave included, at the tick it stepped them. Two peers that stepped the same records
+    /// end on its hash, whatever the frames their hosts gave them in (a peer that waits a
+    /// frame samples the tick it aims at twice, and one that catches up gives the empty
+    /// record for ticks its host never sampled). The scripts here use the walk's fields,
+    /// which are passed on (`sim.input` takes no `stance_height` and the like).
+    fn reference_of_log(log: &[TickInputs], ticks: u64) -> Session {
+        reference_of_log_in(two_characters(), log, ticks)
+    }
+
+    /// [`reference_of_log`] over `world`.
+    fn reference_of_log_in(world: World, log: &[TickInputs], ticks: u64) -> Session {
+        let mut s = Session::new(world);
+        s.run("sim.start", &Value::Null).unwrap();
+        for tick in 1..=ticks {
+            for changes in log.iter().filter(|changes| changes.tick == tick) {
+                for record in &changes.records {
+                    let all = serde_json::to_value(&record.input).unwrap();
+                    let mut input = serde_json::Map::new();
+                    for field in ["forward", "right", "run", "jump", "yaw_deg", "pitch_deg"] {
+                        input.insert(field.into(), all[field].clone());
+                    }
+                    input.insert("entity".into(), json!(record.entity.0));
+                    s.run("sim.input", &Value::Object(input)).unwrap();
+                }
+            }
+            s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        s
+    }
+
     /// What both peers send over `frames` frames of the script, for the reference session.
     fn script(frames: u64, b_from: u64) -> Vec<(u64, char, Value)> {
         let mut inputs = Vec::new();
@@ -2076,6 +2796,15 @@ mod tests {
         RollbackSettings {
             input_delay_ticks: delay,
             ..RollbackSettings::default()
+        }
+    }
+
+    /// The settings of a session without a pace (`net.open {pace: 0}`): a host that steps on
+    /// regardless of the others, as `gamecraft-cli join --pace 0` does.
+    fn unpaced(delay: u8) -> RollbackSettings {
+        RollbackSettings {
+            pace_ticks: 0,
+            ..settings(delay)
         }
     }
 
@@ -2109,6 +2838,71 @@ mod tests {
     }
 
     #[test]
+    fn a_record_sampled_again_while_the_peer_waits_is_the_one_the_other_steps_with() {
+        // `a` waits a frame, as a peer held by the pace or at the window does (a step of no
+        // tick), and its host samples the record of the tick ahead twice meanwhile: what it
+        // says last is what it steps with. The first went out with the packet of the held
+        // frame: the other peer holds it for that tick, and replaces it when the next packet
+        // says another, instead of stepping the tick on a record nobody stepped with.
+        let mut p = peers(settings(1));
+        frame(&mut p, Some(json!({"forward": 1})), None).unwrap();
+        let scout = p.scout;
+        // The held frame: a record for tick 3, no step, and another for the same tick.
+        p.a.run(
+            "sim.input",
+            &with_entity(json!({"forward": 1, "run": true}), scout),
+        )
+        .unwrap();
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        p.a.run(
+            "sim.input",
+            &with_entity(json!({"forward": 1, "right": 0.5}), scout),
+        )
+        .unwrap();
+        p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        to_b(&mut p);
+        p.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+        to_a(&mut p);
+        assert_eq!(p.a.rollback().unwrap().tick(), 2);
+        assert_eq!(p.b.rollback().unwrap().tick(), 2);
+        frame(&mut p, None, None).unwrap();
+        frame(&mut p, None, None).unwrap();
+        let mut expected = Session::new(two_characters());
+        expected.run("sim.start", &Value::Null).unwrap();
+        let id = expected
+            .live()
+            .unwrap()
+            .world()
+            .entities()
+            .find(|entity| entity.character().is_some() && entity.parent.is_none())
+            .map(|entity| entity.id)
+            .unwrap();
+        // Tick 1 steps idle (the first record is for tick 2), tick 2 walks, tick 3 walks
+        // sideways on a run, tick 4 goes on with the record of tick 3.
+        expected.run("sim.step", &json!({"ticks": 1})).unwrap();
+        expected
+            .run("sim.input", &with_entity(json!({"forward": 1}), id))
+            .unwrap();
+        expected.run("sim.step", &json!({"ticks": 1})).unwrap();
+        // The record of tick 3 went on top of the one kept for it, as `sim.input` patches.
+        expected
+            .run(
+                "sim.input",
+                &with_entity(json!({"forward": 1, "run": true, "right": 0.5}), id),
+            )
+            .unwrap();
+        expected.run("sim.step", &json!({"ticks": 1})).unwrap();
+        expected.run("sim.step", &json!({"ticks": 1})).unwrap();
+        assert_eq!(p.a.rollback().unwrap().tick(), 4);
+        assert_eq!(p.b.rollback().unwrap().tick(), 4);
+        assert_eq!(hash_of(&mut p.a), hash_of(&mut expected), "a");
+        assert_eq!(hash_of(&mut p.b), hash_of(&mut expected), "b");
+        for s in [&p.a, &p.b] {
+            assert!(s.rollback().unwrap().desync().is_none());
+        }
+    }
+
+    #[test]
     fn the_delay_makes_the_peers_step_the_record_later_as_one_session_does() {
         let mut p = peers(settings(2));
         for at in 1..=30 {
@@ -2133,14 +2927,13 @@ mod tests {
 
     #[test]
     fn a_late_input_rolls_back_and_ends_on_the_same_hash() {
-        let mut p = peers(settings(2));
+        // Not paced: `a` steps on regardless of `b`, which is held at the window.
+        let mut p = peers(unpaced(2));
         p.hold_for_b = true;
-        let mut inputs = Vec::new();
         // The scout's records reach the walker's peer only after twelve frames: it steps
         // eight ticks on predictions (the window), then waits. The walker stands still.
         for at in 1..=12 {
             let (a, _) = records(at);
-            inputs.push((at, 'a', a.clone()));
             p.a.run("sim.input", &with_entity(a, p.scout)).unwrap();
             p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
             to_b(&mut p);
@@ -2179,28 +2972,51 @@ mod tests {
         // one that rolls back.
         assert_eq!(counted(&p.b, "late_inputs"), 1);
         to_a(&mut p);
-        // Then both go on; b is three ticks behind and catches up within the window.
+        // Then both go on; b is three ticks behind and catches up within the window. Its
+        // host's records are taken while it plays from two ticks behind the present; when
+        // it stands further behind (counted from where `a` is taken to stand: its packet's
+        // tick and the tick it stepped while the packet travelled) the input is refused,
+        // saying it catches up first, and it gives the empty record for the ticks it steps
+        // without input.
         for at in 13..=30 {
             let (a, b) = records(at);
-            inputs.push((at, 'a', a.clone()));
             p.a.run("sim.input", &with_entity(a, p.scout)).unwrap();
-            if let Some(b) = &b {
-                p.b.run("sim.input", &with_entity(b.clone(), p.walker))
-                    .unwrap();
-                // b is three ticks behind a (it is at tick `at - 4` here), so its record of
-                // frame `at` is for tick `at - 1`: the reference stores it at frame `at - 3`.
-                inputs.push((at - 3, 'b', b.clone()));
+            if let Some(b) = &b
+                && let Err(e) = p.b.run("sim.input", &with_entity(b.clone(), p.walker))
+            {
+                assert!(e.to_string().contains("catches up first"), "{e}");
             }
             p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
             to_b(&mut p);
             let _ = p.b.run("sim.step", &json!({"ticks": 1}));
             to_a(&mut p);
         }
-        for _ in 0..3 {
-            p.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+        // `b` catches up with the tick `a` stands on, the ticks it is behind and two more a
+        // frame, without input, while `a` only reads and sends.
+        while p.b.rollback().unwrap().tick() < 30 {
+            let at = p.b.rollback().unwrap().tick();
+            let ticks = (1 + p.b.rollback().unwrap().catch_up_ticks()).min(30 - at);
+            p.b.run("sim.step", &json!({"ticks": ticks})).unwrap();
+            to_a(&mut p);
+            p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+            to_b(&mut p);
+        }
+        // Both read and send until the last tick is confirmed (the log holds a tick once it
+        // is), and neither steps further.
+        for _ in 0..10 {
+            if counted(&p.a, "confirmed_tick") >= 30 && counted(&p.b, "confirmed_tick") >= 30 {
+                break;
+            }
+            p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+            to_b(&mut p);
+            p.b.run("sim.step", &json!({"ticks": 0})).unwrap();
             to_a(&mut p);
         }
-        let mut expected = reference(&inputs, 30, 2);
+        assert_eq!(counted(&p.a, "confirmed_tick"), 30);
+        // The oracle: one session that stepped the records `a` stepped, at the ticks it
+        // stepped them (the walker's empty records included, as `b` gave them).
+        let log = p.a.rollback().unwrap().log_since(1);
+        let mut expected = reference_of_log(&log, 30);
         assert_eq!(hash_of(&mut p.a), hash_of(&mut expected));
         assert_eq!(hash_of(&mut p.b), hash_of(&mut expected));
         assert!(counted(&p.b, "hash_matched") > 0);
@@ -2209,13 +3025,17 @@ mod tests {
 
     #[test]
     fn a_peer_far_ahead_keeps_the_records_the_other_may_still_ask_for() {
-        let mut p = peers(settings(2));
+        // Not paced: `a` steps on regardless of `b`.
+        let mut p = peers(unpaced(2));
         p.hold_for_b = true;
         let mut inputs = Vec::new();
-        // One frame: a record each (when the peer steps and plays; the reference stores it
-        // at the frame of the tick it is about to step), `a` steps, its packets go to `b`
-        // (held while `hold_for_b`), `b` steps, and its packets reach `a` saying it
-        // acknowledged nothing (when `no_acks`), else as they are.
+        // One frame: a record each (when the peer steps and the engine takes it; the
+        // reference stores it at the frame of the tick it is for), `a` steps, its packets go
+        // to `b` (held while `hold_for_b`), `b` steps, and its packets reach `a` saying it
+        // acknowledged nothing (when `no_acks`), else as they are. A peer that is behind the
+        // present has its input refused and gives the empty record for the ticks it steps
+        // without input: the reference is given the empty record for the ticks the peer
+        // counted, as the engine gave them.
         let frame = |p: &mut Peers,
                      inputs: &mut Vec<(u64, char, Value)>,
                      a_steps: bool,
@@ -2226,27 +3046,50 @@ mod tests {
             // without input until it plays from two ticks behind it.
             let at_a = p.a.rollback().unwrap().tick() + 1;
             let at_b = p.b.rollback().unwrap().tick() + 1;
-            let (ticks_a, plays_a) = host_step(&p.a, at_a, u64::MAX);
-            let (ticks_b, plays_b) = host_step(&p.b, at_b, u64::MAX);
+            let (ticks_a, _) = host_step(&p.a, at_a, u64::MAX);
+            let (ticks_b, _) = host_step(&p.b, at_b, u64::MAX);
             let steps_a = u64::from(a_steps) * ticks_a;
             let steps_b = u64::from(b_steps) * ticks_b;
-            for (whose, record, steps, plays) in [
-                ('a', Some(records(at_a).0), steps_a, plays_a),
-                ('b', records(at_b).1, steps_b, plays_b),
+            for (whose, record, steps) in [
+                ('a', Some(records(at_a).0), steps_a),
+                ('b', records(at_b).1, steps_b),
             ] {
                 let (own, id) = if whose == 'a' {
                     (&mut p.a, p.scout)
                 } else {
                     (&mut p.b, p.walker)
                 };
-                if let (Some(record), true, true) = (record, steps > 0, plays) {
-                    inputs.push((own.rollback().unwrap().tick() + 1, whose, record.clone()));
-                    own.run("sim.input", &with_entity(record, id)).unwrap();
+                if let (Some(record), true) = (record, steps > 0)
+                    && own
+                        .run("sim.input", &with_entity(record.clone(), id))
+                        .is_ok()
+                {
+                    inputs.push((own.rollback().unwrap().tick() + 1, whose, record));
                 }
             }
+            let ungiven = [
+                counted(&p.a, "ungiven_ticks"),
+                counted(&p.b, "ungiven_ticks"),
+            ];
             p.a.run("sim.step", &json!({"ticks": steps_a})).unwrap();
             to_b(p);
             p.b.run("sim.step", &json!({"ticks": steps_b})).unwrap();
+            for (who, own) in [('a', &mut p.a), ('b', &mut p.b)] {
+                let gave = counted(own, "ungiven_ticks") - ungiven[usize::from(who == 'b')];
+                if gave > 0 {
+                    // The empty records of the ticks it stepped without input: the last
+                    // `gave` to the horizon of its last tick (the tick and the input delay),
+                    // stored by the reference at the frame of the tick they are for.
+                    let through = own.rollback().unwrap().tick() + 2;
+                    for tick in through + 1 - gave..=through {
+                        inputs.push((
+                            tick - 2,
+                            who,
+                            json!({"forward": 0, "right": 0, "jump": false}),
+                        ));
+                    }
+                }
+            }
             for (_, mut packet) in p.b.rollback_take_outbox() {
                 if no_acks {
                     packet.ack = 0;
@@ -2380,6 +3223,12 @@ mod tests {
         let packet = |tick, ack, inputs, confirmed| PeerPacket {
             tick,
             final_tick: tick,
+            clock: 0,
+            seen: None,
+            held: false,
+            paced: false,
+            frame: 0,
+            waited: 0,
             ack,
             inputs,
             confirmed,
@@ -2448,6 +3297,12 @@ mod tests {
         let packet = PeerPacket {
             tick: 1,
             final_tick: 1,
+            clock: 0,
+            seen: None,
+            held: false,
+            paced: false,
+            frame: 0,
+            waited: 0,
             ack: 1,
             inputs: vec![],
             confirmed: None,
@@ -2585,6 +3440,7 @@ mod tests {
                 RollbackSettings {
                     peers: 1,
                     input_delay_ticks: 0,
+                    ..RollbackSettings::default()
                 },
                 None,
             )
@@ -2597,6 +3453,7 @@ mod tests {
                 RollbackSettings {
                     peers: 1,
                     input_delay_ticks: 0,
+                    ..RollbackSettings::default()
                 },
                 None,
             )
@@ -2608,6 +3465,7 @@ mod tests {
                 RollbackSettings {
                     peers: 2,
                     input_delay_ticks: 9,
+                    ..RollbackSettings::default()
                 },
                 None,
             )
@@ -2707,6 +3565,7 @@ mod tests {
                 RollbackSettings {
                     peers: 3,
                     input_delay_ticks: 0,
+                    ..RollbackSettings::default()
                 },
                 2,
                 None,
@@ -2942,6 +3801,7 @@ mod tests {
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
+            ..RollbackSettings::default()
         };
         let mut t = three(settings, false);
         // Nobody waits for the seat that is absent at the start: thirty frames step.
@@ -3065,6 +3925,7 @@ mod tests {
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
+            ..RollbackSettings::default()
         };
         let mut t = three_in(world, settings, false);
         type Wire = Vec<(u64, usize, usize, PeerPacket)>;
@@ -3188,12 +4049,16 @@ mod tests {
             frame += 1;
             frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
         }
+        // The joiner sent nothing yet: its place is not measured, the pace does not hold
+        // the others for it, and the window does, as it always did.
+        // The joiner sent nothing yet: the pace does not hold the others for it; the window
+        // does, or the pace does for the second, which the window holds.
+        let next = t.a.rollback().unwrap().tick().saturating_add(1);
         assert!(
-            t.a.rollback()
-                .unwrap()
-                .waiting_for(t.a.rollback().unwrap().tick() + 1)
-                .contains(&2),
-            "the others wait for the joiner within the window"
+            t.a.rollback().unwrap().waiting_for(next).contains(&2)
+                || !t.a.rollback().unwrap().pacing_for(next).is_empty(),
+            "the others wait for the joiner: {}",
+            t.a.rollback().unwrap().json()
         );
         // Then the joiner steps too, behind the others, until every peer is at tick 100.
         t.c_plays = true;
@@ -3232,7 +4097,10 @@ mod tests {
         let ticks = t.a.rollback().unwrap().tick();
         assert_eq!(t.b.rollback().unwrap().tick(), ticks);
         assert_eq!(t.c.rollback().unwrap().tick(), ticks);
-        let mut expected = reference_in(t.world.clone(), &t.inputs, ticks, 2);
+        // The oracle is the log of what `a` stepped: the others waited by the pace at times,
+        // and sampled the ticks their hosts aimed at again.
+        let log = t.a.rollback().unwrap().log_since(1);
+        let mut expected = reference_of_log_in(t.world.clone(), &log, ticks);
         let hash = hash_of(&mut expected);
         for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
             assert_eq!(hash_of(s), hash, "peer {who}");
@@ -3255,6 +4123,7 @@ mod tests {
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
+            ..RollbackSettings::default()
         };
         let mut t = three(settings, false);
         for _ in 1..=12 {
@@ -3309,6 +4178,7 @@ mod tests {
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
+            ..RollbackSettings::default()
         };
         // What the packets of `seat` said to `a` it stepped to, as `net.state` shows it.
         let known = |a: &Session, seat: usize| -> u64 {
@@ -3326,33 +4196,610 @@ mod tests {
         {
             let a = t.a.rollback().unwrap();
             assert_eq!(a.tick(), 5);
-            // Both stand where their packets said: none is behind that tick, both that many
-            // behind 12, and none behind a tick they stand past.
+            // Both stand where their packets said, and step as this one does: none is behind
+            // the tick they stand at nor the one this peer is about to step, and of the ticks
+            // they are behind a further tick, what they stepped while their packet travelled
+            // is taken off (half of what this peer stepped since they saw it).
             let rest = known(&t.a, 1).min(known(&t.a, 2));
             assert!(rest > 0 && rest <= 5, "the packets said {rest}");
             assert_eq!(a.furthest_behind(rest), 0);
-            assert_eq!(a.furthest_behind(12), 12 - rest);
+            assert!(a.furthest_behind(rest + 1) <= 1, "{}", a.json());
+            // Of a further tick, what they stepped while their packets travelled is taken
+            // off: each is taken to stand its packet's tick and half the round trip of the
+            // clock (rounded to the tick), so of twelve they are less behind than their
+            // packets say.
+            let stood = |seat: usize| a.json()["links"][seat]["stood"].as_u64().unwrap();
+            assert!(
+                stood(1) > known(&t.a, 1) && stood(2) > known(&t.a, 2),
+                "the delay is taken off: {}",
+                a.json()
+            );
+            let furthest = 12 - stood(1).min(stood(2));
+            assert_eq!(a.furthest_behind(12), furthest, "{}", a.json());
+            assert!(furthest < 12 - rest, "the delay is taken off: {}", a.json());
             assert_eq!(a.furthest_behind(rest - 1), 0);
         }
-        // The third peer stops: the others go on, and it is the one furthest behind.
+        // The third peer stops: the others go on, and it is the one furthest behind. The
+        // frame in which it would stand more than the pace behind, taken to stand where its
+        // packet and half the round trip say (a tick and a half is more than two behind,
+        // rounded down), `a` waits.
         for _ in 1..=3 {
             frame_three(&mut t, false);
         }
-        assert_eq!(t.a.rollback().unwrap().tick(), 8);
+        let stopped = t.a.rollback().unwrap().tick();
+        assert!(
+            (7..=8).contains(&stopped),
+            "the others go on until the pace holds them: {stopped}"
+        );
         assert!(
             known(&t.a, 2) < known(&t.a, 1),
             "the third peer stands behind"
         );
-        assert_eq!(
-            t.a.rollback().unwrap().furthest_behind(8),
-            8 - known(&t.a, 2)
+        // The third peer steps nothing more but goes on sending (its frames of no tick):
+        // its packets show it stood while this one stepped, so its rate says it stopped,
+        // it is taken to stand where its packets say, and once it is more than the pace
+        // behind, the others wait for it at the pace. A peer that fell silent altogether
+        // (nothing pumped) would keep the rate its last packets showed: its packets may be
+        // lost, and the window decides how far the others run.
+        let mut waited = false;
+        for _ in 0..12 {
+            frame_three(&mut t, false);
+            stepped!(t, c, 0);
+            let next = t.a.rollback().unwrap().tick().saturating_add(1);
+            let link = &t.a.rollback().unwrap().json()["links"][2];
+            assert!(
+                link["stood"].as_u64().unwrap() >= known(&t.a, 2),
+                "where it stands is counted from its packets: {}",
+                link
+            );
+            if t.a.rollback().unwrap().pacing_for(next) == vec![2] {
+                waited = true;
+                break;
+            }
+        }
+        assert!(
+            waited,
+            "the others wait for it at the pace: {}",
+            t.a.rollback().unwrap().json()
         );
-        // A peer that left is not counted: the second is the furthest behind then.
+        // Its packets go on saying it stood, and its rate says so within the stall's ticks.
+        for _ in 0..RATE_STALL_TICKS {
+            frame_three(&mut t, false);
+            stepped!(t, c, 0);
+        }
+        assert!(
+            t.a.rollback().unwrap().json()["links"][2]["rate"]
+                .as_u64()
+                .unwrap()
+                < 1000,
+            "its rate says it stood"
+        );
+        // A peer that left is not counted: the second, which steps as this one does, is not
+        // behind either.
         t.a.rollback_peer_left(2).unwrap();
-        assert_eq!(
-            t.a.rollback().unwrap().furthest_behind(8),
-            8 - known(&t.a, 1)
+        assert!(
+            t.a.rollback().unwrap().furthest_behind(8) <= 1,
+            "{}",
+            t.a.rollback().unwrap().json()
         );
+    }
+
+    /// Where a character stands in a session's simulation.
+    fn stands(session: &Session, id: EntityId) -> [f64; 3] {
+        session
+            .live()
+            .and_then(|sim| sim.character_state(id))
+            .expect("the character is simulated")
+            .position
+    }
+
+    /// Ten frames in step, both walking north; then `b` stalls, stepping once every tenth
+    /// frame without input while `a` goes on walking, until `a` stood at tick `end`. A peer
+    /// that is behind the present gives no input: `sim.input` is refused, saying it catches
+    /// up first, and its host steps the catch-up's ticks on the records the others sent.
+    /// Returns the frames the stall took.
+    fn stall(p: &mut Peers, frames: u64) -> u64 {
+        for _ in 1..=10 {
+            frame(p, Some(json!({"forward": 1})), Some(json!({"forward": 1}))).unwrap();
+        }
+        for at in 11..=frames {
+            p.a.run("sim.input", &with_entity(json!({"forward": 1}), p.scout))
+                .unwrap();
+            // `a` waits at the barrier while `b` is beyond the window, as a host does.
+            let next = p.a.rollback().unwrap().tick().saturating_add(1);
+            let ticks = u64::from(p.a.rollback().unwrap().waiting_for(next).is_empty());
+            p.a.run("sim.step", &json!({"ticks": ticks})).unwrap();
+            to_b(p);
+            if at.is_multiple_of(10) {
+                let catch_up = p.b.rollback().unwrap().catch_up_ticks();
+                if !p.b.rollback().unwrap().plays_now() {
+                    let e =
+                        p.b.run("sim.input", &with_entity(json!({"forward": 1}), p.walker))
+                            .unwrap_err()
+                            .to_string();
+                    assert!(e.contains("catches up first"), "{e}");
+                }
+                // `b` frames once in ten of `a`'s: its frame took ten ticks of time
+                // (`sim.step {frame_ticks}`), as a slow page's does.
+                p.b.run(
+                    "sim.step",
+                    &json!({"ticks": 1 + catch_up, "frame_ticks": 10}),
+                )
+                .unwrap();
+            }
+            to_a(p);
+        }
+        frames
+    }
+
+    /// `b` catches up with the tick `a` stands on, without input, while `a` only reads and
+    /// sends; then both stand still for a few frames so the last records confirm.
+    fn catch_up_to_a(p: &mut Peers) -> u64 {
+        let end = p.a.rollback().unwrap().tick();
+        for _ in 0..60 {
+            let at = p.b.rollback().unwrap().tick();
+            let ticks = if at < end {
+                (1 + p.b.rollback().unwrap().catch_up_ticks()).min(end - at)
+            } else {
+                0
+            };
+            p.b.run("sim.step", &json!({"ticks": ticks})).unwrap();
+            to_a(p);
+            p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+            to_b(p);
+            if at >= end && ticks == 0 && p.a.rollback().unwrap().confirmed_tick() >= Some(end) {
+                break;
+            }
+        }
+        for _ in 0..3 {
+            p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+            to_b(p);
+            p.b.run("sim.step", &json!({"ticks": 0})).unwrap();
+            to_a(p);
+        }
+        end
+    }
+
+    /// A peer that falls behind gives no input (`Rollback::plays_now`): for every tick it
+    /// steps without one it gives the record with the controls let go, an empty input that is
+    /// a real one, so its character stands still on every peer once the record comes, and
+    /// the peer that stepped those ticks on a repeat of its last record rolls them back.
+    /// Nothing stays predicted for good, and both peers end on the hash of one session given
+    /// the same records. Until 2026-12-19 the engine kept the last record for such a tick:
+    /// the walker went on walking on both peers with an input nobody gave, and nothing said
+    /// so (docs/design/rollback.md, *A peer that is behind gives an empty record*).
+    #[test]
+    fn a_peer_that_is_behind_gives_an_empty_record_and_the_other_rolls_the_repeat_back() {
+        // Not paced: the fast peer steps on regardless, as `--pace 0` does.
+        let mut p = peers(unpaced(2));
+        stall(&mut p, 80);
+        let end = catch_up_to_a(&mut p);
+        assert_eq!(p.b.rollback().unwrap().tick(), end);
+        // The records both gave: `a` walked the whole time; `b` walked the ticks it sampled
+        // (to tick 12: its record of frame 10 is for tick 12 with the delay 2) and gave the
+        // controls let go for every tick it stepped without input from tick 13 on.
+        let mut inputs: Vec<(u64, char, Value)> = (1..=end)
+            .map(|at| (at, 'a', json!({"forward": 1})))
+            .collect();
+        for at in 1..=10 {
+            inputs.push((at, 'b', json!({"forward": 1})));
+        }
+        for at in 11..=end {
+            inputs.push((at, 'b', json!({"forward": 0})));
+        }
+        let mut one = reference(&inputs, end, 2);
+        assert_eq!(
+            hash_of(&mut p.b),
+            hash_of(&mut one),
+            "the stalled peer is not the session of the records it gave"
+        );
+        assert_eq!(
+            hash_of(&mut p.a),
+            hash_of(&mut one),
+            "the other peer did not roll the repeats back to the records it was given"
+        );
+        // The witness: the walker walked its ten sampled ticks and stands still since,
+        // on both peers, where the one session has it.
+        let walker = stands(&p.b, p.walker);
+        let scout = stands(&p.a, p.scout);
+        assert_eq!(stands(&p.a, p.walker), walker);
+        assert_eq!(stands(&one, p.walker), walker);
+        let travelled = ((walker[0] - 2.0) * (walker[0] - 2.0) + walker[2] * walker[2]).sqrt();
+        assert!(travelled < 0.5, "the walker went on walking: {walker:?}");
+        assert_eq!(stands(&one, p.scout), scout);
+    }
+
+    /// What a peer that was behind gave and what the other saw of it, after [`stall`] and
+    /// [`catch_up_to_a`]: the peer counts every tick it stepped without input, the other the
+    /// ticks it stepped on a repeat of the peer's last record that the empty records then
+    /// rolled back, and each says it in a sentence an agent can act on.
+    #[test]
+    fn the_ungiven_ticks_are_counted_per_peer_and_said_in_a_sentence() {
+        let mut p = peers(unpaced(2));
+        stall(&mut p, 80);
+        // While it is behind, the stalled peer says that it catches up without input.
+        let said =
+            p.b.rollback()
+                .unwrap()
+                .warning()
+                .expect("the stalled peer says it");
+        assert!(
+            said.starts_with("this peer is")
+                && said.contains("behind the present of the others and catches up without input")
+                && said.contains("pace_ticks"),
+            "{said}"
+        );
+        let end = catch_up_to_a(&mut p);
+        // `b` gave its own records through tick 12 (the two it sampled ahead while it
+        // walked to 10) and the empty record from 13 on: for every tick it stepped while
+        // behind, the one a playing host would have sampled for (the tick and the input
+        // delay). It plays again within two of where `a` is taken to stand (its tick and
+        // half the round trip in ticks, rounded: a peer steps whole ticks), tick
+        // `end - 3` here; the steps before it still gave the empty record through the
+        // horizon of their last tick, `end + 2`. So every tick from 13 to `end + 2`:
+        // `end - 10`.
+        assert_eq!(counted(&p.b, "ungiven_ticks"), end - 10);
+        assert_eq!(
+            counted(&p.b, "rollbacks"),
+            0,
+            "the stalled peer rolled nothing back"
+        );
+        assert_eq!(counted(&p.a, "ungiven_ticks"), 0, "the peer that kept up");
+        let shown = p.a.rollback().unwrap().json();
+        assert_eq!(shown["links"][1]["seat"], 1);
+        assert!(
+            shown["links"][1]["repeats"].as_u64().unwrap() >= 3,
+            "the repeats of the walker's record were not counted: {}",
+            shown["links"][1]
+        );
+        assert!(
+            shown["warning"]
+                .as_str()
+                .is_some_and(|said| said.starts_with("peer 1 gave no input for")),
+            "{}",
+            shown["warning"]
+        );
+        let said =
+            p.b.rollback()
+                .unwrap()
+                .warning()
+                .expect("the stalled peer says it");
+        // Caught up, it still says what was let go.
+        assert!(
+            said.starts_with("this peer was behind the present of the others")
+                && said.contains("empty record for")
+                && said.contains("pace_ticks"),
+            "{said}"
+        );
+        // The session was not paced (`pace_ticks` 0): nobody waited by the pace.
+        assert_eq!(counted(&p.a, "pace_waits"), 0);
+        assert_eq!(p.a.rollback().unwrap().settings().pace_ticks, 0);
+    }
+
+    /// Two peers over a link of `delay` frames each way, both walking north when they step.
+    struct Delayed {
+        p: Peers,
+        to_a: VecDeque<(u64, PeerPacket)>,
+        to_b: VecDeque<(u64, PeerPacket)>,
+        delay: u64,
+        frame: u64,
+    }
+
+    impl Delayed {
+        fn new(delay: u64) -> Delayed {
+            Delayed {
+                p: peers(settings(2)),
+                to_a: VecDeque::new(),
+                to_b: VecDeque::new(),
+                delay,
+                frame: 0,
+            }
+        }
+
+        /// One frame: what is due is delivered; `a` and `b` step a tick each when asked to
+        /// (with the walk's record), or pump without stepping; the packets go on the wire.
+        fn frame(&mut self, a_steps: bool, b_steps: bool) {
+            self.frame += 1;
+            while self.to_a.front().is_some_and(|(due, _)| *due <= self.frame) {
+                let (_, packet) = self.to_a.pop_front().unwrap();
+                self.p.a.rollback_deliver(1, packet);
+            }
+            while self.to_b.front().is_some_and(|(due, _)| *due <= self.frame) {
+                let (_, packet) = self.to_b.pop_front().unwrap();
+                self.p.b.rollback_deliver(0, packet);
+            }
+            for (who, steps) in [('a', a_steps), ('b', b_steps)] {
+                let session = if who == 'a' {
+                    &mut self.p.a
+                } else {
+                    &mut self.p.b
+                };
+                let id = if who == 'a' {
+                    self.p.scout
+                } else {
+                    self.p.walker
+                };
+                // A host gives a record when the peer steps and plays (a peer that is behind
+                // has its input refused, and gives the empty record instead).
+                if steps && session.rollback().unwrap().plays_now() {
+                    session
+                        .run("sim.input", &with_entity(json!({"forward": 1}), id))
+                        .unwrap();
+                }
+                session
+                    .run("sim.step", &json!({"ticks": u64::from(steps)}))
+                    .unwrap();
+                let due = self.frame + self.delay;
+                for (_, packet) in session.rollback_take_outbox() {
+                    if who == 'a' {
+                        self.to_b.push_back((due, packet));
+                    } else {
+                        self.to_a.push_back((due, packet));
+                    }
+                }
+            }
+        }
+
+        /// Frames in which nothing steps until the wire is empty and the last ticks confirm.
+        fn settle(&mut self) {
+            for _ in 0..2 * self.delay + 6 {
+                self.frame(false, false);
+            }
+        }
+    }
+
+    /// The pace does not slow peers that keep up: over a link of three frames each way two
+    /// peers stepping a tick a frame never wait, and end on the hash of one session walking
+    /// both. (Counted from the packets alone, each stood four ticks behind the other, and two
+    /// peers pacing themselves at two ticks stepped one frame in two.)
+    #[test]
+    fn two_peers_that_keep_up_are_never_behind_each_other_whatever_the_links_delay() {
+        let mut d = Delayed::new(3);
+        assert_eq!(d.p.a.rollback().unwrap().settings().pace_ticks, 2);
+        for _ in 0..60 {
+            d.frame(true, true);
+        }
+        // Once their packets flow (the link's delay, and a rate measured over two of them)
+        // neither waits: over sixty frames each stepped all but those first few.
+        assert!(
+            d.p.a.rollback().unwrap().tick() >= 56,
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+        assert!(d.p.b.rollback().unwrap().tick() >= 56);
+        assert!(
+            counted(&d.p.a, "pace_waits") <= 4,
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+        assert!(counted(&d.p.b, "pace_waits") <= 4);
+        // From here on, with the pipeline full, no frame is waited: forty more frames step
+        // forty ticks.
+        let before = d.p.a.rollback().unwrap().tick();
+        for _ in 0..40 {
+            d.frame(true, true);
+        }
+        assert_eq!(d.p.a.rollback().unwrap().tick(), before + 40);
+        assert_eq!(d.p.b.rollback().unwrap().tick(), before + 40);
+        let waits = counted(&d.p.a, "pace_waits");
+        for _ in 0..20 {
+            d.frame(true, true);
+        }
+        assert_eq!(
+            counted(&d.p.a, "pace_waits"),
+            waits,
+            "no wait once the pipeline is full"
+        );
+        // Neither is behind by more than the rounding of the delay, whatever the link's
+        // delay, nor held.
+        let now = d.p.a.rollback().unwrap().tick();
+        assert!(
+            d.p.a.rollback().unwrap().furthest_behind(now) <= 1,
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+        assert!(d.p.b.rollback().unwrap().furthest_behind(now) <= 1);
+        assert!(d.p.a.rollback().unwrap().pacing_for(now + 1).is_empty());
+        assert!(d.p.a.rollback().unwrap().warning().is_none());
+        d.settle();
+        let inputs: Vec<(u64, char, Value)> = (1..=now)
+            .flat_map(|at| {
+                [
+                    (at, 'a', json!({"forward": 1})),
+                    (at, 'b', json!({"forward": 1})),
+                ]
+            })
+            .collect();
+        let mut one = reference(&inputs, now, 2);
+        assert_eq!(hash_of(&mut d.p.a), hash_of(&mut one));
+        assert_eq!(hash_of(&mut d.p.b), hash_of(&mut one));
+        assert_eq!(
+            d.p.a.rollback().unwrap().confirmed_tick(),
+            Some(now),
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+    }
+
+    /// The pace makes a peer that steps a tick every frame wait for one that steps a tick
+    /// every four frames: the slow one is never more than the pace behind the present (so
+    /// its input is never refused), gives every record for its tick itself, and both end on
+    /// the hash of one session given them all. The fast one counts the frames it waited and
+    /// says why.
+    #[test]
+    fn a_peer_that_steps_less_often_is_waited_for_by_the_pace_and_gives_every_record() {
+        let mut d = Delayed::new(1);
+        let mut waited = false;
+        // The slow peer steps in the first frame too: before the first round trip of packets
+        // (a frame or two) the pace does not hold yet, and the window's rule runs the fast
+        // one ahead as it always did.
+        for at in 1_u64..=80 {
+            d.frame(true, (at + 3).is_multiple_of(4));
+            waited |= d.p.a.rollback().unwrap().json()["pacing_for"] == json!([1]);
+        }
+        assert!(waited, "the fast peer never waited for the slow one");
+        assert!(
+            counted(&d.p.a, "pace_waits") >= 10,
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+        assert_eq!(counted(&d.p.b, "pace_waits"), 0);
+        assert_eq!(
+            counted(&d.p.b, "ungiven_ticks"),
+            0,
+            "the slow peer's input was let go: {}",
+            d.p.b.rollback().unwrap().json()
+        );
+        assert_eq!(counted(&d.p.a, "ungiven_ticks"), 0);
+        let (fast, slow) = (
+            d.p.a.rollback().unwrap().tick(),
+            d.p.b.rollback().unwrap().tick(),
+        );
+        assert!(
+            (1..=3).contains(&fast.saturating_sub(slow)),
+            "the fast peer stands {} ahead of the slow one at {slow}",
+            fast.saturating_sub(slow)
+        );
+        assert!(
+            d.p.a
+                .rollback()
+                .unwrap()
+                .warning()
+                .is_some_and(|said| said.starts_with("this peer waits:") && said.contains("peer 1")),
+            "{}",
+            d.p.a.rollback().unwrap().json()
+        );
+        // Both walked all the time: each is the one session of the records at its own tick
+        // (the fast peer stands at most three ahead, all of them known).
+        d.settle();
+        let inputs: Vec<(u64, char, Value)> = (1..=60)
+            .flat_map(|at| {
+                [
+                    (at, 'a', json!({"forward": 1})),
+                    (at, 'b', json!({"forward": 1})),
+                ]
+            })
+            .collect();
+        let mut one = reference(&inputs, fast, 2);
+        assert_eq!(hash_of(&mut d.p.a), hash_of(&mut one), "the fast peer");
+        let mut one = reference(&inputs, slow, 2);
+        assert_eq!(hash_of(&mut d.p.b), hash_of(&mut one), "the slow peer");
+    }
+
+    /// A peer that waits is not waited for by the pace: over a link's delay two peers that
+    /// stood still a moment each take the other for behind when they step again, as their
+    /// old packets say; each says in its packets that it waits, and the other steps on
+    /// instead of standing still for good (2026-12-20: two peers over a lossy loopback did
+    /// stand still for good at the end of a script, each giving the empty record).
+    #[test]
+    fn a_peer_that_waits_is_not_waited_for_by_the_pace() {
+        let mut p = peers(settings(2));
+        frame(&mut p, None, None).unwrap();
+        // `b`'s next packet saw `a`'s clock: the round trip is measured, and the pace holds.
+        p.b.run("sim.step", &json!({"ticks": 0})).unwrap();
+        to_a(&mut p);
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        // `a` goes on alone: `b` sends nothing, and `a` is held by the pace.
+        let held = |p: &Peers| {
+            p.a.rollback()
+                .unwrap()
+                .pacing_for(p.a.rollback().unwrap().tick() + 1)
+        };
+        let mut waits = false;
+        for _ in 0..10 {
+            if held(&p) == vec![1] {
+                waits = true;
+                break;
+            }
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        assert!(waits, "{}", p.a.rollback().unwrap().json());
+        let tick = p.a.rollback().unwrap().tick();
+        // `b`'s packet says it waits the frame out: `a` does not wait for it by the pace.
+        p.a.rollback_deliver(
+            1,
+            PeerPacket {
+                tick: tick - 1,
+                final_tick: tick - 1,
+                clock: p.a.rollback().unwrap().clock(),
+                seen: Some(p.a.rollback().unwrap().clock()),
+                held: true,
+                paced: true,
+                frame: 12,
+                waited: 0,
+                ack: tick,
+                inputs: Vec::new(),
+                confirmed: None,
+            },
+        );
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert_eq!(
+            held(&p),
+            Vec::<usize>::new(),
+            "{}",
+            p.a.rollback().unwrap().json()
+        );
+        assert_eq!(
+            p.a.rollback().unwrap().furthest_behind(tick + 1),
+            2,
+            "still behind, by its tick"
+        );
+        // It steps on, past the peer that waits.
+        for _ in 0..3 {
+            assert_eq!(held(&p), Vec::<usize>::new());
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        assert_eq!(p.a.rollback().unwrap().tick(), tick + 3);
+        // A packet that says it steps again has it waited for again.
+        p.a.rollback_deliver(
+            1,
+            PeerPacket {
+                tick,
+                final_tick: tick,
+                clock: p.a.rollback().unwrap().clock(),
+                seen: Some(p.a.rollback().unwrap().clock()),
+                held: false,
+                paced: false,
+                frame: 13,
+                waited: 0,
+                ack: tick,
+                inputs: Vec::new(),
+                confirmed: None,
+            },
+        );
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert_eq!(held(&p), vec![1], "{}", p.a.rollback().unwrap().json());
+        assert_eq!(
+            p.a.rollback().unwrap().json()["links"][1]["held"],
+            json!(false)
+        );
+    }
+
+    /// A packet that says the peer saw a tick of this peer beyond where it stands is not a
+    /// packet: counted bad, nothing taken.
+    #[test]
+    fn a_packet_that_saw_a_tick_of_this_peer_beyond_where_it_stands_is_bad() {
+        let mut p = peers(settings(2));
+        frame(&mut p, None, None).unwrap();
+        p.a.rollback_deliver(
+            1,
+            PeerPacket {
+                tick: 1,
+                final_tick: 1,
+                clock: 0,
+                seen: Some(100),
+                held: false,
+                paced: false,
+                frame: 12,
+                waited: 0,
+                ack: 0,
+                inputs: Vec::new(),
+                confirmed: None,
+            },
+        );
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert_eq!(counted(&p.a, "bad_packets"), 1);
+        assert_eq!(p.a.rollback().unwrap().tick(), 1);
     }
 
     #[test]
@@ -3365,6 +4812,7 @@ mod tests {
             RollbackSettings {
                 peers: 3,
                 input_delay_ticks: 2,
+                ..RollbackSettings::default()
             },
             true,
         );
@@ -3379,6 +4827,12 @@ mod tests {
         let packet = PeerPacket {
             tick: 12,
             final_tick: 12,
+            clock: 0,
+            seen: Some(9),
+            held: true,
+            paced: false,
+            frame: 12,
+            waited: 0,
             ack: 9,
             inputs: vec![TickInputs {
                 tick: 10,
@@ -3403,11 +4857,34 @@ mod tests {
             )
             .is_err()
         );
+        // A frame of a build without `seen` and `held` still reads: the sender then saw
+        // nothing and stepped.
+        let old: PeerPacket = serde_json::from_str(
+            r#"{"tick": 12, "final_tick": 12, "ack": 9, "inputs": [], "confirmed": null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.seen, None);
+        assert!(!old.held);
         // Settings: the defaults, and a field left out.
         let s: RollbackSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(s, RollbackSettings::default());
         let s: RollbackSettings = serde_json::from_str("{\"peers\": 3}").unwrap();
         assert_eq!(s.peers, 3);
         assert_eq!(s.input_delay_ticks, INPUT_DELAY_TICKS);
+        assert_eq!(s.pace_ticks, PACE_TICKS);
+        assert_eq!(PACE_TICKS, CATCH_UP_BEHIND_TICKS as u8);
+        let s: RollbackSettings = serde_json::from_str("{\"pace_ticks\": 0}").unwrap();
+        assert_eq!(s.pace_ticks, 0);
+        s.validate().unwrap();
+        // The pace is at most the window.
+        let too_much = RollbackSettings {
+            pace_ticks: MAX_PACE_TICKS + 1,
+            ..RollbackSettings::default()
+        };
+        let e = too_much.validate().unwrap_err();
+        assert!(
+            e.contains("`pace_ticks` is 9") && e.contains("0 to 8"),
+            "{e}"
+        );
     }
 }

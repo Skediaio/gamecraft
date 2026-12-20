@@ -64,6 +64,7 @@ fn settings() -> RollbackSettings {
     RollbackSettings {
         peers: 3,
         input_delay_ticks: 2,
+        ..RollbackSettings::default()
     }
 }
 
@@ -704,6 +705,12 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
             packet: PeerPacket {
                 tick,
                 final_tick: tick,
+                clock: 0,
+                seen: Some(tick),
+                held: false,
+                paced: false,
+                frame: 0,
+                waited: 0,
                 ack: tick,
                 inputs: Vec::new(),
                 confirmed: None,
