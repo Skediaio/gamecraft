@@ -83,7 +83,14 @@ const END_TICKS: &str = "1440";
 /// tick by tick with the same records light the same brazier at the same tick (438, 738,
 /// 1068, 1410), bring and take every lantern at the same tick, and end every thirtieth tick
 /// on the same poses (`lanternspolish-report.md`).
-const KINDLE_ISLE_HASH: &str = "b669103ba0c9cfae";
+///
+/// It moved on 2026-12-20, from `b669103ba0c9cfae`, when the lantern prefab said it is carried
+/// in one hand (`carry: "one_hand"` of its `body`): the hash is taken over the document's text,
+/// and the word is in it. The round plays as before, stepped over the control channel: the same
+/// four lit ticks, every lantern taken and put down at the same tick, the same poses on every
+/// tick; what differs is `held.carry` of `sim.state` and `entity.get` (`one_hand`, it said
+/// `two_hands`), which the window draws (`kindlename-report.md`).
+const KINDLE_ISLE_HASH: &str = "ffc5f1ef97436f5b";
 
 #[test]
 fn kindle_isle_world_is_what_its_build_script_builds() {
@@ -398,6 +405,107 @@ fn the_project_folder_keeps_the_lantern_prefab() {
     assert_eq!(file["components"][0]["solid"], json!(true));
 }
 
+/// The lantern is carried in **one hand**, by its handle, as a lantern is: the pack says so
+/// (`carry: "one_hand"` on the prefab's `body`; 2026-12-20). The engine's default would give it
+/// to both hands, however light it is: a box of 0.22 x 0.32 x 0.22 m reaches 0.223 m from its
+/// centre, over `CARRY_ONE_HAND_MAX_M` (0.2 m). The style is a read of the simulation
+/// (`Sim::carry`), in no state on its own; but the word is in the document and the state hash
+/// is taken over the document's text, so the round's pinned hash moved with it (`KINDLE_ISLE_HASH`
+/// says when and why: the round itself is the same tick for tick).
+#[test]
+fn the_lantern_is_carried_in_one_hand() {
+    // The script that builds the world, the world it built and the project's file of the
+    // prefab all say so, in the body the glass box is.
+    let script: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("build.json")).unwrap()).unwrap();
+    let step = script
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s[0] == "prefab.add" && s[1]["id"] == "lantern")
+        .unwrap_or_else(|| panic!("no prefab.add of the lantern: build.json"));
+    let world: Value =
+        serde_json::from_str(&std::fs::read_to_string(game().join("world.gamecraft")).unwrap())
+            .unwrap();
+    let in_world = world["prefabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lantern")
+        .unwrap();
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(game().join("prefabs").join("lantern.json")).unwrap(),
+    )
+    .unwrap();
+    for (path, prefab) in [
+        ("build.json", &step[1]),
+        ("world.gamecraft", in_world),
+        ("prefabs/lantern.json", &file),
+    ] {
+        let body = prefab["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "body")
+            .unwrap_or_else(|| panic!("the lantern has no body: {path}"));
+        assert_eq!(body["carry"], json!("one_hand"), "{path}");
+        assert_eq!(body["mass_kg"], 2.0, "{path}");
+    }
+
+    // And the simulation says so while a player holds one: Liese runs to the stone with the
+    // records of her seat, takes the first lantern, and what she holds is carried in one
+    // hand, in the world as a file and in the project's folder alike.
+    let plan: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(game().join("plans/seat0.json")).unwrap())
+            .unwrap();
+    let press = plan
+        .iter()
+        .position(|r| r["input"]["interact"] == json!(true))
+        .unwrap();
+    assert_eq!(plan[press + 1]["input"]["interact"], json!(false));
+    let file_dir = Temp::new("kindle-isle-carry");
+    let mut as_file = Server::start(
+        "serve",
+        &["--file", &text(&game().join("world.gamecraft"))],
+        &file_dir.0,
+    );
+    let project_dir = Temp::new("kindle-isle-carry-project");
+    let root = project_dir.0.display().to_string();
+    let mut as_project = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &project_dir.0,
+    );
+    copy_tree(&game(), &project_dir.path("kindle-isle"));
+    as_project.ok("project.open", json!({"path": "kindle-isle"}));
+    fn carried_in_one_hand(s: &mut Server, plan: &[Value], press: usize) {
+        s.ok("sim.start", json!({}));
+        give_records(s, &plan[..=press + 1]);
+        s.ok("sim.step", json!({"ticks": 2}));
+        let state = s.ok("sim.state", json!({}));
+        let liese = state["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Liese")
+            .unwrap_or_else(|| panic!("no Liese in sim.state: {state}"));
+        let lantern = s.ok("entity.get", json!({"id": "Lantern 1"}))["id"].clone();
+        assert_eq!(liese["held"]["body"], lantern, "{state}");
+        assert_eq!(liese["held"]["carry"]["style"], "one_hand", "{state}");
+        let liese = s.ok("entity.get", json!({"id": "Liese"}));
+        assert_eq!(liese["held"]["carry"]["style"], "one_hand", "{liese}");
+    }
+    carried_in_one_hand(&mut as_file, &plan, press);
+    assert!(as_file.finish(), "serve did not end well");
+    carried_in_one_hand(&mut as_project, &plan, press);
+    assert!(as_project.finish(), "serve did not end well");
+}
+
 /// The ids of the elements of a list of a menu's view.
 fn ids_of(list: &Value) -> Vec<&str> {
     list.as_array()
@@ -600,6 +708,287 @@ fn the_hud_lights_a_brazier_a_point_and_the_result_is_a_card_that_rematches() {
     let state = s.ok("sim.state", json!({}));
     assert_eq!(state["tick"], json!(0), "{state}");
     s.kill();
+}
+
+/// The element `id` of a menu's view (`ui.state`'s, or `ui.act`'s answer): in a column or in
+/// the foot.
+fn element<'a>(ui: &'a Value, id: &str) -> &'a Value {
+    ui["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c.as_array().unwrap().iter())
+        .chain(ui["foot"].as_array().unwrap().iter())
+        .find(|e| e["id"] == id)
+        .unwrap_or_else(|| panic!("no element {id} in the menu: {ui}"))
+}
+
+/// The text a `field` element shows, and the field the keys go to.
+fn typed(ui: &Value, field: &str) -> (Value, Value) {
+    (
+        element(ui, field)["rows"][0]["text"].clone(),
+        ui["focus"].clone(),
+    )
+}
+
+/// The players type their names and the relay's addresses (2026-12-20): *Host a game* and
+/// *Join a game* on the start screen open the screens `host` and `join` of the same menu, each
+/// with a text field for the name and one for the relay's address (the host's since the same
+/// day, the follow-up of the names), and the button of each screen passes what the fields hold
+/// to `net.open` and `net.join` (`{"bind": "field.<id>"}`). Over the control channel, as an
+/// agent does it, with the buttons' own `act` as the file gives it and the window sends it: the
+/// menus are read when the project opens; the typed name and address are in the command's
+/// parameters; a blank name is refused by the command naming `name`, before anything opens; and
+/// a refusal is the menu's, shown while the screen stays. (The window's own path, a click on
+/// the field and the keys, is `apps/gamecraft/tests/kindle_isle_peers.rs`, where a relay gets
+/// them.)
+#[test]
+fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
+    let dir = Temp::new("kindle-isle-names");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&game(), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
+    // The start screen: its two buttons open the screens and send nothing; the rest is as it
+    // was (Two seats on this machine, Settings, Quit).
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(
+        (ui["menu"].as_str(), ui["screen"].as_str()),
+        (Some("start"), Some("start"))
+    );
+    for (id, screen) in [("host", "host"), ("join", "join"), ("two", "two")] {
+        assert_eq!(
+            element(&ui, id)["act"],
+            json!({"op": "open", "menu": "start", "screen": screen}),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        element(&ui, "settings")["act"],
+        json!({"op": "open", "menu": "settings"})
+    );
+    assert_eq!(element(&ui, "play")["act"]["command"], "var.set");
+    assert_eq!(ids(&ui, "foot"), ["quit"]);
+    assert_eq!(element(&ui, "quit")["act"], json!({"op": "quit"}));
+
+    // The host screen: a line, the name (Liese by default, 16 characters at most), the relay's
+    // address (as shipped, 64 characters at most) and the button that hosts; Back and Quit
+    // under it.
+    let host = s.ok("ui.act", element(&ui, "host")["act"].clone());
+    assert_eq!(host["sent"], json!([]), "{host}");
+    assert_eq!(
+        (host["menu"].as_str(), host["screen"].as_str()),
+        (Some("start"), Some("host"))
+    );
+    assert_eq!(
+        ids_of(&host["columns"][0]),
+        ["host1", "name", "address", "host"]
+    );
+    assert_eq!(host["title"], "Host a game");
+    assert_eq!(element(&host, "name")["kind"], "field");
+    assert_eq!(element(&host, "name")["max_chars"], 16);
+    assert_eq!(
+        element(&host, "name")["rows"][0]["act"],
+        json!({"op": "focus", "field": "name"})
+    );
+    assert_eq!(typed(&host, "name"), (json!("Liese"), Value::Null));
+    assert_eq!(element(&host, "address")["kind"], "field");
+    assert_eq!(element(&host, "address")["max_chars"], 64);
+    assert_eq!(
+        element(&host, "address")["rows"][0]["act"],
+        json!({"op": "focus", "field": "address"})
+    );
+    assert_eq!(typed(&host, "address").0, "ws://127.0.0.1:7100/");
+    assert_eq!(
+        element(&host, "host")["act"],
+        json!({"op": "command", "command": "net.open", "params": {
+            "relay": {"bind": "field.address"}, "peers": 2, "name": {"bind": "field.name"},
+            "entities": ["Liese"]}})
+    );
+    assert_eq!(ids(&host, "foot"), ["back", "quit"]);
+    assert_eq!(element(&host, "back")["act"], json!({"op": "back"}));
+
+    // A name left empty: the button's command is refused naming `name`, before anything is
+    // opened, and the refusal is the menu's while the screen stays.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": ""}),
+    );
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "");
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(pressed["sent"][0]["command"], "net.open");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "");
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    let refusal = pressed["refusal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{pressed}"));
+    assert!(
+        refusal.contains("`name`") && refusal.contains("1 to 64"),
+        "{refusal}"
+    );
+    assert_eq!(refusal, pressed["sent"][0]["error"].as_str().unwrap());
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "host");
+
+    // Typed, the whole value for each character as the window sends it: the command gets the
+    // name. (Nothing plays on a host no window draws, so net.open refuses until sim.start;
+    // the window starts the world at the button. The name is in what was sent.)
+    let mut value = String::new();
+    for c in "Raven".chars() {
+        value.push(c);
+        s.ok(
+            "ui.act",
+            json!({"op": "type", "field": "name", "value": value}),
+        );
+    }
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "Raven");
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"relay": "ws://127.0.0.1:7100/", "peers": 2, "name": "Raven", "entities": ["Liese"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    // The relay another machine runs, as the host types it over the default: the command's
+    // `relay` is it, and the name is still the one typed.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    assert_eq!(
+        typed(&s.ok("ui.state", json!({})), "address").0,
+        "ws://192.168.1.20:7100/"
+    );
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"relay": "ws://192.168.1.20:7100/", "peers": 2, "name": "Raven",
+               "entities": ["Liese"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    // The address field's cap too (64): refused naming the parameter, and the value stays.
+    let long = s.reply(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/"}),
+    );
+    assert_eq!(long["ok"], false, "{long}");
+    assert!(
+        long["error"].as_str().unwrap().contains("`value`")
+            && long["error"].as_str().unwrap().contains("at most 64"),
+        "{long}"
+    );
+    assert_eq!(
+        typed(&s.ok("ui.state", json!({})), "address").0,
+        "ws://192.168.1.20:7100/"
+    );
+    // Past the field's cap: refused naming the parameter, and the value stays.
+    let long = s.reply(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "0123456789abcdefg"}),
+    );
+    assert_eq!(long["ok"], false, "{long}");
+    assert!(
+        long["error"].as_str().unwrap().contains("`value`")
+            && long["error"].as_str().unwrap().contains("at most 16"),
+        "{long}"
+    );
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "Raven");
+
+    // Back is the start screen again, and its fields are at rest: opened once more, the host
+    // screen shows the defaults.
+    s.ok("ui.act", element(&host, "back")["act"].clone());
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+    let again = s.ok("ui.act", element(&ui, "host")["act"].clone());
+    assert_eq!(typed(&again, "name").0, "Liese");
+    assert_eq!(typed(&again, "address").0, "ws://127.0.0.1:7100/");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+
+    // Two seats on this machine keeps its three lines and its two buttons, which open the same
+    // two screens; Back from one returns to it, and from it to the start screen.
+    let two = s.ok("ui.act", element(&ui, "two")["act"].clone());
+    assert_eq!(
+        ids_of(&two["columns"][0]),
+        ["two1", "two2", "two3", "host", "join"]
+    );
+    assert_eq!(
+        element(&two, "join")["act"],
+        json!({"op": "open", "menu": "start", "screen": "join"})
+    );
+    assert_eq!(
+        element(&two, "host")["act"],
+        json!({"op": "open", "menu": "start", "screen": "host"})
+    );
+    let join = s.ok("ui.act", element(&two, "join")["act"].clone());
+    assert_eq!(join["screen"], "join");
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "join");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "two");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+
+    // The join screen: the name (Senne by default) and the relay's address (as shipped, 64
+    // characters at most), and the button that joins at seat 1 with both.
+    let join = s.ok("ui.act", element(&ui, "join")["act"].clone());
+    assert_eq!(join["screen"], "join");
+    assert_eq!(join["title"], "Join a game");
+    assert_eq!(
+        ids_of(&join["columns"][0]),
+        ["join1", "name", "address", "join"]
+    );
+    assert_eq!(element(&join, "name")["max_chars"], 16);
+    assert_eq!(element(&join, "address")["max_chars"], 64);
+    assert_eq!(
+        typed(&join, "name"),
+        (json!("Senne"), Value::Null),
+        "{join}"
+    );
+    assert_eq!(typed(&join, "address").0, "ws://127.0.0.1:7100/");
+    assert_eq!(
+        element(&join, "join")["act"],
+        json!({"op": "command", "command": "net.join", "params": {
+            "url": {"bind": "field.address"}, "seat": 1, "peers": 2,
+            "name": {"bind": "field.name"}, "entities": ["Senne"]}})
+    );
+    assert_eq!(ids(&join, "foot"), ["back", "quit"]);
+    // The other player's name and the relay another machine runs, as the joiner types them.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "Senne"}),
+    );
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    let pressed = s.ok("ui.act", element(&join, "join")["act"].clone());
+    assert_eq!(pressed["sent"][0]["command"], "net.join", "{pressed}");
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"url": "ws://192.168.1.20:7100/", "seat": 1, "peers": 2, "name": "Senne",
+               "entities": ["Senne"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "join");
+    assert!(s.finish(), "serve did not end well");
 }
 
 /// A GLB as its JSON document and its binary chunk.

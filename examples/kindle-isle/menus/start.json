@@ -82,16 +82,9 @@
                 "key": "kindle_isle.host"
               },
               "act": {
-                "op": "command",
-                "command": "net.open",
-                "params": {
-                  "relay": "ws://127.0.0.1:7100/",
-                  "peers": 2,
-                  "name": "Liese",
-                  "entities": [
-                    "Liese"
-                  ]
-                }
+                "op": "open",
+                "menu": "start",
+                "screen": "host"
               }
             },
             {
@@ -101,17 +94,9 @@
                 "key": "kindle_isle.join"
               },
               "act": {
-                "op": "command",
-                "command": "net.join",
-                "params": {
-                  "url": "ws://127.0.0.1:7100/",
-                  "seat": 1,
-                  "peers": 2,
-                  "name": "Senne",
-                  "entities": [
-                    "Senne"
-                  ]
-                }
+                "op": "open",
+                "menu": "start",
+                "screen": "join"
               }
             },
             {
@@ -193,16 +178,9 @@
                 "key": "kindle_isle.host"
               },
               "act": {
-                "op": "command",
-                "command": "net.open",
-                "params": {
-                  "relay": "ws://127.0.0.1:7100/",
-                  "peers": 2,
-                  "name": "Liese",
-                  "entities": [
-                    "Liese"
-                  ]
-                }
+                "op": "open",
+                "menu": "start",
+                "screen": "host"
               }
             },
             {
@@ -212,13 +190,178 @@
                 "key": "kindle_isle.join"
               },
               "act": {
+                "op": "open",
+                "menu": "start",
+                "screen": "join"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          },
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "host",
+      "title": {
+        "key": "kindle_isle.host_title"
+      },
+      "columns": [
+        {
+          "width": 1.0,
+          "items": [
+            {
+              "kind": "text",
+              "id": "host1",
+              "text": {
+                "key": "kindle_isle.host1"
+              }
+            },
+            {
+              "kind": "field",
+              "id": "name",
+              "label": {
+                "key": "kindle_isle.your_name"
+              },
+              "value": "Liese",
+              "max_chars": 16
+            },
+            {
+              "kind": "field",
+              "id": "address",
+              "label": {
+                "key": "kindle_isle.relay_address"
+              },
+              "value": "ws://127.0.0.1:7100/",
+              "max_chars": 64
+            },
+            {
+              "kind": "button",
+              "id": "host",
+              "text": {
+                "key": "kindle_isle.host_go"
+              },
+              "act": {
+                "op": "command",
+                "command": "net.open",
+                "params": {
+                  "relay": {
+                    "bind": "field.address"
+                  },
+                  "peers": 2,
+                  "name": {
+                    "bind": "field.name"
+                  },
+                  "entities": [
+                    "Liese"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "back",
+            "text": {
+              "key": "menu.back"
+            },
+            "act": {
+              "op": "back"
+            }
+          },
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "join",
+      "title": {
+        "key": "kindle_isle.join_title"
+      },
+      "columns": [
+        {
+          "width": 1.0,
+          "items": [
+            {
+              "kind": "text",
+              "id": "join1",
+              "text": {
+                "key": "kindle_isle.join1"
+              }
+            },
+            {
+              "kind": "field",
+              "id": "name",
+              "label": {
+                "key": "kindle_isle.your_name"
+              },
+              "value": "Senne",
+              "max_chars": 16
+            },
+            {
+              "kind": "field",
+              "id": "address",
+              "label": {
+                "key": "kindle_isle.relay_address"
+              },
+              "value": "ws://127.0.0.1:7100/",
+              "max_chars": 64
+            },
+            {
+              "kind": "button",
+              "id": "join",
+              "text": {
+                "key": "kindle_isle.join_go"
+              },
+              "act": {
                 "op": "command",
                 "command": "net.join",
                 "params": {
-                  "url": "ws://127.0.0.1:7100/",
+                  "url": {
+                    "bind": "field.address"
+                  },
                   "seat": 1,
                   "peers": 2,
-                  "name": "Senne",
+                  "name": {
+                    "bind": "field.name"
+                  },
                   "entities": [
                     "Senne"
                   ]

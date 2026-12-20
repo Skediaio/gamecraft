@@ -604,23 +604,32 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   one-session playthrough (`playthrough.json`, each input given the tick before the tick it
   steps) and as the records of the two seats (`plans/seat0.json` Liese's, `plans/seat1.json`
   Senne's, each two ticks before that: a record sent at frame *f* is for tick *f + 2*, the
-  input delay). One session ends on the hash `b669103ba0c9cfae` at tick 1440, 3 to 1 (it was
+  input delay). One session ends on the hash `ffc5f1ef97436f5b` at tick 1440, 3 to 1 (it was
   `89dc7a18364c3f6f` until 2026-12-19, when the game's world got its models, its lantern prefab,
-  its bowls and flames and its rematch action; stepped tick by tick with the same records, the
-  old world and the new one light the same brazier at the same tick); two
+  its bowls and flames and its rematch action, and `b669103ba0c9cfae` until 2026-12-20, when the
+  lantern said it is carried in one hand; stepped tick by tick with the same records, the old
+  world and the new one light the same brazier at the same tick); two
   headless peers over a relay with three to five ticks of delay, a tenth of loss and a
   fiftieth of duplication end on it too, the one with 7 rollbacks, the other with 20
   (`apps/gamecraft-cli/tests/kindle_isle.rs`); the wasm scenario `kindle-isle-round` pins it natively
   and as wasm.
-- **Two windows by the game's own buttons.** The start menu's *Host at a relay* (`net.open
-  {relay, peers: 2, name: Liese, entities: ["Liese"]}`) and *Join a relay* (`net.join {url,
-  seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
+- **Two windows by the game's own buttons.** The start menu's *Host the game* (`net.open
+  {relay, peers: 2, name, entities: ["Liese"]}`, on its Host screen) and *Join the game*
+  (`net.join {url, seat: 1, ..., entities: ["Senne"]}`, on its Join screen) start the simulation
+  and open the session; each window
   follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
   the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU). The same
   file joins a window the way a page does (`?relay=`): the join closes the start menu and the
-  wait shows the world, on every target since the page is a peer's end.
-- **The relay's address is the game's, and it is told the game.** The start menu names
-  `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
+  wait shows the world, on every target since the page is a peer's end. The name of each peer
+  is the one typed on its screen (2026-12-20: a `field` of the screen, bound into the command;
+  the relay logs `Peer 0 (`Liese`) is seated`), and so is the relay's address, typed on both
+  screens (the Host screen's field for it the same day, `feat/host-addr`: before it the host's
+  `relay` was the file's), and a button refused (a name left empty, a
+  relay nobody runs) leaves the screen up over a world that waits.
+- **The relay's address is the game's, and it is told the game.** The start menu ships
+  `ws://127.0.0.1:7100/` (the default of the relay's address field on the Host and the Join
+  screen, bound into the host button's `relay` and the joiner's `url`),
+  the address `gamecraft-cli serve --relay --world examples/kindle-isle
   --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
   `--world` the folder both windows open, the relay seats them and would refuse a peer of
   another world before its hello (`a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows`,

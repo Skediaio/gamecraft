@@ -106,7 +106,9 @@ EMBERS = {
 # The lantern the judge sets down in the middle: a small amber glass box of 2 kg that glows
 # and lights the ground round it. It is a prefab: the box is the body (what collides), and the
 # frame (a square ring of four posts, a base and a top, of iron) and the handle over it are its
-# children, drawn with it and carried by it wherever it goes.
+# children, drawn with it and carried by it wherever it goes. It is carried in ONE hand, by its
+# handle (`carry` of the body): the engine's default would give it to both hands, as the box
+# reaches 0.223 m from its centre, over the 0.2 m of CARRY_ONE_HAND_MAX_M, however light it is.
 GLASS = {"type": "shape", "kind": "box", "size": [0.22, 0.32, 0.22], "color": [1.0, 0.78, 0.42]}
 
 
@@ -338,7 +340,7 @@ def main() -> None:
     # The lantern, once, as a prefab: the judge spawns it with its frame and handle.
     b.append(step("prefab.add", {"id": "lantern", "name": "Lantern", "components": [
         GLASS,
-        {"type": "body", "mass_kg": 2.0, "friction": 0.8, "restitution": 0.15},
+        {"type": "body", "mass_kg": 2.0, "friction": 0.8, "restitution": 0.15, "carry": "one_hand"},
         {"type": "light", "color": [1.0, 0.62, 0.25], "intensity_cd": 110.0, "range_m": 10.0, "on": True},
         {"type": "glow", "size_m": [0.2, 0.26], "color": [1.0, 0.78, 0.42], "strength": 0.8, "two_sided": True},
         {"type": "tags", "tags": ["lantern"]},

@@ -1568,6 +1568,7 @@ fn command_docs_matches_the_listing() {
             "shadow_radius_m",
             "hud",
             "ui",
+            "screen",
             "for",
             "other",
             "exposure"

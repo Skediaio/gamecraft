@@ -364,7 +364,11 @@ that number is an error naming the parameter. A bind of another store (`var.scor
 for the menu, its screen and the item until the menu closes, another screen or menu opens, or
 the project's menus are handed over again (`set_menus`): a default is never written back to
 the file. `examples/hud-demo` has a score card with two fields and the buttons that read them
-(`menus/scorecard.json`).
+(`menus/scorecard.json`); `examples/kindle-isle`'s start menu asks each player's name on a
+**Host** screen and a **Join** screen (the joiner types the relay's address too), whose
+buttons pass them to `net.open` and `net.join` (2026-12-20): a screen of the start menu, not a
+menu of its own, because the window starts the world at a button of the start menu that opens
+a session (`at_start_menu`).
 
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
@@ -463,7 +467,9 @@ their screens and the pack each came from; `menu.get {id}` a menu as its file wr
 naming the field; `ui.open {menu, screen?}` opens one (`ui.open {screen: "pause"}` still opens
 the pause menu, `{screen: "inventory"}` the inventory screen); `ui.state` answers `menu` with
 the screen; `ui.act` takes the operations above; `view.render {ui: "<id>"}` draws a picture
-with that menu over it, open or not; `menu.list` says of each menu whether it pauses
+with that menu over it, open or not, and `{ui, screen}` one screen of it by its id (the one a
+person opened, of a menu of several: a game's Host and Join screens; with what the open menu
+remembers when it is that menu on that screen); `menu.list` says of each menu whether it pauses
 (`pause`) and what opens it (`opens`).
 
 **The engine's menus.** `start`: Play (`resume`), Settings (`open settings`) and Quit. `pause`:
@@ -534,7 +540,7 @@ inventory screen replace each other.
 | `ui.close {}` | Closes it |
 | `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
 | `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?, move?}` | `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`, `move?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
-| `view.render {ui: "pause"}` | A picture with that menu over it, open or not (`ui` is any menu's id); the answer's `ui` says `{screen, drawn}` |
+| `view.render {ui: "pause", screen?}` | A picture with that menu over it, open or not (`ui` is any menu's id; `screen` one of its screens by id, else its first: since 2026-12-20, for a menu of several screens); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command
 

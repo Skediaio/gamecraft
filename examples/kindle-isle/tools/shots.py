@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Renders the pictures of Kindle Isle over its pack (so its HUD, menus and language are used):
-the start screen in English and in Flemish Dutch, the island before the first lantern is
+the start screen in English and in Flemish Dutch, the Host screen with a name typed into its
+field, then in Flemish Dutch with the relay's address typed into its second field at 100 % and
+at 150 % (2026-12-20), the Join screen in Flemish Dutch, the island before the first lantern is
 taken, a lantern in Liese's hands with the aim arc and the charge climbing, the lantern she
 drops when Senne runs into her, the island after the round with both scores, and the result
 screen in both languages. Needs a built CLI and a GPU.
@@ -10,8 +12,9 @@ screen in both languages. Needs a built CLI and a GPU.
 (default: examples/kindle-isle/shots, the checkout's CLI, the checkout's pack folder). With
 `GAMECRAFT_CLI` the `AppRun` of an exported bundle and `--file` the game's folder in that
 bundle, the pictures prove the exported game. They land in OUT_DIR as start.png,
-start-nl-BE.png, island-before.png, carrying.png, aiming.png, aiming-nl-BE.png, bump.png, island-after.png,
-result.png and result-nl-BE.png.
+start-nl-BE.png, host.png, host-nl-BE.png, host-nl-BE-150.png, join-nl-BE.png, island-before.png,
+carrying.png, aiming.png, aiming-nl-BE.png, bump.png, island-after.png, result.png and
+result-nl-BE.png.
 
 The round is that of `playthrough.json` (tools/make_playthrough.py writes it).
 """
@@ -83,10 +86,12 @@ def main():
     cli = Cli(cli_path, project, pre=pre)
     rel = os.path.relpath(out, ROOT)
 
-    def picture(name, camera=None, ui=None, hud=False):
+    def picture(name, camera=None, ui=None, screen=None, hud=False):
         params = {"path": os.path.join(rel, f"{name}.png"), "width": 1280, "height": 720}
         if ui:
             params["ui"] = ui
+        if screen:
+            params["screen"] = screen
         if hud:
             params["hud"] = "kindle-isle"
         if camera:
@@ -110,6 +115,25 @@ def main():
         cli.ask("ui.setting", lang="nl-BE")
         picture("start-nl-BE", ui="start")
         cli.ask("ui.setting", lang="en")
+        # The Host screen with a name typed and its field focused (its ring and caret), and
+        # the Join screen in Flemish Dutch: two screens of the start menu, drawn by name.
+        cli.ask("ui.act", op="open", menu="start", screen="host")
+        cli.ask("ui.act", op="type", field="name", value="Raven")
+        cli.ask("ui.act", op="focus", field="name")
+        picture("host", ui="start", screen="host")
+        # The same screen in Flemish Dutch with the relay's address typed into its second field
+        # (it asks for it too since 2026-12-20), at 100 % and at a text size of 150 %.
+        cli.ask("ui.act", op="type", field="address", value="ws://192.168.1.20:7100/")
+        cli.ask("ui.act", op="focus", field="address")
+        cli.ask("ui.setting", lang="nl-BE")
+        picture("host-nl-BE", ui="start", screen="host")
+        cli.ask("ui.setting", ui_scale=1.5)
+        picture("host-nl-BE-150", ui="start", screen="host")
+        cli.ask("ui.setting", ui_scale=1.0)
+        cli.ask("ui.act", op="open", menu="start", screen="join")
+        picture("join-nl-BE", ui="start", screen="join")
+        cli.ask("ui.setting", lang="en")
+        cli.ask("ui.close")
         cli.ask("sim.start")
         # Eight seconds in: the round runs by its own clock, the first lantern lies on the stone.
         cli.ask("sim.step", ticks=480)
