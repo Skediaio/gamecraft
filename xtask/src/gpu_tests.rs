@@ -280,9 +280,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "sights", 105),
     gpu("gamecraft-cli", "stackfall_pictures", 55),
     gpu("gamecraft-cli", "tumble_pictures", 75),
-    // Six stills of 1280x720 with the HUD, a whole round over `serve` and a menu: an estimate
-    // at tumble_pictures'; its first gate replaces it with what it reports.
-    gpu("gamecraft-cli", "kindle_isle_pictures", 75),
+    // Ten stills of 1280x720 in four tests: six with the HUD over a whole round through `serve`
+    // and a menu, and four of the start menu's Host and Join screens (2026-12-20): an estimate
+    // at tumble_pictures' plus the screens; its first gate replaces it with what it reports.
+    gpu("gamecraft-cli", "kindle_isle_pictures", 130),
     gpu("gamecraft-cli", "world_file_pack", 135),
 ];
 
