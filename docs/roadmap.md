@@ -2858,8 +2858,12 @@ Later examples, each for what the first five do not test (the order follows the 
        the load's mass on the vehicle's dynamics.
     3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
-    4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
-       pieces.
+    4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
+       breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
+       body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into
+       pieces whose volumes add up to its own, the same from the same seed; both are edits of
+       the document, both act on a running world, and the `felling-and-breaking` scenario of
+       `cargo xtask wasm-hash` pins them natively and in wasm.
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
