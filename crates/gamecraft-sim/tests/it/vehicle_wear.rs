@@ -886,7 +886,7 @@ fn a_kept_run_writes_what_the_zones_lost_into_the_world() {
             was.name
         );
     }
-    // The tyre's spring takes the softer one in the first step.
+    // A step on: it leaks on at the same rate, and its tyre's spring says so.
     restarted.step(1);
     let now = zone(&restarted, car, "front_left")
         .tyre_pressure_kpa

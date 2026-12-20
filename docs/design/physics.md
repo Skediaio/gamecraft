@@ -1298,11 +1298,13 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
     and zones that are not the same as before are taken as the document says.
   - **Proven by** (`gamecraft-sim`, `tests/it/vehicle_wear.rs`; the unit tests of
     `vehicle_damage`; `gamecraft-world`'s `vehicle_wear`; the engine's `vehicle_wear`): a heavy
-    round leaves an engine at some 65 % of its health and the curve says 0.75 of its torque,
-    and the car settles at the closed form's top speed for that share of its force, within
-    five percent (a second: within a tenth), and with the default drivetrain within three
-    percent of `drivetrain.rs`'s closed form with the engine's power times the share; a zone
-    hurt without a curve drives at the whole engine's top speed; a tyre at half its health
+    round leaves an engine at more than half and less than four fifths of its health, the curve
+    (nothing just above no health, 60 % at half of it) says the share of its torque, the car
+    is within a tenth of the closed form's speed after a second and settles at the closed
+    form's top speed for that share of its force, within five percent, and with the default
+    drivetrain within three percent of `drivetrain.rs`'s closed form with the engine's power
+    times the share; a zone
+    hurt without a curve drives at the whole engine's top speed; a tyre under half its health
     loses 20 kPa a second to the bit until none is left, then is flat while its zone keeps its
     health, and its spring is the tyre's law at each pressure; a tyre below 80 % only leaks
     under 80 %; the same shots and drive on zones with the wear's data and without them hash
@@ -1310,7 +1312,8 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
     `health_now`, `tyre_pressure_kpa` and `fuel_l` into the document, the text round-trips,
     and a new start reads the same health, litres and pressure to the bit, leaks on at the
     same rate, reaches the same speed in three seconds as the run that was not stopped (within
-    two percent), starts twice to one hash, and pulls away a tenth slower than the whole car;
+    two percent), starts twice to one hash, while a whole car of the same model pulls away
+    more than a tenth faster;
     a repair empties the fields again; a `replace_world` saying else is heard.
 - **Commands and state.** `vehicle.add` and `vehicle.set` take `zones` (null takes them away);
   `vehicle.repair {entity, zone?}` is a play command (journaled, allowed in a trigger's `do`)
