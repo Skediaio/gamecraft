@@ -357,6 +357,68 @@ pub fn bits(palette: &[Mat4]) -> Vec<[u32; 16]> {
         .collect()
 }
 
+/// The rest pose of the rig, as a joint's name gives its node.
+fn rest_of(sk: &Skeleton, name: &str) -> Option<Vec3> {
+    let node = sk.node(sk.joint(name))?;
+    Some(sk.rig.rest_space()[node].transform_point3(Vec3::ZERO))
+}
+
+/// Where the fingers of the `side` hand (`l` or `r`) point when nothing plays, and which way
+/// its palm faces, in the model's axes: read from its joints (the middle finger's tip, the
+/// thumb and the little finger) when it has them; a rig without fingers points them along
+/// its forearm, the palm towards the body's inside (`gamecraft_render::hold` takes it so).
+/// `None` for a rig without that hand.
+pub fn hand_at_rest(sk: &Skeleton, side: &str) -> Option<(Vec3, Vec3)> {
+    let wrist = rest_of(sk, &format!("hand_{side}"))?;
+    let elbow = rest_of(sk, &format!("lowerarm_{side}"))?;
+    let along = |tip: Vec3| (tip - wrist).normalize_or_zero();
+    let fingers = rest_of(sk, &format!("middle_03_{side}"))
+        .map(along)
+        .filter(|f| f.length() > 1e-6)
+        .unwrap_or_else(|| (wrist - elbow).normalize_or_zero());
+    let palm = match (
+        rest_of(sk, &format!("thumb_01_{side}")),
+        rest_of(sk, &format!("pinky_01_{side}")),
+    ) {
+        (Some(thumb), Some(pinky)) => {
+            let across = pinky - thumb;
+            let n = if side == "l" {
+                across.cross(fingers)
+            } else {
+                fingers.cross(across)
+            };
+            n.normalize_or_zero()
+        }
+        _ => {
+            let inside = Vec3::X * if side == "l" { 1.0 } else { -1.0 };
+            (inside - fingers * fingers.dot(inside)).normalize_or_zero()
+        }
+    };
+    Some((fingers, palm))
+}
+
+/// The direction the palm of the `side` hand faces in a pose drawn with `palette`, in the
+/// model's axes: the palm's direction at rest carried by the hand's joint.
+pub fn palm_normal(sk: &Skeleton, palette: &[Mat4], side: &str) -> Vec3 {
+    let (_, palm) = hand_at_rest(sk, side).expect("the rig has the hand");
+    let joint = sk
+        .joint(&format!("hand_{side}"))
+        .expect("the rig has the hand");
+    palette[joint].transform_vector3(palm).normalize_or_zero()
+}
+
+/// Where the fingers of the `side` hand point in a pose drawn with `palette`, in the model's
+/// axes.
+pub fn fingers_dir(sk: &Skeleton, palette: &[Mat4], side: &str) -> Vec3 {
+    let (fingers, _) = hand_at_rest(sk, side).expect("the rig has the hand");
+    let joint = sk
+        .joint(&format!("hand_{side}"))
+        .expect("the rig has the hand");
+    palette[joint]
+        .transform_vector3(fingers)
+        .normalize_or_zero()
+}
+
 // ---- Locomotion clips (M6, stage 5) -------------------------------------------------------
 // The mannequin walks, runs, crouches, crawls, turns in place, jumps and lands, all in place,
 // for the tests of the locomotion graph (`gamecraft_render::locomotion`). A cyclic clip is

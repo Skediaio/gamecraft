@@ -19,8 +19,10 @@
 
 mod common;
 
-use common::{bits, skeleton, stance_clips};
-use gamecraft_render::carry::{FADE_S, GRIP_MAX_ASIDE_M, GRIP_MIN_ASIDE_M, PALM_M, fade};
+use common::{bits, fingers_dir, palm_normal, skeleton, stance_clips};
+use gamecraft_render::carry::{
+    FADE_S, GRIP_FORWARD_M, GRIP_HEIGHT_SHARE, GRIP_MIN_ASIDE_M, GRIP_OFF_M, PALM_M, fade,
+};
 use gamecraft_render::locomotion::LocomotionState;
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, Skeleton, StanceClips, StancePose};
@@ -160,28 +162,90 @@ fn only_the_arms_moved(sk: &Skeleton, before: &StancePose, after: &StancePose, w
     );
 }
 
+/// Where a wrist is asked to go for the 0.6 m crate, in the character's frame: on one of
+/// its side faces (the right hand's on its right, at `+x`), a third of the way up from its
+/// bottom, a little ahead of its near face, the palm off the face.
+fn crate_grip() -> [f32; 3] {
+    [
+        0.3 + GRIP_OFF_M,
+        HEIGHT_M - 0.3 * (1.0 - 2.0 * GRIP_HEIGHT_SHARE),
+        -(RADIUS_M + HOLD_AHEAD_M as f32) - GRIP_FORWARD_M,
+    ]
+}
+
 #[test]
-fn a_crate_in_both_hands_puts_each_wrist_on_its_near_face_and_leaves_the_body_alone() {
+fn a_crate_in_both_hands_is_gripped_by_its_sides_and_leaves_the_body_alone() {
     let (sk, clips) = mannequin_stance();
     let before = sk.stance(&clips, &standing());
     let mut pose = before.clone();
     assert!(sk.carries(&mut pose, &a_crate(CarryStyle::TwoHands), 1.0, &standing()));
     finite(&sk, &pose, "carrying a crate");
-    // Each wrist on the near face of the crate, a palm under its centre, as far apart as
-    // the crate is wide: the engine's mannequin reaches it.
-    let face_z = -(RADIUS_M + HOLD_AHEAD_M as f32);
-    near_at(
-        joint_at(&sk, &pose, "hand_l"),
-        [-0.3, HEIGHT_M - PALM_M, face_z],
-        0.01,
-        "the left wrist",
+    // Each wrist on a side face of the crate, where a person takes it: a third of the way up
+    // from its bottom, a little ahead of its near face, the palm off the face by half a
+    // hand's thickness. Not on the near face, which reads as pushing: each wrist is outside
+    // the crate's side.
+    let [x, y, z] = crate_grip();
+    let left = joint_at(&sk, &pose, "hand_l");
+    let right = joint_at(&sk, &pose, "hand_r");
+    near_at(left, [-x, y, z], 0.01, "the left wrist");
+    near_at(right, [x, y, z], 0.01, "the right wrist");
+    let near_z = -(RADIUS_M + HOLD_AHEAD_M as f32);
+    println!(
+        "the crate: near face z {near_z}, sides x +-{x:.3}; the wrists at {left:?} and {right:?}; the shoulders at {:?} and {:?}, the elbows at {:?} and {:?}",
+        joint_at(&sk, &before, "upperarm_l"),
+        joint_at(&sk, &before, "upperarm_r"),
+        joint_at(&sk, &pose, "lowerarm_l"),
+        joint_at(&sk, &pose, "lowerarm_r"),
     );
-    near_at(
-        joint_at(&sk, &pose, "hand_r"),
-        [0.3, HEIGHT_M - PALM_M, face_z],
-        0.01,
-        "the right wrist",
-    );
+    // The palms face each other, across the crate (the left hand's palm towards the
+    // character's right, the right hand's towards its left), the fingers forward: a grip.
+    let palette = pose.palette(&sk);
+    for (side, sign) in [("l", 1.0), ("r", -1.0)] {
+        let palm = palm_normal(&sk, &palette, side);
+        let fingers = fingers_dir(&sk, &palette, side);
+        println!("the {side} palm faces {palm:?}, its fingers point {fingers:?}");
+        near_at(
+            palm,
+            [sign, 0.0, 0.0],
+            0.02,
+            &format!("the {side} palm's normal"),
+        );
+        near_at(
+            fingers,
+            [0.0, 0.0, -1.0],
+            0.02,
+            &format!("the {side} hand's fingers"),
+        );
+        // The palm is turned inwards by the wrist's roll, not by a broken wrist: the hand
+        // is at most a right angle from its forearm.
+        let elbow = joint_at(&sk, &pose, &format!("lowerarm_{side}"));
+        let wrist = joint_at(&sk, &pose, &format!("hand_{side}"));
+        let forearm = (wrist - elbow).normalize();
+        let bend = forearm.angle_between(fingers).to_degrees();
+        println!("the {side} wrist bends {bend:.1} degrees");
+        assert!(bend < 70.0, "the {side} wrist bends {bend} degrees");
+        // The elbow is bent (a straight arm pushed the crate): by how far the forearm turns
+        // from the upper arm's line, at the hand point's distance.
+        let shoulder = joint_at(&sk, &pose, &format!("upperarm_{side}"));
+        let bent = (shoulder - elbow).angle_between(wrist - elbow).to_degrees();
+        println!(
+            "the {side} elbow is bent {:.1} degrees from straight",
+            180.0 - bent
+        );
+        assert!(
+            180.0 - bent > 25.0,
+            "the {side} elbow is bent {} degrees",
+            180.0 - bent
+        );
+        // The thumb is over the little finger, as a hand takes a crate's side.
+        let thumb = joint_at(&sk, &pose, &format!("thumb_03_{side}"));
+        let pinky = joint_at(&sk, &pose, &format!("pinky_03_{side}"));
+        println!("the {side} thumb at {thumb:?}, its little finger at {pinky:?}");
+        assert!(
+            thumb.y > pinky.y + 0.05,
+            "the {side} thumb is over its little finger: {thumb:?} against {pinky:?}"
+        );
+    }
     only_the_arms_moved(&sk, &before, &pose, "carrying a crate");
     let report = pose.report.carry.as_ref().expect("the report of the carry");
     assert_eq!(report.style, CarryStyle::TwoHands);
@@ -191,9 +255,130 @@ fn a_crate_in_both_hands_puts_each_wrist_on_its_near_face_and_leaves_the_body_al
         assert!(*miss <= 0.01, "a wrist on the crate: {report:?}");
     }
     assert_eq!(report.hands_at.len(), 2, "{report:?}");
-    near(report.hands_at[0][2], face_z, 0.01, "the left hand's place");
+    near(report.hands_at[0][0], -x, 0.01, "the left hand's place");
+    near(report.hands_at[1][2], z, 0.01, "the right hand's place");
     // Before anything is carried the report says so.
     assert!(before.report.carry.is_none());
+}
+
+#[test]
+fn a_narrow_body_is_held_from_under_its_near_lower_edge() {
+    let (sk, clips) = mannequin_stance();
+    let before = sk.stance(&clips, &standing());
+    let mut pose = before.clone();
+    // A case 12 cm wide, 12 cm tall and 24 cm deep: too narrow for its sides to be gripped.
+    let (w, h, d) = (0.06, 0.06, 0.12);
+    let carry = carried(CarryStyle::TwoHands, [w, h, d], d);
+    assert!(sk.carries(&mut pose, &carry, 1.0, &standing()));
+    finite(&sk, &pose, "carrying a narrow case");
+    // Both wrists under its bottom, a fist apart, a little ahead of its near face, the palms
+    // up under it, the fingers forward.
+    let near_z = -(RADIUS_M + HOLD_AHEAD_M as f32 + d) + d;
+    let under_y = HEIGHT_M - h - GRIP_OFF_M;
+    let palette = pose.palette(&sk);
+    for (side, sign) in [("l", -1.0), ("r", 1.0)] {
+        let wrist = joint_at(&sk, &pose, &format!("hand_{side}"));
+        near_at(
+            wrist,
+            [sign * GRIP_MIN_ASIDE_M, under_y, near_z - GRIP_FORWARD_M],
+            0.01,
+            &format!("the {side} wrist under the case"),
+        );
+        near_at(
+            palm_normal(&sk, &palette, side),
+            [0.0, 1.0, 0.0],
+            0.02,
+            &format!("the {side} palm's normal"),
+        );
+        near_at(
+            fingers_dir(&sk, &palette, side),
+            [0.0, 0.0, -1.0],
+            0.02,
+            &format!("the {side} hand's fingers"),
+        );
+    }
+    // The thumbs point out, to the character's left and right, as two hands under a case
+    // have them.
+    for (side, sign) in [("l", -1.0), ("r", 1.0)] {
+        let thumb = joint_at(&sk, &pose, &format!("thumb_03_{side}"));
+        let pinky = joint_at(&sk, &pose, &format!("pinky_03_{side}"));
+        assert!(
+            sign * (thumb.x - pinky.x) > 0.05,
+            "the {side} thumb is out to the side: {thumb:?} against {pinky:?}"
+        );
+    }
+    only_the_arms_moved(&sk, &before, &pose, "carrying a narrow case");
+    let report = pose.report.carry.as_ref().expect("the report of the carry");
+    println!(
+        "the narrow case: wrists at {:?}, misses {:?}",
+        report.hands_at, report.hands_miss_m
+    );
+    for miss in &report.hands_miss_m {
+        assert!(*miss <= 0.01, "a wrist under the case: {report:?}");
+    }
+    // How tall a narrow body still is: the hands reach its bottom from under only while it
+    // is low enough at the hand point's height. A box 60 cm tall is 14 cm beyond the
+    // mannequin's arms, and `hands_miss_m` says so.
+    let mut pose = before.clone();
+    assert!(sk.carries(
+        &mut pose,
+        &carried(CarryStyle::TwoHands, [0.05, 0.3, 0.2], 0.2),
+        1.0,
+        &standing()
+    ));
+    let report = pose.report.carry.as_ref().expect("the report of the carry");
+    println!(
+        "a narrow box 60 cm tall, from under: misses {:?}",
+        report.hands_miss_m
+    );
+    for miss in &report.hands_miss_m {
+        near(*miss, 0.14, 0.02, "the miss under a narrow box 60 cm tall");
+    }
+    let mut reached = 0.0;
+    for step in 1..=40 {
+        let h = step as f32 * 0.01;
+        let mut pose = before.clone();
+        sk.carries(
+            &mut pose,
+            &carried(CarryStyle::TwoHands, [0.05, h, 0.12], 0.12),
+            1.0,
+            &standing(),
+        );
+        let short = pose
+            .report
+            .carry
+            .as_ref()
+            .is_none_or(|r| r.hands_miss_m.iter().any(|m| *m > 1.0e-4));
+        if short {
+            break;
+        }
+        reached = h;
+    }
+    println!(
+        "the hands reach under a narrow body up to {:.0} cm tall",
+        reached * 200.0
+    );
+    assert!(
+        (0.06..=0.12).contains(&reached),
+        "the tallest narrow body held from under: {reached}"
+    );
+    // A body shallower than the wrists are put ahead of its near face (twice their distance
+    // ahead): they stop at its far face, not beyond it.
+    let mut pose = before.clone();
+    assert!(sk.carries(
+        &mut pose,
+        &carried(CarryStyle::TwoHands, [w, h, 0.01], 0.01),
+        1.0,
+        &standing()
+    ));
+    let far_z = -(RADIUS_M + HOLD_AHEAD_M as f32 + 0.01) - 0.01;
+    for side in ["l", "r"] {
+        let wrist = joint_at(&sk, &pose, &format!("hand_{side}"));
+        assert!(
+            wrist.z >= far_z - 0.01,
+            "the {side} wrist is not beyond the far face: {wrist:?} against {far_z}"
+        );
+    }
 }
 
 #[test]
@@ -248,8 +433,9 @@ fn the_legs_keep_their_walk_while_the_arms_carry() {
     let mut state = LocomotionState::default();
     let mut left_before = Vec::new();
     let mut wrists = Vec::new();
+    let mut misses = Vec::new();
     // Two seconds of walking: the legs play their clip to the bit, the wrists stay on the
-    // crate while the body bobs.
+    // crate's sides while the body bobs.
     for frame in 0..120 {
         let drawn = state.step(&set, &sk, &walking, 1.0 / 60.0).drawn;
         let mut carried = drawn.clone();
@@ -259,7 +445,13 @@ fn the_legs_keep_their_walk_while_the_arms_carry() {
         );
         only_the_arms_moved(&sk, &drawn, &carried, &format!("walking, frame {frame}"));
         left_before.push(joint_at(&sk, &drawn, "foot_l"));
-        wrists.push(joint_at(&sk, &carried, "hand_l").z);
+        wrists.push(joint_at(&sk, &carried, "hand_l"));
+        let report = carried
+            .report
+            .carry
+            .as_ref()
+            .expect("the report of the carry");
+        misses.push(report.hands_miss_m.iter().copied().fold(0.0, f32::max));
     }
     // The walk really walked: the left foot swung back and forth over the clip's stride.
     let (low, high) = left_before
@@ -272,13 +464,15 @@ fn the_legs_keep_their_walk_while_the_arms_carry() {
         high - low
     );
     assert!(high - low > 0.3, "the left foot's stride: {}", high - low);
-    let face_z = -(RADIUS_M + HOLD_AHEAD_M as f32);
-    for z in &wrists {
-        near(
-            *z,
-            face_z,
+    let [x, y, z] = crate_grip();
+    let worst = misses.iter().copied().fold(0.0, f32::max);
+    println!("the worst miss over the walk: {worst}");
+    for wrist in &wrists {
+        near_at(
+            *wrist,
+            [-x, y, z],
             0.02,
-            "the left wrist on the crate while walking",
+            "the left wrist on the crate's side while walking",
         );
     }
 }
@@ -350,17 +544,19 @@ fn a_body_out_of_reach_stops_the_wrists_where_the_bones_end_and_says_how_far() {
     finite(&sk, &pose, "a body out of reach");
     let report = pose.report.carry.as_ref().expect("the report");
     assert_eq!(report.hands_miss_m.len(), 2, "{report:?}");
+    let [x, y, z] = crate_grip();
     for (side, miss) in ["l", "r"].iter().zip(&report.hands_miss_m) {
         let shoulder = joint_at(&sk, &before, &format!("upperarm_{side}"));
         let elbow = joint_at(&sk, &before, &format!("lowerarm_{side}"));
         let wrist = joint_at(&sk, &before, &format!("hand_{side}"));
         let bones = (shoulder - elbow).length() + (elbow - wrist).length();
         let reach = gamecraft_render::seated::REACH_SHARE * bones;
-        // Each wrist is asked onto the near face of the crate: 3 m ahead.
+        // Each wrist is asked onto a side face of the crate: 3 m ahead, its bottom at the
+        // hand point's height.
         let asked = Vec3::new(
-            if *side == "l" { -0.3 } else { 0.3 },
-            HEIGHT_M - PALM_M,
-            -3.0,
+            if *side == "l" { -x } else { x },
+            y,
+            z + (RADIUS_M + HOLD_AHEAD_M as f32) - 3.0,
         );
         let want = (asked - shoulder).length() - reach;
         near(*miss, want, 2.0e-3, &format!("the {side} wrist's miss"));
@@ -423,17 +619,29 @@ fn the_box_mannequin_carries_too_and_the_numbers_are_sane() {
     assert!(sk.carries(&mut pose, &a_crate(CarryStyle::TwoHands), 1.0, &standing()));
     finite(&sk, &pose, "the box mannequin's carry");
     only_the_arms_moved(&sk, &before, &pose, "the box mannequin's carry");
-    let face_z = -(RADIUS_M + HOLD_AHEAD_M as f32);
+    let [x, y, z] = crate_grip();
     near_at(
         joint_at(&sk, &pose, "hand_l"),
-        [-0.3, HEIGHT_M - PALM_M, face_z],
+        [-x, y, z],
         0.01,
         "the box mannequin's left wrist",
     );
-    // The constants: a grip no narrower than a fist and no wider than the shoulders, a
-    // palm's length, a fade of a fifth of a second.
+    // A rig without fingers: the palm is taken to face the body's inside at rest, and is
+    // turned to the crate's side.
+    let palm = palm_normal(&sk, &pose.palette(&sk), "r");
+    near_at(
+        palm,
+        [-1.0, 0.0, 0.0],
+        0.02,
+        "the box mannequin's right palm",
+    );
+    // The constants: a body narrower than a fist on each side is held from under, the hands
+    // a third of the way up its sides and a few centimetres ahead of its near face, a palm's
+    // length for the one hand, a fade of a fifth of a second.
     assert!((0.05..=0.12).contains(&GRIP_MIN_ASIDE_M));
-    assert!((0.25..=0.45).contains(&GRIP_MAX_ASIDE_M));
+    assert!((0.25..=0.45).contains(&GRIP_HEIGHT_SHARE));
+    assert!((0.02..=0.08).contains(&GRIP_FORWARD_M));
+    assert!((0.01..=0.04).contains(&GRIP_OFF_M));
     assert!((0.02..=0.08).contains(&PALM_M));
     near(FADE_S, 0.2, 1.0e-6, "the fade");
 }

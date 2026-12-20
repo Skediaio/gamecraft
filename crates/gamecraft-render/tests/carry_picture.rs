@@ -3,12 +3,15 @@
 //! and fails with `GAMECRAFT_REQUIRE_GPU=1`. The mannequin takes a crate while a simulation
 //! plays (`body.pick_up`), walks, and every frame is drawn as the window draws it: what the
 //! simulation has of the body, and of the carry, handed to the renderer
-//! ([`gamecraft_render::rig::BodyMotion`]). In the picture each wrist is on the crate's near
-//! face, where the simulation put it; the legs are the walk's; and a picture drawn with
-//! nothing said of the carry (the arms swing as before) is another picture. The stills are
-//! `carry-walk-side.png`, `carry-walk-front.png` and, with nothing said of the carry,
-//! `carry-walk-empty-arms.png`, and `carry-lantern.png` of a lantern carried in one hand,
-//! written under `GAMECRAFT_OUT_DIR/carrypose/` when a folder is named.
+//! ([`gamecraft_render::rig::BodyMotion`]). In the picture each wrist is on one of the
+//! crate's side faces, where the simulation put it, the palms facing each other; the legs are
+//! the walk's; and a picture drawn with nothing said of the carry (the arms swing as before)
+//! is another picture. A narrow case is carried from under, both palms up under its bottom.
+//! The stills are `carry-walk-side.png`, `carry-walk-front.png`, `carry-walk-three-quarter.png`
+//! and, with nothing said of the carry, `carry-walk-empty-arms.png`; `carry-narrow-side.png`
+//! and `carry-narrow-three-quarter.png` of the narrow case; and `carry-lantern.png` of a
+//! lantern carried in one hand; written under `GAMECRAFT_OUT_DIR/carrygrip/` when a folder
+//! is named.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,8 +23,11 @@
 mod common;
 
 use common::skinned::{BODY, add, body, body_problems, differing, flat, gpu};
+use common::{fingers_dir, palm_normal};
 use gamecraft_engine::Session;
-use gamecraft_render::carry::PALM_M;
+use gamecraft_render::carry::{
+    GRIP_FORWARD_M, GRIP_HEIGHT_SHARE, GRIP_MIN_ASIDE_M, GRIP_OFF_M, PALM_M,
+};
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::Skeleton;
 use gamecraft_render::rig::BodyMotion;
@@ -43,8 +49,8 @@ fn run(s: &mut Session, command: &str, params: Value) -> Value {
         .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
 }
 
-/// A flat field with the mannequin at the origin facing north, a `throw` block on it, and a
-/// crate of 0.6 m and 16 kg in its reach.
+/// A flat field with the mannequin at the origin facing north, a `throw` block on it, and
+/// a crate of 0.6 m and 16 kg in its reach.
 fn field() -> (World, gamecraft_world::HeightField, EntityId, EntityId) {
     let (mut world, hf) = flat();
     let carrier = add(&mut world, "Carrier", BODY, true, [0.0; 3]);
@@ -72,6 +78,37 @@ fn field() -> (World, gamecraft_world::HeightField, EntityId, EntityId) {
         })
         .unwrap();
     (world, hf, carrier, crate_id)
+}
+
+/// The same field with a narrow case instead of the crate: 12 cm square and 24 cm deep, 6 kg,
+/// too heavy for one hand and too narrow for its sides.
+fn narrow_field() -> (World, gamecraft_world::HeightField, EntityId, EntityId) {
+    let (mut world, hf) = flat();
+    let carrier = add(&mut world, "Carrier", BODY, true, [0.0; 3]);
+    world
+        .entity_mut(carrier)
+        .unwrap()
+        .set_component(Component::Character(Character {
+            throw: Some(Throw::default()),
+            ..Character::default()
+        }));
+    let case = world
+        .add_entity(EntityDraft {
+            name: "Case".into(),
+            position: [0.05, 0.0, -0.6],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [0.12, 0.12, 0.24],
+                    color: [0.2, 0.35, 0.6],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(6.0)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf, carrier, case)
 }
 
 /// What the simulation has of the character's body, as a host hands it over for a picture:
@@ -110,7 +147,7 @@ fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64, name: Option<&str>)
         })
         .unwrap();
     if let (Some(dir), Some(name)) = (std::env::var_os("GAMECRAFT_OUT_DIR"), name) {
-        let dir = std::path::PathBuf::from(dir).join("carrypose");
+        let dir = std::path::PathBuf::from(dir).join("carrygrip");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         std::fs::write(
@@ -157,20 +194,86 @@ fn front(at: [f64; 3]) -> Camera {
     }
 }
 
-#[test]
-fn a_character_walking_with_a_held_box_shows_its_hands_on_it() {
-    let Some((_gpu, mut r)) = gpu() else {
-        return;
-    };
+/// Walks `frames` ticks, a frame each, drawn as the window draws it with what is carried;
+/// the time the pictures are taken at.
+fn walk(
+    s: &mut Session,
+    r: &mut WorldRenderer,
+    hf: &gamecraft_world::HeightField,
+    carrier: EntityId,
+    frames: usize,
+) -> f64 {
+    run(s, "sim.input", json!({"entity": "Carrier", "forward": 1}));
+    let mut time_s = 0.0;
+    for _ in 0..frames {
+        run(s, "sim.step", json!({"ticks": 1}));
+        time_s += DT;
+        let world = s.current_world();
+        assert_eq!(r.sync(world, Some(hf)), body_problems());
+        r.set_bodies(
+            [(carrier, motion(s.live().unwrap(), world, carrier, true))]
+                .into_iter()
+                .collect(),
+        );
+    }
+    time_s
+}
+
+/// The skeleton of the engine's mannequin, once its bytes are read.
+fn mannequin() -> Skeleton {
     let bytes = body();
     let data: ModelData = model::parse(&bytes, &|_: &str| None).expect("the mannequin reads");
-    let sk = data
-        .rig
+    data.rig
         .as_ref()
         .expect("the mannequin is a rig")
         .skeleton
-        .clone();
-    r.provide_asset(BODY, bytes);
+        .clone()
+}
+
+/// Says of the posed character that each wrist is within 3 cm of where it is asked, left
+/// first, that its palms face as asked and its fingers point forward.
+fn grip_is(
+    r: &WorldRenderer,
+    id: EntityId,
+    sk: &Skeleton,
+    asked: [[f32; 3]; 2],
+    palms: [[f32; 3]; 2],
+    what: &str,
+) {
+    let palette: Vec<Mat4> = r.character_palette(id).expect("the body is posed").to_vec();
+    for (i, side) in ["l", "r"].iter().enumerate() {
+        let joint = sk
+            .joint(&format!("hand_{side}"))
+            .expect("the mannequin has the joint");
+        let bind = sk.rig.rest_space()[sk.joints[joint].node].transform_point3(Vec3::ZERO);
+        let wrist = palette[joint].transform_point3(bind);
+        let miss = (wrist - Vec3::from(asked[i])).length();
+        assert!(
+            miss <= 0.03,
+            "{what}: the {side} wrist: {wrist:?} against {:?} ({miss})",
+            asked[i]
+        );
+        let palm = palm_normal(sk, &palette, side);
+        let fingers = fingers_dir(sk, &palette, side);
+        let turned = (palm - Vec3::from(palms[i])).length();
+        let pointing = (fingers - Vec3::NEG_Z).length();
+        println!(
+            "{what}: the {side} wrist at {wrist:?}, {miss} from where it is asked; its palm faces {palm:?}, its fingers point {fingers:?}"
+        );
+        assert!(
+            turned <= 0.03 && pointing <= 0.03,
+            "{what}: the {side} hand is turned {palm:?}, its fingers {fingers:?}"
+        );
+    }
+}
+
+#[test]
+fn a_character_walking_with_a_held_box_grips_its_sides() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let sk = mannequin();
+    r.provide_asset(BODY, body());
     let (world, hf, carrier, crate_id) = field();
     let mut s = Session::new(world);
     run(&mut s, "sim.start", json!({}));
@@ -180,24 +283,7 @@ fn a_character_walking_with_a_held_box_shows_its_hands_on_it() {
         "body.pick_up",
         json!({"entity": "Crate", "by": "Carrier"}),
     );
-    run(
-        &mut s,
-        "sim.input",
-        json!({"entity": "Carrier", "forward": 1}),
-    );
-    // Walk, a tick a frame, drawn as the window draws it.
-    let mut time_s = 0.0;
-    for _ in 0..FRAMES {
-        run(&mut s, "sim.step", json!({"ticks": 1}));
-        time_s += DT;
-        let world = s.current_world();
-        assert_eq!(r.sync(world, Some(&hf)), body_problems());
-        r.set_bodies(
-            [(carrier, motion(s.live().unwrap(), world, carrier, true))]
-                .into_iter()
-                .collect(),
-        );
-    }
+    let time_s = walk(&mut s, &mut r, &hf, carrier, FRAMES);
     let world = s.current_world();
     let sim = s.live().unwrap();
     let at = world.entity(carrier).unwrap().position;
@@ -217,24 +303,20 @@ fn a_character_walking_with_a_held_box_shows_its_hands_on_it() {
     // From the side.
     let side_view = still(&mut r, side(at), time_s, Some("carry-walk-side.png"));
     assert!(side_view.problems.is_empty(), "{:?}", side_view.problems);
-    // Each wrist on the crate's near face where the simulation put it: a palm under its
-    // centre, as far apart as the crate is wide.
-    let wrists = joints_at(&r, carrier, &sk, &["hand_l", "hand_r"]);
-    let face_z = carry.point[2] + carry.half[2];
-    for (i, wrist) in wrists.iter().enumerate() {
-        let side = if i == 0 { -1.0 } else { 1.0 };
-        let asked = Vec3::new(
-            side * carry.half[0] as f32,
-            carry.point[1] as f32 - PALM_M,
-            face_z as f32,
-        );
-        let miss = (*wrist - asked).length();
-        assert!(
-            miss <= 0.03,
-            "the {} wrist is on the crate: {wrist:?} against {asked:?} ({miss})",
-            if i == 0 { "left" } else { "right" }
-        );
-    }
+    // Each wrist on a side face of the crate where the simulation put it: a third of the
+    // way up from its bottom, a little ahead of its near face, the palm off the face; the
+    // palms face each other across the crate, the fingers forward.
+    let x = carry.half[0] as f32 + GRIP_OFF_M;
+    let y = carry.point[1] as f32 - carry.half[1] as f32 * (1.0 - 2.0 * GRIP_HEIGHT_SHARE);
+    let z = carry.point[2] as f32 + carry.half[2] as f32 - GRIP_FORWARD_M;
+    grip_is(
+        &r,
+        carrier,
+        &sk,
+        [[-x, y, z], [x, y, z]],
+        [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+        "carrying the crate",
+    );
     // The crate is drawn where the simulation has it: in the character's frame, ahead of it.
     let crate_at = world.entity(crate_id).unwrap().position;
     let ahead = at[2] - crate_at[2];
@@ -243,12 +325,20 @@ fn a_character_walking_with_a_held_box_shows_its_hands_on_it() {
         "the crate hangs ahead of the carrier: {crate_at:?} against {at:?}"
     );
 
-    // From the front, the same tick.
+    // From the front and from the front's left, the same tick.
     let front_view = still(&mut r, front(at), time_s, Some("carry-walk-front.png"));
     assert!(front_view.problems.is_empty(), "{:?}", front_view.problems);
+    let quarter = still(
+        &mut r,
+        three_quarter(at),
+        time_s,
+        Some("carry-walk-three-quarter.png"),
+    );
+    assert!(quarter.problems.is_empty(), "{:?}", quarter.problems);
 
     // The same walk with nothing said of the carry, half a second on (the time the blend
     // out takes): the arms swing as they did before, and that is another picture.
+    let wrists = joints_at(&r, carrier, &sk, &["hand_l", "hand_r"]);
     r.set_bodies(
         [(carrier, motion(sim, world, carrier, false))]
             .into_iter()
@@ -273,6 +363,76 @@ fn a_character_walking_with_a_held_box_shows_its_hands_on_it() {
     assert!(pixels > 300, "the carry is in the picture: {pixels} pixels");
 }
 
+/// A case too narrow for its sides (12 cm) is carried from under its near lower edge: both
+/// wrists under its bottom a fist apart, the palms up, the fingers forward, while its
+/// carrier walks. Stills `carry-narrow-side.png` and `carry-narrow-three-quarter.png`.
+#[test]
+fn a_narrow_case_is_carried_from_under() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let sk = mannequin();
+    r.provide_asset(BODY, body());
+    let (world, hf, carrier, case) = narrow_field();
+    let mut s = Session::new(world);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    run(
+        &mut s,
+        "body.pick_up",
+        json!({"entity": "Case", "by": "Carrier"}),
+    );
+    let time_s = walk(&mut s, &mut r, &hf, carrier, FRAMES);
+    let world = s.current_world();
+    let sim = s.live().unwrap();
+    let at = world.entity(carrier).unwrap().position;
+    let carry = sim.carry(carrier).expect("it carries the case");
+    assert_eq!(carry.body, case);
+    assert_eq!(
+        carry.style,
+        CarryStyle::TwoHands,
+        "6 kg is too heavy for one hand"
+    );
+    assert!(
+        (carry.half[0] as f32) < GRIP_MIN_ASIDE_M,
+        "the case is too narrow for its sides: {:?}",
+        carry.half
+    );
+    let side_view = still(&mut r, side(at), time_s, Some("carry-narrow-side.png"));
+    assert!(side_view.problems.is_empty(), "{:?}", side_view.problems);
+    // Each wrist under the case's bottom, a fist apart from the other, a little ahead of its
+    // near face, the palm up under it, the fingers forward.
+    let x = GRIP_MIN_ASIDE_M;
+    let y = carry.point[1] as f32 - carry.half[1] as f32 - GRIP_OFF_M;
+    let z = carry.point[2] as f32 + carry.half[2] as f32 - GRIP_FORWARD_M;
+    grip_is(
+        &r,
+        carrier,
+        &sk,
+        [[-x, y, z], [x, y, z]],
+        [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        "carrying the narrow case",
+    );
+    let quarter = still(
+        &mut r,
+        three_quarter(at),
+        time_s,
+        Some("carry-narrow-three-quarter.png"),
+    );
+    assert!(quarter.problems.is_empty(), "{:?}", quarter.problems);
+    // With nothing said of the carry, the arms swing: another picture.
+    r.set_bodies(
+        [(carrier, motion(sim, world, carrier, false))]
+            .into_iter()
+            .collect(),
+    );
+    let empty = still(&mut r, side(at), time_s + 0.5, None);
+    assert!(empty.problems.is_empty(), "{:?}", empty.problems);
+    let pixels = differing(&side_view, &empty);
+    println!("the carry under the case moves {pixels} pixels of the side view");
+    assert!(pixels > 300, "the carry is in the picture: {pixels} pixels");
+}
+
 /// The motivating case: a lantern (a light, small body that says nothing) is carried in the
 /// left hand, over its shoulder, and the right arm is the stance's. A still,
 /// `carry-lantern.png`.
@@ -281,15 +441,8 @@ fn a_lantern_is_carried_in_the_left_hand_over_its_shoulder() {
     let Some((_gpu, mut r)) = gpu() else {
         return;
     };
-    let bytes = body();
-    let data: ModelData = model::parse(&bytes, &|_: &str| None).expect("the mannequin reads");
-    let sk = data
-        .rig
-        .as_ref()
-        .expect("the mannequin is a rig")
-        .skeleton
-        .clone();
-    r.provide_asset(BODY, bytes);
+    let sk = mannequin();
+    r.provide_asset(BODY, body());
     let (mut world, hf) = flat();
     let carrier = add(&mut world, "Carrier", BODY, true, [0.0; 3]);
     world
@@ -342,7 +495,7 @@ fn a_lantern_is_carried_in_the_left_hand_over_its_shoulder() {
             .into_iter()
             .collect(),
     );
-    let empty = still(&mut r, three_quarter(), time_s, None);
+    let empty = still(&mut r, three_quarter([0.0; 3]), time_s, None);
     assert!(empty.problems.is_empty(), "{:?}", empty.problems);
     let before: Vec<Mat4> = r
         .character_palette(carrier)
@@ -354,7 +507,12 @@ fn a_lantern_is_carried_in_the_left_hand_over_its_shoulder() {
             .into_iter()
             .collect(),
     );
-    let held = still(&mut r, three_quarter(), time_s, Some("carry-lantern.png"));
+    let held = still(
+        &mut r,
+        three_quarter([0.0; 3]),
+        time_s,
+        Some("carry-lantern.png"),
+    );
     assert!(held.problems.is_empty(), "{:?}", held.problems);
     let left = joints_at(&r, carrier, &sk, &["hand_l"])[0];
     // Over the near shoulder of the ball: halfway up its near side, a palm's length out.
@@ -406,11 +564,11 @@ fn a_lantern_is_carried_in_the_left_hand_over_its_shoulder() {
     );
 }
 
-/// A view from the front's left, a little above, of a character standing at the origin.
-fn three_quarter() -> Camera {
+/// A view from the front's left, a little above, of a character at `at`.
+fn three_quarter(at: [f64; 3]) -> Camera {
     Camera {
-        position: [-2.2, 1.6, -3.0],
-        target: [0.0, 1.15, -0.25],
+        position: [at[0] - 2.2, 1.6, at[2] - 3.0],
+        target: [at[0], 1.15, at[2] - 0.25],
         fov_y_deg: 38.0,
     }
 }

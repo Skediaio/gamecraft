@@ -108,10 +108,10 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "body_marks", 165),
     gpu("gamecraft-render", "cables", 75),
     gpu("gamecraft-render", "cameras", 55),
-    // Measured 2026-12-19 on the build server's software adapter: 86 s for two renderers made
-    // for stills, 150 syncs with the mannequin uploaded and four stills of 960x540, times the
-    // 1.7 of the hosted runners.
-    gpu("gamecraft-render", "carry_picture", 146),
+    // Measured 2026-12-20 on the build server's software adapter: 127 s for three renderers
+    // made for stills, 182 syncs with the mannequin uploaded and eight stills of 960x540,
+    // times the 1.7 of the hosted runners.
+    gpu("gamecraft-render", "carry_picture", 215),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
     gpu("gamecraft-render", "decals", 195),

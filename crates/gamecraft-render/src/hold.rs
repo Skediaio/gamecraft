@@ -402,7 +402,7 @@ fn rigid(m: Mat4) -> Mat4 {
 }
 
 /// The turn of `q` about the unit `axis` (its swing taken out), the identity when it has none.
-fn twist_about(q: Quat, axis: Vec3) -> Quat {
+pub(crate) fn twist_about(q: Quat, axis: Vec3) -> Quat {
     let along = axis * axis.dot(Vec3::new(q.x, q.y, q.z));
     let twist = Quat::from_xyzw(along.x, along.y, along.z, q.w);
     if twist.length_squared() > 1e-9 && twist.is_finite() {
