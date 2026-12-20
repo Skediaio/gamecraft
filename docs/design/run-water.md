@@ -1,0 +1,340 @@
+# Water that runs
+
+Where water goes that is put on the ground: by a source, by the rain or by a command. It runs
+downhill over the height field, gathers in puddles and ponds, soaks into the ground and dries,
+and wets the ground, which changes what a tyre finds there (`surfaces`) and how soft ground
+gives way. Status: built 2026-12-20 (roadmap item 12, Spoilbank, step 3). Decisions in
+`decisions.md` (*Water that runs is a layer of cells over the height field, stepped as storage
+cells*, *Rain ponds where the ground cannot take it, and a running world's document keeps no
+puddle*).
+
+It is not the water of `water.md`: that is a surface at a level, placed by hand over an
+outline or along a course, and it never moves. This is the water nobody placed. The two meet
+where a puddle runs into a lake (*Lakes, rivers and the sea*).
+
+## The recipe
+
+A **source** is an entity with a `runoff_source` component. Water comes out of it onto the
+ground under the entity, wherever the entity stands (a spring at the foot of a face, a pipe, a
+tank that leaks as it drives).
+
+```json
+{"type": "runoff_source", "rate_m3_per_s": 20.0}
+```
+
+- `rate_m3_per_s`: how much water comes out, cubic metres a second, above 0 and at most
+  [`RUNOFF_SOURCE_RATE_MAX_M3_PER_S`]. A fire hose gives 0.05, a tank truck emptying 1, a burst
+  main 5.
+
+The layer's own numbers are a section of the document, written only where the world sets them:
+
+```json
+"runoff": {
+  "cell_m": 4,
+  "rain_m_per_s": 0.00002,
+  "evaporation_mps": 0.00005,
+  "soil_store_m": 0.02,
+  "cells": [{"cell": [12, -3], "depth_m": 0.05, "wetness": 0.8}]
+}
+```
+
+- `cell_m`: the side of a cell of the layer, metres, [`RUNOFF_CELL_MIN_M`] to
+  [`RUNOFF_CELL_MAX_M`]. Default 4 ([`RUNOFF_CELL_DEFAULT_M`]).
+- `rain_m_per_s`: how deep the rain falls per second at `rain` 1, metres. Default
+  [`RAIN_M_PER_S_DEFAULT`] (7.2 cm an hour: a heavy shower). `rain` 0.2 is a fifth of it.
+- `evaporation_mps`: how fast standing water dries into the air, metres a second, while it does
+  not rain. Default [`EVAPORATION_MPS_DEFAULT`]: a puddle 5 cm deep is gone in seventeen
+  minutes. The engine's clock is the game's, not the weather's: real evaporation is millimetres
+  a day.
+- `soil_store_m`: how much water, in metres of depth, the ground under a cell takes before it
+  is soaked. Default [`SOIL_STORE_M_DEFAULT`] (2 cm).
+- `cells`: the water standing on the ground and how soaked it is, as a run leaves it when
+  `sim.stop` keeps the result, or as `water.pour` writes it on a document. A running world's
+  document keeps none (*What the document keeps*).
+
+`runoff.set {cell_m?, rain_m_per_s?, evaporation_mps?, soil_store_m?}` sets the numbers,
+`water.pour {at, volume_m3}` puts a volume on the ground at a point, `water.source {at,
+rate_m3_per_s, name?}` places a source, and `query.water_depth {points}` asks what stands
+there (*Asking*). `entity.add` and `entity.set_component` take the component as given; a
+source stops with `entity.remove` or `entity.remove_component {type: "runoff_source"}`.
+
+How wet a cell makes the ground of a material is in the world's `surfaces` table, with the
+grip (`surface.set`): `soak_mps`, how fast the material takes water once soaked, and
+`manning_n`, its roughness to a sheet of water (*Grip and footing*).
+
+## The model
+
+A **height field of cells**: the ground is a raster of square cells, [`RUNOFF_CELL_DEFAULT_M`]
+to a side, counted from the origin as the ruts' cells are (`deformation.md`'s rule:
+`floor(x / cell_m)`), over the terrain's square and nowhere else. A cell holds a volume of
+water standing on the ground at its centre, and a wetness: how full the store of the soil under
+it is. Water moves between neighbours because the **water surface** (ground plus water) of one
+cell is higher than its neighbour's.
+
+Three families of model were considered, all from the public literature:
+
+- **The shallow-water equations** (Saint-Venant 1871; Barré de Saint-Venant, *Théorie du
+  mouvement non permanent des eaux*, 1871): depth and a two-dimensional velocity per cell.
+  They give waves, and they need a velocity state, a CFL time step and a scheme that copes with
+  wet and dry cells. A game needs none of that here: a puddle has no waves worth a state, and
+  the water that runs over a quarry is thin and slow.
+- **Virtual pipes** (Šťava, Beneš, Brisbin and Křivánek, *Interactive Terrain Modeling Using
+  Hydraulic Erosion*, SCA 2008): cells are vessels joined by pipes, and each pipe carries a flux
+  that changes with the head difference and keeps its momentum from step to step. The flux is a
+  second state per pipe, doubled in each direction, and its momentum needs a relaxation factor
+  the scene sets.
+- **Storage cells** (Bates and De Roo, *A simple raster-based model for flood inundation
+  simulation*, Journal of Hydrology 236, 2000): the diffusive-wave form of the shallow-water
+  equations. A cell holds a depth only; the flow to a neighbour follows from the difference of
+  the two water surfaces through a uniform-flow law, with no flux state. Horritt and Bates
+  (*Effects of spatial resolution on a raster based model of flood flow*, Journal of Hydrology
+  253, 2001) let no cell give more than half of what would level it with its neighbour, which
+  makes the scheme stable at any step.
+
+The storage cells are the choice. The state is one volume per cell, the flux is a function of
+the state alone (so a replay that ends on the same cells ends on the same hash, whatever road
+it took), every transfer is computed once and taken from one cell and given to the other (so
+water is conserved by construction), and the half-that-levels limit makes it unconditionally
+stable without a CFL step. What is lost is inertia: a puddle settles rather than slops, which
+is what standing water on a quarry floor does.
+
+The uniform-flow law is Manning's (Manning, *On the flow of water in open channels and pipes*,
+1891), as the storage-cell model uses it: a sheet `h` deep on a slope `S` runs at
+`(1/n) h^(5/3) sqrt(S)` per metre of width, with `n` the roughness. This engine takes
+`h^(3/2)` for `h^(5/3)`: a power is not exact where `sqrt` is, and the last bits of a
+transcendental power differ by platform (`architecture.md`, *Determinism*). The two agree at
+[`MANNING_REFERENCE_M`], 5 cm, and differ by `(5 cm / h)^(1/6)` elsewhere: at a millimetre the
+sheet runs twice as fast as Manning says, at half a metre half as fast. Within the roughness,
+which is data, that is the same law at another depth scale.
+
+## The step
+
+The layer steps every [`RUNOFF_STEP_TICKS`] ticks (20 times a second), in one pass, in this
+order:
+
+1. **Sources.** Every entity with a `runoff_source`, in id order, gives `rate_m3_per_s` times
+   the step to the cell under its position. A source over a lake, a river or off the terrain
+   gives to the lake or to nothing (*Lakes, rivers and the sea*).
+2. **Rain.** *Rain.*
+3. **Flow.** Every cell the layer holds, in the order of its index `[ix, iz]`, gives to the
+   cell east of it and then to the cell north of it, in place (what a cell received from the
+   west and the south is already in it when it gives).
+4. **Soak and dry.** Every cell, in the same order: the ground under standing water takes some,
+   the store keeps it or it drains; standing water and soaked ground dry.
+5. Cells left with neither water nor wetness leave the layer.
+
+All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
+
+**The flow.** A cell `A` with `volume_A` of water over ground `ground_A`, and its neighbour
+`B` in the direction of the edge, known or dry:
+
+- `depth_A = volume_A / area`, `head_A = ground_A + depth_A`. For `B` held by the layer the
+  same; for `B` on the terrain and dry `head_B = ground_B`; for `B` off the terrain or under a
+  water, `head_B = ground_A` (the edge is a lip the water runs over, with no ground of its own).
+- Nothing flows when `depth_A` is not above 0, when `head_A - head_B` is not above 0, or when
+  the mean depth `(depth_A + depth_B) / 2` is under [`FILM_M`]: a film 2 mm deep is held by the
+  ground and only soaks or dries.
+- Otherwise `Q = cell_m * C * h * sqrt(h * (head_A - head_B) / cell_m)` cubic metres a second,
+  with `h` the mean depth, `C = CHEZY_PER_MANNING / manning_n` of the ground under `A`
+  (`CHEZY_PER_MANNING` is `MANNING_REFERENCE_M^(1/6)`, 0.607 0: Chézy's coefficient of a sheet
+  5 cm deep of Manning's `n`, as `C = h^(1/6) / n`), and over the step
+  `V = Q * dt`, never more than half of what would level the two (`(head_A - head_B) / 2 *
+  area`) and never more than `A` holds.
+- `A` loses `V`. `B` gains it, or, off the terrain or under a water, it is **spilled**: the
+  ledger counts it and the water is gone.
+
+**Soak and dry.** The ground under a cell takes water at the rate `K_s * (1 + (1 - wetness))`,
+`K_s` the material's `soak_mps`: a dry soil sucks, a soaked one only conducts (Green and Ampt,
+*Studies on soil physics, 1: The flow of air and water through soils*, Journal of Agricultural
+Science 4, 1911, have the rate fall as the ground wets; Horton, *An approach toward a physical
+interpretation of infiltration-capacity*, 1940, has it tend to a final value). Of what it takes, the
+store keeps up to `soil_store_m * area * (1 - wetness)`, which raises the wetness; the rest
+**percolates** away and is gone. Asphalt, concrete and ice take nothing (`soak_mps` 0). While
+it does not rain, standing water **evaporates** at `evaporation_mps * area * dt`, and a cell's
+wetness dries towards the rain's own wetness at the environment's `drying_rate_per_s`, as the
+whole ground's does (`vehicle-dynamics.md`, *Step 2*); what leaves the store is counted as
+evaporated.
+
+**The ledger.** The layer counts, in cubic metres: `in_m3` all it was given (sources, pours,
+rain), `soaked_m3` what went into the ground, `percolated_m3`, `evaporated_m3` and
+`spilled_m3` what left, and `refused_m3` what a source or the rain offered past the cap and it
+did not take. At any tick:
+
+```
+in_m3 = on_grid_m3 + in_soil_m3 + percolated_m3 + evaporated_m3 + spilled_m3
+```
+
+with `on_grid_m3` the sum of the cells' volumes and `in_soil_m3` the sum of
+`wetness * soil_store_m * area`, to within the rounding of the sums (`tests`: one part in
+10^9). The ledger is not hashed: it is the past, and two runs that end on the same water are the
+same state.
+
+## The grid and its caps
+
+- **Cells:** at most [`RUNOFF_CELLS_MAX`] (32 768: a square of 724 m at 4 m, 1.4 km at 8 m).
+  Past it a new cell is refused: a pour is an error that says so, a source's or the rain's water
+  is counted in `refused_m3` and not given. A cell that dries whole makes room again. The cap is
+  the bound on the work: a step is at most `RUNOFF_CELLS_MAX` cells, each with two edges, a
+  soak and a dry.
+- **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*).
+- **Sources:** entities, so at most `MAX_ENTITIES`, each one lookup a step.
+- **The cell size:** data, 1 to 64 m. The work grows with the square of the resolution, and a
+  pack chooses it: 4 m for a site, 8 for a valley. The cells of a document that are kept are
+  re-gridded when `runoff.set` changes the size, each into the cell that holds its centre; a
+  running layer the same way.
+
+The layer exists only where there is a terrain; a world without one has no runoff, and a pour
+is refused.
+
+## Rain
+
+The rain is the environment's `rain` (0 to 1) and it does what it always did: the ground's
+wetness follows it over time, and a tyre's grip reads that (`vehicle-dynamics.md`, *Step 2*).
+Every world made before this layer behaves as it did, to the bit: the rain makes no puddle until
+the ground cannot take it.
+
+**The ground cannot take the rain** when the rain falls faster than the ground under it takes
+water, `rain * rain_m_per_s > soak_mps * (1 + (1 - ground_wetness))`: Horton's infiltration
+excess. Sand takes any shower; asphalt takes none, so any rain at all ponds on a road; loam
+takes a shower once it is wet. On a cell where it holds, the rain ponds: the cell enters the
+layer with the rain of the whole sweep on it.
+
+**The sweep.** The terrain has too many cells to visit each step, and under a long shower all
+of them pond. So the rain visits at most `RAIN_VISITS_PER_STEP` cells a step, in the order of
+Halton's sequence (Halton, *On the efficiency of certain quasi-random sequences of points in
+evaluating multi-dimensional integrals*, Numerische Mathematik 2, 1960) in bases 2 and 3 over
+the terrain's square: a low-discrepancy order that scatters the visits evenly over the terrain
+within a sweep, with no state (the nth point is a function of n, and n is the step), no table
+and no random draw. A visit gives the rain of one whole sweep, `rain * rain_m_per_s * dt *
+cells / RAIN_VISITS_PER_STEP`, to a cell that is on the terrain, not held, under no water and
+not past the cap. A cell the layer holds gets the rain on it every step directly, as a pond
+does, whether the ground could take it or not: water already standing is not going to soak
+away a shower. Rain that finds no cell (a dry ground that takes it, a layer at its cap) is the
+ground's wetness, as before, and not in the ledger.
+
+## Lakes, rivers and the sea
+
+A `water` component is the truth where it stands: a cell whose centre lies under the surface of
+an area or of a river's strip (the rule of `water.md`, `surface_at`) is not held by the layer.
+Water that flows into it is spilled into the water, and a source over it feeds the water and
+not the layer. A lake does not rise: the level is the document's, and what runs into it is
+gone, as a river to the sea is. A cell at the edge of the terrain spills its water off the
+edge.
+
+## Grip and footing
+
+How wet a cell is, is `max(the ground's wetness, the cell's wetness)`: the rain's own wetting
+is everywhere, and a puddle's soak is where it stands. A cell is **dry** under
+[`WET_AT`] (0.1), **wet** from there, and **mud** where the ground is soft and the wetness is
+at least [`MUD_AT`] (0.5), or where water stands deeper than [`STANDING_GRIP_DEPTH_M`] over
+soft ground. `query.water_depth` says which.
+
+A **tyre** on the terrain reads the cell under its wheel (`gamecraft-sim`, `physics.rs`):
+
+- **Friction** is the surface's own, times `1 - 0.3 * wetness` as under rain
+  ([`Surface::wet`]), and water standing on the cell takes more: times
+  `1 - STANDING_GRIP_LOSS * min(1, depth / STANDING_GRIP_DEPTH_M)`, a quarter of the grip under
+  2 cm of water. Rolling resistance grows by `STANDING_ROLLING * min(1, depth /
+  STANDING_ROLLING_DEPTH_M)`: 0.02 through 10 cm of water.
+- **Soft ground** (`soft`, Bekker's and Mohr-Coulomb's numbers of `vehicle-dynamics.md`, *Step
+  4*) is weakened by the cell's wetness: `k_c`, `k_phi` and the cohesion times
+  `1 - SOIL_SOFTENING * wetness`, half as strong soaked. A wet clay lets a wheel in deeper and
+  holds it less, as wet ground does. Only the cell's wetness softens: the rain's own wetting
+  does not, so no world without a source or a pour changes how its wheels sink, to the bit.
+
+A **character** wades in runoff water as it wades in a pond: the depth rule of `water.md`,
+*Wading* (its full speed to 0.5 m, slower to 1.5 m, refused or swum beyond), by the deeper of
+the water under its feet. A wet ground does not make it slip, as nothing does: a character has
+no inertia. It does not splash in runoff, and a round does not fly through it (*Open*).
+
+## What the document keeps
+
+- **The document** keeps the sources (entities), the numbers (`runoff`), the surfaces' `soak_mps`
+  and `manning_n`, the environment's rain and rates, and the `cells` a document is given: by
+  `water.pour` while nobody plays, by hand, or left by a run that `sim.stop` kept.
+- **A running world keeps no cell.** The layer is state of the run (AGENTS.md rule 6): the
+  simulation takes the document's cells into the layer when it starts and empties the
+  document's; `sim.state` and `query.water_depth` read the layer; `sim.stop` with `keep` hands
+  the layer back as the document's cells, without `keep` the document is as it was. A
+  `water.pour` while the world plays is taken over as water given to the layer and forgotten by
+  the document.
+- **The state hash** writes the layer under `HASH_MARK_RUNOFF`, and only while it holds a cell:
+  the count, then every cell in the order of its index with its two indices, the bits of its
+  volume and the bits of its wetness. The ground heights, the materials and the ledger are not
+  written: the first two follow from the document, the last is the past. A world whose layer
+  holds nothing hashes as it always did.
+- **Derived, never stored:** the ground height under each cell and its material's `soak_mps`
+  and `manning_n`, read when a cell enters and read again when a take-over changes the terrain,
+  the surfaces or the waters.
+
+## Asking
+
+- `water.pour {at, volume_m3}`: `at` is `[x, z]` on the ground plane, `volume_m3` above 0 and
+  at most 1 000 000. On a document: the cell's water in `runoff.cells`. While the world plays:
+  given to the layer at once, spread from the next step. Answers `{cell, depth_m, level_m,
+  volume_m3}`. Refused naming `at` off the terrain, in a world without one, and past the cap.
+- `water.source {at, rate_m3_per_s, name?}`: an entity with a `runoff_source` standing on the
+  ground at `at`, as `water.add` places a water; answers `{id, name, position, cell}`.
+- `runoff.set {cell_m?, rain_m_per_s?, evaporation_mps?, soil_store_m?}`: the numbers; answers
+  them all with `cells` and `cap`. Works on a running world: a changed cell size re-grids the
+  layer.
+- `query.water_depth {points}`: `[[x, z], ...]`, 1 to 65 536. Per point `{x, z, cell, depth_m,
+  level_m, wetness, state}`: the runoff water standing there (`depth_m` 0 where none stands,
+  `level_m` the ground plus it, null off the terrain), the cell's wetness, and `state` `dry`,
+  `wet` or `mud`. The water of a `water` component is not in it: `query.ground_height` says
+  that. With `ledger: true` the answer adds `{in_m3, on_grid_m3, in_soil_m3, percolated_m3,
+  evaporated_m3, spilled_m3, refused_m3, cells, cap, steps}`.
+- `sim.state` lists `runoff: {cells, on_grid_m3}` while the layer holds a cell.
+- `vehicle.inspect` says each wheel's `grip`, `wetness` and `state` as the physics found them.
+
+## The picture
+
+Two meshes over the height field, as the ruts are drawn (`WorldRenderer::set_runoff`), made
+again when the layer's revision moves:
+
+- **Water:** every cell with [`DRAW_WATER_MIN_M`] (5 mm) or more standing is a flat quad at its
+  level, with the pond's water material (translucent, smooth, the sky in it). A puddle of
+  many cells is many quads at one level: one surface to the eye.
+- **Damp ground:** every other cell with wetness is a quad on the height field, darkened in
+  proportion to it (alpha up to 0.6), as wet soil is darker than dry.
+
+A cell under 5 mm of water is damp ground in the picture and water to a tyre. The hosts hand
+the layer to the renderer as they hand the ruts: the window each frame, `view.render` and the
+CLI with the picture's request.
+
+## Tests
+
+- **Conservation** (`gamecraft-sim`, `runoff`): sources, pours, rain on soaked ground, a slope
+  off the edge and a lake next door, stepped for minutes: the ledger's identity to one part in
+  10^9, at every hundred steps and at the end.
+- **A bowl fills flat:** a flat-floored bowl of 5 x 5 cells, a volume poured into one cell:
+  after 30 s every cell's level is within a millimetre of every other's.
+- **Closed form:** the same bowl after 60 s: every level is `floor + volume / (25 * area)`
+  within 2 mm, as no water left and none soaked (asphalt).
+- **A slope drains:** a sheet of water on a uniform 5 % slope: within 60 s the upper half holds
+  less than the film, and the ledger's `spilled_m3` is more than 90 % of what was poured.
+- **A dam holds:** a bowl behind a ridge 10 cm above its floor: a volume that fills it to 5 cm
+  leaves the far side dry for 60 s; a volume that fills it to 15 cm crosses within 10 s.
+- **Rain ponds where the ground cannot take it:** on sand no rain ponds; on asphalt any rain
+  does; the sweep visits every cell of a small terrain within a sweep.
+- **Grip** (`gamecraft-engine`, `it`): a wheel over a puddle has less grip in `vehicle.inspect`
+  than the same wheel on the dry cell beside it; mud softened by a soak sinks a wheel deeper.
+- **A character wades** in runoff water and is refused in deep runoff.
+- **The commands:** their examples, bad parameters naming the parameter, `panic_hunt`.
+- **The hash:** a `run-water` scene in the wasm scenarios (a pour, a source, rain, a bowl, a
+  slope), pinned natively and equal as wasm; no existing pin moves.
+- **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 2` edges and
+  `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
+
+## Open
+
+- A splash, a round through it, a line of sight shortened and a swimmer's pose in runoff water:
+  the rules of `water.md` read the `water` components only.
+- A rut holds no water: the layer reads the height field, not the ruts.
+- Water in a trench the soil card digs arrives with that card's height field; nothing here
+  depends on how the ground was moved.
+- Roughness and soaking per painted layer of the terrain rather than per material, and a
+  roughness that follows the plants.
+- Erosion: the water does not carry soil (`roadmap.md`, Spoilbank, step 1, is where ground
+  moves).
+- Waves and a current within a puddle, and water that runs along a road's camber.
