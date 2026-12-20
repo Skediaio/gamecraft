@@ -100,6 +100,18 @@ pub const CATCH_UP_BEHIND_TICKS: u64 = 2;
 /// late, so it plays; further behind it catches up first, as without a pace.
 pub const PACED_BEHIND_TICKS: u64 = 6;
 
+/// How far ahead of this one a peer is credited with what it stepped since its packets
+/// were sent, at the most, while its packets say it stands no further ahead than that
+/// ([`Rollback::stood`]). A peer that catches up steps three ticks a frame, is measured at a
+/// tick a tick, and credited with half a round trip more it is taken for further ahead than
+/// it will ever stand: it stops catching up at the present, which is this one. Under load
+/// (a round trip of twelve ticks and more) this one was then behind that present, refused
+/// its own input and caught up in turn, and two command line peers that stood level each
+/// gave the empty record (2026-12-20, the load recipe). Within the rollback budget it
+/// changes nothing: level peers' records reach each other as before, and a peer that is
+/// ahead says so in its packets, and is credited whole.
+pub const CREDIT_AHEAD_TICKS: u64 = PACED_BEHIND_TICKS - 1;
+
 /// The most ticks a peer that is behind steps in one frame to catch up, beyond the one it
 /// steps anyway: enough to close a late join's distance in a few frames, and few enough
 /// that a record of a tick it steps into, lost once and sent again a frame later, is no
@@ -1752,7 +1764,11 @@ impl Rollback {
                 let denom = 2 * count * 1000;
                 u64::try_from((numer + denom / 2) / denom).unwrap_or(0)
             };
-            Some(known.saturating_add(travelled))
+            let place = known.saturating_add(travelled);
+            // What it stepped since is credited up to where its packets would have to say
+            // it stands ([`CREDIT_AHEAD_TICKS`]).
+            let said = known.max(self.tick().saturating_add(CREDIT_AHEAD_TICKS));
+            Some(place.min(said))
         } else {
             Some(known)
         }
@@ -4548,6 +4564,182 @@ mod tests {
         }
     }
 
+    /// Two peers starved the way two command line peers on two loaded cores are: each host's
+    /// frames cost unevenly many ticks of the clock, and a frame steps what its host owes, at
+    /// most four. Over a link of two ticks each way neither falls behind the present: both
+    /// give their record every tick and end on the hash of one session in which both walk
+    /// every tick (2026-12-20: under the load recipe a command line peer did give the empty
+    /// record for ticks of its script, and both ended on another hash than the scene's).
+    #[test]
+    fn two_starved_peers_over_a_link_never_fall_behind_the_present() {
+        starved_pair([0, 0], false);
+    }
+
+    /// The same with hosts that make up what they waited, as a window does (it steps the
+    /// ticks its frame owes, four at most, also after the pace held it): a peer that caught
+    /// up is measured at a tick a tick, and must not take the other, level with it, for
+    /// behind the present.
+    #[test]
+    fn two_starved_peers_whose_hosts_make_up_the_wait_never_fall_behind_the_present() {
+        starved_pair([0, 0], true);
+    }
+
+    /// A page (a frame every thirty ticks, four ticks a frame at most) beside a starved
+    /// command line peer: the same, at the page's pace.
+    #[test]
+    fn a_starved_native_beside_a_page_never_falls_behind_the_present() {
+        starved_pair([30, 0], true);
+    }
+
+    /// Two peers on one wall clock, stepping once the start is sixty ticks in (the relay's
+    /// start wait: by then each measured the other). Each host frames when its own frame ends
+    /// (a frame costs `cost[seat]` ticks of the clock; zero means one to six, unevenly, a
+    /// fixed series), steps what it owes since its last frame, a tick a step as a window's
+    /// loop does, at most four, and says its time with the first step. A frame the pace or
+    /// the window holds steps nothing; what it owed is dropped, unless the host makes it up
+    /// (`make_up`). A host gives its record when the peer steps and plays. Neither peer may
+    /// fall behind the present (`ungiven_ticks`), nor desync, and both end on the hash of
+    /// one session walking both.
+    fn starved_pair(cost: [u64; 2], make_up: bool) {
+        const START: u64 = 60;
+        const END: u64 = 120;
+        let mut d = Delayed::new(2);
+        let series = |seed: u64| -> [u64; 64] {
+            let mut x = seed;
+            std::array::from_fn(|_| {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (x >> 33) % 6 + 1
+            })
+        };
+        let series = [series(1), series(7)];
+        let frame_cost = |seat: usize, frame: u64| -> u64 {
+            if cost[seat] > 0 {
+                cost[seat]
+            } else {
+                series[seat][(frame % 64) as usize]
+            }
+        };
+        let mut owed = [0_u64; 2];
+        let mut next_frame = [0_u64; 2];
+        let mut frames = [0_u64; 2];
+        let mut wall = 0_u64;
+        while wall <= 4000
+            && !(d.p.a.rollback().unwrap().tick() >= END && d.p.b.rollback().unwrap().tick() >= END)
+        {
+            let seat = usize::from(next_frame[1] < next_frame[0]);
+            let who = ["a", "b"][seat];
+            wall = next_frame[seat];
+            // The wall clock is the clock of both hosts.
+            d.frame = wall;
+            while d.to_a.front().is_some_and(|(due, _)| *due <= d.frame) {
+                let (_, packet) = d.to_a.pop_front().unwrap();
+                d.p.a.rollback_deliver(1, packet);
+            }
+            while d.to_b.front().is_some_and(|(due, _)| *due <= d.frame) {
+                let (_, packet) = d.to_b.pop_front().unwrap();
+                d.p.b.rollback_deliver(0, packet);
+            }
+            let time = frame_cost(seat, frames[seat]);
+            frames[seat] += 1;
+            next_frame[seat] = wall + time;
+            owed[seat] += time;
+            if cost[seat] > 0 && wall < START {
+                // A page frames from the start on: before it the window draws, and `sim.step`
+                // is not run, so it sends nothing.
+                continue;
+            }
+            let budget = owed[seat].min(4);
+            let outbox = {
+                let session = if seat == 0 { &mut d.p.a } else { &mut d.p.b };
+                let id = if seat == 0 { d.p.scout } else { d.p.walker };
+                for n in 0..budget.max(1) {
+                    let (tick, waiting, plays) = {
+                        let rollback = session.rollback().unwrap();
+                        let next = rollback.tick().saturating_add(1);
+                        (
+                            rollback.tick(),
+                            !rollback.waiting_for(next).is_empty(),
+                            rollback.plays_now(),
+                        )
+                    };
+                    let ticks = u64::from(n < budget && tick < END && !waiting && wall >= START);
+                    // A host gives a record when the peer steps and plays: refused, that is
+                    // the peer behind the present, said by `ungiven_ticks` below.
+                    if ticks == 1 && plays {
+                        session
+                            .run("sim.input", &with_entity(json!({"forward": 1}), id))
+                            .unwrap_or_else(|e| panic!("{who} at wall {wall}: {e}"));
+                    }
+                    let frame_ticks = if n == 0 { time } else { 0 };
+                    session
+                        .run(
+                            "sim.step",
+                            &json!({"ticks": ticks, "frame_ticks": frame_ticks}),
+                        )
+                        .unwrap_or_else(|e| panic!("{who} at wall {wall}: the step: {e}"));
+                    if ticks == 0 || session.rollback().unwrap().tick() == tick {
+                        // Held by the pace or the window: the frame is waited out. Before
+                        // the start nothing is owed either way.
+                        if !make_up || wall < START {
+                            owed[seat] = 0;
+                        }
+                        break;
+                    }
+                    owed[seat] -= 1;
+                }
+                session.rollback_take_outbox()
+            };
+            let due = d.frame + d.delay;
+            for (_, packet) in outbox {
+                if seat == 0 {
+                    d.to_b.push_back((due, packet));
+                } else {
+                    d.to_a.push_back((due, packet));
+                }
+            }
+        }
+        for (who, peer) in [("a", &d.p.a), ("b", &d.p.b)] {
+            assert!(
+                peer.rollback().unwrap().tick() >= END,
+                "{who} did not reach tick {END} by wall {wall}: {}",
+                peer.rollback().unwrap().json()
+            );
+        }
+        d.settle();
+        for (who, peer) in [("a", &d.p.a), ("b", &d.p.b)] {
+            let state = peer.rollback().unwrap().json();
+            assert!(state["desync"].is_null(), "{who}: {state}");
+            assert_eq!(
+                state["ungiven_ticks"],
+                json!(0),
+                "{who} fell behind the present and gave the empty record: {state}"
+            );
+        }
+        let mut one = peers(settings(2));
+        for _ in 0..END {
+            frame(
+                &mut one,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 1})),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            hash_of(&mut d.p.a),
+            hash_of(&mut one.a),
+            "a: {}",
+            d.p.a.rollback().unwrap().json()
+        );
+        assert_eq!(
+            hash_of(&mut d.p.b),
+            hash_of(&mut one.a),
+            "b: {}",
+            d.p.b.rollback().unwrap().json()
+        );
+    }
+
     /// The pace does not slow peers that keep up: over a link of three frames each way two
     /// peers stepping a tick a frame never wait, and end on the hash of one session walking
     /// both. (Counted from the packets alone, each stood four ticks behind the other, and two
@@ -4772,6 +4964,46 @@ mod tests {
         assert_eq!(
             p.a.rollback().unwrap().json()["links"][1]["held"],
             json!(false)
+        );
+    }
+
+    /// Two peers that each said they wait step again: over a link of three frames two peers
+    /// that stood still six frames take each other for behind by their old packets when they
+    /// step again, and each says it waits. Within a round trip each saw where the other
+    /// stands, and both step on, level (2026-12-20: two such peers over a lossy loopback once
+    /// stood still for good).
+    #[test]
+    fn two_peers_that_each_said_they_wait_step_again_within_a_round_trip() {
+        let mut d = Delayed::new(3);
+        for _ in 0..20 {
+            d.frame(true, true);
+        }
+        for _ in 0..6 {
+            d.frame(false, false);
+        }
+        let (was_a, was_b) = (
+            d.p.a.rollback().unwrap().tick(),
+            d.p.b.rollback().unwrap().tick(),
+        );
+        let mut said_it = false;
+        for _ in 0..2 * (3 + 1) {
+            d.frame(true, true);
+            said_it |= d.p.a.rollback().unwrap().json()["pacing_for"] == json!([1])
+                && d.p.b.rollback().unwrap().json()["pacing_for"] == json!([0]);
+        }
+        let (now_a, now_b) = (
+            d.p.a.rollback().unwrap().tick(),
+            d.p.b.rollback().unwrap().tick(),
+        );
+        assert!(
+            now_a > was_a + 1 && now_b > was_b + 1,
+            "they did not step on within a round trip: a {}\nb {}",
+            d.p.a.rollback().unwrap().json(),
+            d.p.b.rollback().unwrap().json()
+        );
+        assert!(
+            now_a.abs_diff(now_b) <= 3,
+            "not level: a {now_a}, b {now_b}; said it {said_it}"
         );
     }
 
