@@ -33,7 +33,7 @@ The layer's own numbers are a section of the document, written only where the wo
   "cell_m": 4,
   "rain_m_per_s": 0.00002,
   "evaporation_mps": 0.00005,
-  "soil_store_m": 0.02,
+  "soil_store_m": 0.002,
   "cells": [{"cell": [12, -3], "depth_m": 0.05, "wetness": 0.8}]
 }
 ```
@@ -274,36 +274,56 @@ no inertia. It does not splash in runoff, and a round does not fly through it (*
 
 - `water.pour {at, volume_m3}`: `at` is `[x, z]` on the ground plane, `volume_m3` above 0 and
   at most 1 000 000. On a document: the cell's water in `runoff.cells`. While the world plays:
-  given to the layer at once, spread from the next step. Answers `{cell, depth_m, level_m,
-  volume_m3}`. Refused naming `at` off the terrain, in a world without one, and past the cap.
-- `water.source {at, rate_m3_per_s, name?}`: an entity with a `runoff_source` standing on the
-  ground at `at`, as `water.add` places a water; answers `{id, name, position, cell}`.
-- `runoff.set {cell_m?, rain_m_per_s?, evaporation_mps?, soil_store_m?}`: the numbers; answers
-  them all with `cells` and `cap`. Works on a running world: a changed cell size re-grids the
-  layer.
-- `query.water_depth {points}`: `[[x, z], ...]`, 1 to 65 536. Per point `{x, z, cell, depth_m,
-  level_m, wetness, state}`: the runoff water standing there (`depth_m` 0 where none stands,
-  `level_m` the ground plus it, null off the terrain), the cell's wetness, and `state` `dry`,
-  `wet` or `mud`. The water of a `water` component is not in it: `query.ground_height` says
-  that. With `ledger: true` the answer adds `{in_m3, on_grid_m3, in_soil_m3, percolated_m3,
-  evaporated_m3, spilled_m3, refused_m3, cells, cap, steps}`.
-- `sim.state` lists `runoff: {cells, on_grid_m3}` while the layer holds a cell.
-- `vehicle.inspect` says each wheel's `grip`, `wetness` and `state` as the physics found them.
+  given to the layer at once, spread from the next step. Answers `{at, volume_m3, cell, cell_m,
+  depth_m}`, and while the world plays `on_grid_m3` too. Refused naming `at` off the terrain, in
+  a world without one, where the water of a `water` component stands (that water is not the
+  layer's), more than would stand 50 m deep in the cell, and past the cap.
+- `water.source {at, rate_m3_per_s, name? = "Source"}`: an entity with a `runoff_source`
+  standing on the ground at `at`; answers `{entity, name, at, rate_m3_per_s}`.
+- `runoff.set {cell_m?, rain_m_per_s?, evaporation_mps?, soil_store_m?}`: the numbers, `null`
+  a default back; answers `{runoff: {cell_m, rain_m_per_s, evaporation_mps, soil_store_m}}`.
+  Works on a running world: a changed cell size puts the water on the new cells at once.
+- `query.water_depth {points?, ledger? = false}`: `points` is `[[x, z], ...]`, at most 256;
+  left out, every cell that holds water or a soaked ground. Answers `{cell_m, cells, water:
+  [{at, cell, depth_m, wetness, state}]}`: per point its cell `[ix, iz]` (null off the
+  terrain), the runoff water standing there (`depth_m` 0 where none stands), the cell's
+  wetness, and `state` `dry`, `wet` or `mud`, what a tyre's grip and a wading character read
+  there. The water of a `water` component is not in it: `query.ground_height` says that, and
+  since 2026-12-20 also `runoff_depth_m` and `runoff_wetness` per point (`query.ground` too).
+  With `ledger: true` the answer adds `ledger: {given_m3, soaked_m3, percolated_m3,
+  evaporated_m3, spilled_m3, refused_m3}`: what became of all the water the running world was
+  given, whose sum is `given_m3` (null while nobody plays).
+- `sim.state` lists `runoff: {cells, on_grid_m3, cap}` and in `work` `runoff_cells` and
+  `runoff_visits`, only while the layer holds a cell, only in a tick that stepped it.
+- `vehicle.inspect` says each wheel's `water_m`, `wetness` and `ground` (`dry`, `wet`, `mud`) as
+  the physics found them, and the `grip` they gave.
+- `world.inspect` says the document's `runoff: {cell_m, rain_m_per_s, evaporation_mps,
+  soil_store_m, cells, on_grid_m3}` when the document keeps the section.
 
 ## The picture
 
-Two meshes over the height field, as the ruts are drawn (`WorldRenderer::set_runoff`), made
-again when the layer's revision moves:
+Two things over the ground, as the ruts are drawn (`WorldRenderer::set_runoff`), made again
+when the layer's revision moves and after a rebuild (`crates/gamecraft-render/src/runoff.rs`):
 
-- **Water:** every cell with [`DRAW_WATER_MIN_M`] (5 mm) or more standing is a flat quad at its
-  level, with the pond's water material (translucent, smooth, the sky in it). A puddle of
-  many cells is many quads at one level: one surface to the eye.
-- **Damp ground:** every other cell with wetness is a quad on the height field, darkened in
-  proportion to it (alpha up to 0.6), as wet soil is darker than dry.
+- **Water:** every cell with 5 mm or more standing is a quad whose corners are the water's
+  surface at the cell's corners: the mean of the levels of the cells that hold water around
+  the corner, never under the ground there. A pond's cells share one level, so its quads are
+  one surface without a seam; the corners of a thin sheet running down a slope are the mean
+  of the grounds around them, so the sheet follows the ground as a film does, without a step
+  at a cell's edge; where the ground rises over the level (a bank) the water lies on the
+  ground. The pond's water material: translucent, smooth, the sky in it, the ground seen
+  through it. One mesh.
+- **Damp ground:** every cell whose ground is soaked from a tenth (a cell with water included)
+  is a quad on the ground darkening it, in two bands: a fifth opaque to half soaked, two
+  fifths beyond. One mesh per band.
 
-A cell under 5 mm of water is damp ground in the picture and water to a tyre. The hosts hand
-the layer to the renderer as they hand the ruts: the window each frame, `view.render` and the
-CLI with the picture's request.
+A cell under 5 mm of water is damp ground in the picture and water to a tyre. A cell whose
+centre lies off the terrain is not drawn; one at the edge is drawn whole, its corners off the
+terrain at the height of its centre. Where a road lies under a cell's centre (lifted less than
+a metre: not a bridge) the water lies on the road's surface, as a puddle on a tarmac does. The
+hosts hand the layer to the renderer as they hand the ruts: the window each frame,
+`view.render` and the CLI with the picture's request; where the host hands none the document's
+`runoff.cells` are drawn, so a kept run's puddles are in the picture of its file.
 
 ## Tests
 
@@ -325,8 +345,14 @@ CLI with the picture's request.
   than the same wheel on the dry cell beside it; mud softened by a soak sinks a wheel deeper.
 - **A character wades** in runoff water and is refused in deep runoff.
 - **The commands:** their examples, bad parameters naming the parameter, `panic_hunt`.
-- **The hash:** a `run-water` scene in the wasm scenarios (a pour, a source, rain, a bowl, a
-  slope), pinned natively and equal as wasm; no existing pin moves.
+- **The hash:** a `run-water` scene in the wasm scenarios (a spring that gives 10 m³ and is
+  removed, a pour, the cells re-gridded, five seconds of rain over 256 cells, the run kept and
+  the next taking the cells over), pinned natively and equal as wasm; its ledger closes to a
+  thousandth and the kept volume to a billionth. No other pin moved but `surface-dries`,
+  re-pinned because its shower now ponds on the asphalt (*decisions.md*).
+- **The picture** (`gamecraft-render`, GPU): a puddle with a soaked rim and a film is drawn,
+  stays through a rebuild, is made again on another revision and goes when the layer is
+  emptied; the document's cells are drawn where no running world is handed.
 - **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 2` edges and
   `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
 
@@ -342,3 +368,5 @@ CLI with the picture's request.
 - Erosion: the water does not carry soil (`roadmap.md`, Spoilbank, step 1, is where ground
   moves).
 - Waves and a current within a puddle, and water that runs along a road's camber.
+- The picture of a soaked road: a road's look is not darkened by the layer, only the ground
+  around it.

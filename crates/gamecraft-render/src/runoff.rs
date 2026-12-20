@@ -7,13 +7,18 @@
 
 use crate::mesh::MeshData;
 use gamecraft_sim::RunoffView;
-use gamecraft_world::{HeightField, World};
+use gamecraft_world::{Entity, HeightField, Road, World};
 use std::sync::Arc;
 use visioncraft_render as vc;
 
-/// How far the water lies above the ground a cell's depth gives, metres: clear of the height
-/// field's triangles between two of its points.
+/// How far the water lies above the ground (or the road it is on) a cell's depth gives,
+/// metres: clear of the height field's triangles between two of its points.
 pub const LIFT_M: f64 = 0.004;
+
+/// How far above the ground a road's surface may lie for the layer to be laid on it, metres:
+/// a road is lifted up to a metre (`road.lift_m`'s range), and water under one lifted to the
+/// metre, a bridge, stays on the ground.
+pub const ROAD_MAX_LIFT_M: f64 = 0.95;
 
 /// From what depth a cell is drawn as water, metres: a thinner film shows only as the damp
 /// ground under it.
@@ -74,77 +79,183 @@ fn empty_mesh() -> MeshData {
     }
 }
 
-/// Adds one quad to `mesh`: the cell's square on the ground, each corner `lift` above the
-/// height field there (a corner off the terrain takes the height of the cell's centre, so a
-/// cell at the edge is drawn whole). `None` when even the centre lies off the terrain.
+/// The ground the layer is laid on: the height field, and the roads over it, whose surface
+/// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
+/// sunk in its ruts).
+pub struct Ground<'a> {
+    /// The height field of the terrain as the host has it.
+    pub field: &'a HeightField,
+    /// Every road of the world, each with the entity it is on.
+    pub roads: &'a [(&'a Entity, &'a Road)],
+}
+
+impl Ground<'_> {
+    /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
+    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain.
+    pub fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+        let ground = self.field.height_at(x, z).filter(|h| h.is_finite())?;
+        if self.roads.is_empty() {
+            return Some(ground);
+        }
+        let top = ground + ROAD_MAX_LIFT_M;
+        let hit = gamecraft_world::raycast_roads(
+            self.field,
+            self.roads,
+            [x, top, z],
+            [0.0, -1.0, 0.0],
+            2.0 * ROAD_MAX_LIFT_M,
+        );
+        Some(match hit {
+            Some((along, _)) => (top - along).max(ground),
+            None => ground,
+        })
+    }
+}
+
+/// A cell of the layer as [`meshes_over`] lays it: where it is, the ground under its centre,
+/// its level (that ground plus its depth), its depth and its soak.
+#[derive(Clone, Copy)]
+struct Held {
+    cell: [i64; 2],
+    centre: f64,
+    level: f64,
+    depth_m: f64,
+    wetness: f64,
+}
+
+/// The water surface at the grid node `node` of the layer's grid: the mean of the levels of
+/// the cells that hold water around it (the node is a corner of each), and of `own` where it
+/// is a corner of no other; never under the ground `under` there. Water stands at one level
+/// over a pond, so the cells of a pond give every shared corner the same height and the pond
+/// is one surface without a seam; the corners of a thin sheet running down a slope are the
+/// mean of the grounds of the cells around them, so the sheet follows the ground as a film
+/// of its depth does, without a step at a cell's edge.
+fn surface_at(held: &[Held], node: [i64; 2], own: f64, under: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for dz in [-1, 0] {
+        for dx in [-1, 0] {
+            let cell = [node[0] + dx, node[1] + dz];
+            if let Ok(at) = held.binary_search_by(|h| h.cell.cmp(&cell))
+                && let Some(h) = held.get(at)
+                && h.depth_m > 0.0
+            {
+                sum += h.level;
+                count += 1;
+            }
+        }
+    }
+    let level = if count > 0 { sum / count as f64 } else { own };
+    level.max(under) + LIFT_M
+}
+
+/// The height of a corner of a cell's quad from the ground under the corner, the ground under
+/// the cell's centre and the corner's node on the layer's grid, metres.
+type Corner<'a> = dyn Fn(f64, [i64; 2]) -> f64 + 'a;
+
+/// Adds one quad to `mesh`: the cell's square, each corner where `corner` says of the ground
+/// under it and its node (a corner off the terrain takes the height of the cell's centre, so a
+/// cell at the edge is drawn whole).
 fn quad(
     mesh: &mut MeshData,
-    cell: [i64; 2],
+    cell: Held,
     cell_m: f64,
-    lift: impl Fn(f64) -> f64,
-    field: &HeightField,
-) -> Option<()> {
-    let x0 = cell[0] as f64 * cell_m;
-    let z0 = cell[1] as f64 * cell_m;
+    corner: &Corner<'_>,
+    ground: &Ground<'_>,
+) -> bool {
+    let x0 = cell.cell[0] as f64 * cell_m;
+    let z0 = cell.cell[1] as f64 * cell_m;
     let (x1, z1) = (x0 + cell_m, z0 + cell_m);
-    let centre = field
-        .height_at(x0 + 0.5 * cell_m, z0 + 0.5 * cell_m)
-        .filter(|h| h.is_finite())?;
     let mut corners = [[0.0f32; 3]; 4];
-    for (corner, (x, z)) in corners
-        .iter_mut()
-        .zip([(x0, z0), (x0, z1), (x1, z1), (x1, z0)])
+    for (corner_at, ((x, z), node)) in
+        corners
+            .iter_mut()
+            .zip([(x0, z0), (x0, z1), (x1, z1), (x1, z0)].into_iter().zip([
+                cell.cell,
+                [cell.cell[0], cell.cell[1] + 1],
+                [cell.cell[0] + 1, cell.cell[1] + 1],
+                [cell.cell[0] + 1, cell.cell[1]],
+            ]))
     {
-        let ground = field
+        let under = ground
             .height_at(x, z)
             .filter(|h| h.is_finite())
-            .unwrap_or(centre);
-        let y = lift(ground);
+            .unwrap_or(cell.centre);
+        let y = corner(under, node);
         if !y.is_finite() {
-            return None;
+            return false;
         }
-        *corner = [x as f32, y as f32, z as f32];
+        *corner_at = [x as f32, y as f32, z as f32];
     }
     let Ok(base) = u32::try_from(mesh.positions.len()) else {
-        return None;
+        return false;
     };
     mesh.positions.extend(corners);
     mesh.normals.extend([[0.0, 1.0, 0.0]; 4]);
     mesh.indices
         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    Some(())
+    true
 }
 
-/// The meshes of the layer as `view` holds it over `field`: the water from [`DRAW_AT_M`], at
-/// the ground plus its depth plus [`LIFT_M`] (a sheet as deep as the cell, following the
-/// ground); the damp ground where the soak is at least the first band's, a cell with water
-/// included. A cell that holds too little water and is not soaked is not drawn.
-pub fn meshes(view: &RunoffView, field: &HeightField) -> RunoffMeshes {
+/// The cells of `view` over `ground` that have a finite depth and soak and whose centre lies
+/// on the terrain, in the order of their index (the order [`surface_at`] looks cells up in).
+fn held<'a>(view: &'a RunoffView, ground: &'a Ground<'_>) -> impl Iterator<Item = Held> + 'a {
+    let half = 0.5 * view.cell_m;
+    view.cells.iter().filter_map(move |cell| {
+        if !(cell.depth_m.is_finite() && cell.wetness.is_finite() && cell.depth_m >= 0.0) {
+            return None;
+        }
+        let x = cell.cell[0] as f64 * view.cell_m + half;
+        let z = cell.cell[1] as f64 * view.cell_m + half;
+        let centre = ground.height_at(x, z).filter(|h| h.is_finite())?;
+        Some(Held {
+            cell: cell.cell,
+            centre,
+            level: centre + cell.depth_m,
+            depth_m: cell.depth_m,
+            wetness: cell.wetness,
+        })
+    })
+}
+
+/// The meshes of the layer as `view` holds it over `field`, its roads under it: the water from
+/// [`DRAW_AT_M`] at the surface [`surface_at`] gives, laid on a road's surface where a road is
+/// under a cell; the damp ground where the soak is at least the first band's, a cell with
+/// water included. A cell that holds too little water and is not soaked is not drawn.
+pub fn meshes_over(
+    view: &RunoffView,
+    field: &HeightField,
+    roads: &[(&Entity, &Road)],
+) -> RunoffMeshes {
+    let ground = Ground { field, roads };
+    let mut cells: Vec<Held> = held(view, &ground).collect();
+    cells.sort_by_key(|h| h.cell);
+    let cells = cells.as_slice();
     let mut water = empty_mesh();
     let mut damp: Vec<MeshData> = DAMP_ALPHAS.iter().map(|_| empty_mesh()).collect();
     let (mut water_cells, mut damp_cells) = (0, 0);
-    for cell in view.cells.iter() {
-        let at = cell.cell;
-        let cell_m = view.cell_m;
-        if cell.depth_m.is_finite() && cell.depth_m >= DRAW_AT_M {
-            let depth = cell.depth_m;
-            if quad(
+    for cell in cells {
+        if cell.depth_m >= DRAW_AT_M
+            && quad(
                 &mut water,
-                at,
-                cell_m,
-                |ground| ground + depth + LIFT_M,
-                field,
+                *cell,
+                view.cell_m,
+                &|under, node| surface_at(cells, node, cell.level, under),
+                &ground,
             )
-            .is_some()
-            {
-                water_cells += 1;
-            }
+        {
+            water_cells += 1;
         }
         let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
-        if cell.wetness.is_finite()
-            && cell.wetness >= damp_from
+        if cell.wetness >= damp_from
             && let Some(mesh) = damp.get_mut(damp_band_of(cell.wetness))
-            && quad(mesh, at, cell_m, |ground| ground + LIFT_M, field).is_some()
+            && quad(
+                mesh,
+                *cell,
+                view.cell_m,
+                &|under, _| under + LIFT_M,
+                &ground,
+            )
         {
             damp_cells += 1;
         }
@@ -155,6 +266,11 @@ pub fn meshes(view: &RunoffView, field: &HeightField) -> RunoffMeshes {
         water_cells,
         damp_cells,
     }
+}
+
+/// [`meshes_over`] over a ground without roads.
+pub fn meshes(view: &RunoffView, field: &HeightField) -> RunoffMeshes {
+    meshes_over(view, field, &[])
 }
 
 /// The water the document keeps (`runoff.cells`), as [`meshes`] reads it: `None` where the
@@ -313,6 +429,130 @@ mod tests {
                 .all(|y| (f64::from(*y) - 0.1 - LIFT_M).abs() < 1e-6),
             "{ys:?}"
         );
+    }
+
+    /// A field sloping 5 % down towards +x: 64 m square, 2 m cells, `0.05 * x` high.
+    fn slope() -> HeightField {
+        let nodes = 33;
+        let heights: Vec<f64> = (0..nodes)
+            .flat_map(|_| (0..nodes).map(|col| 0.05 * (col as f64 * 2.0 - 32.0)))
+            .collect();
+        gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Grid {
+                cols: nodes as u32,
+                rows: nodes as u32,
+                heights: heights.into(),
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pond_is_one_flat_surface_and_a_film_follows_the_slope() {
+        let field = slope();
+        let mut view = view(vec![
+            // A pond: three cells along the slope (their centres 0.1 m apart on the 5 % slope,
+            // at -0.05, 0.05 and 0.15) filled to the one level of 1.45.
+            cell(-1, 0, 1.5, 1.0),
+            cell(0, 0, 1.4, 1.0),
+            cell(1, 0, 1.3, 1.0),
+            // A film running down the slope, a row away: the same depth in each, as a uniform
+            // sheet.
+            cell(-1, 3, 0.01, 0.5),
+            cell(0, 3, 0.01, 0.5),
+            cell(1, 3, 0.01, 0.5),
+        ]);
+        view.cell_m = 2.0;
+        let meshes = meshes(&view, &field);
+        assert_eq!(meshes.water_cells, 6);
+        // The height of corner `k` (0: x0 z0, 1: x0 z1, 2: x1 z1, 3: x1 z0) of the quad whose
+        // first corner is `at`.
+        let y = |at: [f64; 2], k: usize| {
+            meshes
+                .water
+                .positions
+                .chunks(4)
+                .find(|q| [f64::from(q[0][0]), f64::from(q[0][2])] == at)
+                .and_then(|q| q.get(k))
+                .map(|p| f64::from(p[1]))
+                .unwrap_or(f64::NAN)
+        };
+        // The pond: every corner of the three cells (x from -2, 0 and 2) at the one level, the
+        // lift over it.
+        let level = -0.05 + 1.5 + LIFT_M;
+        for x0 in [-2.0, 0.0, 2.0] {
+            for k in 0..4 {
+                let got = y([x0, 0.0], k);
+                assert!((got - level).abs() < 1e-5, "cell at {x0} corner {k}: {got}");
+            }
+        }
+        // The film (z from 6): each interior corner is the mean of the grounds of the cells
+        // around it, so the quad follows the ground, the depth and the lift over it: the first
+        // cell's corners at x = -2 (0.1 below its centre, with no cell to the left: its own
+        // level) and x = 0 (the grounds of the two cells around it: 0).
+        assert!((y([-2.0, 6.0], 0) - (-0.05 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([-2.0, 6.0], 2) - (0.0 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([0.0, 6.0], 0) - (0.0 + 0.01 + LIFT_M)).abs() < 1e-5);
+        assert!((y([0.0, 6.0], 2) - (0.1 + 0.01 + LIFT_M)).abs() < 1e-5);
+        // Where the ground rises over the water's level (a bank), the water lies on the ground.
+        assert!((surface_at(&[], [0, 0], 0.1, 0.5) - (0.5 + LIFT_M)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn water_on_a_road_lies_on_the_road_and_under_a_bridge_on_the_ground() {
+        let field = flat();
+        let mut world = World::new("lane", 1);
+        let mut road = gamecraft_world::Road::new(vec![[-32.0, 0.0], [32.0, 0.0]]);
+        road.width_m = 4.0;
+        road.lift_m = 0.1;
+        let mut bridge = gamecraft_world::Road::new(vec![[-32.0, 20.0], [32.0, 20.0]]);
+        bridge.width_m = 4.0;
+        bridge.lift_m = 1.0;
+        for road in [road, bridge] {
+            world
+                .add_entity(gamecraft_world::EntityDraft {
+                    components: vec![gamecraft_world::Component::Road(road)],
+                    ..gamecraft_world::EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let roads: Vec<(&Entity, &Road)> = world
+            .entities()
+            .filter_map(|e| Some((e, e.road()?)))
+            .collect();
+        assert_eq!(roads.len(), 2);
+        // Cells of 2 m: two with their centres on the lane (x = -1 and 1, z = 1), two with
+        // theirs on the bridge's course (z = 21), and one on the grass between.
+        let cells: Vec<RunoffViewCell> = [(-1i64, 0i64), (0, 0), (-1, 10), (0, 10), (5, 5)]
+            .into_iter()
+            .map(|(ix, iz)| cell(ix, iz, 0.06, 0.0))
+            .collect();
+        let mut view = view(cells);
+        view.cell_m = 2.0;
+        let meshes = meshes_over(&view, &field, &roads);
+        assert_eq!(meshes.water_cells, 5);
+        // The first corner's height of the quad whose first corner is `at`.
+        let y = |at: [f64; 2]| {
+            meshes
+                .water
+                .positions
+                .chunks(4)
+                .find(|q| [f64::from(q[0][0]), f64::from(q[0][2])] == at)
+                .map(|q| f64::from(q[0][1]))
+                .unwrap_or(f64::NAN)
+        };
+        // On the road: its surface (0.1) plus the depth and the lift.
+        assert!((y([-2.0, 0.0]) - 0.1 - 0.06 - LIFT_M).abs() < 1e-5);
+        assert!((y([0.0, 0.0]) - 0.1 - 0.06 - LIFT_M).abs() < 1e-5);
+        // Under the bridge (lifted to the metre): the ground.
+        assert!((y([-2.0, 20.0]) - 0.06 - LIFT_M).abs() < 1e-5);
+        assert!((y([0.0, 20.0]) - 0.06 - LIFT_M).abs() < 1e-5);
+        // On the grass.
+        assert!((y([10.0, 10.0]) - 0.06 - LIFT_M).abs() < 1e-5);
     }
 
     #[test]

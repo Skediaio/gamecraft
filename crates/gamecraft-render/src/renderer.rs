@@ -4223,7 +4223,15 @@ impl WorldRenderer {
             let mut problems = std::mem::take(&mut self.problems);
             let own = self.own_field.clone();
             self.place_ruts(heights.or(own.as_deref()), &mut problems);
-            self.place_runoff(heights.or(own.as_deref()), &mut problems);
+            let roads: Vec<(&Entity, &Road)> = if self.runoff.dirty {
+                source
+                    .entities()
+                    .filter_map(|e| Some((e, e.road()?)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.place_runoff(heights.or(own.as_deref()), &roads, &mut problems);
             self.problems = problems;
         }
         self.problems()
@@ -5211,7 +5219,12 @@ impl WorldRenderer {
     /// Makes the items of the water layer when they are out of date and `field` is a height
     /// field to lay them on; else they stay out of date until a sync brings one. An empty
     /// layer draws nothing and is not out of date.
-    fn place_runoff(&mut self, field: Option<&HeightField>, problems: &mut Vec<String>) {
+    fn place_runoff(
+        &mut self,
+        field: Option<&HeightField>,
+        roads: &[(&Entity, &Road)],
+        problems: &mut Vec<String>,
+    ) {
         if !self.runoff.dirty {
             return;
         }
@@ -5230,7 +5243,7 @@ impl WorldRenderer {
             self.runoff.dirty = true;
             return;
         };
-        let meshes = crate::runoff::meshes(view, field);
+        let meshes = crate::runoff::meshes_over(view, field, roads);
         self.runoff.water_cells = meshes.water_cells;
         self.runoff.damp_cells = meshes.damp_cells;
         let mut place = |mesh: &MeshData, material: vc::Material, what: String| {
@@ -9906,7 +9919,11 @@ impl WorldRenderer {
         let own = self.own_field.clone();
         let field = heights.or(own.as_deref());
         self.place_ruts(field, &mut problems);
-        self.place_runoff(field, &mut problems);
+        let roads: Vec<(&Entity, &Road)> = world
+            .entities()
+            .filter_map(|e| Some((e, e.road()?)))
+            .collect();
+        self.place_runoff(field, &roads, &mut problems);
         // A species nothing shows any more goes with this build too: its materials and its
         // textures. A plant the world no longer has is not kept for the next build either.
         let stale: Vec<String> = self
