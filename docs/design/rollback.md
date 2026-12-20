@@ -591,7 +591,11 @@ seesaw's second browser run ended on another hash for that). The browser smoke a
 pacing test use two. Since 2026-12-20 the pace is the session's, in the engine (*As built:
 the session's pace and the empty record*): the window and the page have it too, the flag
 routes through it, and a peer that is behind anyway gives the empty record instead of going
-on with its last one.
+on with its last one. A command line peer whose record is refused that way goes on: the tick
+gets the empty record, and the script continues from the tick it plays from. (Before, the run
+ended with the refusal; under load the seesaw's native peer did. The peer also asks again,
+after each tick it steps, whether it plays: that step read what the others said, and it may
+have fallen behind the present meanwhile.)
 
 ## A game on the peer mode (2026-12-19)
 
@@ -670,7 +674,14 @@ the ticks it stepped per tick of the receiver's clock over its last packets; a p
 silent keeps it). Not of the clock since the round trip was last measured: a peer the pace
 holds steps nothing meanwhile, and credited with a round trip more it is taken further ahead
 than it stands, so the other runs that far ahead of it and it falls behind the present (a
-page over a lossy relay did). A peer that keeps
+page over a lossy relay did). Nor beyond five ticks ahead of this one while its packets say
+it stands no further ahead than that (`CREDIT_AHEAD_TICKS`): a peer that catches up steps
+three ticks a frame, is measured at a tick a tick, and credited with half a round trip more
+it is taken for further ahead than it will ever stand, for it stops at the present, which is
+this one. Under load (a round trip of twelve ticks and more) this one was then behind that
+present, refused its own input and caught up in turn, and two command line peers that stood
+level each gave the empty record (the load recipe, 2026-12-20). A peer that is ahead says so
+in its packets, and is credited whole. A peer that keeps
 up stepped a tick a tick and is taken to stand the delay on; one that steps less often, a page
 on a software adapter that bursts and then stands still, is credited with what it bursts and
 its packet says the rest; one that waits the frame out says so (`held`: by the pace, `paced`,
@@ -753,8 +764,12 @@ refused two ticks in a row still walked on the second.
 record and both end on the hash of one session given them (`ungiven_ticks` 0); a late joiner
 and a peer whose script idles fall behind, give the empty record and are counted, and the
 sentence says so; two peers that keep up never wait for each other over links of one to seven
-frames; a peer that waits is not waited for; a record sampled again while a peer waits is the
-one the other steps with. In `gamecraft-net`, two peers over the loopback with 120 ms, a tick
+frames; a peer that waits is not waited for, and two peers that each said they wait step
+again within a round trip; two peers starved as two command line peers on two loaded cores
+are (uneven frames, four ticks a frame at most, with hosts that drop what they waited and
+such that make it up), and a page beside a starved one, never fall behind the present over a
+link of two ticks, and end on the hash of one session walking both; a record sampled again
+while a peer waits is the one the other steps with. In `gamecraft-net`, two peers over the loopback with 120 ms, a tick
 of jitter and five frames in a hundred lost end on the hash of one session, with no wait; with three frames
 of jitter and four packets in ten doubled each waits five frames, and both still end on the
 hash of one session given the records they stepped. In
