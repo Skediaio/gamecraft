@@ -946,10 +946,12 @@ scripts under `apps/gamecraft/browser-smoke` bring one) and open the page with:
 - `?relay=ws://HOST:PORT/&seat=K&peers=N&name=X`: the page is a peer of a session of peers at
   `gamecraft-cli serve --relay --world WORLD` (`design/rollback.md`, *As built: the page as a
   peer*): every peer simulates the whole world, the page plays the seat's character, and a
-  command line peer (`gamecraft-cli join URL --file WORLD --peers N --seat K --pace 2`) is
-  in the same session. `--pace 2` keeps that peer from running more than two ticks ahead of
-  the page: a peer that is behind the others by more gives no input, and a page without a
-  GPU draws a frame every few seconds. The page joins once its frames run steady (`?join-at=K`
+  command line peer (`gamecraft-cli join URL --file WORLD --peers N --seat K`) is in the
+  same session. The session has a pace (2 by default, `net.open {pace: N}`, a peer's
+  `join --pace N`, 0 for none): a peer that stands more than that ahead of the one furthest
+  behind waits for it, so a slow one (a page without a GPU draws a frame every few seconds)
+  plays its input for every tick, and `net.state`'s `warning` says when one fell behind all
+  the same. The page joins once its frames run steady (`?join-at=K`
   for a test that wants it at a given frame), and says on the page why it could
   not.
 
