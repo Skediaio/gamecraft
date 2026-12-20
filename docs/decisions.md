@@ -16,12 +16,16 @@ The first game use of the text field (the decision below), built in local mode (
 - **Host and Join are screens of the start menu**, not menus of their own: the window starts the
   world at a button of the *start menu* that opens a session (`at_start_menu`), so a menu of
   their own would leave the world waiting. Each has a `field` for the player's name (16
-  characters at most; "Liese" and "Senne" are the defaults) and the joiner's one for the relay's
-  address (64; the shipped `ws://127.0.0.1:7100/`). The buttons' `name` is a bind
-  (`{"bind": "field.name"}`), the joiner's `url` too; the host's `relay` stays the file's, so a
-  host whose relay runs elsewhere changes the file. The name is the peer's at the relay (every
+  characters at most; "Liese" and "Senne" are the defaults) and one for the relay's address (64;
+  the shipped `ws://127.0.0.1:7100/`; the host's since the follow-up `feat/host-addr` the same
+  day: at first the host's `relay` stayed the file's, so a host whose relay runs elsewhere had to
+  change the file). The buttons' `name` is a bind (`{"bind": "field.name"}`), the addresses
+  too (`net.open`'s `relay`, `net.join`'s `url`). The name is the peer's at the relay (every
   peer's `net.state` shows it); the characters stay Liese and Senne, as the rules' scripts, the
-  seats' entities and the playthrough name them: a name is who plays, not whom.
+  seats' entities and the playthrough name them: a name is who plays, not whom. The window
+  shows no relay address of its own for the host to read out: it never starts a relay (the
+  server process does, `gamecraft-cli serve --relay`, and says the address on its first line);
+  `net.open` dials one.
 - **A session's button that is refused leaves the window as it was** (the window's `menu_act`).
   The world is started before `net.open` or `net.join` is sent, since the engine refuses them
   while nothing plays; refused (a name left empty, a relay nobody runs), it used to play on

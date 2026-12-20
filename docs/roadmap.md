@@ -2285,8 +2285,9 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   set by `ui.act` with `type`, read by a `command` button (`{"bind": "field.<id>"}`);
   `design/ui.md`, *A text field*, and `examples/hud-demo`'s score card (`menus/scorecard.json`)
   shows it. Kindle Isle's start menu uses it since 2026-12-20 (feat/kindle-name): a Host screen
-  and a Join screen, each with a field for the player's name (the joiner's too for the relay's
-  address), bound into `net.open` and `net.join`; `view.render {ui, screen}` pictures one screen
+  and a Join screen, each with a field for the player's name and for the relay's address (the
+  joiner's at first, the host's too since feat/host-addr the same day), bound into `net.open`
+  and `net.join`; `view.render {ui, screen}` pictures one screen
   of a menu; a session's button that is refused leaves the window waiting, the screen up.
 - ~~**Slice 5, the inventory screen**~~: done 2026-12-03 (`design/ui.md`). Two panes, the own
   container tree and the other (an opened container, else the ground within reach); `ui.open`,
@@ -2842,7 +2843,8 @@ Later examples, each for what the first five do not test (the order follows the 
     as a game is played: two seats, a round that begins by itself, the same inputs by windows,
     by headless peers and by one session. **Done 2026-12-19** (`examples/kindle-isle`): the island
     at dusk built by commands, the judge's five scripts, menus with *Play*, *Host a game* and
-    *Join a game* (two screens of the start menu where each player types a name, 2026-12-20) and
+    *Join a game* (two screens of the start menu where each player types a name and, since
+    2026-12-20, the relay's address) and
     *Two seats on this machine*, a HUD in `en` and `nl-BE`, eight sounds; the agents'
     round (3 to 1 at 23 s) to one state hash natively, as wasm and over a lossy relay; stills
     with the HUD looked at.

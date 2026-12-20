@@ -622,10 +622,13 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   file joins a window the way a page does (`?relay=`): the join closes the start menu and the
   wait shows the world, on every target since the page is a peer's end. The name of each peer
   is the one typed on its screen (2026-12-20: a `field` of the screen, bound into the command;
-  the relay logs `Peer 0 (`Liese`) is seated`), and a button refused (a name left empty, a
+  the relay logs `Peer 0 (`Liese`) is seated`), and so is the relay's address, typed on both
+  screens (the Host screen's field for it the same day, `feat/host-addr`: before it the host's
+  `relay` was the file's), and a button refused (a name left empty, a
   relay nobody runs) leaves the screen up over a world that waits.
-- **The relay's address is the game's, and it is told the game.** The start menu names
-  `ws://127.0.0.1:7100/` (the host button's `relay`, and the default of the joiner's field),
+- **The relay's address is the game's, and it is told the game.** The start menu ships
+  `ws://127.0.0.1:7100/` (the default of the relay's address field on the Host and the Join
+  screen, bound into the host button's `relay` and the joiner's `url`),
   the address `gamecraft-cli serve --relay --world examples/kindle-isle
   --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
   `--world` the folder both windows open, the relay seats them and would refuse a peer of

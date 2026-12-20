@@ -28,7 +28,7 @@ is a bowl on a post.
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `worlds/island/` | The same world as the project's (`project.new`; `tools/make_project.sh` writes it) |
 | `pack.json`, `hud/kindle-isle.json`, `controls.json` | The pack: eight sound events, the HUD profile (the clock and its bar, both scores as three small braziers each that light one a point and small digits, what is held, the charge bar, the aim arc, the notices), and one declared action, `rematch` (Enter, the pad's east button) |
-| `menus/start.json`, `menus/result.json` | The start menu, of four screens: the first (the rules, the keys, **Play**, **Host a game**, **Join a game**, **Two seats on this machine**, Settings, Quit), *Two seats on this machine* (how to start a relay), and the **Host** and **Join** screens, where each player types a name in a text field (`field`; the joiner the relay's address too) and the button passes it to `net.open` and `net.join` through a bind (`{"bind": "field.name"}`; `design/ui.md`, *A text field*; 2026-12-20); and the result, a card centred on the picture in the winner's colour (`tint`), the score as lit braziers (`score`, the pack's own icons), the line of the win or of the draw (`when`), and **Rematch** / **Menu** (`design/ui.md`, *A card, a tint and a score*). The pause menu is the engine's own (Escape) |
+| `menus/start.json`, `menus/result.json` | The start menu, of four screens: the first (the rules, the keys, **Play**, **Host a game**, **Join a game**, **Two seats on this machine**, Settings, Quit), *Two seats on this machine* (how to start a relay), and the **Host** and **Join** screens, where each player types a name and the relay's address in text fields (`field`) and the button passes them to `net.open` and `net.join` through binds (`{"bind": "field.name"}`, `{"bind": "field.address"}`; `design/ui.md`, *A text field*; 2026-12-20, the host's field for the address the same day); and the result, a card centred on the picture in the winner's colour (`tint`), the score as lit braziers (`score`, the pack's own icons), the line of the win or of the draw (`when`), and **Rematch** / **Menu** (`design/ui.md`, *A card, a tint and a score*). The pause menu is the engine's own (Escape) |
 | `prefabs/lantern.json` | The lantern as a project keeps a prefab: a file beside the worlds (the world document holds the same prefab). Without it the judge's `prefab.spawn` fails and no lantern appears |
 | `assets/characters/liese.glb`, `senne.glb` | The two players: the engine's mannequin (CC0) with its one material split in four, the shirt of each in the colour of their side with a faint glow of it; the mesh, the skin and the clips are the mannequin's byte for byte (`tools/make_players.py` writes them; a licence record beside each) |
 | `assets/icons/brazier-dark.png`, `brazier-lit.png` | The HUD's and the result's marks: a bowl on a post, dark or with a flame in a halo (`tools/make_icons.py`, standard library only; CC0) |
@@ -73,11 +73,12 @@ where a throw would go. The braziers themselves are the score a player sees acro
 every lit one is a flame over its bowl, a pool of warm light.
 
 - The start menu: the rules in four lines, the keys, and how to play two players. **Host a
-game** and **Join a game** open two screens of the same menu: a text field with your name
-(Liese and Senne by default; the joiner also types the relay's address, `ws://127.0.0.1:7100/`
-as shipped), and **Host the game** / **Join the game** pass them to `net.open` / `net.join`.
-Click the field to type in it, Enter leaves it; a name left empty is refused naming it, and so
-is a relay that does not answer, naming its address, under the screen.
+game** and **Join a game** open two screens of the same menu, each with a text field for your
+name (Liese and Senne by default) and one for the relay's address (`ws://127.0.0.1:7100/` as
+shipped, on both screens since 2026-12-20), and **Host the game** / **Join the game** pass
+them to `net.open` / `net.join`. Click a field to type in it, Enter leaves it; a name left
+empty is refused naming it, and so is a relay that does not answer, naming its address, under
+the screen.
 - "Take the lanterns to your own braziers. Three lit wins." at the start, "Go!" when the round
   begins, "Liese lights a brazier: 1 to 0." at every brazier, "The lantern went into the sea.
   Another appears." when one is lost.
@@ -103,19 +104,31 @@ open (`--world`: the relay refuses a peer of another world before it seats it):
 gamecraft-cli serve --relay --world examples/kindle-isle --net 127.0.0.1:7100
 ```
 
-Open the game twice (`gamecraft examples/kindle-isle`). In the first window choose **Host a
-game**, type a name on the Host screen (Liese by default) and press **Host the game**: it opens
-the session as seat 0 and plays Liese. In the second choose **Join a game** (also at the end of
-**Two seats on this machine**), type a name (Senne by default) and the relay's address as
-shipped, and press **Join the game**: seat 1, Senne. The relay logs each peer by the name typed
+Open the game twice (`gamecraft examples/kindle-isle`). This relay listens on the shipped
+address, so leave the field **Address of the relay** as it is on both screens. In the first
+window choose **Host a game**, type a name on the Host screen (Liese by default) and press **Host
+the game**: it opens the session as seat 0 and plays Liese. In the second choose **Join a game**
+(also at the end of **Two seats on this machine**), type a name (Senne by default) and press
+**Join the game**: seat 1, Senne. The relay logs each peer by the name typed
 (`Peer 0 (`Liese`) is seated`). Once both said hello the relay starts the session; each window
 follows its own character, and the round begins by itself. Close the relay with Ctrl-C.
 
-**Over a network.** Start the relay on a machine both reach (`gamecraft-cli serve --relay
---world examples/kindle-isle --net 0.0.0.0:7100`). The joiner types its address over the default
-of the Join screen's field. The host's button has no field for it: its `relay` is
-`ws://127.0.0.1:7100/` in `menus/start.json`, so a host window on another machine than the relay
-changes it there.
+**Over a network.** Either player, or a third machine both reach, runs the relay, told the
+game's folder every window opens and listening on every address of its machine:
+
+```sh
+gamecraft-cli serve --relay --world examples/kindle-isle --net 0.0.0.0:7100
+```
+
+Then **both players type the same address**: that machine's address on the network with the
+relay's port, say `ws://192.168.1.20:7100/`, over the default of the field **Address of the
+relay**, the host on the Host screen and the joiner on the Join screen. The relay's first line
+says it relays `on ws://0.0.0.0:7100/`: that is every address of its machine and not one to
+type. Whoever runs it looks the machine's address up (`ip a` on Linux) and gives it to the other
+player. Bound to that one address instead (`--net 192.168.1.20:7100`), the relay prints the
+address to type as it is. The default `ws://127.0.0.1:7100/` is only for a window on the relay's
+own machine, and with a relay that listens on every address: `127.0.0.1` is the machine the
+window runs on, so the other player, on another machine, types the relay machine's address.
 
 **Headless**, with the records of the agents' round:
 
@@ -244,9 +257,10 @@ simulation; **Host the game** (on the start menu's Host screen) and **Join the g
 Join screen) do too and open the session, for `net.open` and `net.join` need a world that plays
 at tick 0. They are screens of the start menu, not menus of their own, because the window
 starts the world at a button of the start menu that opens a session. Each screen has a text
-field for the name (16 characters at most) and the joiner's one for the relay's address (64);
-the buttons' parameters are binds (`{"bind": "field.name"}`, `{"bind": "field.address"}`)
-that the host replaces by what the fields hold when the button is pressed. The name is the
+field for the name (16 characters at most) and one for the relay's address (64; the host's since
+2026-12-20); the buttons' parameters are binds (`{"bind": "field.name"}`,
+`{"bind": "field.address"}`) that the host replaces by what the fields hold when the button is
+pressed: `net.open` gets them as `relay` and `name`, `net.join` as `url` and `name`. The name is the
 peer's at the relay (`net.state` of every peer shows it); the characters stay Liese and Senne. The result does not pause: the
 next round starts by itself, or at once on **Rematch** (`press`, `design/ui.md`: the pack's
 `rematch` action in the player's record, which a session of peers carries as every record

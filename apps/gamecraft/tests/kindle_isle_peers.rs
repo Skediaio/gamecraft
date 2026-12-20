@@ -2,9 +2,10 @@
 //! `src/game/menu.rs`): the window's own code path stands in for two native windows on one
 //! machine. Each opens the example's project on its start menu, and the menu's own buttons
 //! make them peers: *Host a game* and *Join a game* open the start menu's `host` and `join`
-//! screens, where the name is typed in a text field (and the relay's address by the joiner),
-//! and the button of each screen runs `net.open` (seat 0) and `net.join` (seat 1) with what the
-//! fields hold, read from `examples/kindle-isle/menus/start.json` as the window sends them.
+//! screens, where the name and the relay's address are typed in text fields (both screens
+//! since 2026-12-20), and the button of each screen runs `net.open` (seat 0) and `net.join`
+//! (seat 1) with what the fields hold, read from `examples/kindle-isle/menus/start.json` as the
+//! window sends them.
 //!
 //! The oracles: the button starts the world at tick 0 and the window is a peer that plays,
 //! with no menu over the wait for the other; while the relay has not said start nothing steps
@@ -14,10 +15,11 @@
 //! ticks, and the round begins by the world's own rules (the judge's clock: `phase` 1) with
 //! nobody pressing Play. The relay there is bound in the test, told the project's document;
 //! the second test runs the relay the README names, `gamecraft-cli serve --relay --world
-//! examples/kindle-isle --net ADDR`, the folder both windows open: the joiner types its
-//! address into the field; it seats both windows (it refuses a peer of another world before
-//! the hello), starts the session, and the peers check each other's hashes. A name left empty
-//! and a relay nobody runs are refused naming them, and the screen stays.
+//! examples/kindle-isle --net ADDR`, the folder both windows open: the host and the joiner
+//! type its address into the field of their screen; it seats both windows (it refuses a peer of
+//! another world before the hello), starts the session, and the peers check each other's
+//! hashes. A name left empty and a relay nobody runs are refused naming them, and the screen
+//! stays.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them.
@@ -85,25 +87,14 @@ fn act(screen: &str, id: &str) -> Value {
 }
 
 /// Presses the button `id` of the screen `screen` as the person at the window does: the
-/// button's `act` as `menus/start.json` says, as `ui.act` to the host. `with` replaces the
-/// command parameters it names: a relay's address, where the test's relay listens on a port
-/// of its own and the file ships `ws://127.0.0.1:7100/` (the host screen has no field for it).
+/// button's `act` as `menus/start.json` says, as `ui.act` to the host. Nothing of it is
+/// replaced: a bind takes what the field of the open screen holds, so a test's relay, on a
+/// port of its own, is typed into the field for the relay's address first ([`type_into`]).
 /// The answer is `ui.act`'s.
-fn press(game: &mut Game, screen: &str, id: &str, with: &[(&str, &str)]) -> Value {
+fn press(game: &mut Game, screen: &str, id: &str) -> Value {
     let act = act(screen, id);
-    let mut op = MenuOp::from_params(act.as_object().expect("a button's act is an object"))
+    let op = MenuOp::from_params(act.as_object().expect("a button's act is an object"))
         .expect("the act is an operation");
-    if let MenuOp::Command { params, .. } = &mut op
-        && let Some(map) = params.as_object_mut()
-    {
-        for (key, value) in with {
-            assert!(
-                map.contains_key(*key),
-                "{id}: no parameter {key} in {map:?}"
-            );
-            map.insert((*key).to_owned(), json!(value));
-        }
-    }
     game.menu_op(&op)
         .unwrap_or_else(|e| panic!("{id} on the {screen} screen: {e}"))
 }
@@ -183,7 +174,7 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
         act("start", "host"),
         json!({"op": "open", "menu": "start", "screen": "host"})
     );
-    press(&mut host, "start", "host", &[]);
+    press(&mut host, "start", "host");
     assert_eq!(host.session().open_menu(), Some(("start", "host")));
     assert!(
         host.at_start_menu(),
@@ -208,9 +199,18 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
     assert_eq!(host.menu_focus(), None, "Enter leaves the field");
     assert!(host.menu_open(), "and keeps the screen");
     assert_eq!(field(&host, "name"), "Raven");
-    let pressed = press(&mut host, "host", "host", &[("relay", &url)]);
+    // The relay's address is typed on this screen too: the file ships
+    // `ws://127.0.0.1:7100/`, and this relay listens on a port of its own.
+    assert_eq!(
+        field(&host, "address"),
+        "ws://127.0.0.1:7100/",
+        "as shipped"
+    );
+    type_into(&mut host, "address", &url);
+    let pressed = press(&mut host, "host", "host");
     assert_eq!(pressed["sent"][0]["command"], "net.open", "{pressed}");
     assert_eq!(pressed["sent"][0]["params"]["name"], "Raven", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["relay"], url, "{pressed}");
     assert_eq!(pressed["sent"][0]["params"]["entities"], json!(["Liese"]));
     assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
     assert_eq!(
@@ -262,7 +262,7 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
         act("start", "join"),
         json!({"op": "open", "menu": "start", "screen": "join"})
     );
-    press(&mut guest, "start", "join", &[]);
+    press(&mut guest, "start", "join");
     assert_eq!(guest.session().open_menu(), Some(("start", "join")));
     assert_eq!(field(&guest, "name"), "Senne");
     assert_eq!(
@@ -272,7 +272,7 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
     );
     type_into(&mut guest, "address", &url);
     type_into(&mut guest, "name", "Sander");
-    let pressed = press(&mut guest, "join", "join", &[]);
+    let pressed = press(&mut guest, "join", "join");
     assert_eq!(pressed["sent"][0]["command"], "net.join", "{pressed}");
     assert_eq!(pressed["sent"][0]["params"]["url"], url, "{pressed}");
     assert_eq!(pressed["sent"][0]["params"]["name"], "Sander", "{pressed}");
@@ -353,6 +353,92 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
 
 fn follows_began(host: &Game, guest: &Game) -> bool {
     var(host, "phase") == 1.0 && var(guest, "phase") == 1.0
+}
+
+/// The Host screen asks the relay's address too (2026-12-20, after the names): its `act` binds
+/// `net.open`'s `relay` to the screen's field `address`, as the Join screen binds `net.join`'s
+/// `url`, so the host types it as the joiner does and the window overrides nothing. An address
+/// nobody listens at is refused naming it, before anything opens, and the screen stays with
+/// what was typed in its field; the relay's own address, typed over it, makes the window seat 0
+/// of the session, and the relay knows the host by the name in the other field.
+#[test]
+fn the_host_types_the_relay_s_address_and_net_open_gets_it() {
+    let mut host = window(true);
+    let mut relay =
+        Relay::bind("127.0.0.1:0", 2, host.session().document()).expect("the relay binds");
+    let url = relay.url();
+    press(&mut host, "start", "host");
+    assert_eq!(host.session().open_menu(), Some(("start", "host")));
+    assert_eq!(
+        act("host", "host")["params"]["relay"],
+        json!({"bind": "field.address"}),
+        "the button reads the screen's field"
+    );
+    assert_eq!(
+        field(&host, "address"),
+        "ws://127.0.0.1:7100/",
+        "the file's default"
+    );
+    assert_eq!(field(&host, "name"), "Liese", "the other field's default");
+
+    // A relay at an address nobody listens at: a port that was bound a moment ago and is free.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = unused.local_addr().expect("the address").port();
+    drop(unused);
+    let dead = format!("ws://127.0.0.1:{port}/");
+    type_into(&mut host, "address", &dead);
+    assert_eq!(field(&host, "name"), "Liese", "the name is its own field");
+    let pressed = press(&mut host, "host", "host");
+    assert_eq!(pressed["sent"][0]["command"], "net.open", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["relay"], dead, "{pressed}");
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    let said = pressed["refusal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no refusal shown: {pressed}"))
+        .to_owned();
+    assert!(
+        said.contains(&dead) && said.contains("relay"),
+        "the refusal names the address: {said}"
+    );
+    assert_eq!(
+        host.session().open_menu(),
+        Some(("start", "host")),
+        "the screen stays"
+    );
+    assert_eq!(field(&host, "address"), dead, "with what was typed");
+    assert_eq!(host.net_role(), None, "no peer");
+    assert!(
+        !host.session().is_playing(),
+        "nothing plays behind the screen"
+    );
+    assert!(relay.present().is_empty(), "the relay knows nobody");
+
+    // The relay's address, typed over the dead one: the command gets it and the window is a
+    // peer, seat 0, and the relay knows it by the name of the other field.
+    type_into(&mut host, "address", &url);
+    let pressed = press(&mut host, "host", "host");
+    assert_eq!(pressed["sent"][0]["params"]["relay"], url, "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "Liese", "{pressed}");
+    assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
+    assert_eq!(host.net_role(), Some("peer"));
+    assert!(
+        !host.menu_open(),
+        "the start menu closed to play in the session"
+    );
+    let mut now = 0u64;
+    for _ in 0..120 {
+        now += 1;
+        relay.pump(now);
+        host.frame(DT);
+    }
+    assert!(
+        relay
+            .present()
+            .iter()
+            .any(|(seat, name)| *seat == 0 && *name == "Liese"),
+        "the relay knows the host by its name: {:?}",
+        relay.present()
+    );
 }
 
 /// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
@@ -453,11 +539,11 @@ fn net_state(game: &mut Game) -> Value {
 /// the folder's world and the windows' must be one. It seats the window that pressed *Host a
 /// game* on the start screen and *Host the game* on the host screen (the default name, Liese)
 /// and the one that went *Two seats on this machine* → *Join a game* and pressed *Join the
-/// game* on the join screen with this relay's address typed into its field (the default name,
-/// Senne), starts the session, the round begins on both and each peer checks the other's
-/// hashes. The windows' frames are paced at sixty a second of wall time, as a window's are
-/// beside a relay that keeps its own clock: neither peer stands behind the other, so no pace
-/// (`gamecraft-cli join --pace`) is needed here.
+/// game* on the join screen, each with this relay's address typed into the field of its screen
+/// (the default names, Liese and Senne), starts the session, the round begins on both and each
+/// peer checks the other's hashes. The windows' frames are paced at sixty a second of wall
+/// time, as a window's are beside a relay that keeps its own clock: neither peer stands behind
+/// the other, so no pace (`gamecraft-cli join --pace`) is needed here.
 #[test]
 fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     let game = std::fs::canonicalize(example()).expect("the example");
@@ -465,23 +551,25 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     let url = relay.url.clone();
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
 
-    // The host keeps the default name on the host screen; the guest goes through *Two seats
-    // on this machine* to the join screen and types this relay's address into its field.
+    // The host keeps the default name on the host screen and types this relay's address into
+    // its field; the guest goes through *Two seats on this machine* to the join screen and
+    // types this relay's address into its field too.
     let mut host = window(true);
-    press(&mut host, "start", "host", &[]);
-    press(&mut host, "host", "host", &[("relay", &url)]);
+    press(&mut host, "start", "host");
+    type_into(&mut host, "address", &url);
+    press(&mut host, "host", "host");
     assert_eq!(
         host.net_role(),
         Some("peer"),
         "the host is a peer at the relay"
     );
     let mut guest = window(true);
-    press(&mut guest, "start", "two", &[]);
+    press(&mut guest, "start", "two");
     assert_eq!(guest.session().open_menu(), Some(("start", "two")));
-    press(&mut guest, "two", "join", &[]);
+    press(&mut guest, "two", "join");
     assert_eq!(guest.session().open_menu(), Some(("start", "join")));
     type_into(&mut guest, "address", &url);
-    press(&mut guest, "join", "join", &[]);
+    press(&mut guest, "join", "join");
     assert_eq!(
         guest.net_role(),
         Some("peer"),
@@ -535,20 +623,24 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
 
 /// What the host screen says when it cannot host (2026-12-20): a name left empty is refused
 /// by `net.open` naming `name`, before anything opens (the relay knows nobody), and a relay
-/// nobody runs is named with its address (the window dials it, natively, and the connection
-/// is refused at once). Each refusal is the menu's, to show under the screen, and the screen
-/// stays: the window is no peer and the start menu is still the one open.
+/// nobody runs is named with its address, typed into the field of the screen (the window dials
+/// it, natively, and the connection is refused at once). Each refusal is the menu's, to show
+/// under the screen, and the screen stays: the window is no peer and the start menu is still
+/// the one open.
 #[test]
 fn a_blank_name_and_a_relay_nobody_runs_are_refused_naming_them_and_the_screen_stays() {
     let mut host = window(true);
     let relay = Relay::bind("127.0.0.1:0", 2, host.session().document()).expect("the relay binds");
     let url = relay.url();
-    press(&mut host, "start", "host", &[]);
+    press(&mut host, "start", "host");
+    // This relay's address is the field's, typed as the joiner types it.
+    type_into(&mut host, "address", &url);
     type_into(&mut host, "name", "");
     assert_eq!(field(&host, "name"), "");
-    let pressed = press(&mut host, "host", "host", &[("relay", &url)]);
+    let pressed = press(&mut host, "host", "host");
     assert_eq!(pressed["sent"][0]["command"], "net.open", "{pressed}");
     assert_eq!(pressed["sent"][0]["params"]["name"], "", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["relay"], url, "{pressed}");
     assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
     let refusal = |pressed: &Value| {
         pressed["refusal"]
@@ -574,7 +666,8 @@ fn a_blank_name_and_a_relay_nobody_runs_are_refused_naming_them_and_the_screen_s
     drop(unused);
     let dead = format!("ws://127.0.0.1:{port}/");
     type_into(&mut host, "name", "Raven");
-    let pressed = press(&mut host, "host", "host", &[("relay", &dead)]);
+    type_into(&mut host, "address", &dead);
+    let pressed = press(&mut host, "host", "host");
     assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
     let said = refusal(&pressed);
     assert!(

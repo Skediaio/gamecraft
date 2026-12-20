@@ -250,6 +250,15 @@
               "max_chars": 16
             },
             {
+              "kind": "field",
+              "id": "address",
+              "label": {
+                "key": "kindle_isle.relay_address"
+              },
+              "value": "ws://127.0.0.1:7100/",
+              "max_chars": 64
+            },
+            {
               "kind": "button",
               "id": "host",
               "text": {
@@ -259,7 +268,9 @@
                 "op": "command",
                 "command": "net.open",
                 "params": {
-                  "relay": "ws://127.0.0.1:7100/",
+                  "relay": {
+                    "bind": "field.address"
+                  },
                   "peers": 2,
                   "name": {
                     "bind": "field.name"

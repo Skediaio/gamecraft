@@ -37,7 +37,7 @@
     "kindle_isle.msg_draw": "Time is up, and as many lit on both sides.",
     "kindle_isle.msg_round": "Round {round}.",
     "kindle_isle.host_title": "Host a game",
-    "kindle_isle.host1": "You are player 1: Liese, in the west. The other player joins at your relay; Two seats on this machine says how to start one.",
+    "kindle_isle.host1": "You are player 1: Liese, in the west. Type the address of the relay and give it to the other player. Two seats on this machine says how to start one.",
     "kindle_isle.host_go": "Host the game",
     "kindle_isle.join_title": "Join a game",
     "kindle_isle.join1": "You are player 2: Senne, in the east. The player who hosts gives you the address of the relay.",

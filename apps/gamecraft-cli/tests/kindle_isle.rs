@@ -731,16 +731,17 @@ fn typed(ui: &Value, field: &str) -> (Value, Value) {
     )
 }
 
-/// The players type their names (2026-12-20): *Host a game* and *Join a game* on the start
-/// screen open the screens `host` and `join` of the same menu, each with a text field for the
-/// name (the joiner's asks the relay's address too), and the button of each screen passes what
-/// the fields hold to `net.open` and `net.join` (`{"bind": "field.<id>"}`). Over the control
-/// channel, as an agent does it, with the buttons' own `act` as the file gives it and the window
-/// sends it: the menus are read when the project opens; the typed name is in the command's
+/// The players type their names and the relay's addresses (2026-12-20): *Host a game* and
+/// *Join a game* on the start screen open the screens `host` and `join` of the same menu, each
+/// with a text field for the name and one for the relay's address (the host's since the same
+/// day, the follow-up of the names), and the button of each screen passes what the fields hold
+/// to `net.open` and `net.join` (`{"bind": "field.<id>"}`). Over the control channel, as an
+/// agent does it, with the buttons' own `act` as the file gives it and the window sends it: the
+/// menus are read when the project opens; the typed name and address are in the command's
 /// parameters; a blank name is refused by the command naming `name`, before anything opens; and
 /// a refusal is the menu's, shown while the screen stays. (The window's own path, a click on
 /// the field and the keys, is `apps/gamecraft/tests/kindle_isle_peers.rs`, where a relay gets
-/// the name.)
+/// them.)
 #[test]
 fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
     let dir = Temp::new("kindle-isle-names");
@@ -779,15 +780,19 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
     assert_eq!(ids(&ui, "foot"), ["quit"]);
     assert_eq!(element(&ui, "quit")["act"], json!({"op": "quit"}));
 
-    // The host screen: a line, the name (Liese by default, 16 characters at most) and the
-    // button that hosts; Back and Quit under it.
+    // The host screen: a line, the name (Liese by default, 16 characters at most), the relay's
+    // address (as shipped, 64 characters at most) and the button that hosts; Back and Quit
+    // under it.
     let host = s.ok("ui.act", element(&ui, "host")["act"].clone());
     assert_eq!(host["sent"], json!([]), "{host}");
     assert_eq!(
         (host["menu"].as_str(), host["screen"].as_str()),
         (Some("start"), Some("host"))
     );
-    assert_eq!(ids_of(&host["columns"][0]), ["host1", "name", "host"]);
+    assert_eq!(
+        ids_of(&host["columns"][0]),
+        ["host1", "name", "address", "host"]
+    );
     assert_eq!(host["title"], "Host a game");
     assert_eq!(element(&host, "name")["kind"], "field");
     assert_eq!(element(&host, "name")["max_chars"], 16);
@@ -796,10 +801,17 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
         json!({"op": "focus", "field": "name"})
     );
     assert_eq!(typed(&host, "name"), (json!("Liese"), Value::Null));
+    assert_eq!(element(&host, "address")["kind"], "field");
+    assert_eq!(element(&host, "address")["max_chars"], 64);
+    assert_eq!(
+        element(&host, "address")["rows"][0]["act"],
+        json!({"op": "focus", "field": "address"})
+    );
+    assert_eq!(typed(&host, "address").0, "ws://127.0.0.1:7100/");
     assert_eq!(
         element(&host, "host")["act"],
         json!({"op": "command", "command": "net.open", "params": {
-            "relay": "ws://127.0.0.1:7100/", "peers": 2, "name": {"bind": "field.name"},
+            "relay": {"bind": "field.address"}, "peers": 2, "name": {"bind": "field.name"},
             "entities": ["Liese"]}})
     );
     assert_eq!(ids(&host, "foot"), ["back", "quit"]);
@@ -848,6 +860,42 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
         pressed["refusal"].as_str().unwrap().contains("sim.start"),
         "{pressed}"
     );
+    // The relay another machine runs, as the host types it over the default: the command's
+    // `relay` is it, and the name is still the one typed.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    assert_eq!(
+        typed(&s.ok("ui.state", json!({})), "address").0,
+        "ws://192.168.1.20:7100/"
+    );
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"relay": "ws://192.168.1.20:7100/", "peers": 2, "name": "Raven",
+               "entities": ["Liese"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    // The address field's cap too (64): refused naming the parameter, and the value stays.
+    let long = s.reply(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/"}),
+    );
+    assert_eq!(long["ok"], false, "{long}");
+    assert!(
+        long["error"].as_str().unwrap().contains("`value`")
+            && long["error"].as_str().unwrap().contains("at most 64"),
+        "{long}"
+    );
+    assert_eq!(
+        typed(&s.ok("ui.state", json!({})), "address").0,
+        "ws://192.168.1.20:7100/"
+    );
     // Past the field's cap: refused naming the parameter, and the value stays.
     let long = s.reply(
         "ui.act",
@@ -862,11 +910,12 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
     assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "Raven");
 
     // Back is the start screen again, and its fields are at rest: opened once more, the host
-    // screen shows the default.
+    // screen shows the defaults.
     s.ok("ui.act", element(&host, "back")["act"].clone());
     assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
     let again = s.ok("ui.act", element(&ui, "host")["act"].clone());
     assert_eq!(typed(&again, "name").0, "Liese");
+    assert_eq!(typed(&again, "address").0, "ws://127.0.0.1:7100/");
     s.ok("ui.act", json!({"op": "back"}));
     assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
 

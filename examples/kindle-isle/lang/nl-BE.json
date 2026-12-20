@@ -37,7 +37,7 @@
     "kindle_isle.msg_draw": "Tijd om, en evenveel brandend aan beide kanten.",
     "kindle_isle.msg_round": "Ronde {round}.",
     "kindle_isle.host_title": "Een spel starten",
-    "kindle_isle.host1": "Jij bent speler 1: Liese, in het westen. De andere speler doet mee via jouw relay; Twee spelers op deze machine zegt hoe je er een start.",
+    "kindle_isle.host1": "Jij bent speler 1: Liese, in het westen. Typ het adres van de relay in en geef het door aan de andere speler. Twee spelers op deze machine zegt hoe je er een start.",
     "kindle_isle.host_go": "Het spel starten",
     "kindle_isle.join_title": "Meedoen met een spel",
     "kindle_isle.join1": "Jij bent speler 2: Senne, in het oosten. De speler die het spel start, geeft je het adres van de relay.",
