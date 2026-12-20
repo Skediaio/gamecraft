@@ -415,6 +415,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicle_damage,
     },
     Scenario {
+        name: "vehicle-wear",
+        run: scenarios::vehicle_wear,
+    },
+    Scenario {
         name: "handbrake-turn",
         run: scenarios::handbrake_turn,
     },

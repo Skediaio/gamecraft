@@ -112,6 +112,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
+            "vehicle-wear",
             "handbrake-turn",
             "character-body-lanes",
             "vault-wall",
@@ -3852,6 +3853,118 @@ fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyr
     let went: i64 = values[2].parse().unwrap();
     assert!(went < -1000, "it drives once the engine is mended: {went}");
     assert_eq!(values[3], "true", "{}", values[3]);
+}
+
+/// The vehicle wear scene's (`vehicle-wear`) checkpoints: tick 0, after each command and
+/// every second of the first run to the second, the kept document, and every second of the
+/// kept world's run to the tenth.
+const VEHICLE_WEAR_HASHES: usize = 20;
+
+/// The native hashes of the vehicle wear scene (`vehicle-wear`), written on 2026-12-20 on
+/// the step as it was then.
+const VEHICLE_WEAR_PINS: [&str; VEHICLE_WEAR_HASHES] = [
+    "bed4813db0db713f",
+    "e5794befbe2171cc",
+    "815d40b064f9d228",
+    "d49f11814f4de2b3",
+    "a5f556cbf7989d79",
+    "53e3894573848051",
+    "1a7b7a6fce094405",
+    "2cde9233378e84de",
+    "1fde350fc653fc8a",
+    "ff51be7fc23eb4f2",
+    "c294ffd337695106",
+    "5ed13b2cdf57ae75",
+    "fd45bec8211e6042",
+    "ee2f1760563a0515",
+    "bae8a9caf3cc4ecc",
+    "09eec2248b600776",
+    "f3f2782f2c2abfd2",
+    "ac8579fb7a547b62",
+    "bac66510815cdeeb",
+    "86247c7ea402b2a2",
+];
+
+/// The vehicle wear scene (`vehicle-wear`, `docs/design/physics.md`, *Partial damage*): an
+/// engine hurt to the share its curve says and a punctured tyre are kept by `sim.stop`, the
+/// kept world reads them to the bit and drives on, and its tyre runs out of air once, on the
+/// tick the closed form names.
+#[test]
+fn the_vehicle_wear_scene_hashes_are_pinned_and_the_kept_tyre_runs_out_once() {
+    let o = outcome("vehicle-wear");
+    let mut labels = labels(&o);
+    let mut readings = labels.split_off(VEHICLE_WEAR_HASHES);
+    let events = readings.pop().expect("the events of the kept world");
+    assert!(events.ends_with(" events of the kept world"), "{events}");
+    assert_eq!(
+        readings,
+        [
+            "the engine's torque left after the heavy round, thousandths",
+            "the rear-left tyre's air when the run was kept, thousandths of a kilopascal",
+            "the tick the rear-left tyre ran out of air in the kept world",
+            "the metres the base went in ten seconds of the kept world, thousandths",
+            "the speed at the end of the kept world's run, thousandths of a metre per second",
+        ],
+        "{readings:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "driver seated",
+            "tick 1",
+            "the rounds fired, the throttle open",
+            "run: tick 60",
+            "run: tick 120",
+            "the kept document",
+            "the kept world, started again",
+            "the driver seated again",
+            "the throttle open again",
+            "kept: tick 60",
+            "kept: tick 120",
+            "kept: tick 180",
+            "kept: tick 240",
+            "kept: tick 300",
+            "kept: tick 360",
+            "kept: tick 420",
+            "kept: tick 480",
+            "kept: tick 540",
+            "kept: tick 600",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..VEHICLE_WEAR_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != VEHICLE_WEAR_PINS {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+    let values: Vec<&str> = o.hashes[VEHICLE_WEAR_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let torque: i64 = values[0].parse().unwrap();
+    assert!(
+        (600..1000).contains(&torque),
+        "the engine keeps some of its torque: {torque}"
+    );
+    let air: i64 = values[1].parse().unwrap();
+    assert!(
+        (100_000..220_000).contains(&air),
+        "the tyre still has air when the run is kept: {air}"
+    );
+    // The closed form: the air the document kept at 20 kPa/s, in ticks of a sixtieth.
+    let ticks = (air as f64 / 1000.0 / (20.0 / 60.0)).ceil() as i64;
+    assert_eq!(values[2].parse::<i64>().unwrap(), ticks, "{}", values[2]);
+    let went: i64 = values[3].parse().unwrap();
+    assert!(went < -5000, "it drives on in the kept world: {went}");
+    let speed: i64 = values[4].parse().unwrap();
+    assert!(speed > 1000, "still moving on its flat tyre: {speed}");
 }
 
 /// A plate's width and a band per side (`plate-width`): a hash after each of the four shots
