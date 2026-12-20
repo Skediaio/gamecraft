@@ -27,6 +27,7 @@ use crate::avoid::{Disc, out_of_disc};
 use crate::dive;
 use crate::index::SpatialIndex;
 use crate::pace;
+use crate::runoff::Runoff;
 use crate::solid::{Solid, Solids};
 use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
 use crate::vault::{self, Vault, VaultKind};
@@ -67,6 +68,8 @@ pub(crate) struct Surroundings<'a> {
     pub(crate) index: &'a SpatialIndex,
     /// The water areas of the running world ([`crate::water`]).
     pub(crate) water: &'a Waters,
+    /// The water on the ground ([`crate::runoff`]): a character wades in it as in a pond.
+    pub(crate) runoff: &'a Runoff,
     /// How many solids were tested: the work, counted (AGENTS.md rule 18).
     pub(crate) tests: &'a Cell<u64>,
 }
@@ -416,10 +419,10 @@ impl Surroundings<'_> {
     /// (`x0`, `z0`), scaled by the share it keeps in the water it stands in (1 on dry land and
     /// up to the knee: then the very numbers it was given).
     fn wading(&self, x0: f64, z0: f64, y0: f64, vx: f64, vz: f64) -> (f64, f64) {
-        if self.water.is_empty() {
+        if self.no_water() {
             return (vx, vz);
         }
-        let share = wade_share(self.water.depth_at(x0, z0, y0));
+        let share = wade_share(self.water_depth(x0, z0, y0));
         if share == 1.0 {
             (vx, vz)
         } else {
@@ -431,12 +434,23 @@ impl Surroundings<'_> {
     /// character wades ([`refused`]): the water a character with a `swim` block floats in.
     /// `None` on dry or wadeable ground, and in a world without water.
     fn deep(&self, x: f64, z: f64, ground: f64) -> Option<f64> {
-        if self.water.is_empty() {
+        if self.no_water() {
             return None;
         }
-        self.water
-            .depth_at(x, z, ground)
-            .filter(|d| refused(Some(*d)))
+        self.water_depth(x, z, ground).filter(|d| refused(Some(*d)))
+    }
+
+    /// Whether the world holds no water a character could stand in: no water area and no
+    /// water on the ground.
+    pub(crate) fn no_water(&self) -> bool {
+        self.water.is_empty() && self.runoff.is_empty()
+    }
+
+    /// How deep the water is at (`x`, `z`) over the ground `ground` (`None`: dry): the deeper
+    /// of the water areas' ([`Waters::depth_at`]) and the water on the ground's
+    /// ([`Runoff::depth_above`]).
+    fn water_depth(&self, x: f64, z: f64, ground: f64) -> Option<f64> {
+        Waters::depth_with(self.water, self.runoff, x, z, ground)
     }
 
     /// Where a character floats over (`x`, `z`), the ground under which is `ground`, with its
@@ -458,16 +472,16 @@ impl Surroundings<'_> {
     /// holds (`held`: it floats where it is, a body that is down in deep water): it has no
     /// feet on the ground the water could be too deep for.
     fn deep_water(&self, from: [f64; 3], to: [f64; 3], swim: Option<&Swim>, held: bool) -> bool {
-        if self.water.is_empty() || swim.is_some() || held {
+        if self.no_water() || swim.is_some() || held {
             return false;
         }
         let [x0, y0, z0] = from;
         let [x, y, z] = to;
-        if refused(self.water.depth_at(x0, z0, y0)) {
+        if refused(self.water_depth(x0, z0, y0)) {
             return false;
         }
         let ground = self.ground(x, z, y0.max(y) + STEP_HEIGHT_M);
-        refused(self.water.depth_at(x, z, ground))
+        refused(self.water_depth(x, z, ground))
     }
 
     /// How far a character whose circle is at `p`, its feet at `feet` and its body `now`

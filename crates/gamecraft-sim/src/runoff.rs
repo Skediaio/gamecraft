@@ -882,6 +882,18 @@ impl Runoff {
 
     /// The state of the cell at the point `x`, `z` ([`gamecraft_world::cell_state`]): the
     /// wetter of its wetness and the rain's, its water, and the ground's being soft or firm.
+    /// How deep water stands over the point `x`, `z` of the ground plane above `feet`,
+    /// metres: the cell's water surface less `feet`, and 0 where none stands or `feet` is
+    /// above the water.
+    pub fn depth_above(&self, x: f64, z: f64, feet: f64) -> f64 {
+        let Some(cell) = Kept::cell_of(self.cell_m, x, z) else {
+            return 0.0;
+        };
+        self.cells.get(&cell).map_or(0.0, |live| {
+            (live.ground_m + live.volume_m3 / self.area - feet).max(0.0)
+        })
+    }
+
     pub fn state_at(
         &self,
         x: f64,

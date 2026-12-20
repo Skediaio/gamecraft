@@ -716,6 +716,7 @@ impl Sim {
             index: &self.index,
             tests: &tests,
             water: &self.water,
+            runoff: &self.runoff,
         };
         (
             free_ground(&around, exit, outward, character, &posture),

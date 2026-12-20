@@ -128,6 +128,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::drivetrain::DrivetrainTick;
+use crate::runoff::Runoff;
 use crate::ruts::Ruts;
 use crate::vehicle_damage::{
     FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, VehicleDamage, ZoneCard, ZoneHealth,
@@ -3799,13 +3800,15 @@ impl Physics {
     /// so that the state holds still, unless a wheel is still sinking. Nothing in a world
     /// without a vehicle. `tick` is the simulation's, for the layer. `heights` is the ground's
     /// height field, for what its painted layers are made of under each wheel
-    /// ([`World::ground_material_at`]).
+    /// ([`World::ground_material_at`]). `runoff` is the water on the ground: a wheel on the
+    /// terrain reads the cell under it (`docs/design/run-water.md`, *Grip and footing*).
     pub fn step_vehicles(
         &mut self,
         inputs: &BTreeMap<EntityId, VehicleInput>,
         world: &World,
         heights: Option<&HeightField>,
         ruts: &mut Ruts,
+        runoff: &Runoff,
         at_tick: u64,
     ) {
         if self.vehicles.is_empty() {
@@ -3950,10 +3953,14 @@ impl Physics {
                                     world.ground_material_name()
                                 }
                             });
-                        Some((
-                            material.map(str::to_owned),
-                            world.surface(material).wet(wetness),
-                        ))
+                        let under = world.surface(material);
+                        let under = if on_the_ground && !runoff.is_empty() {
+                            let (x, z) = (plane.point[0], plane.point[2]);
+                            under.in_runoff(runoff.wetness_at(x, z), wetness, runoff.depth_at(x, z))
+                        } else {
+                            under.wet(wetness)
+                        };
+                        Some((material.map(str::to_owned), under))
                     })
                 })
                 .collect();

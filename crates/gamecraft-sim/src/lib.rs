@@ -2156,6 +2156,20 @@ impl Sim {
         self.runoff.depth_at(x, z)
     }
 
+    /// What the ground is at the point `x`, `z` of the ground plane for a tyre and a wading
+    /// character: dry, wet or mud ([`gamecraft_world::CellState`]), by the water on the
+    /// ground there and the rain's own wetting.
+    pub fn runoff_state_at(&self, x: f64, z: f64) -> gamecraft_world::CellState {
+        let soft = self
+            .heights
+            .as_deref()
+            .and_then(|h| self.world.ground_material_at(h, x, z))
+            .or_else(|| self.world.ground_material_name())
+            .is_some_and(|material| self.world.surface(Some(material)).soft.is_some());
+        self.runoff
+            .state_at(x, z, soft, self.world.environment.ground_wetness())
+    }
+
     /// The layer of water on the ground to draw or to hand over, shared, as it stood when it
     /// last changed: the same `Arc` until water is given, flows, soaks or dries.
     pub fn runoff_view(&mut self) -> Option<Arc<RunoffView>> {
@@ -3944,12 +3958,18 @@ impl Sim {
     }
 
     /// The depth of the water the character `id` stands in, metres: `None` for a character on
-    /// dry land (or no character). What the next tick's wading reads.
+    /// dry land (or no character). What the next tick's wading reads: the deeper of a water
+    /// area's water and the water on the ground ([`Sim::runoff`]).
     pub fn water_depth(&self, id: EntityId) -> Option<f64> {
         let e = self.world.entity(id)?;
         e.character()?;
-        self.water
-            .depth_at(e.position[0], e.position[2], e.position[1])
+        water::Waters::depth_with(
+            &self.water,
+            &self.runoff,
+            e.position[0],
+            e.position[2],
+            e.position[1],
+        )
     }
 
     /// The medium the projectile `p` of [`Sim::projectiles`] flies through at its position:
@@ -5674,6 +5694,7 @@ impl Sim {
                     index: &self.index,
                     tests: &tests,
                     water: &self.water,
+                    runoff: &self.runoff,
                 };
                 let mut state = State {
                     position: entity.position,
@@ -8046,6 +8067,7 @@ impl Sim {
             &self.world,
             self.heights.as_deref(),
             &mut self.ruts,
+            &self.runoff,
             self.tick,
         );
         // The ruts that sprang back whole leave the layer.
@@ -8145,6 +8167,7 @@ impl Sim {
                 index: &self.index,
                 tests: &tests,
                 water: &self.water,
+                runoff: &self.runoff,
             };
             if body.grounded
                 && let Some(support) = around.riding(entity.position, character.radius_m)
@@ -8189,6 +8212,7 @@ impl Sim {
                 index: &self.index,
                 tests: &tests,
                 water: &self.water,
+                runoff: &self.runoff,
             };
             let support = riders.get(&id).and_then(|&(support, previous)| {
                 let pose = self.physics.pose(support).ok()?;

@@ -408,13 +408,26 @@ pub fn cell_state(wetness: f64, depth_m: f64, soft: bool, ground_wetness: f64) -
 
 impl Surface {
     /// The same surface on ground a cell of the layer wetted (`docs/design/run-water.md`,
-    /// *Grip and footing*): with `wetness` (the cell's own or the rain's, the wetter) as
-    /// [`Surface::wet`] has it, less grip still where `depth_m` of water stands (a quarter of
-    /// it from [`STANDING_GRIP_DEPTH_M`], in proportion below), more rolling resistance where
-    /// the surface names one, and its soft ground weakened by `wetness` ([`SoftGround::softened`]).
-    pub fn in_runoff(self, wetness: f64, depth_m: f64) -> Surface {
-        let wet = self.wet(wetness);
-        if !(depth_m.is_finite() && depth_m > 0.0) {
+    /// *Grip and footing*). `cell_wetness` is how soaked the cell under the wheel is and
+    /// `ground_wetness` the rain's own wetting of the ground
+    /// ([`crate::Environment::ground_wetness`]): the tyre's grip is [`Surface::wet`] at the
+    /// wetter of the two, less still where `depth_m` of water stands (a quarter of it from
+    /// [`STANDING_GRIP_DEPTH_M`], in proportion below), with more rolling resistance where
+    /// the surface names one; its soft ground is weakened by the cell's wetness alone
+    /// ([`SoftGround::softened`]), so the rain's own wetting changes how nothing sinks.
+    pub fn in_runoff(self, cell_wetness: f64, ground_wetness: f64, depth_m: f64) -> Surface {
+        let cell_wetness = if cell_wetness.is_finite() {
+            cell_wetness.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let wet = self.wet(cell_wetness.max(if ground_wetness.is_finite() {
+            ground_wetness
+        } else {
+            0.0
+        }));
+        let softened = cell_wetness > 0.0;
+        if !(depth_m.is_finite() && depth_m > 0.0) && !softened {
             return wet;
         }
         Surface {
@@ -423,7 +436,7 @@ impl Surface {
             rolling_resistance: wet.rolling_resistance.map(|rolling| {
                 rolling + STANDING_ROLLING * (depth_m / STANDING_ROLLING_DEPTH_M).min(1.0)
             }),
-            soft: wet.soft.map(|ground| ground.softened(wetness)),
+            soft: wet.soft.map(|ground| ground.softened(cell_wetness)),
             soak_mps: self.soak_mps,
             manning_n: self.manning_n,
         }

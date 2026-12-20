@@ -297,11 +297,11 @@ fn the_state_of_a_cell_follows_its_wetness_its_water_and_its_ground() {
 fn a_wet_cell_costs_a_tyre_grip_and_weakens_the_ground() {
     let mud = Surface::named("mud").unwrap();
     // No water standing: the surface under rain, to the bit.
-    assert_eq!(mud.in_runoff(0.4, 0.0), mud.wet(0.4));
-    assert_eq!(mud.in_runoff(0.0, 0.0), mud);
+    assert_eq!(mud.in_runoff(0.4, 0.0, 0.0), mud.wet(0.4));
+    assert_eq!(mud.in_runoff(0.0, 0.0, 0.0), mud);
     // Soaked mud under 5 cm of water: the rain's loss, a quarter more for the water, and
     // the rolling resistance of a rut plus what the water adds.
-    let soaked = mud.in_runoff(1.0, 0.05);
+    let soaked = mud.in_runoff(1.0, 0.0, 0.05);
     assert!(
         (soaked.friction - 0.6 * 0.7 * 0.75).abs() < 1e-12,
         "{}",
@@ -315,7 +315,9 @@ fn a_wet_cell_costs_a_tyre_grip_and_weakens_the_ground() {
     assert_eq!(soft.n, SoftGround::MUD.n);
     assert_eq!(soft.friction_angle_deg, SoftGround::MUD.friction_angle_deg);
     // Half a centimetre: a quarter of the standing loss.
-    let damp = Surface::named("asphalt").unwrap().in_runoff(0.0, 0.005);
+    let damp = Surface::named("asphalt")
+        .unwrap()
+        .in_runoff(0.0, 0.0, 0.005);
     assert!(
         (damp.friction - (1.0 - 0.25 * 0.25)).abs() < 1e-12,
         "{}",
@@ -324,7 +326,13 @@ fn a_wet_cell_costs_a_tyre_grip_and_weakens_the_ground() {
     assert_eq!(damp.rolling_resistance, Some(0.012 + 0.02 * 0.05));
     // A surface that names no rolling resistance keeps the vehicle's own; firm ground stays
     // firm; a wetness out of range is clamped.
-    let bare = Surface::grip(1.0).in_runoff(7.0, 0.3);
+    let bare = Surface::grip(1.0).in_runoff(7.0, 0.0, 0.3);
+    // The rain's own wetting costs a tyre grip and weakens no ground: only a cell's soak does.
+    let rained = mud.in_runoff(0.0, 1.0, 0.0);
+    assert_eq!(rained, mud.wet(1.0));
+    let soaked_dry = mud.in_runoff(1.0, 0.0, 0.0);
+    assert_eq!(soaked_dry.friction, mud.wet(1.0).friction);
+    assert!((soaked_dry.soft.unwrap().k_phi_pa - SoftGround::MUD.k_phi_pa * 0.5).abs() < 1e-9);
     assert_eq!(bare.rolling_resistance, None);
     assert_eq!(bare.soft, None);
     assert!((bare.friction - 0.7 * 0.75).abs() < 1e-12);
