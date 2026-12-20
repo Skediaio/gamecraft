@@ -1283,7 +1283,8 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
     follows its pressure: its stiffness is the tyre's law (*Step 1*) at the pressure it has,
     its rim's stop with it, and `vehicle.inspect` reads both on the wheel. `tyre_pressure_kpa`
     is read on the zone too. A tyre whose zone has no leak never runs out of air, and a zone
-    without `wheel` cannot puncture.
+    without `wheel` cannot puncture. The tick the last of its air goes is said once, as
+    `vehicle_tyre_flat` (*Events*).
   - **What a run leaves is kept in the document.** Each zone may say `health_now` (0 to its
     `health`), a tank `fuel_l` (0 to `capacity_l`) and a punctured tyre `tyre_pressure_kpa` (0
     to 1500): the simulation starts the zone there, and `sim.stop {keep: true}` writes them as
@@ -1315,6 +1316,18 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
     two percent), starts twice to one hash, while a whole car of the same model pulls away
     more than a tenth faster;
     a repair empties the fields again; a `replace_world` saying else is heard.
+    The event: a punctured tyre is said once, on the tick the closed form names (the first
+    tick of the leak plus 220 kPa / 20 kPa/s, in ticks, less one: 660 ticks of leak after the
+    round was booked, to the tick), with the pressure the closed form leaves the tick before
+    and none on it, not again in the three seconds after, again after a repair and a second
+    round on the tick the same form names from the wheel's pressure; a tyre whose zone has no
+    leak is never said, killed by a round or not (`vehicle_disabled` says it, once); a kept
+    world with air left is said on the tick the form names from what the document kept, and
+    one kept with no air never (`gamecraft-sim`, `tests/it/vehicle_wear.rs`). The engine's
+    `vehicle_wear`: a trigger on `vehicle_tyre_flat` counts it (once in the 760 ticks after the
+    round, with `once: false`), a game master's trigger mends the tyre in the tick it is said, a `who`
+    filter of its trigger and a `$who` in its `do` are refused by name, and the journal
+    replays it all to the same hash, the rule and the mending re-derived.
 - **Commands and state.** `vehicle.add` and `vehicle.set` take `zones` (null takes them away);
   `vehicle.repair {entity, zone?}` is a play command (journaled, allowed in a trigger's `do`)
   that mends one zone by name or every one: health whole again, a tank full, a punctured tyre
@@ -1331,7 +1344,16 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   energy_j, penetrated, damage, outcome: ricochet | stopped | through}` for every face of a
   zone a round meets, and
   `vehicle_disabled {who, target, zone}` when a zone reaches no health, after that round's
-  `vehicle_hit`; a trigger waits for either (`scenario.md`).
+  `vehicle_hit`; a trigger waits for either (`scenario.md`). And (since 2026-12-20)
+  `vehicle_tyre_flat {target, zone, wheel}` on the tick a punctured tyre's last of air goes,
+  said once a running-out: not again while it stays flat, and again after `vehicle.repair`
+  and a new puncture, or when a `vehicle.set` gives it air it loses again. It is the
+  vehicle's doing and nobody's (`$target` the vehicle, and no `$who`: the round that opened
+  the tyre may have landed long before, or in a run that was kept), and a trigger waits for
+  it with `{"event": "vehicle_tyre_flat", "target"?}`. A kept world that starts with no air
+  in a tyre is not said: it ran out in another run, and what it reads is `flat`. A tyre that
+  went flat because its zone has no health is said by `vehicle_disabled` alone: it kept its
+  air, and had none to lose.
 - **Proven by.** The sim's `vehicle_damage` tests: a pistol-class round (a card of 10 mm at
   360 m/s) does not go through 10 mm at 50 m and a heavy machine gun's ball round (20 mm at
   800 m/s) does at 100 m, losing what the armour took; a round along the chassis outside every
@@ -1347,7 +1369,13 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   `vehicle_damage` tests: the refusals by name (a field that is not a zone's with the nearest,
   a wrong shape, the document's check, a half-given card), `vehicle.inspect` and `sim.state`
   before and after, `vehicle.repair` by name and all, its refusals, a trigger on
-  `vehicle_hit` and one whose `do` repairs, the journal and its replay.
+  `vehicle_hit` and one whose `do` repairs, the journal and its replay. The `vehicle-wear`
+  scene of `gamecraft-wasmcheck` (2026-12-20): an engine hurt to its curve's share and a
+  tyre punctured, two seconds of driving, the run kept, the kept world started again and
+  driven by its driver (seated again: a seat is the run's) until its tyre runs out, said
+  once on the tick the closed form names from the air the document kept; the kept document's
+  text, every second of both runs and the readings hashed, the same bits natively and as
+  wasm.
 - **Open.** Fire: a tank at no health leaks, and whether it burns is an event and a point a
   game decides (a `vehicle_disabled` is what a trigger has today). No spall behind armour, no
   overpressure, no cumulation: a shaped charge's card would be a number at one speed like any

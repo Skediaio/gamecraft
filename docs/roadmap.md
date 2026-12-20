@@ -1314,6 +1314,13 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   `puncture_below` and `leak_kpa_per_s` lose its air until it is flat, its spring following,
   and `health_now`, a tank's `fuel_l` and a punctured tyre's `tyre_pressure_kpa` are written by
   `sim.stop` with `keep` and read back to the bit (`design/physics.md`, *Partial damage*);
+- the event of a tyre that runs out of air and the kept-wear scene (**done 2026-12-20**):
+  `vehicle_tyre_flat {target, zone, wheel}`, said once on the tick a punctured tyre's last of
+  air goes (the tick the closed form of the leak names), again after a repair and a new
+  puncture, with no `who`, for triggers and scripts; and the `vehicle-wear` scene of the wasm
+  check: an engine hurt to its curve's share and a punctured tyre, the run kept, the kept world
+  started again and driven on until its tyre runs out, the same bits natively and as wasm
+  (`design/physics.md`, *Vehicle damage*);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file (**done 2026-12-08**: the driving mode's layer, W,
   S as the back pedal, A and D with a steering rate, Space the handbrake);

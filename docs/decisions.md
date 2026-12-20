@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A tyre that runs out of air is an event about the vehicle, said once on the tick it happens, with nobody acting
+
+Roadmap M4, the follow-up of the vehicle wear (`design/physics.md`, *Vehicle damage*,
+*Events*). Decisions:
+
+- **`vehicle_tyre_flat {target, zone, wheel}`, and no `who`.** `vehicle_disabled` keeps its
+  meaning (a zone reached no health): a punctured tyre goes flat while its zone keeps its
+  health, so a trigger had nothing to wait for. The round that opened the tyre is not named:
+  it may have landed minutes before, or in a run that was kept, and the shooter may be gone.
+  Chosen over naming the shooter of the last `vehicle_hit` on the zone: that would be a guess
+  from history the simulation does not keep, and wrong for a kept world. Like `limb_lost`, the
+  event has a `$target` and no `$who`; the trigger's form is `{"event": "vehicle_tyre_flat",
+  "target"?}`, and a `who` filter or a `$who` in its `do` is refused by name.
+- **Said once a running-out, not once while flat.** The simulation keeps no flag for it: the
+  vehicles' step sees a tyre with air before the tick and none after it (`VehicleDamage::has_air`
+  around `step`) and hands it to the simulation (`Physics::take_flat_tyres`), which says it in
+  that tick, before the landings of the tick. So nothing enters the state hash and no pinned
+  hash moves; a repair, a `vehicle.set` that gives the tyre air, and a kept world that starts
+  with air each set up the next running-out, and a kept world that starts with no air is not
+  said: it ran out in another run, and `flat` says what it is. A tyre that went flat because its
+  zone has no health kept its air and had none to lose: `vehicle_disabled` alone says it.
+- **The oracle is the closed form of the leak.** The event comes on the tick the leak's first
+  tick plus the air over the rate, in ticks, less one: 220 kPa at 20 kPa/s is 660 ticks of
+  leak, the event 660 ticks after the round was booked (the leak starts the tick after the
+  booking). The stepping arithmetic (a subtraction of the rate a tick) reaches none on that
+  tick too, to the bit, natively and as wasm: the sim test states it, and the `vehicle-wear`
+  scene of the wasm check pins it with the air a kept world starts with.
+
+Why: rule 1 (a running world raises what a rule can act on: a game master or a pack mends a
+tyre, or a mission notices it, the tick it happens), rule 4 (nothing is hidden: the running-out
+is an event as the disabling of a zone is), rule 3 (no state added, so no hash moves), rule 7
+(the event names the vehicle by id and the zone by name, and the wheel as the component does,
+by its place in `wheels`).
+
 ### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
 
 The open point of M10 slice 4, "the window's text input" (a pack's menu could not ask for a
