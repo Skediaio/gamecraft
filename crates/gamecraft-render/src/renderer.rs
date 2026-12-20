@@ -402,7 +402,7 @@ fn place_decals_of(r: &mut vc::Renderer, built: &mut Built, eye: DVec3) {
 /// Whether `e` moves without a rebuild: a character without a shape or a plant, whose items
 /// follow it between syncs ([`WorldRenderer::move_characters`]).
 fn walks(e: &Entity) -> bool {
-    e.character().is_some() && e.visible_shape().is_none() && e.plant().is_none()
+    e.character().is_some() && e.visible_shape().is_none() && e.standing_plant().is_none()
 }
 
 /// Whether `e` is a cable and nothing that is drawn in its own place: its tube follows the
@@ -410,7 +410,7 @@ fn walks(e: &Entity) -> bool {
 fn cable_only(e: &Entity) -> bool {
     e.cable().is_some()
         && e.visible_shape().is_none()
-        && e.plant().is_none()
+        && e.standing_plant().is_none()
         && e.character().is_none()
         && e.model().is_none()
         && e.road().is_none()
@@ -919,7 +919,7 @@ fn placed(
         }
         // Beside the shape or the model, when the entity has both: a planter with a shrub
         // shows its box and its shrub.
-        if let Some(p) = e.plant() {
+        if let Some(p) = e.standing_plant() {
             vertices += coarsest.vertices(&p.species, p.seed, p.growth);
             out.push(Placed::Plant {
                 at: placement_of(e, [e.scale.middle(); 3]),
@@ -1306,7 +1306,7 @@ impl HlodPlan {
             let plant_vertices = e
                 .plant()
                 .map_or(0, |p| coarsest.vertices(&p.species, p.seed, p.growth));
-            let plant = e.plant().filter(|_| plant_vertices > 0);
+            let plant = e.standing_plant().filter(|_| plant_vertices > 0);
             let shape_or_model = if let Some(m) = e.visible_model() {
                 let Some(Ok(model)) = resident.get(&m.asset) else {
                     continue;
@@ -1464,9 +1464,9 @@ impl HlodPlan {
                 ));
                 for &id in &members {
                     if let Some(end) = plan.ends.get_mut(&id)
-                        && world
-                            .entity(id)
-                            .is_some_and(|e| e.visible_shape().is_some() || e.plant().is_some())
+                        && world.entity(id).is_some_and(|e| {
+                            e.visible_shape().is_some() || e.standing_plant().is_some()
+                        })
                     {
                         *end = f64::INFINITY;
                     }
@@ -2553,7 +2553,7 @@ fn drawn_slots(e: &Entity) -> Vec<DrawnSlot> {
 /// not: its item is made again.
 fn draws(e: &Entity) -> bool {
     e.visible_shape().is_some()
-        || e.plant().is_some()
+        || e.standing_plant().is_some()
         || e.visible_model().is_some()
         || (e.character().is_some_and(|c| c.visible) && e.model().is_none())
         || e.road().is_some()
@@ -2572,7 +2572,7 @@ fn draws(e: &Entity) -> bool {
 fn pictures_only(e: &Entity) -> bool {
     (e.sprite().is_some() || e.tile_map().is_some())
         && e.visible_shape().is_none()
-        && e.plant().is_none()
+        && e.standing_plant().is_none()
         && e.character().is_none()
         && e.model().is_none()
         && e.road().is_none()
@@ -2586,8 +2586,12 @@ fn pictures_only(e: &Entity) -> bool {
 impl DrawnEntity {
     /// What of `e` is drawn; `None` when it draws nothing (a zone, a light, tags).
     fn of(e: &Entity) -> Option<DrawnEntity> {
-        let (shape, plant, character, cable) =
-            (e.visible_shape(), e.plant(), e.character(), e.cable());
+        let (shape, plant, character, cable) = (
+            e.visible_shape(),
+            e.standing_plant(),
+            e.character(),
+            e.cable(),
+        );
         if !draws(e) {
             return None;
         }
@@ -2624,7 +2628,7 @@ impl DrawnEntity {
         self.id == e.id
             && self.scale == e.scale
             && self.shape.as_ref() == e.visible_shape()
-            && self.plant.as_ref() == e.plant()
+            && self.plant.as_ref() == e.standing_plant()
             && self.character.as_ref() == e.character()
             && self.model.as_ref() == e.model()
             && self.slots == drawn_slots(e)
@@ -14055,7 +14059,9 @@ impl Scene<'_> {
         // Per (species, seed, growth, take-over): the instances, and the take-over itself.
         let mut groups: PlantGroups = BTreeMap::new();
         for e in world.entities() {
-            let Some(p) = e.plant() else { continue };
+            let Some(p) = e.standing_plant() else {
+                continue;
+            };
             if !plants::known(&p.species) {
                 let nearest = plants::nearest_species(&p.species).map_or_else(String::new, |id| {
                     format!(" The nearest known id is \"{id}\".")

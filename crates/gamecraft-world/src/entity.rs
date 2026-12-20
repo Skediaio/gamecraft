@@ -415,6 +415,14 @@ impl Entity {
         })
     }
 
+    /// The plant of a plant that still stands whole: `None` for an entity without a plant and
+    /// for a felled one ([`crate::Felled`]), whose trunk lies or falls elsewhere and whose
+    /// `shape` is its stump. What draws, what a ray with plants meets and what hides a
+    /// character of a felled plant is its stump's alone.
+    pub fn standing_plant(&self) -> Option<&Plant> {
+        self.plant().filter(|plant| plant.felled.is_none())
+    }
+
     /// The character component, if any.
     pub fn character(&self) -> Option<&Character> {
         self.components.iter().find_map(|c| match c {

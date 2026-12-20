@@ -412,7 +412,7 @@ fn entity_cost(
         return EntityCost::Unknown;
     }
     let mut bytes = 0_u64;
-    if let Some(plant) = e.plant() {
+    if let Some(plant) = e.standing_plant() {
         match plant_meshes.staged_bytes(&PlantRecipe::of(plant)) {
             Some(part) => bytes = bytes.saturating_add(part),
             None => return EntityCost::Bytes(0),
@@ -436,7 +436,7 @@ fn entity_cost(
     // its plant, a decal's quad, a glow's quad.
     let instances = usize::from(e.visible_shape().is_some())
         + usize::from(e.visible_model().is_some())
-        + usize::from(e.plant().is_some())
+        + usize::from(e.standing_plant().is_some())
         + usize::from(e.decal().is_some())
         + usize::from(e.visible_glow().is_some());
     bytes = bytes.saturating_add(instances as u64 * INSTANCE_BYTES);

@@ -138,10 +138,7 @@ pub struct Leaf {
 /// felled one (its trunk lies or falls: what stands is a stump, which hides nobody), for one
 /// of a species the table does not list, and for a crown that is not a positive finite size.
 pub fn crown(e: &Entity, species: &PlantSpecies) -> Option<([f64; 3], [f64; 3])> {
-    let plant = e.plant()?;
-    if plant.felled.is_some() {
-        return None;
-    }
+    let plant = e.standing_plant()?;
     let [width, height] = species.size_m;
     let size = plant.growth * e.scale.middle();
     let radius = width / 2.0 * size;

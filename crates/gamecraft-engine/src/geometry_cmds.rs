@@ -286,10 +286,11 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
 /// The upright cylinder a plant entity is hit as with `plants: true`: its trunk where its
 /// species has one ([`crate::plants::trunk`]), else the cylinder around the whole plant (as
 /// wide as its mature width and as tall as its mature height); the plant's growth and the
-/// entity's scale applied as the renderer sizes it. `None` for an entity without a plant, or
-/// for a species the library does not know: not hit.
+/// entity's scale applied as the renderer sizes it. `None` for an entity without a plant, for
+/// a felled one (what stands is its stump, a `shape` the ray meets as any solid) or for a
+/// species the library does not know: not hit.
 fn plant_cylinder(e: &Entity) -> Option<PlantCylinder> {
-    let plant = e.plant()?;
+    let plant = e.standing_plant()?;
     let size = plant.growth * e.scale.middle();
     let (radius, height) = match crate::plants::trunk(&plant.species) {
         Some(trunk) => (trunk.radius_m, trunk.height_m),
