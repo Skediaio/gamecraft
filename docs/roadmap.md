@@ -2846,7 +2846,7 @@ Later examples, each for what the first five do not test (the order follows the 
     `soil.inspect` and `query.soil`; a heap settles to its angle of repose by a deterministic
     slump pass that runs where the terrain is cut, into it and at its edge; the volume taken
     is the volume set down, the ground is rebuilt in the tiles that changed, on a running
-    world too, and the `soil-moved` scenario hashes alike natively and as wasm. Step 2 is the
+    world too, and the `soil-dig-dump` scenario hashes alike natively and as wasm. Step 2 is the
     tools (a blade that cuts by `cut_resistance_mpa`, a bucket an agent fills); step 3 is water
     that runs and wets the ground.
 

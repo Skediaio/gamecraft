@@ -241,7 +241,7 @@ between two ticks, as `terrain.sculpt` does.
 - **Round trip.** The changed ground and a carried load written and read give the same world;
   the ground rebuilt change by change and built in one go from the saved document is the same
   bits; a crate dropped on a heap and one into a trench come to rest alike from the edited
-  session and from the saved document (`gamecraft-wasmcheck`'s `soil-moved`, its hashes pinned
+  session and from the saved document (`gamecraft-wasmcheck`'s `soil-dig-dump`, its hashes pinned
   natively and compared with wasm by `cargo xtask wasm-hash`).
 - **Hostile input.** A point that is not a number, a radius of 0 or of a kilometre, a volume
   the ground does not hold, a soil that is not, a sample past the cap: an error naming the

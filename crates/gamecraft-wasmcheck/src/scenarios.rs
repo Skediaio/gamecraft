@@ -918,14 +918,14 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
-/// Ground a tool moved (`docs/design/soil.md`): a trench cut out of flat ground, a heap of
-/// clay poured at a point and settled to its angle of repose, a wagon filled from one cut and
-/// emptied over a disc, with the firm ground under the painted `grass` digging up `topsoil`.
-/// The whole ground is hashed as it stands after the edits and as the saved document builds
-/// it in one go (the two must be the same bits), with the answers of the soil queries at
-/// points in and round the trench and the heaps; then a crate dropped on the heap and one
-/// into the trench play three seconds in both sessions.
-pub fn soil_moved(hashes: &mut Hashes) -> Result<(), String> {
+/// Ground a tool moved (`docs/design/soil.md`): three bites out of flat ground (a trench, and
+/// two cuts a wagon carries), the load dumped over a disc and settled to its angle of repose,
+/// a heap of clay poured at a point beside the trench, with the firm ground under the painted
+/// `grass` digging up `topsoil`. The whole ground is hashed as it stands after the edits and
+/// as the saved document builds it in one go (the two must be the same bits), with the
+/// answers of the soil queries at points in and round the trench and the heaps; then a crate
+/// dropped on the heap and one into the trench play three seconds in both sessions.
+pub fn soil_dig_dump(hashes: &mut Hashes) -> Result<(), String> {
     /// The whole ground of `session`'s document, and `height_at` in and round what moved.
     fn ground(session: &Session) -> Result<[u64; 2], String> {
         let field = session
@@ -1014,24 +1014,45 @@ pub fn soil_moved(hashes: &mut Hashes) -> Result<(), String> {
     )?;
     run(
         &mut session,
-        "soil.put",
-        &json!({"at": [-30, 20], "volume_m3": 16, "soil": "clay"}),
-    )?;
-    run(
-        &mut session,
         "entity.add",
         &json!({"name": "Wagon", "position": [0, 0, 0], "components": [
             {"type": "shape", "kind": "box", "size": [4, 1.5, 2]}]}),
     )?;
-    run(
+    // The second and the third bite go into the wagon: 20 m3 out of a disc, 18 out of a box.
+    let carried = run(
         &mut session,
         "soil.take",
         &json!({"at": [0, 0], "radius_m": 2, "depth_m": 1, "into": "Wagon"}),
     )?;
     run(
         &mut session,
+        "soil.take",
+        &json!({"at": [6, 0], "box_m": [6, 4], "depth_m": 0.5, "into": "Wagon"}),
+    )?;
+    let held = carried
+        .get("load")
+        .and_then(|load| load.get("volume_m3"))
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::NAN);
+    if (held - 20.0).abs() > 1e-9 {
+        return Err(format!("the first carried bite is {held} m3, not 20"));
+    }
+    // The dump: all the wagon holds over a disc, settled as it lands.
+    run(
+        &mut session,
         "soil.put",
-        &json!({"at": [40, 40], "volume_m3": 20, "from": "Wagon", "spread_m": 3}),
+        &json!({"at": [40, 40], "volume_m3": 38, "from": "Wagon", "spread_m": 3}),
+    )?;
+    // A pile beside the trench, poured at a point, and the settle on demand over the dump.
+    run(
+        &mut session,
+        "soil.put",
+        &json!({"at": [-30, 20], "volume_m3": 16, "soil": "clay"}),
+    )?;
+    run(
+        &mut session,
+        "soil.settle",
+        &json!({"at": [40, 40], "radius_m": 12}),
     )?;
     let [edited, points] = ground(&session)?;
     hashes.push(("ground after the edits".to_owned(), hex(edited)));
@@ -1047,6 +1068,7 @@ pub fn soil_moved(hashes: &mut Hashes) -> Result<(), String> {
         ("query.soil", json!({"x": 60, "z": 60})),
         ("query.ground_height", json!({"x": -30, "z": 20})),
         ("soil.inspect", json!({})),
+        ("soil.settle", json!({"at": [40, 40], "radius_m": 12})),
     ] {
         let answer = run(&mut session, command, &params)?;
         hashes.push((

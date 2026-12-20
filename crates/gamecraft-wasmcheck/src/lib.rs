@@ -315,8 +315,8 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::road_junctions,
     },
     Scenario {
-        name: "soil-moved",
-        run: scenarios::soil_moved,
+        name: "soil-dig-dump",
+        run: scenarios::soil_dig_dump,
     },
     Scenario {
         name: "navigation",
