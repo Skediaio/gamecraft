@@ -211,19 +211,41 @@ between two ticks, as `terrain.sculpt` does.
   heap on a shoulder is not a wall).
 - **The navigation mesh** marks the tiles over the changed samples (grown by a cell) dirty,
   as it does for a road that started or stopped levelling the ground (`nav_cmds.rs`).
-- **The terrain collider is made again whole.** The library's height field cannot be changed
-  in place (parry 0.31 gives a height field its heights when it is made, and cell statuses
-  only), so `Sim::sync_terrain` remakes the one collider from the new field, as it does for a
-  sculpt edit in play. It costs what the field is big: about a millisecond for a 256 m field
-  at 2 m cells, a fraction of a second for 4 km at 2 m, once per change, and only while the
-  world holds a rigid body. Splitting the terrain into one collider per tile would remake the
-  touched tiles only, but the library fixes internal edges within one shape only, so a box
-  would catch on the seams between tiles: a different physics for a world with soil than for
-  one without. Not done in this step; recorded below.
-- **The picture** (`gamecraft-render`). The scene's key holds the soil layer, so a change is
-  never missed; the scene is built again, as any change of the terrain's recipe builds it
-  again today, in cells too (`architecture.md`, *Structural debt*). Redrawing only the chunks
-  and the cells over the changed samples is recorded below.
+- **The terrain collider is made again whole.** A height field's samples cannot be changed
+  once the library has it (rapier 0.36.1, pinned), so `Sim::sync_terrain` remakes the one
+  collider from the new field, as it does for a sculpt edit in play. It costs what the field
+  is big: 40,401 samples for a 400 m site at 2 m cells for a bite of five samples
+  (`it/soil_collider.rs`), and only while the world holds a rigid body. A collider per tile
+  was tried on 2026-12-20 (the follow-up's report, `soilchunks-report.md`, has the patch): one
+  compound of the tiles' height fields gets no contact with a cuboid at all in the library's
+  narrow phase; one collider per tile of 32 cells lets rigid bodies roll, slide and rest
+  across the borders as over one field (a ball within 2e-14 m of the one field's path, the
+  test car's readings identical, a crate asleep at the bottom of a dig made in place), but a
+  character standing across a border is pushed differently, 0.08 m and 0.24 m from where it
+  stopped before in two tests of `it/bodies.rs` (it has a contact pair per tile then, where
+  it had one), and 18 of the 103 pinned scenario tests of `gamecraft-wasmcheck` move with it,
+  with its test of resuming a long session: a body on a border has a contact pair per tile,
+  where it had one. Not taken: a different physics near a line nobody sees is a seam. It stays open below, with what would settle it: a terrain for the
+  characters' capsules apart from the tiles (a collision bit of its own), or a library that
+  fixes internal edges across shapes.
+- **The picture is redrawn per chunk** (`gamecraft-render`, since 2026-12-20). The scene's
+  key holds the soil layer, so a change is never missed. A change of the soil layer alone,
+  under the same terrain, is drawn by replacing what moved: `DirtyGround` finds the samples
+  the two layers differ in (every moved sample of either layer when the soils table changed,
+  for a soil's look follows from it), and marks the terrain chunks over them with a
+  one-sample ring round each, for the normals and the seams; those chunks are built again and
+  replaced in place (`vc::Renderer::replace_terrain_chunk`), with the road chunks, their
+  walls and markings over the same chunks, and the apron when a chunk on the terrain's border
+  is among them. Everything else stays: the entities, the plants, the walls, the markings of
+  the chunks that did not move, the scene's box. A prism whose walls stand on the ground near
+  the change builds the scene whole, for its walls are cut by the ground there; so does any
+  other change of the terrain's recipe, as before. The streamed scene does the same with the
+  chunks its resident cells keep. What it is counted by: `WorldRenderer::terrain_chunk_uploads`,
+  `scene_triangles_uploaded` and `ground_rebuild_count`. On Spoilbank's site a whole build is
+  17 terrain chunks and 89,600 triangles; a bite is 1 chunk and 8,192 triangles, a pit where
+  four chunks meet under a road 4 chunks and 34,075; a second sync of the same document
+  uploads nothing. The dug picture is a whole rebuild's within two levels a channel
+  (`tests/soil_chunks.rs`).
 
 ## Oracles
 
@@ -249,10 +271,11 @@ between two ticks, as `terrain.sculpt` does.
 
 ## What is not here yet
 
-- **The terrain collider per tile** (above), with the seams solved in the library or accepted.
-- **The picture per chunk.** A change of the layer builds the scene again (above); the
-  chunks and cells over the changed samples only, as the height field's tiles are, once the
-  streamed scene can be told which chunks a change touched.
+- **The terrain collider per tile** (above): tried and not taken on 2026-12-20, for
+  characters are pushed differently across a tile's border and the pinned hashes move. What
+  would settle it: a terrain for the capsules apart from the tiles, or internal edges fixed
+  across shapes in the library.
+- **A dig under a prism on the ground** builds the scene whole (above), walls and all.
 - **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry. A
   soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,

@@ -2846,9 +2846,15 @@ Later examples, each for what the first five do not test (the order follows the 
     `soil.inspect` and `query.soil`; a heap settles to its angle of repose by a deterministic
     slump pass that runs where the terrain is cut, into it and at its edge; the volume taken
     is the volume set down, the ground is rebuilt in the tiles that changed, on a running
-    world too, and the `soil-dig-dump` scenario hashes alike natively and as wasm. Step 2 is the
-    tools (a blade that cuts by `cut_resistance_mpa`, a bucket an agent fills); step 3 is water
-    that runs and wets the ground.
+    world too, and the `soil-dig-dump` scenario hashes alike natively and as wasm. The
+    follow-up of 2026-12-20 redraws a dig per chunk: the terrain chunks over the changed
+    samples and a ring round them, their road chunks and the apron where it is touched, are
+    replaced in place and the rest of the scene stays (a bite on the 400 m site is 1 chunk and
+    8,192 triangles where a whole build is 17 and 89,600; counted by the renderer). The
+    terrain collider per tile was tried the same day and not taken: characters are pushed
+    differently across a tile's border and the pinned hashes move (`design/soil.md`). Step 2
+    is the tools (a blade that cuts by `cut_resistance_mpa`, a bucket an agent fills); step 3
+    is water that runs and wets the ground.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and
