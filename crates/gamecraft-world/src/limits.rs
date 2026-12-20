@@ -983,6 +983,16 @@ pub const JOINT_CONE_MAX_DEG: f64 = 180.0;
 pub const JOINT_MOTOR_SPEED_MAX_DPS: f64 = 2700.0;
 /// Most torque a joint's motor applies, newton-metres.
 pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
+/// Fastest an actuator of a slider moves, metres per second: the motor's quarter turn in a
+/// tick on a circle of a metre's radius, rounded up.
+pub const JOINT_ACTUATOR_SPEED_MAX_MPS: f64 = 50.0;
+/// Most force an actuator of a slider applies, newtons: the most a vehicle's engine gives.
+pub const JOINT_ACTUATOR_FORCE_MAX_N: f64 = 1.0e8;
+/// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
+pub const SEAT_CONTROLS_MAX: usize = 16;
+/// Most joints an actuator's chain of holders may count, from the actuator up to the body it
+/// hangs from: a tool on a tool on a machine, a dozen times over.
+pub const ACTUATOR_CHAIN_MAX: usize = 32;
 
 /// Most wheels a vehicle has (`docs/design/physics.md`, *Vehicles*): each is a shape cast
 /// the physics makes every tick.

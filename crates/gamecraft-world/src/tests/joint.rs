@@ -43,6 +43,7 @@ fn hinge(other: Option<EntityId>) -> Joint {
             axis: [0.0, 1.0, 0.0],
             limits_deg: Some([0.0, 90.0]),
             motor: None,
+            actuator: None,
         }))
     }
 }
@@ -76,6 +77,7 @@ fn a_joint_is_read_and_written_like_every_component() {
                             target_dps: 45.0,
                             max_torque_nm: 20.0,
                         }),
+                        actuator: None,
                     }),
                     EntityId(7),
                 )
@@ -86,6 +88,7 @@ fn a_joint_is_read_and_written_like_every_component() {
             Component::Joint(Joint::to_world(JointKind::Prismatic(Prismatic {
                 axis: [0.0, 0.0, -1.0],
                 limits_m: Some([0.0, 0.6]),
+                actuator: None,
             }))),
             r#"{"type":"joint","kind":"prismatic","axis":[0.0,0.0,-1.0],"limits_m":[0.0,0.6],"other":null,"other_anchor":null}"#,
         ),
@@ -167,11 +170,13 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
         axis: [0.0, 2.0, 0.0],
         limits_deg: None,
         motor: None,
+        actuator: None,
     })));
     assert!(e.contains("joint.axis") && e.contains("[0, 1, 0]"), "{e}");
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [0.0, 0.0, 0.0],
         limits_m: None,
+        actuator: None,
     })));
     assert!(
         e.contains("joint.axis") && e.contains("this one is 0 long"),
@@ -180,6 +185,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [f64::NAN, 0.0, 1.0],
         limits_m: None,
+        actuator: None,
     })));
     assert!(e.contains("joint.axis[0]"), "{e}");
     // Limits: out of range, the wrong way round, wider than a turn.
@@ -194,12 +200,14 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
             axis: [0.0, 1.0, 0.0],
             limits_deg: Some(limits),
             motor: None,
+            actuator: None,
         })));
         assert!(e.contains(needle), "{limits:?}: {e}");
     }
     let e = check(Joint::to_world(JointKind::Prismatic(Prismatic {
         axis: [0.0, 1.0, 0.0],
         limits_m: Some([0.5, 0.5]),
+        actuator: None,
     })));
     assert!(e.contains("joint.limits_m[1]"), "{e}");
     // A motor: the speed and the torque within their ranges.
@@ -221,6 +229,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
             axis: [0.0, 1.0, 0.0],
             limits_deg: None,
             motor: Some(motor),
+            actuator: None,
         })));
         assert!(
             e.contains("joint.motor.target_dps") || e.contains("joint.motor.max_torque_nm"),
@@ -269,6 +278,7 @@ fn bad_values_name_the_field_and_the_nearest_valid_one() {
                 target_dps: -2700.0,
                 max_torque_nm: 1.0e9,
             }),
+            actuator: None,
         })),
         Joint::to_world(JointKind::Spherical(Spherical {
             cone_deg: Some(0.0),

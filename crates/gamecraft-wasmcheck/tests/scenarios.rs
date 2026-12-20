@@ -109,6 +109,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "vehicle-slope",
             "ring-mount",
+            "hydraulics",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-damage",
@@ -4063,4 +4064,110 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The hydraulics scene's (`hydraulics`) checkpoints: tick 0, every 60 ticks and every
+/// mark of its orders.
+const HYDRAULICS_HASHES: usize = 40;
+
+/// The native hashes of the hydraulics scene (`hydraulics`), pinned 2026-12-20 with the
+/// scene: an excavator's slewing ring, boom and bucket, a dumper's bed, a loader's arms and
+/// shovel, a dozer's blade arm and a crane's jib, driven by `sim.input`'s `targets`.
+const HYDRAULICS_PINS: [&str; HYDRAULICS_HASHES] = [
+    "8a42df19689db8de",
+    "041554d70b6b307c",
+    "915a528ecb7e596d",
+    "623f40a503d79bf0",
+    "0e78d0225ce7e507",
+    "bea216426d5b0ebf",
+    "e1133f9dc1658fcf",
+    "b4c181f2dcb392af",
+    "d817738a3520d73a",
+    "b9cb45be81cf8d08",
+    "7c674c64ef6f7618",
+    "0cf022ac0f6a6235",
+    "7c51a35d4be8350f",
+    "cf746c9b5873e464",
+    "361ae0122d3b84d3",
+    "b22027b1e69976ef",
+    "5a2a2d0e79680645",
+    "6999d35ee75226cd",
+    "419e2c4c791f78db",
+    "30104fea855a612b",
+    "847f2bec2024fb5b",
+    "465d211506bef6ef",
+    "d5f688804daafd4d",
+    "d6319cea763875fb",
+    "914bd752fc467cc4",
+    "6e0ccdd934a972e9",
+    "27e6fc43f935f9c9",
+    "b20a5993cb77bfe6",
+    "fa3a4acc95726c49",
+    "8b04407119a9eb26",
+    "d163b8dde66bff94",
+    "632bdb35686c94c9",
+    "d1265527429ed61c",
+    "23ff5b6740d90546",
+    "dcb9f175b7a4d855",
+    "4da4a3f0234538d2",
+    "06274650d184dfe6",
+    "f6ef18da19f2c7d1",
+    "c2da7384dfe5d57c",
+    "f8994c89b71b794d",
+];
+/// The hydraulics scene (`hydraulics`, `docs/design/physics.md`, *Actuators*). The scenario
+/// itself checks that every actuator reached its target, that the dumper's crate stays at 20
+/// degrees and slides off at 40, that the crane stalls and that each assembly weighs what it
+/// should (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_hydraulics_scene_hashes_are_pinned() {
+    let o = outcome("hydraulics");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "excavator ordered",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "ring swung",
+            "boom ordered",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "excavator raised",
+            "tick 480",
+            "tick 540",
+            "excavator held",
+            "dumper to 20",
+            "tick 600",
+            "tick 660",
+            "tick 720",
+            "dumper at 20",
+            "dumper to 40",
+            "tick 780",
+            "tick 840",
+            "tick 900",
+            "tick 960",
+            "dumper tipped",
+            "loader ordered",
+            "tick 1020",
+            "tick 1080",
+            "tick 1140",
+            "loader raised",
+            "dozer ordered",
+            "tick 1200",
+            "tick 1260",
+            "tick 1320",
+            "blade lifted",
+            "crane ordered",
+            "tick 1380",
+            "crane stalled",
+            "tick 1440",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got.len(), HYDRAULICS_HASHES, "{got:#?}");
+    assert_eq!(got, HYDRAULICS_PINS, "golden hash changed: {got:#?}");
 }

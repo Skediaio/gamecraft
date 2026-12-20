@@ -2101,6 +2101,16 @@ const JOINT_FIELDS: &[Field] = &[
          its relative to what holds it, pulling with at most `max_torque_nm` newton-metres (up \
          to 1e9). Left out: none. Written only when set.",
     ),
+    field(
+        "actuator",
+        "{speed_dps, max_torque_nm} | {speed_mps, max_force_n}",
+        None,
+        "Of a hinge (`{speed_dps, max_torque_nm}`) or a slider (`{speed_mps, max_force_n}`): \
+         driven toward a target by input, as a slewing ring or a hydraulic cylinder is, at up \
+         to `speed_dps` (2700) or `speed_mps` (50), pushing with at most its torque (1e9 \
+         newton-metres) or force (1e8 newtons): it holds its target under less and stalls \
+         under more. Not with `motor`. Left out: none. Written only when set.",
+    ),
 ];
 
 const COLLISION_FIELDS: &[Field] = &[
@@ -2788,6 +2798,8 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
         &[
             || json!({"type": "joint", "kind": "prismatic", "axis": [0.0, 1.0, 0.0], "limits_m": [0.0, 0.6]}),
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
+            // A hinge with an actuator, driven toward its target by input.
+            || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "limits_deg": [-80.0, 60.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000}}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
     ),

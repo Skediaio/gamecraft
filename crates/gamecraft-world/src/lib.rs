@@ -368,7 +368,8 @@ pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;
 pub use vehicle::{
     AntiRollBar, ArmourFaces, SEAT_CUSHION_MAX_M, SEAT_FIT_REACH_M, SEAT_HIPS_SHARE, SEAT_ROLES,
-    Seat, SeatFit, SeatPosture, Steering, Vehicle, VehicleZone, Wheel, ZoneBox, seated_eye_rise,
+    Seat, SeatControl, SeatFit, SeatPosture, Steering, Vehicle, VehicleZone, Wheel, ZoneBox,
+    seated_eye_rise,
 };
 pub use vehicle_sound::{Cabin, EngineLoop, EngineSound, EngineStart, TyreLoop, VehicleSound};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};

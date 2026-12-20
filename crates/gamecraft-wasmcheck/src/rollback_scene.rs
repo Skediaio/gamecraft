@@ -78,6 +78,7 @@ fn seesaw_world() -> Result<(World, EntityId, EntityId, EntityId), String> {
                     axis: [0.0, 0.0, 1.0],
                     limits_deg: Some([-25.0, 25.0]),
                     motor: None,
+                    actuator: None,
                 }))),
             ],
             ..EntityDraft::default()

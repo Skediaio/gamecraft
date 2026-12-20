@@ -101,6 +101,7 @@ fn mount_car(
         cushion: None,
         feet: None,
         mount: None,
+        controls: Vec::new(),
     };
     let front = |x: f64| Wheel {
         steer: true,

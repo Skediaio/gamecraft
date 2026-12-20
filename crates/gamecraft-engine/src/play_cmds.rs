@@ -5,6 +5,8 @@
 //! on only,
 //! and its turns are kept for `sim.undo`.
 
+use std::collections::BTreeMap;
+
 use crate::body_cmds::{BODY_DOC, bodies_json, put_problems};
 use crate::combat_cmds::{
     PROJECTILE_DOC, behaviour_json, health_json, magazine_json, projectiles_json,
@@ -162,6 +164,10 @@ const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump,
 const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, \
     position, contact, on, point, normal, suspension_m, steer_deg, force_n, spin_rad_s, \
     slip_ratio, slip_angle_deg, longitudinal_force_n, lateral_force_n, surface, grip}]}";
+
+/// The notation of an actuator that hangs from no vehicle in `sim.state`, as `joint.inspect`
+/// shows one.
+const ACTUATOR_DOC: &str = crate::joint_cmds::ACTUATOR_READ_DOC;
 
 /// The notation of a door in `sim.state`, as `door.inspect` shows one.
 const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
@@ -1371,9 +1377,16 @@ fn input_spec() -> CommandSpec {
         `drivetrain` block takes the `handbrake` and the `clutch` pedal too, and the buttons \
         `gear_up` and `gear_down` of a manual gearbox and `diff_lock` of lockable \
         differentials, which act once each time they turn true (design/vehicle-dynamics.md, \
-        Step 3); refused, by name, for a vehicle without what they need.",
+        Step 3); refused, by name, for a vehicle without what they need. The actuators of a \
+        body, a vehicle's or any body's (the joints below it with an `actuator`; \
+        design/physics.md, *Actuators*), take `axes` and `targets` by the body's own id, with \
+        nothing else: an axis, -1 to 1, moves its actuator's target at the actuator's speed \
+        every tick and holds until replaced (the whole set replaces the last: one left out is \
+        let go, `{}` lets all go), and a target sends it there now, within the joint's limits. \
+        In a session of peers an input carries records only: `axes` and `targets` are refused, \
+        and the actuators are driven by the seats' `controls` through the driver's record.",
         vec![
-            param("entity", T::Entity, "The character or the vehicle: its id or name.").required(),
+            param("entity", T::Entity, "The character, the vehicle or the body whose actuators are driven: its id or name.").required(),
             param(
                 "forward",
                 T::Number,
@@ -1428,6 +1441,25 @@ fn input_spec() -> CommandSpec {
                 "The differential lock button: it locks and unlocks every differential the \
                  `drivetrain` block marks lockable: a press, when it turns true, let go and \
                  pressed again between two ticks included.",
+            ),
+            param(
+                "axes",
+                T::Object,
+                "Of a body with actuators below it (joints with an `actuator`; \
+                 design/physics.md, *Actuators*): `{<actuator>: -1..1}` by each actuator's id or \
+                 name. Every tick an axis moves its actuator's target at the actuator's speed, \
+                 within the joint's limits, and holds until replaced; the whole set replaces the \
+                 last, an actuator left out is let go where its target stands, and `{}` lets all \
+                 go. Refused, by name, for a value outside -1 to 1 or an entity that is no \
+                 actuator of this body. Not for a character's or a vehicle's other fields.",
+            ),
+            param(
+                "targets",
+                T::Object,
+                "Of a body with actuators below it: `{<actuator>: number}` in degrees of a hinge \
+                 or metres of a slider, from the pose the joint was made at, within the joint's \
+                 limits (the error names them): each actuator goes there now, at its speed, and \
+                 holds. Same refusals as `axes`.",
             ),
             param(
                 "seat_next",
@@ -1905,6 +1937,14 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
                 rollback.seat()
             )));
         }
+        if p.has("axes") || p.has("targets") {
+            return Err(failed(
+                "`axes` and `targets`: a session of peers carries input records only, and \
+                 actuators driven on their own would be the host's hand on the moment, which \
+                 the other peers would not see; give the seats `controls` and drive them \
+                 through the driver's record (docs/design/rollback.md, Limits and open)",
+            ));
+        }
         (
             Some(id),
             rollback.kept_input(id, tick_now).cloned(),
@@ -1922,9 +1962,20 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         .world()
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id} in the running world")))?;
+    let actuator_input_given =
+        |field: &str| p.has(field) || p.is_null(field) || (p.has("axes") && p.has("targets"));
+    if actuator_input_given("axes") || actuator_input_given("targets") {
+        return actuator_input(sim, id, &p);
+    }
     if entity.character().is_none() {
         if entity.vehicle().is_some() {
             return vehicle_input(sim, id, &p);
+        }
+        if ACTUATOR_FIELDS.into_iter().any(|field| p.has(field)) {
+            return Err(bad(format!(
+                "entity {id} has neither a `character` nor a `vehicle` component, so it takes \
+                 no input; an input with `axes` or `targets` drives the actuators below a body"
+            )));
         }
         if let Some(field) = VEHICLE_FIELDS.into_iter().find(|field| p.has(field)) {
             return Err(bad(format!(
@@ -2301,6 +2352,53 @@ fn check_drivetrain_fields(sim: &Sim, id: EntityId, p: &Params<'_>) -> Result<()
     Ok(())
 }
 
+/// The fields of an actuator input, as `sim.input` takes them for any body with actuators
+/// below it.
+const ACTUATOR_FIELDS: [&str; 2] = ["axes", "targets"];
+
+/// The input of the actuators below the body `id` (`docs/design/physics.md`, *Actuators*):
+/// `axes` and `targets`, with nothing else; the whole set of axes replaces the last, the
+/// targets are set now. The answer says what was given.
+fn actuator_input(sim: &mut Sim, id: EntityId, p: &Params<'_>) -> Result<Value, CommandError> {
+    if let Some(map) = p.map_of() {
+        for field in map.keys() {
+            if !matches!(field.as_str(), "entity" | "axes" | "targets") {
+                return Err(bad(format!(
+                    "`{field}` is a character's or a vehicle's input; with `axes` or \
+                     `targets` an input drives the actuators below the body it names and takes \
+                     nothing else"
+                )));
+            }
+        }
+    }
+    let axes = crate::actuator_cmds::actuators_map(p, "axes", sim.world())?;
+    let targets = crate::actuator_cmds::actuators_map(p, "targets", sim.world())?;
+    if axes.is_none() && targets.is_none() {
+        return Err(bad(
+            "give `axes`, `targets` or both: an object from an actuator's id or name to a \
+             number",
+        ));
+    }
+    // Both are checked before anything changes: the simulation refuses what is wrong by
+    // name, and leaves the rest as it was.
+    let axes = axes.unwrap_or_default();
+    let targets = targets.unwrap_or_default();
+    sim.set_actuator_axes(id, axes.clone()).map_err(failed)?;
+    sim.set_actuator_targets(id, targets.clone())
+        .map_err(failed)?;
+    let shown = |given: &BTreeMap<EntityId, f64>| {
+        given
+            .iter()
+            .map(|(id, value)| (id.0.to_string(), json!(value)))
+            .collect::<Map<String, Value>>()
+    };
+    Ok(json!({
+        "entity": id.0,
+        "axes": shown(&axes),
+        "targets": shown(&targets),
+    }))
+}
+
 /// The input of a vehicle (`docs/design/physics.md`, *Vehicles*): `throttle`, `steer` and
 /// `brake`, and with a `drivetrain` block the handbrake, the clutch and the buttons, by the
 /// vehicle's own id, held until replaced; a field left out keeps its value. Any other field
@@ -2538,7 +2636,8 @@ fn state_spec() -> CommandSpec {
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
-             [sentences], problems_omitted?, \
+             [sentences], problems_omitted?, actuators?: [{ACTUATOR_DOC}] (only where actuators hang \
+             from a body that is no vehicle; a vehicle's are in its own), \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
              ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
@@ -2602,6 +2701,14 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             "evicted": sim.ruts().evicted(),
         },
     });
+    // The actuators that hang from a body that is no vehicle: only where there is one, so a
+    // world without keeps the answer, and so the hash of its text, that it always had.
+    let loose_actuators = crate::actuator_cmds::loose_actuators_json(sim);
+    if !loose_actuators.is_empty()
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("actuators".into(), Value::Array(loose_actuators));
+    }
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         // Only where the ground is not as wet as it rains: a world of steady rain keeps the
         // answer, and so the hash of its text, that it always had.
