@@ -133,11 +133,14 @@ pub enum Component {
     /// are named.
     #[serde(rename = "tilemap")]
     TileMap(TileMap),
+    /// A source of water that runs over the terrain (`docs/design/run-water.md`): water
+    /// comes out of the entity onto the ground under it while the world plays.
+    RunoffSource(crate::runoff::RunoffSource),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 38] = [
+    pub const KINDS: [&'static str; 39] = [
         "shape",
         "plant",
         "character",
@@ -176,14 +179,15 @@ impl Component {
         "worker",
         "sprite",
         "tilemap",
+        "runoff_source",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite` or
-    /// `tilemap`),
+    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
+    /// `tilemap` or `runoff_source`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -225,6 +229,7 @@ impl Component {
             Component::Worker(_) => "worker",
             Component::Sprite(_) => "sprite",
             Component::TileMap(_) => "tilemap",
+            Component::RunoffSource(_) => "runoff_source",
         }
     }
 
@@ -269,6 +274,7 @@ impl Component {
             Component::Worker(w) => w.validate(ctx),
             Component::Sprite(s) => s.validate(ctx),
             Component::TileMap(t) => t.validate(ctx),
+            Component::RunoffSource(source) => source.validate(ctx, "runoff_source"),
         }
     }
 }

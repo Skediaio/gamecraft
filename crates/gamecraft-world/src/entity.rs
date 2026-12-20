@@ -8,8 +8,8 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
     Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink,
-    Plant, Plates, Road, Scale, Shape, ShapeCollider, Sprite, Task, Team, TileMap, Vehicle, Water,
-    Weapons, Worker, WorldError, Zone,
+    Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, Sprite, Task, Team, TileMap,
+    Vehicle, Water, Weapons, Worker, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -634,6 +634,14 @@ impl Entity {
     pub fn water_mut(&mut self) -> Option<&mut Water> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Water(w) => Some(w),
+            _ => None,
+        })
+    }
+
+    /// The source of runoff water, if any (`docs/design/run-water.md`).
+    pub fn runoff_source(&self) -> Option<&RunoffSource> {
+        self.components.iter().find_map(|c| match c {
+            Component::RunoffSource(source) => Some(source),
             _ => None,
         })
     }
