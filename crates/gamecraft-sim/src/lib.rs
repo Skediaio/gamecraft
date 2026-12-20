@@ -301,6 +301,7 @@ pub mod ray;
 pub mod reports;
 mod ruts;
 mod seats;
+pub mod soil;
 mod solid;
 pub mod sound;
 pub mod stance;
@@ -380,6 +381,7 @@ pub use physics::{
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
+pub use soil::{Settled, settle as settle_soil};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;

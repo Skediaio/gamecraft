@@ -140,15 +140,19 @@ Loose soil flows. After a change the layer is brought to rest by passes over the
 hold loose soil and their eight neighbours (`gamecraft-sim`'s `soil.rs`):
 
 1. **Who moves.** A sample with `fill_m` above 0 can give; its eight neighbours can take, in
-   the terrain or outside it (a heap spreads over ground that was firm). The firm ground never
-   gives: a cut stands as it was dug. Cohesion is not modelled in this step; a soil's angle of
-   repose is all a heap knows.
+   the terrain (a heap spreads over ground that was firm, and into a cut beside it). The
+   terrain's edge holds it: nothing leaves the terrain. The firm ground never gives: a cut
+   stands as it was dug. The surface a pair is compared by is the ground the loose soil lies
+   on (the firm ground minus the cut) plus the fill. Cohesion is not modelled in this step; a
+   soil's angle of repose is all a heap knows.
 2. **When.** Two neighbours stand too far apart when the higher one is more than the distance
    between them times the tangent of its soil's angle of repose above the lower one (a
    diagonal is `sqrt(2)` cells away). The threshold uses the *giving* sample's soil.
 3. **How much.** Half of what exceeds: after the move the two stand at exactly the threshold.
-   A sample gives to each neighbour that stands too low, and no more in all than it holds:
-   when it would give more, every move is scaled down by the same share.
+   A sample gives to each neighbour that stands too low, and never more in all than half of
+   what it holds: when it would, every move is scaled down by the same share. So a column
+   poured at a point stays the highest point while it spreads and grows into a cone, and a
+   cylinder set down over a disc keeps its flat top and gains sides at the angle (a mesa).
 4. **All at once.** Every move of a pass is worked out from the ground as the pass began and
    applied together (a Jacobi pass), so a heap does not lean towards whichever neighbour the
    loop reached first; a mirrored heap settles to its mirror image.
@@ -165,9 +169,12 @@ hold loose soil and their eight neighbours (`gamecraft-sim`'s `soil.rs`):
    works on the bounding box of the loose soil grown by the radius a heap of that volume at
    that angle could reach (so a heap never runs out of its scratch), inside the terrain.
 
-Only `+ - * /` and one `sqrt` per pair (the diagonal's distance is a constant): the same
-layer settles to the same bits natively and as wasm. The pass is a function of the layer, the
-firm ground and the soils; it is run by the commands, not by the tick. A world's heap is at
+Only `+ - * /` and one `tan` per soil (the diagonal's distance is a constant): the same layer
+settles to the same bits natively and as wasm, and the same run twice gives the same layer.
+A mirrored pair of heaps settles to its mirror image up to the order two additions are made
+in: the pass reads every pair the same way whichever it reaches first. The pass is a
+function of the layer, the firm ground and the soils; it is run by the commands, not by the
+tick. A world's heap is at
 rest when the command that made it answers, so a command's result never depends on when the
 next tick comes and the static hash (the world's text) is not written again between ticks. A
 later step that wants a heap to creep may run the same pass per tick under a budget; nothing
