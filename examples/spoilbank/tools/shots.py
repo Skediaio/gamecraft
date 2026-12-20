@@ -95,7 +95,14 @@ def main():
     if cli_path == "target/debug/gamecraft-cli":
         build(ROOT)
     pack = os.path.abspath(os.path.join(ROOT, "examples", "spoilbank"))
-    cli = Cli(ROOT, cli=cli_path, file_=project, write=True, extra=("--pack", pack))
+    if project == os.path.join(GAME, "world.gamecraft"):
+        # The game as the window opens it: the project folder, with its pack (controls, HUD,
+        # menus, words). A world file with `--pack` on the command line loads the pack's
+        # interface but not its controls.
+        cli = Cli(ROOT, cli=cli_path, write=True)
+        cli.ask("project.open", path=os.path.relpath(GAME, ROOT))
+    else:
+        cli = Cli(ROOT, cli=cli_path, file_=project, write=True, extra=("--pack", pack))
     rel = os.path.relpath(out, ROOT)
 
     def picture(name, ui=None, camera=None):

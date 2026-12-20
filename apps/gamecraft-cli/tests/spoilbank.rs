@@ -647,6 +647,72 @@ fn spoilbank_the_better_dumper_stays_locked_until_it_is_bought() {
     assert!(s.finish(), "serve did not end well");
 }
 
+/// The inputs an action is bound to, in order; a missing action is an empty list.
+fn keys_of(actions: &Value, id: &str) -> Vec<String> {
+    actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .map(|a| {
+            a["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["input"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn spoilbank_binds_its_driving_keys_and_tools_and_unbinds_a_walker_and_a_shooter() {
+    let (_dir, mut s) = open_project("spoilbank-controls");
+    let actions = s.ok("input.actions", json!({}));
+    // The pack's keys, over the engine's defaults.
+    for (id, keys) in [
+        (
+            "throttle",
+            vec!["KeyW", "ArrowUp", "KeyS", "ArrowDown", "PadLeftStickY"],
+        ),
+        (
+            "steer",
+            vec!["KeyA", "ArrowLeft", "KeyD", "ArrowRight", "PadLeftStickX"],
+        ),
+        ("brake", vec!["Space", "PadSouth"]),
+        ("handbrake", vec!["KeyH", "ShiftLeft", "PadRightThumb"]),
+        ("interact", vec!["KeyE", "PadWest"]),
+        ("bucket", vec!["KeyF", "PadNorth"]),
+        ("jobs", vec!["KeyJ", "PadEast"]),
+        ("shop", vec!["KeyK", "PadLeftThumb"]),
+    ] {
+        assert_eq!(keys_of(&actions, id), keys, "{id}: {actions}");
+    }
+    // Nothing of a walker's or a shooter's: Space brakes and does not jump, Shift is the
+    // handbrake and does not make run, F is the bucket and not the way into a machine.
+    for id in [
+        "move_forward",
+        "move_right",
+        "run",
+        "jump",
+        "vault",
+        "crouch",
+        "prone",
+        "fire",
+        "aim",
+        "reload",
+        "inventory",
+        "map",
+        "gear_up",
+    ] {
+        assert!(keys_of(&actions, id).is_empty(), "{id} is bound: {actions}");
+    }
+    // No key does two things.
+    let conflicts = s.ok("input.conflicts", json!({}));
+    assert_eq!(conflicts["conflicts"], json!([]), "{conflicts}");
+    assert!(s.finish(), "serve did not end well");
+}
+
 #[test]
 fn spoilbank_a_job_put_back_on_the_board_keeps_what_was_hauled_for_it() {
     let (_dir, mut s) = open_project("spoilbank-quit");

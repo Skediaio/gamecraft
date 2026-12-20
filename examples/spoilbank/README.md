@@ -179,12 +179,14 @@ scoop point and presses the bucket key. `tools/drive_debug.py` drives the whole 
 prints the machine every two seconds of every leg, `tools/drive_try.py` puts the loader
 somewhere with a heading, orders one drive and prints what it does wheel by wheel, and
 `tools/stuck_probe.py` prints everything about a loader that stopped; `tools/ground_map.py`
-prints the ground's height and slope along a line; `tools/shots.py` renders the stills of a
+prints the ground's height and slope along a line; `tools/controls_probe.py` prints which
+keys the actions are bound to in a served session; `tools/shots.py` renders the stills of a
 play, with the HUD and the menus (`shots/`, not kept in git).
 
 `apps/gamecraft-cli/tests/spoilbank.rs` rebuilds the world from `build.json` (it must equal
 the committed file), plays `playthrough.json` through the built binary with a pinned state
 hash (a second run repeats it; a project of the pack plays to the same hash), and checks the
+pack's keys and the
 rules over the control protocol: the variables after the playthrough, the HUD's texts in
 English and Flemish Dutch, the paid card and the board, the locked Dumper HD (and the one
 bought), a job put back on the board and taken again, and a save by slot loaded back to its
