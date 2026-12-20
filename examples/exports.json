@@ -96,6 +96,12 @@
       "project": "examples/hearthward/project",
       "world": "commons",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "spoilbank",
+      "project": "examples/spoilbank",
+      "world": "quarry",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

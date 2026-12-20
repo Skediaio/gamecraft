@@ -283,6 +283,10 @@ const GPU: &[Gpu] = &[
     // Six stills of 1280x720 with the HUD, a whole round over `serve` and a menu: an estimate
     // at tumble_pictures'; its first gate replaces it with what it reports.
     gpu("gamecraft-cli", "kindle_isle_pictures", 75),
+    // Ten stills of 1280x720 with the HUD, the menus, a whole playthrough over `serve` and a
+    // save in between: an estimate at ridgeback_pictures'; its first gate replaces it with
+    // what it reports.
+    gpu("gamecraft-cli", "spoilbank_pictures", 900),
     gpu("gamecraft-cli", "world_file_pack", 135),
 ];
 
@@ -387,6 +391,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "net_play"),
     ("gamecraft-cli", "net_relay"),
     ("gamecraft-cli", "projects"),
+    ("gamecraft-cli", "spoilbank"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
     ("gamecraft-cli", "tumble"),
