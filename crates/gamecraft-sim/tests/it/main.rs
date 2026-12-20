@@ -79,6 +79,7 @@ mod roads;
 mod rounds;
 mod scale;
 mod seat_eye_readers;
+mod seat_keep;
 mod seat_poses;
 mod seat_weapons;
 mod seats;

@@ -371,6 +371,18 @@ const CHARACTER_FIELDS: &[Field] = &[
          data that inventory.move, inventory.pickup and inventory.drop with `who` write and a \
          running simulation lands at `done_tick`. Left out: none.",
     ),
+    field(
+        "seated",
+        "{vehicle, seat}",
+        None,
+        "Where a kept world has the character sit (since 2026-12-20): the vehicle and the seat \
+         by its id. sim.stop with `keep: true` writes it for every character the run left in a \
+         seat, and sim.start seats the character there again, posed and seen from the seat as \
+         before, its input driving at once. The vehicle must have that seat and one seat holds \
+         one character, or the document is refused naming this field. Left out: it sits \
+         nowhere. While the world plays who sits where is the simulation's (the `seated` of \
+         entity.get and sim.state), not the document's.",
+    ),
 ];
 
 const AUDIO_ZONE_FIELDS: &[Field] = &[
@@ -2255,7 +2267,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}}),
     },
     Kind {
         kind: "zone",

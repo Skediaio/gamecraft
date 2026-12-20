@@ -102,6 +102,7 @@ mod scatter;
 mod scenario_cmds;
 mod scripts;
 mod seat_eye;
+mod seat_keep;
 mod seat_weapons;
 mod seats;
 mod session;

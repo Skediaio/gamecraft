@@ -563,6 +563,33 @@ impl Sim {
     /// Seats `who` in the vehicle's `index`th seat: its body, its place, its treatment and
     /// its event.
     fn sit(&mut self, who: EntityId, vehicle: EntityId, index: usize) -> Result<(), SimError> {
+        let id = self.seat_body(who, vehicle, index)?;
+        let tick = self.tick;
+        if let Some(kind) = self.interrupt_for_a_seat(who, tick) {
+            self.push_event(tick, kind);
+        }
+        self.push_event(
+            tick,
+            EventKind::Entered {
+                who,
+                target: vehicle,
+                seat: id,
+            },
+        );
+        Ok(())
+    }
+
+    /// Puts the body of `who` in the vehicle's `index`th seat, where an entry and a kept
+    /// world's start both begin ([`Sim::sit`], [`Sim::restore_seats`]): seated, in its default
+    /// posture, neither vaulting nor climbing, moving with the vehicle (its velocity, so at
+    /// rest where the vehicle rests) and placed at the seat, facing its way. The id of the
+    /// seat. Nothing is said of it here: no treatment is interrupted and no event is raised.
+    pub(crate) fn seat_body(
+        &mut self,
+        who: EntityId,
+        vehicle: EntityId,
+        index: usize,
+    ) -> Result<String, SimError> {
         let (position, yaw, id) = {
             let (entity, seat) = self
                 .seat_of(Seated { vehicle, index })
@@ -590,19 +617,7 @@ impl Sim {
             entity.position = position;
             entity.rotation_y_deg = yaw;
         }
-        let tick = self.tick;
-        if let Some(kind) = self.interrupt_for_a_seat(who, tick) {
-            self.push_event(tick, kind);
-        }
-        self.push_event(
-            tick,
-            EventKind::Entered {
-                who,
-                target: vehicle,
-                seat: id,
-            },
-        );
-        Ok(())
+        Ok(id)
     }
 
     /// Moves the character `who`, seated in a vehicle, to the next seat of the vehicle

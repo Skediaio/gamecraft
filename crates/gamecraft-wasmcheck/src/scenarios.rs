@@ -14162,10 +14162,11 @@ const VEHICLE_WEAR_LEAK_KPA_PER_S: f64 = 20.0;
 /// into the engine leaves it hurt, with the share of its torque the curve says, and a
 /// pistol-class round opens the rear-left tyre; the car drives on what it has, losing air. At
 /// two seconds the run is kept (`sim.stop {keep: true}`): the document says the engine's
-/// health and the tyre's air, each the number the simulation kept. The kept world is started
-/// again, its driver gets in again (a seat is the run's, not the document's) and it is driven
-/// on: it reads the same torque and the same air, to the bit, goes on losing air at the rate,
-/// and the tyre runs out in that run, said once by `vehicle_tyre_flat` on the tick the closed
+/// health and the tyre's air, each the number the simulation kept, and who sits where (the
+/// driver's seat, since 2026-12-20: a kept world keeps its seats, *Seats*). The kept world is
+/// started again, its driver seated by the document without getting in, and it is driven on:
+/// it reads the same torque and the same air, to the bit, goes on losing air at the rate, and
+/// the tyre runs out in that run, said once by `vehicle_tyre_flat` on the tick the closed
 /// form names. The state hash at tick 0, after each command and every second of both runs,
 /// the hash of the kept document, and at the end the readings with the text of every event of
 /// the kept world's run.
@@ -14417,13 +14418,19 @@ pub fn vehicle_wear(hashes: &mut Hashes) -> Result<(), String> {
         ));
     }
     let start = base(&mut play)?;
-    // A seat is the run's, not the document's: the driver gets in again.
-    run(
-        play.session_mut(),
-        "vehicle.enter",
-        &json!({"entity": driver, "vehicle": car, "seat": "driver"}),
-    )?;
-    play.mark("the driver seated again")?;
+    // A seat is the document's since 2026-12-20: the start seated the driver where the run
+    // left it, without getting in.
+    let shown = run(play.session_mut(), "entity.get", &json!({"id": driver}))?;
+    let in_seat = shown
+        .get("seated")
+        .and_then(|seated| seated.get("seat"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if in_seat != "driver" {
+        return Err(format!(
+            "the kept world starts its driver out of the driver's seat: {shown}"
+        ));
+    }
     run(
         play.session_mut(),
         "sim.input",
@@ -14478,6 +14485,10 @@ pub fn vehicle_wear(hashes: &mut Hashes) -> Result<(), String> {
         "the speed at the end of the kept world's run, thousandths of a metre per second"
             .to_owned(),
         thousandths(speed),
+    ));
+    play.hashes.push((
+        "the seat the kept world starts its driver in".to_owned(),
+        in_seat.to_owned(),
     ));
     let mut all = StateHasher::new();
     for event in &second {

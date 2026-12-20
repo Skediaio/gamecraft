@@ -3857,11 +3857,17 @@ fn the_vehicle_damage_scene_hashes_are_pinned_a_dead_engine_stays_and_a_flat_tyr
 
 /// The vehicle wear scene's (`vehicle-wear`) checkpoints: tick 0, after each command and
 /// every second of the first run to the second, the kept document, and every second of the
-/// kept world's run to the tenth.
-const VEHICLE_WEAR_HASHES: usize = 20;
+/// kept world's run to the tenth. Twenty until 2026-12-20, when a kept world began to keep its
+/// seats: the driver is no longer seated again by hand after the keep.
+const VEHICLE_WEAR_HASHES: usize = 19;
 
 /// The native hashes of the vehicle wear scene (`vehicle-wear`), written on 2026-12-20 on
-/// the step as it was then.
+/// the step as it was then, and written again the same day for the kept seats
+/// (`docs/decisions.md`, 2026-12-20: a kept world keeps who sits in which seat). Of the pins,
+/// the kept document's is another (its text has the driver's seat), that of the kept world
+/// started again is what the driver's getting in again used to give (the same state, to the
+/// bit), and that mark is gone with the event it raised; every pin of the kept world's run
+/// after it stands.
 const VEHICLE_WEAR_PINS: [&str; VEHICLE_WEAR_HASHES] = [
     "bed4813db0db713f",
     "e5794befbe2171cc",
@@ -3869,8 +3875,7 @@ const VEHICLE_WEAR_PINS: [&str; VEHICLE_WEAR_HASHES] = [
     "d49f11814f4de2b3",
     "a5f556cbf7989d79",
     "53e3894573848051",
-    "1a7b7a6fce094405",
-    "2cde9233378e84de",
+    "de1b4b722e207e73",
     "1fde350fc653fc8a",
     "ff51be7fc23eb4f2",
     "c294ffd337695106",
@@ -3904,6 +3909,7 @@ fn the_vehicle_wear_scene_hashes_are_pinned_and_the_kept_tyre_runs_out_once() {
             "the tick the rear-left tyre ran out of air in the kept world",
             "the metres the base went in ten seconds of the kept world, thousandths",
             "the speed at the end of the kept world's run, thousandths of a metre per second",
+            "the seat the kept world starts its driver in",
         ],
         "{readings:?}"
     );
@@ -3918,7 +3924,6 @@ fn the_vehicle_wear_scene_hashes_are_pinned_and_the_kept_tyre_runs_out_once() {
             "run: tick 120",
             "the kept document",
             "the kept world, started again",
-            "the driver seated again",
             "the throttle open again",
             "kept: tick 60",
             "kept: tick 120",
@@ -3965,6 +3970,8 @@ fn the_vehicle_wear_scene_hashes_are_pinned_and_the_kept_tyre_runs_out_once() {
     assert!(went < -5000, "it drives on in the kept world: {went}");
     let speed: i64 = values[4].parse().unwrap();
     assert!(speed > 1000, "still moving on its flat tyre: {speed}");
+    // The seat is the document's since 2026-12-20: the kept world starts its driver in it.
+    assert_eq!(values[5], "driver", "{}", values[5]);
 }
 
 /// A plate's width and a band per side (`plate-width`): a hash after each of the four shots
