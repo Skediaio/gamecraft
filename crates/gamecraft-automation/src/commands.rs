@@ -236,10 +236,20 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      the pack's layout (design/ui.md); or a menu's id as ui.state's `menu` and \
                      menu.list give them (the engine's `pause`, `settings`, `start`, a pack's \
                      own), its first screen with the host's controls as ui.state reports it, \
-                     open or not. The answer's `ui` says {screen, menu, drawn}: the inventory \
-                     screen's items, a menu's rows (its buttons, lists, sliders, the controls, \
-                     the refusal; what fits the picture is the renderer's). Left out: no \
-                     screen.",
+                     open or not; with `screen`, that screen of it. The answer's `ui` says \
+                     {screen, menu, drawn}: the inventory screen's items, a menu's rows (its \
+                     buttons, lists, sliders, the controls, the refusal; what fits the picture \
+                     is the renderer's). Left out: no screen.",
+                ),
+                param(
+                    "screen",
+                    T::String,
+                    "The screen of the menu `ui` names, its id as ui.state's `screen` gives \
+                     it: a menu of several screens (a game's start menu with a Host screen and \
+                     a Join screen) is drawn on the screen a person opened, with what the open \
+                     menu remembers when it is that menu on that screen. Left out: the menu's \
+                     first screen. It goes with the id of a menu only: the inventory screen has \
+                     no screens, and without `ui` there is nothing to name a screen of.",
                 ),
                 param(
                     "for",
@@ -2595,8 +2605,10 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout; or a menu, with this host's controls.
+        // pack's layout; or a menu, with this host's controls: its first screen, or the one
+        // `screen` names (a menu of several screens: the one a person opened).
         let screen = p.str("ui").map_err(strip_owner)?;
+        let named_screen = p.str("screen").map_err(strip_owner)?;
         let menu = match screen {
             Some(id) if id != "inventory" => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -2608,11 +2620,20 @@ impl Host {
                     );
                 }
                 let view = self
-                    .menu_view_of(id, None)
-                    .map_err(|why| format!("`ui` {}", why.replacen("`menu` is", "is", 1)))?;
+                    .menu_view_of(id, named_screen)
+                    .map_err(menu_picture_error)?;
                 Some(crate::host::MenuRequest { view })
             }
-            _ => None,
+            _ => {
+                if named_screen.is_some() {
+                    return Err(
+                        "`screen` names a screen of the menu `ui` names: give `ui` a menu's id \
+                         (the inventory screen has no screens of its own)"
+                            .into(),
+                    );
+                }
+                None
+            }
         };
         let ui = match screen {
             Some(id) if id != "inventory" => None,
@@ -3742,6 +3763,18 @@ fn refused(index: usize, error: &str, terse: bool) -> Value {
 fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
     if let Some(map) = report.as_object_mut() {
         map.insert(key.into(), value.into());
+    }
+}
+
+/// Why a picture cannot draw the menu `ui` names, or the screen `screen` names of it
+/// (`Host::view_render`): a menu that is not is said of `ui`, the parameter its id was given
+/// in; a screen the menu lacks is said of `screen`, as the engine names it with the screens
+/// there are.
+fn menu_picture_error(why: String) -> String {
+    if why.starts_with("`menu` is") {
+        why.replacen("`menu` is", "`ui` is", 1)
+    } else {
+        why
     }
 }
 
