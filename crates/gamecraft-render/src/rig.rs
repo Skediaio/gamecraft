@@ -76,6 +76,9 @@ pub struct BodyMotion {
     /// ([`crate::downpose`]): whether the picture shows it breathe where it lies, or blends
     /// its getting up. `Up` for a character on its feet.
     pub life: crate::downpose::Life,
+    /// A body in its hands ([`crate::carry`]): which, in one hand or both, and where the
+    /// simulation holds it. `None` with empty hands.
+    pub carry: Option<gamecraft_sim::Carry>,
 }
 
 impl Default for BodyMotion {
@@ -97,6 +100,7 @@ impl Default for BodyMotion {
             swimming: false,
             under_water: false,
             life: crate::downpose::Life::Up,
+            carry: None,
         }
     }
 }

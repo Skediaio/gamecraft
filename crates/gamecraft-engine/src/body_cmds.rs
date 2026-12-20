@@ -11,7 +11,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::MAX_TILT_DEG;
 use gamecraft_math::Orientation;
 use gamecraft_sim::Sim;
-use gamecraft_world::{Body, Component, Entity, ModelCollider, World};
+use gamecraft_world::{Body, CarryStyle, Component, Entity, ModelCollider, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -65,6 +65,7 @@ fn component_json(body: &Body) -> Value {
         "events": body.events,
         "events_above_impulse_ns": body.events_above_impulse_ns,
         "centre_of_mass_offset_m": body.centre_of_mass_offset_m,
+        "carry": body.carry,
     })
 }
 
@@ -204,12 +205,33 @@ fn add_spec() -> CommandSpec {
                  colliders, and says so in `problems`, naming this field.",
             )
             .unit("m"),
+            param(
+                "carry",
+                T::String,
+                "How a character carries this body in its hands (body.pick_up): `one_hand`, in \
+                 its left so its right keeps its weapon (a lantern, a canister), or `two_hands` \
+                 before the chest (a crate). Left out, what the component had, else one hand \
+                 for a light, small body (at most 5 kg, reaching at most 0.2 m from its \
+                 centre) and both hands for anything else. `sim.state` shows it in the \
+                 character's `held.carry`.",
+            ),
         ],
         "{entity, body: {mass_kg: number | null, friction: number | null, restitution: number | \
          null, events: boolean, events_above_impulse_ns: number | null, \
-         centre_of_mass_offset_m: [x, y, z]}}: the component as it is now (null: the default)",
+         centre_of_mass_offset_m: [x, y, z], carry: \"one_hand\" | \"two_hands\" | null}}: the \
+         component as it is now (null: the default)",
         json!({"entity": "Crate", "mass_kg": 20}),
     )
+}
+
+/// The way to carry a command names with `carry`: a sentence naming the field and its values
+/// for any other word.
+fn carry_of(word: &str) -> Result<CarryStyle, CommandError> {
+    CarryStyle::of_name(word).ok_or_else(|| {
+        bad(format!(
+            "`carry` must be \"one_hand\" or \"two_hands\", not `{word}`"
+        ))
+    })
 }
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
@@ -236,6 +258,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.point3("centre_of_mass_offset_m")? {
         body.centre_of_mass_offset_m = v;
+    }
+    if let Some(word) = p.str("carry")? {
+        body.carry = Some(carry_of(word)?);
     }
     match edit.world.entity_mut(id) {
         Some(entity) => entity.set_component(Component::Body(body.clone())),

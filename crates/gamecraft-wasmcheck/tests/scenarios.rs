@@ -1923,8 +1923,13 @@ fn the_kindle_isle_round_is_won() {
 }
 
 /// The state hash after the person's Tumble playthrough (two balls taken and thrown) and
-/// 30 s in all, as the CLI test of the example pins it.
-const TUMBLE_PERSON_END_HASH: &str = "24f3d7e1fc62b76e";
+/// 30 s in all, as the CLI test of the example pins it. Re-pinned on 2026-12-19
+/// (`24f3d7e1fc62b76e` before): a held body hangs where the arms hold it
+/// (`gamecraft_sim::HOLD_AHEAD_M` 0.25 to 0.10 m, and ahead by its reach towards the
+/// character instead of its bounding radius; `design/characters.md`, *Carrying a body*), so
+/// the throws leave from another point. The item-tumble scenario lets items go at arm's
+/// length as before (`LET_GO_AHEAD_M`), and its pins did not move.
+const TUMBLE_PERSON_END_HASH: &str = "1af3104fe5794b3f";
 
 #[test]
 fn the_tumble_person_playthrough_is_won() {

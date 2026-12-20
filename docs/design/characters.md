@@ -298,6 +298,66 @@ player sees.
   - *Cost* of one more holding character, counted: one `rest_space` of the rig recomputed per
     frame (a matrix per node), about six partial rig solves (spine, head, two arms), no extra palette
     (the body's own is changed in place), no extra draw (the weapon is the draw it already was).
+- **Carrying a body** (the carry pose; built 2026-12-19, M6, the grip of 2026-12-20;
+  `gamecraft-render/src/carry.rs`). A character the simulation says holds a dynamic body
+  (`held` in `sim.state`: a crate, a lantern, a ball) is posed over its stance by
+  `Skeleton::carries`: a function of the stance pose, the simulation's report of the carry
+  (`gamecraft_sim::Carry`, handed over in `BodyMotion::carry`: the style, the body's centre
+  in the character's own frame and how far it reaches along the character's right, up and
+  back, metres) and a weight. The legs, the hips and the head are never touched: a walking
+  character keeps its walk and a crouched one its crouch, and only the arms carry. The pose
+  comes after the seat and before the weapon pose, and not at all for a body that sits, is
+  down, swims or is drawn unposed (a far level). Before 2026-12-19 the arms swung as if the
+  hands were empty and the body hung at a fixed point, whatever the character carried.
+  - *The style is the body's to say* (`carry` of a `body` component, `body.add`: `"one_hand"`
+    or `"two_hands"`; `design/physics.md`, *Pick up and throw*). A body that says nothing is
+    carried in one hand when it is at most 5 kg and 0.2 m in its bounding radius
+    (`CarryStyle::by_default`), a lantern or a ball; anything else in both hands.
+  - *Both hands* (gripping the sides since 2026-12-20): a hand on each of the body's side
+    faces, its left and its right in the character's frame (by the body's reach along the
+    character's right), where a person takes a crate: a third of the way up from its bottom
+    (`GRIP_HEIGHT_SHARE`), a little ahead of its near face (`GRIP_FORWARD_M`, 4 cm, and never
+    beyond its far face), the palm flat against the face (`GRIP_OFF_M`, 2 cm) and facing the
+    body, the fingers forward, the thumb up, the elbows bent and near the trunk. A body
+    narrower than `GRIP_MIN_ASIDE_M` (8 cm) on each side of its centre is held from under
+    its near lower edge instead: both palms up under its bottom, a fist apart, the thumbs
+    out, the fingers forward. Until 2026-12-20 the wrists rested flat on the near face, a
+    palm's length (`PALM_M`, 5 cm) under the centre, the forearms straight ahead, which from
+    the side read as pushing a box. On the engine's mannequin a crate of 0.6 m and 16 kg is
+    held with both wrists on its sides to within a centimetre, the elbow bent 35 degrees and
+    the wrist 19 (the crate hangs a hand's length from the chest, where the simulation holds
+    it), and so over a whole walk (`tests/carry_pose.rs`).
+  - *The hand's turn*: with both hands the hand ends with its palm on the body and its
+    fingers forward, and the forearm takes `FOREARM_ROLL_SHARE` (60 %) of the twist about
+    itself, as the weapon hold does (*The weapon pose*, above), so the wrist bends by what is
+    left: 19 degrees on the crate. Where a palm faces is read from the rig once per frame
+    (`carry::hand_at_rest`): a rig with the mannequin's finger joints says it by its thumb,
+    its little finger and the tip of its middle finger (hands are mirrored: the left palm's
+    normal is the one cross product, the right palm's the other); a rig without them is taken
+    as the weapon hold takes one, the palm towards the body's inside at rest and the fingers
+    along the forearm. In one hand the hand keeps its clip's turn.
+  - *One hand*: the left hand over the near shoulder of the body (halfway up its near side,
+    the wrist pushed out over it by a palm's length); the right arm is the clip's.
+  - *Out of reach*: a wrist stops where the bones end (a straight arm, 96 % of their length,
+    `seated::REACH_SHARE`) and `CarryReport::hands_miss_m` says how far it is short, per arm
+    in `rig::ARMS`' order (`hands_at`: where each wrist went). From under, the hands reach a
+    narrow body only while its bottom is low enough at the hand point's height: on the
+    mannequin one at most 16 cm tall; the bottom of one 60 cm tall is 14 cm beyond a straight
+    arm, which is the hold point's doing (`design/physics.md`), not the pose's.
+  - *Blended in*: the weight goes from 0 to 1 over `FADE_S` (0.2 s) from the take and back
+    over the same time after the throw or the put-down, kept per character in the renderer
+    (`carry::fade`), by the time between the pictures.
+  - *Where the body is* is the simulation's (`design/physics.md`, *A held body stays a dynamic
+    body*). Until 2026-12-19 its centre was kept ahead by its bounding radius, which hung a
+    0.6 m crate 27 cm beyond what the mannequin's arms reach; since then it is kept ahead by
+    the body's reach towards the character as it is turned, so the arms hold it where the
+    hands are (`tests/carry_picture.rs`: the mannequin walking with a crate and with a
+    narrow case, the stills `carry-walk-side.png`, `carry-walk-front.png`,
+    `carry-walk-three-quarter.png`, `carry-narrow-side.png` and
+    `carry-narrow-three-quarter.png`).
+  - *Cost* of one more carrying character: two partial rig solves (the arms), one
+    `rest_space` of the rig (where the hands' palms face at rest), no extra palette, no extra
+    draw (the body is the item it already was).
 - **Gear on the wearer** (built 2026-12-03, M6 (a)). See *Gear on the wearer* below.
 - **A rig checked at import** (since 2026-12-03, `skeleton.md`, *A rig checked at import*):
   a character wearing a model whose rig is refused is the small magenta box with the reason in

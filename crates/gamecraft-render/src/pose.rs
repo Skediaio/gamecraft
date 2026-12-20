@@ -372,6 +372,9 @@ pub struct StanceReport {
     pub lean_limited: bool,
     /// The character sits ([`Skeleton::sits`]): what sitting did; `None` standing.
     pub seat: Option<crate::seated::SeatReport>,
+    /// The character carries a body in its hands ([`Skeleton::carries`]): what carrying did;
+    /// `None` with empty hands.
+    pub carry: Option<crate::carry::CarryReport>,
 }
 
 /// The matrix at `i`, the identity beyond the list.
