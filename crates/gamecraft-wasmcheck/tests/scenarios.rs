@@ -157,6 +157,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-width",
             "centre-of-mass",
             "surface-dries",
+            "run-water",
             "ai-low-wall",
             "ai-relief-bound",
             "ai-report",
@@ -4068,4 +4069,98 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The run-water scene's hashes (`scenarios::run_water`): tick 0, the spring placed, every
+/// second to tick 600, the pour, every second to tick 1200, the re-grid, tick 1260, the rain
+/// on and every second to tick 1560.
+const RUN_WATER_HASHES: usize = 32;
+const RUN_WATER_PINS: [&str; RUN_WATER_HASHES] = [
+    "fc6935767842792c",
+    "934ed2ace336a875",
+    "d91b5ef169fc2008",
+    "12db4818da1ad706",
+    "fc64c8dc0f3931bf",
+    "414798799e842d12",
+    "7762f6d47c0dd57b",
+    "0527020514f35ea5",
+    "7d4b5c2b8271e88e",
+    "607c84fd33e1f114",
+    "ca675e966bdda0a9",
+    "e94d7142cc1949a0",
+    "89f4dd17424fda9d",
+    "0005a7f3b9fd4ac9",
+    "9f080363989aa261",
+    "27900c9108bac2b0",
+    "c5d718fc31c916fc",
+    "e4b952b4412db0ed",
+    "0143af7e97772bc0",
+    "a73b7c812c4c9ef5",
+    "6daa875bfee66c11",
+    "f44711ea2e44d9e6",
+    "53b302ed0194d876",
+    "08df6c3fe15c5068",
+    "75b9b1d7c1eb82ff",
+    "b0cc844443a03fb3",
+    "4cdf2843dd13b8a6",
+    "542d7985aaf665e9",
+    "8eabeafaedc7df40",
+    "88d1be9e6b20293a",
+    "e3c90df8b16c1c22",
+    "e04ae74cf269f7fe",
+];
+
+#[test]
+fn the_run_water_scene_hashes_are_pinned_and_the_ledger_balances() {
+    let o = outcome("run-water");
+    let labels = labels(&o);
+    let mut expected: Vec<String> = Vec::new();
+    expected.push("tick 0".to_owned());
+    expected.push("spring placed".to_owned());
+    for tick in (60..=600).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("spring removed".to_owned());
+    expected.push("poured".to_owned());
+    for tick in (660..=1200).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    expected.push("re-gridded".to_owned());
+    expected.push("tick 1260".to_owned());
+    expected.push("rain on".to_owned());
+    for tick in (1320..=1560).step_by(60) {
+        expected.push(format!("tick {tick}"));
+    }
+    let readings: Vec<String> = labels[RUN_WATER_HASHES..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(&labels[..RUN_WATER_HASHES], &expected[..], "{labels:?}");
+    assert_eq!(
+        readings,
+        [
+            "cells with water on the ground at tick 1560, under the rain",
+            "cubic metres given after the spring's ten seconds and at tick 1560, thousandths",
+            "cubic metres on the ground at tick 1560, thousandths",
+            "the ledger's remainder at tick 1560 (given less all it became), thousandths of a \
+             cubic metre",
+            "cells the kept document hands on, and the cubic metres the next run takes over at \
+             tick 0, thousandths",
+        ],
+        "{readings:?}"
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..RUN_WATER_HASHES], &RUN_WATER_PINS, "{got:?}");
+    // What the scene read, pinned natively on 2026-12-20: 256 cells under the rain (16 by 16
+    // of 8 m), 10.000 m³ from the spring in its ten seconds and 15.638 m³ given by tick 1560
+    // (the spring's ten, the pour's four and 1.638 m³ of five seconds of rain over 128 m
+    // square), 15.151 m³ on the ground (half a cubic metre dried in the twenty-one seconds
+    // without rain), the ledger's remainder 0, and the kept document handing its 256 cells
+    // and the next run taking over the same 15.151 m³. `cargo xtask wasm-hash` compares
+    // the hashes with wasm's.
+    assert_eq!(
+        &got[RUN_WATER_HASHES..],
+        ["256", "10000 | 15638", "15151", "0", "256 | 15151"],
+        "{got:?}"
+    );
 }
