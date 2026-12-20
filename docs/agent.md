@@ -903,7 +903,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   that sets the objective done. "When the three oaks on the plot are down": the same two
   triggers on `{"event": "plant_felled", "target": "tag:oak"}`; a trigger on `{"event":
   "trunk_landed", "target": "tag:oak"}` that sets a variable waits for a trunk to lie still
-  before a machine is sent in.
+  before a machine is sent in. A tree that has a `health` component can be shot down instead of
+  cut: a round stops at its trunk and the one that uses up its health says `plant_felled` with
+  the shooter as `who`, so the same triggers fire; a tree without `health` is passed through by
+  rounds (`decisions.md`, 2026-12-20).
 
 ## A running window: the bridge
 

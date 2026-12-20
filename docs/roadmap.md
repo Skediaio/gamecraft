@@ -2865,7 +2865,9 @@ Later examples, each for what the first five do not test (the order follows the 
        the document, both act on a running world, and the `felling-and-breaking` scenario of
        `cargo xtask wasm-hash` pins them natively and in wasm. Since 2026-12-20 they are
        events too (`plant_felled`, `trunk_landed`, `entity_broken`; `decisions.md`), so a
-       trigger can wait for a tree to go down or a crate to break.
+       trigger can wait for a tree to go down or a crate to break, and a round stops at the
+       trunk of a tree that has `health` and the one that uses it up fells it, by the shooter
+       (`decisions.md`).
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
