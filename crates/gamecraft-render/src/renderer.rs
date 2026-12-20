@@ -2657,6 +2657,9 @@ struct GeometryKey {
     /// The ground a tool moved (`World::soil`, `docs/design/soil.md`): the layer is sparse,
     /// so it is compared as it is; another layer is another ground (the chunks, the roads).
     soil: Option<gamecraft_world::SoilLayer>,
+    /// The world's soils: a soil that comes, goes or wears another layer repaints the moved
+    /// ground, without the layer changing.
+    soils: std::collections::BTreeMap<String, gamecraft_world::SoilEntry>,
     entities: Vec<DrawnEntity>,
     /// The world's sheets ([`Scene::sheets`]): another cut or image of a sheet redraws every
     /// sprite and tile map that shows it, and no entity changes.
@@ -2693,6 +2696,7 @@ impl GeometryKey {
             terrain: world.terrain.clone(),
             heights: heights.map(FieldShape::of),
             soil: world.soil.clone(),
+            soils: world.soils.clone(),
             entities: world.entities().filter_map(DrawnEntity::of).collect(),
             sheets: world.sheets.clone(),
             assets,
@@ -2705,6 +2709,7 @@ impl GeometryKey {
         self.terrain == world.terrain
             && self.heights == heights.map(FieldShape::of)
             && self.soil == world.soil
+            && self.soils == world.soils
             && self.sheets == world.sheets
             && self.assets == assets
     }

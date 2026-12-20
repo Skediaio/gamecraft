@@ -490,3 +490,41 @@ fn the_example_of_every_soil_command_runs_on_the_example_world() {
     let after = s.document_heights().unwrap().height_at(8.0, -10.0);
     assert_eq!(after, before.map(|h| h - 0.5));
 }
+
+#[test]
+fn a_trench_wears_the_layer_of_the_soil_cut_and_a_heap_its_own_through_the_commands() {
+    let mut s = flat();
+    s.run("soil.define", &json!({"name": "earth", "layer": "dirt"}))
+        .unwrap();
+    s.run(
+        "soil.take",
+        &json!({"at": [0, 0], "radius_m": 4, "depth_m": 1}),
+    )
+    .unwrap();
+    s.run(
+        "soil.put",
+        &json!({"at": [20, 20], "volume_m3": 20, "soil": "sand"}),
+    )
+    .unwrap();
+    // The layers of the flat world, by index.
+    let (dirt, sand) = (1, 2);
+    let field = s.document_heights().unwrap();
+    assert_eq!(field.top_layer_at(0.0, 0.0), Some(dirt), "the trench");
+    assert_eq!(field.top_layer_at(20.0, 20.0), Some(sand), "the heap");
+    // Ground that was not moved keeps the first layer, which covers everything.
+    assert_eq!(field.top_layer_at(40.0, -40.0), Some(0), "grass");
+    // Where the first layer is a soil's own (a pack whose grass digs as topsoil), the cut
+    // wears that soil's layer: the trench stays green.
+    s.run("soil.define", &json!({"name": "topsoil", "layer": "grass"}))
+        .unwrap();
+    assert_eq!(
+        s.document_heights().unwrap().top_layer_at(0.0, 0.0),
+        Some(0)
+    );
+    // The same from the saved document, built in one go.
+    let text = s.document().to_json().unwrap();
+    let again = Session::new(World::from_json(&text).unwrap());
+    let field = again.document_heights().unwrap();
+    assert_eq!(field.top_layer_at(0.0, 0.0), Some(dirt));
+    assert_eq!(field.top_layer_at(20.0, 20.0), Some(sand));
+}

@@ -293,13 +293,14 @@ impl World {
     }
 
     /// Whether the ground of this world and of `other` follows from the same recipe: the same
-    /// terrain and, for every entity that differs between them, the same flattening road (or
-    /// none on both sides). When that is so a ground built for one is the ground of the other.
+    /// terrain, the same soil layer and the same soils (what a moved sample is painted with),
+    /// and, for every entity that differs between them, the same flattening road (or none on
+    /// both sides). When that is so a ground built for one is the ground of the other.
     /// Work in proportion to what changed; every entity is looked at only when neither side
     /// can list the differences ([`World::changes_since`], which lists an entity that was
     /// removed too; a side that cannot is helped by the other).
     pub fn same_ground(&self, other: &World) -> bool {
-        if self.terrain != other.terrain || self.soil != other.soil {
+        if self.terrain != other.terrain || self.soil != other.soil || self.soils != other.soils {
             return false;
         }
         match self
@@ -313,13 +314,14 @@ impl World {
 
     /// Whether every entity of `touched` is the same flattening road ([`Entity::flattener`])
     /// and the same cutting river ([`Entity::cutter`]) in this world and in `other`, or
-    /// neither in both, and the soil layer is the same: what [`World::same_ground`] asks of
-    /// the entities a change lists, whose terrain is known to be the same. Work in proportion
-    /// to `touched`.
+    /// neither in both, and the soil layer and the soils are the same: what
+    /// [`World::same_ground`] asks of the entities a change lists, whose terrain is known to
+    /// be the same. Work in proportion to `touched`.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
         // The terrain is the same on both sides, so the wall's reach is too.
         let wall_reach = self.wall_reach();
         self.soil == other.soil
+            && self.soils == other.soils
             && touched
                 .iter()
                 .all(|&id| same_shaper(self, other, id, wall_reach))
@@ -444,10 +446,16 @@ impl World {
         let empty = crate::soil::SoilLayer::default();
         let soil = self.soil.as_ref().unwrap_or(&empty);
         let old_soil = previous.soil.as_ref().unwrap_or(&empty);
-        let soil_dirty = if previous.terrain.as_ref() == Some(terrain) {
-            soil.changed_tiles(old_soil, &grid)
-        } else {
+        let soil_dirty = if previous.terrain.as_ref() != Some(terrain) {
             soil.tiles(&grid)
+        } else if previous.soils != self.soils {
+            // What a moved sample wears follows from the soils table too: every tile over a
+            // sample of either layer is painted again.
+            let mut tiles = soil.tiles(&grid);
+            tiles.extend(soil.changed_tiles(old_soil, &grid));
+            tiles
+        } else {
+            soil.changed_tiles(old_soil, &grid)
         };
         let Some(mut ground) = self.rebuild_shaped(previous, before, soil_dirty)? else {
             return Ok(None);
