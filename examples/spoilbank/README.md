@@ -137,8 +137,9 @@ tyres on gravel and on grass.
 - **Scripts** (Rhai, `tools/rules/`): `start` seats the player in the loader at `phase` 1 and
   welcomes them; `seated` and `left` keep `machine` and `capacity`; `bucket` is the bucket
   key: a scoop, a levelling, or a request to dump (`var.set {name: "dump_ask"}`); `dump`
-  does the dump a tick later (two scripts on one event each see the world before the other's
-  commands, so the scoop asks and the dump answers); `pick`, `quit-job` and `buy` are the
+  does the dump a tick later (scripts on one event run in id order and a later one sees an
+  earlier one's commands, so on the bucket's own event the dump would run on the very tick
+  of the scoop: the scoop asks and the dump answers); `pick`, `quit-job` and `buy` are the
   board's and the shop's buttons; `open-jobs` and `open-shop` their keys; `tick` writes the
   hint of where the machine stands, every six ticks; `judge` pays a job that is done, marks
   its objective done and opens the paid card. A script shares nothing with another but the

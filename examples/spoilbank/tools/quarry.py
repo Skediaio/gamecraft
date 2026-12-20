@@ -475,8 +475,9 @@ def rule_commands():
             ("left", {"event": "exited", "who": "tag:player"}, "left.rhai"),
             ("bucket", {"event": "action", "name": "bucket", "on": True}, "bucket.rhai"),
             # The dump is asked for by the bucket script (a load on board) and done by its own
-            # script on the next tick: two scripts on one event each see the world before
-            # the other's commands, so the dump would run on the very tick of the scoop.
+            # script on the next tick: scripts on one event run in id order and a later one
+            # sees the commands of an earlier one, so a dump on the bucket's own event would
+            # run on the very tick of the scoop.
             ("dump", {"event": "var", "name": "dump_ask"}, "dump.rhai"),
             ("jobs-key", {"event": "action", "name": "jobs", "on": True}, "jobs_key.rhai"),
             ("shop-key", {"event": "action", "name": "shop", "on": True}, "shop_key.rhai"),
