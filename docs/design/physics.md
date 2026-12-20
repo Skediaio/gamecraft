@@ -1372,7 +1372,8 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   `vehicle_hit` and one whose `do` repairs, the journal and its replay. The `vehicle-wear`
   scene of `gamecraft-wasmcheck` (2026-12-20): an engine hurt to its curve's share and a
   tyre punctured, two seconds of driving, the run kept, the kept world started again and
-  driven by its driver (seated again: a seat is the run's) until its tyre runs out, said
+  driven by its driver (seated by the document the start reads: a kept world keeps its
+  seats, *Seats*) until its tyre runs out, said
   once on the tick the closed form names from the air the document kept; the kept document's
   text, every second of both runs and the readings hashed, the same bits natively and as
   wasm.
@@ -1439,6 +1440,23 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   goes takes its riders off or frees its seat. The state hash carries who sits where, and what a
   driver asks, only while anybody sits (`HASH_MARK_SEATS`), so every world without seats hashes
   as before.
+- **A kept world keeps its seats (2026-12-20).** Who sits where is the run's while the world
+  plays, and a run kept with `sim.stop {keep: true}` writes it into the document: every
+  character the run left in a seat gets `seated {vehicle, seat}` on its `character` component,
+  the vehicle and the seat by id (never the seat's place in the list, which `vehicle.set` may
+  change), and nothing is written where nobody sits, so a world without it is the text and the
+  hash it always was. A start reads it: the character begins the run seated in that seat,
+  posed by it as `vehicle.enter` poses, seen from the seat's `eye` or `cushion` and with its
+  camera, and its input drives at once; it is at rest, as the vehicle is (the velocities, the
+  engine's rpm and the suspension start from rest, as ever), and no `entered` event is raised,
+  for nobody got in. From the start on the running document has none of it again (the seat is
+  the run's), and the next keep writes it afresh. A kept seat is checked with the document: a
+  vehicle that is gone, an entity that is no vehicle, a seat the vehicle has not (renamed or
+  taken out under its occupant) and two characters in one seat are refused, naming
+  `character.seated.vehicle` or `character.seated.seat`, the seat and the way out (take
+  `seated` off the character); a character that goes frees its seat. A save slot (`save.md`)
+  is a checkpoint of the running session, bodies and seats included: a save made with
+  characters seated loads them seated, at the saved tick and hash, as before this change.
 - **A seat's `weapons` (2026-12-09).** A seat says whether the one in it may use the weapon it
   carries of its own: `weapons`, true unless the document says else, for a driver, a passenger
   and a gunner alike. False keeps that weapon quiet from the tick the character sits there:
@@ -1487,7 +1505,20 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   is refused by `sim.fire` naming the seat, its mount is fired as ever, and the weapon is back
   the tick after `vehicle.exit`; the engine's: the refusals and the fields of `entity.get`,
   `sim.state`, `vehicle.enter` and `sim.input`'s note; the world's: the field read with its
-  default and written only when false.
+  default and written only when false; the kept seats (2026-12-20): the world's `seat_keep`
+  (the field written only when given and read back; a vehicle that is gone or no vehicle, a
+  seat the vehicle has not and two characters in one seat refused by name; a change that takes
+  the vehicle or the seat away refused where one that leaves them is not), the sim's
+  `seat_keep` (a driver and a gunner kept under way and started again in the same seats at
+  tick 0, posed and seen from the seat's eye as before, at rest, no event, the running
+  document without the field, the input driving at once, two starts to one hash and another
+  than the same characters on foot; a run that leaves nobody seated writing no field; a
+  character that joins a running world taking the seat its document names), the engine's
+  `seat_keep` (`entity.get` on the kept document, the new start seated at tick 0 and driving
+  at once, a save and its load, and `entity.remove` and `vehicle.set` refused by name on a
+  kept document), the automation's `seat_keep` (a save slot of one host loaded by another,
+  both seated at the saved tick and hash) and the kept-wear scene of `gamecraft-wasmcheck`
+  (its driver seated across the keep, the same bits natively and in wasm).
   The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the

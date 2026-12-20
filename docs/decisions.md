@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A kept world keeps who sits in which seat, as a field of the character
+
+Roadmap M2/M4 (`design/physics.md`, *Seats*). The orchestrator's decision, after the tyre-flat
+and vehicle-wear work each found a driver of a kept world standing beside the car. Decisions:
+
+- **`seated {vehicle, seat}` on the `character` component, written by `sim.stop {keep: true}`
+  and read by `sim.start`.** A seat was run state only (`Body::seated`), so a kept or saved
+  world began with nobody seated; engines keep occupancy in a save. Chosen over a field on the
+  seat (an `occupant`): the document then could not say a vehicle or a seat was gone, the two
+  faults a hand edit makes, and the `character` component already carries what a run leaves
+  (`transfers`) and travels with every format (layers, prefabs' overrides, the cooked form)
+  where a field of the entity itself does not. The seat is named by id, never by its place in
+  the list (rule 7).
+- **While the world plays the running document has none of it.** The seat is the run's from the
+  start on: a `vehicle.set` that takes a seat from under its occupant stands it where it was,
+  as ever, and is not refused for a stale field; `entity.get`'s `seated` is the simulation's.
+  The field is taken out of the document at a take-over, before the still hash is taken, so a
+  kept world hashes as the same world without the field and no pinned hash of any scene that
+  keeps nobody moves. A character whose body a take-over makes (everybody at a start, a
+  character that joins a running world) takes the seat its document names; one the running
+  world already has keeps the seat the run gave it.
+- **No `entered` event, and at rest.** Nobody got in: the seat is where the run left the
+  character, posed as `vehicle.enter` poses and seen from the seat's `eye` or `cushion`. The
+  velocities, the engine's rpm and the suspension start from rest, as any kept world's do
+  (the wear work's rule 4).
+- **The `vehicle-wear` wasm scene no longer seats its driver again after the keep.** Its pins
+  moved once, in the commit that made the scene so, with the reason: the kept document has the
+  seat, the kept world's tick 0 has its rider, and its run has one event fewer.
+
+Why: rule 2 (the document keeps the result of a run where the session says so, and a seat is
+part of where the run left the world), rule 4 (a kept seat is asked for as any field is,
+`entity.get`), rule 6 and rule 12 (a hand-edited seat is refused by name: a vehicle that is
+gone, a seat the vehicle has not, two characters in one seat; never a panic).
+
 ### 2026-12-20: A tyre that runs out of air is an event about the vehicle, said once on the tick it happens, with nobody acting
 
 Roadmap M4, the follow-up of the vehicle wear (`design/physics.md`, *Vehicle damage*,

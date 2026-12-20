@@ -1321,6 +1321,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   check: an engine hurt to its curve's share and a punctured tyre, the run kept, the kept world
   started again and driven on until its tyre runs out, the same bits natively and as wasm
   (`design/physics.md`, *Vehicle damage*);
+- a kept world keeps who sits in which seat (**done 2026-12-20**): `sim.stop` with `keep`
+  writes each seated character's seat into its `character` (`seated {vehicle, seat}`, by id,
+  nothing where nobody sits) and `sim.start` seats the character there again, posed and seen
+  from the seat as before and driving at once, from rest; a vehicle that is gone, a seat the
+  vehicle has not and two characters in one seat are refused by name, and a save slot made
+  with characters seated loads them seated (`design/physics.md`, *Seats*);
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file (**done 2026-12-08**: the driving mode's layer, W,
   S as the back pedal, A and D with a steering rate, Space the handbrake);
