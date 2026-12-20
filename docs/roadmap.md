@@ -204,7 +204,10 @@ same `PeerSession` on every target, at a relay told the world with `serve --rela
 Since 2026-12-20 the pace is the session's (`net.open {pace: N}`, 2 by default), not the CLI's:
 each host says with `sim.step {frame_ticks}` how many ticks of time its frame took, so the peers
 share one clock, and a peer that steps a tick without input gives an empty record for it
-(`design/rollback.md`, *As built: the session's pace and the empty record*).
+(`design/rollback.md`, *As built: the session's pace and the empty record*). batch24 (2026-12-20)
+merged the pace with Kindle Isle's Host and Join screens (the players' names, the host's relay
+address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
+Spoilbank's roadmap item (12, under *Versatile engine*).
 
 ## M0: Foundation (done 2026-11-18)
 
