@@ -1,0 +1,98 @@
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "pause": true,
+  "screens": [
+    {
+      "id": "start",
+      "title": {
+        "key": "sb.title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "rules1",
+              "text": {
+                "key": "sb.rules1",
+                "args": {
+                  "haul": 6.0,
+                  "fill": 20.0
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules2",
+              "text": {
+                "key": "sb.rules2"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys",
+              "text": {
+                "key": "sb.keys"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "play",
+              "text": {
+                "key": "sb.play"
+              },
+              "act": {
+                "op": "command",
+                "command": "var.set",
+                "params": {
+                  "name": "phase",
+                  "value": 1
+                }
+              },
+              "space": 1
+            },
+            {
+              "kind": "saves",
+              "id": "saves",
+              "heading": {
+                "key": "sb.saves_heading"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "settings",
+            "text": {
+              "key": "menu.settings"
+            },
+            "act": {
+              "op": "open",
+              "menu": "settings"
+            }
+          },
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 0
+  }
+}

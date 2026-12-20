@@ -1,0 +1,680 @@
+[
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "pick",
+   "value": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    4.0,
+    14.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 660
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -22.0,
+    2.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 540
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -47.1,
+    8.3
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 540
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -66.9,
+    3.7
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -82.5,
+    -5.3
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 450
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -92.4,
+    -18.9
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 420
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -95.3,
+    -34.4
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 390
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -89.0,
+    -47.8
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 390
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -81.2,
+    -61.2
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 420
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "bucket": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {}
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -71.0,
+    -74.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 390
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -54.0,
+    -78.2
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -35.7,
+    -73.4
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -20.6,
+    -60.1
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -10.0,
+    -40.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -2.0,
+    -12.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 540
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "bucket": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {}
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    4.0,
+    14.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -22.0,
+    2.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1140
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -47.1,
+    8.3
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 690
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -66.9,
+    3.7
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -82.5,
+    -5.3
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 450
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -92.4,
+    -18.9
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 420
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -95.3,
+    -34.4
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 390
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -89.0,
+    -47.8
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 420
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -81.2,
+    -61.2
+   ],
+   "speed_mps": 3.5
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 420
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "bucket": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {}
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -71.0,
+    -74.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 390
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -54.0,
+    -78.2
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -35.7,
+    -73.4
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -20.6,
+    -60.1
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 480
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -10.0,
+    -40.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 510
+  }
+ ],
+ [
+  "ai.drive",
+  {
+   "entity": "Player",
+   "to": [
+    -2.0,
+    -12.0
+   ],
+   "speed_mps": 6.0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 540
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 6
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "bucket": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {}
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 12
+  }
+ ]
+]
