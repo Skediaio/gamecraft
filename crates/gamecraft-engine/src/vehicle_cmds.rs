@@ -1064,6 +1064,20 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 .any(|zone| zone.wheel == Some(index) && zone.health <= 0.0)
         })
     };
+    // What a tyre finds on the ground under each wheel: the water standing there, how soaked
+    // the ground is, and whether it is dry, wet or mud (`docs/design/run-water.md`).
+    let ground: Vec<(f64, f64, gamecraft_world::CellState)> = state
+        .wheels
+        .iter()
+        .map(|wheel| {
+            let [x, _, z] = wheel.point;
+            (
+                sim.runoff().depth_at(x, z),
+                sim.runoff().wetness_at(x, z),
+                sim.runoff_state_at(x, z),
+            )
+        })
+        .collect();
     let wheels: Vec<Value> = state
         .wheels
         .iter()
@@ -1113,8 +1127,13 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "aligning_torque_nm": wheel.aligning_torque_nm,
             });
             // (The macro recurses per token: one entry more in its list is over Rust's limit.)
-            if let Some(object) = shown.as_object_mut() {
+            if let Some(object) = shown.as_object_mut()
+                && let Some((water_m, wetness, state)) = ground.get(index).copied()
+            {
                 object.insert("flat".to_owned(), json!(flat(index)));
+                object.insert("water_m".to_owned(), json!(water_m));
+                object.insert("wetness".to_owned(), json!(wetness));
+                object.insert("ground".to_owned(), json!(state.name()));
             }
             shown
         })

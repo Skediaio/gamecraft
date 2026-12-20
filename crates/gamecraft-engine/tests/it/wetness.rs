@@ -239,8 +239,12 @@ fn the_rain_is_followed_by_the_wetness_while_the_world_plays() {
     // seconds from the same world with the rain from the start, and the same a second after
     // the minute, when both grounds are as wet as they rain. Each run is the same twice, to
     // the bit.
-    let again = |rain_first: bool| {
+    let again = |rain_first: bool, ground_takes_the_rain: bool| {
         let mut q = example();
+        if ground_takes_the_rain {
+            // A drizzle the ground takes as it falls: no water stands on it.
+            run(&mut q, "runoff.set", json!({"rain_m_per_s": 1.0e-9}));
+        }
         if rain_first {
             run(&mut q, "environment.set", json!({"rain": 1.0}));
         }
@@ -260,8 +264,8 @@ fn the_rain_is_followed_by_the_wetness_while_the_world_plays() {
         let b = run(&mut q, "sim.step", json!({"seconds": 52}))["hash"].clone();
         (a, b)
     };
-    let (dry_then_wet, wet_from_the_start) = (again(false), again(true));
-    assert_eq!(again(false), dry_then_wet, "two runs agree");
+    let (dry_then_wet, wet_from_the_start) = (again(false, true), again(true, true));
+    assert_eq!(again(false, true), dry_then_wet, "two runs agree");
     assert_ne!(
         dry_then_wet.0, wet_from_the_start.0,
         "the wetness is in the hash"
@@ -269,6 +273,15 @@ fn the_rain_is_followed_by_the_wetness_while_the_world_plays() {
     assert_eq!(
         dry_then_wet.1, wet_from_the_start.1,
         "and not once the ground is as wet as it rains"
+    );
+    // With the engine's rain the ground cannot take it all: what stands is state too
+    // (design/run-water.md), so the run that rained a second longer hashes differently, to
+    // the bit, each time.
+    let (dry_then_wet, wet_from_the_start) = (again(false, false), again(true, false));
+    assert_eq!(again(false, false), dry_then_wet, "two runs agree");
+    assert_ne!(
+        dry_then_wet.1, wet_from_the_start.1,
+        "the water on the ground is in the hash"
     );
 }
 

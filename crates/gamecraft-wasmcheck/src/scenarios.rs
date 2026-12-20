@@ -13768,7 +13768,8 @@ pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
     hashes.push(("problems".to_owned(), readings.problems.join(" | ")));
     // What the scene promises, or the hashes say nothing: the ground wetted by a fifth in a
     // second, was listed only where it was not as wet as the rain, gave a dry tyre all its
-    // grip and a soaked one seven tenths, stopped the car furthest on soaked ground, least on
+    // grip and a soaked one seven tenths less the standing rain, stopped the car furthest on
+    // soaked ground, least on
     // dry ground and in between while it wets and half dry, and nothing went wrong.
     if (wetness_after_a_second - 0.2).abs() >= 1e-9 {
         return Err(format!(
@@ -13785,9 +13786,12 @@ pub fn surface_dries(hashes: &mut Hashes) -> Result<(), String> {
     if (dry.1 - 1.0).abs() >= 1e-9 {
         return Err(format!("a tyre on dry ground has grip {}, not 1", dry.1));
     }
-    if (soaked.1 - 0.7).abs() >= 1e-9 {
+    // Seven tenths, less the hundredth the rain standing on the asphalt costs at the most
+    // (the water layer, design/run-water.md: a soaked ground is not a dry one, and the shower
+    // of the scene ponds on it a tenth of a millimetre).
+    if !(0.69..=0.7).contains(&soaked.1) {
         return Err(format!(
-            "a tyre on soaked ground has grip {}, not 0.7",
+            "a tyre on soaked ground has grip {}, not 0.7 less the standing rain",
             soaked.1
         ));
     }

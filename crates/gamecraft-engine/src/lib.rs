@@ -106,6 +106,7 @@ pub mod rights;
 mod road_cmds;
 mod road_junction_cmds;
 pub mod rollback;
+mod runoff_cmds;
 pub mod save;
 mod save_cmds;
 mod scatter_cmds;
