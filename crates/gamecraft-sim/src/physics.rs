@@ -4240,6 +4240,24 @@ impl Physics {
         Ok(())
     }
 
+    /// Gives the dynamic body of entity `id` another velocity without waking it or setting
+    /// its sleep back: for what only slows a body (a damping), applied tick after tick. A
+    /// body that sleeps is left asleep as it is. A speed beyond what a body is given is
+    /// refused before anything changes.
+    pub fn slow_down(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        let velocity = check_velocity(id, velocity)?;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        if body.is_sleeping() {
+            return Ok(());
+        }
+        body.set_linvel(vector(velocity.linear), false);
+        body.set_angvel(vector(velocity.angular), false);
+        Ok(())
+    }
+
     /// Gives the dynamic body of entity `id` an impulse now: what it would make of it is
     /// worked out first, and an impulse that would make the body faster or turn it quicker
     /// than a body is given is refused before anything changes.

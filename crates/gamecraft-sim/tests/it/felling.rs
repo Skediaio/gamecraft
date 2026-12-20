@@ -1,0 +1,679 @@
+//! Felling in the simulation (`docs/design/physics.md`, *Felling and breaking*): a plant that
+//! is cut keeps its recipe and records the felling, its stump stays a solid and its trunk
+//! becomes a body hinged to the stump's edge, which falls the way it was felled to fall, in
+//! the time its own equation of motion gives, and lies along that way a trunk's length from
+//! the stump; from then on a character or a machine moves it; a saved world keeps it all; a
+//! plant a hit brought down falls the way it faces; what cannot be felled is refused by name.
+
+// Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
+// test allowances do not reach their helper functions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
+use gamecraft_sim::felling::START_LEAN_DEG;
+use gamecraft_sim::felling::{
+    BASE_CLEARANCE_M, RELEASE_DEG, STUMP_ABOVE_RADIUS_M, lean_deg, start_lean_deg, stump_height_m,
+    trunk_of,
+};
+use gamecraft_sim::{DT, GRAVITY_MPS2, PlantSpecies, Sim, SimError, Trunkless};
+use gamecraft_world::{
+    Component, EntityDraft, EntityId, Felled, Health, Plant, ShapeKind, WOOD_DENSITY_DEFAULT_KG_M3,
+    World,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const GROUND: f64 = 0.0;
+
+/// A test tree: its trunk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tree {
+    /// The species of the table.
+    species: &'static str,
+    /// How long its trunk is, metres (its crown starts there).
+    length_m: f64,
+    /// How wide its trunk is at the base, metres.
+    radius_m: f64,
+}
+
+/// A tree of 10 m of trunk 0.3 m wide: about 2 t of green wood, too heavy for a character.
+const OAK: Tree = Tree {
+    species: "test-oak",
+    length_m: 10.0,
+    radius_m: 0.3,
+};
+/// A sapling of 3 m of trunk 8 cm wide: about 42 kg, light enough for a character to push.
+const SAPLING: Tree = Tree {
+    species: "test-sapling",
+    length_m: 3.0,
+    radius_m: 0.08,
+};
+
+/// The species of these tests: the two trees, and a bush without a trunk.
+fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
+    let of = |tree: &Tree| PlantSpecies {
+        size_m: [tree.length_m * 0.8, tree.length_m + 2.0],
+        crown_base_m: tree.length_m,
+        trunk_radius_m: Some(tree.radius_m),
+        density_per_m: 1.0,
+        deciduous: true,
+        hedge: false,
+    };
+    Arc::new(BTreeMap::from([
+        (OAK.species.to_string(), of(&OAK)),
+        (SAPLING.species.to_string(), of(&SAPLING)),
+        (
+            "test-bush".to_string(),
+            PlantSpecies {
+                size_m: [3.0, 3.0],
+                crown_base_m: 0.0,
+                trunk_radius_m: None,
+                density_per_m: 4.0,
+                deciduous: true,
+                hedge: false,
+            },
+        ),
+    ]))
+}
+
+/// A flat field, 256 m square.
+fn field() -> World {
+    common::flat_world(GROUND)
+}
+
+/// A plant of `species` standing at `position`, turned by `yaw_deg`.
+fn plant(world: &mut World, species: &str, position: [f64; 3], yaw_deg: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: species.to_string(),
+            position,
+            rotation_y_deg: yaw_deg,
+            components: vec![Component::Plant(Plant {
+                species: species.to_string(),
+                seed: 0,
+                growth: 1.0,
+                leaf_density_per_m: None,
+                felled: None,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A simulation of `world` that knows the test species.
+fn simulation(world: World) -> Sim {
+    Sim::with_plants(world, None, species()).unwrap()
+}
+
+/// The felling record of the plant `plant`.
+fn felled(sim: &Sim, plant: EntityId) -> Felled {
+    sim.world()
+        .entity(plant)
+        .unwrap()
+        .plant()
+        .unwrap()
+        .felled
+        .unwrap()
+}
+
+/// The entity `id`'s own +Y in the world: the way its top points.
+fn axis(sim: &Sim, id: EntityId) -> [f64; 3] {
+    sim.world()
+        .entity(id)
+        .unwrap()
+        .orientation()
+        .turn([0.0, 1.0, 0.0])
+}
+
+/// Where the entity `id`'s top is, `length_m` up its own axis.
+fn top(sim: &Sim, id: EntityId, length_m: f64) -> [f64; 3] {
+    let e = sim.world().entity(id).unwrap();
+    let a = axis(sim, id);
+    [
+        e.position[0] + a[0] * length_m,
+        e.position[1] + a[1] * length_m,
+        e.position[2] + a[2] * length_m,
+    ]
+}
+
+fn close(a: f64, b: f64, tolerance: f64) -> bool {
+    (a - b).abs() <= tolerance
+}
+
+/// The lean, degrees from upright, that a felling makes the trunk of `tree` with: the cut's
+/// lean, or past its balance when that is more.
+fn start_lean(tree: &Tree) -> f64 {
+    start_lean_deg(&gamecraft_sim::Trunk {
+        radius_m: tree.radius_m,
+        length_m: tree.length_m,
+    })
+}
+
+/// The time, seconds, a solid cylinder `length_m` long and `radius_m` wide takes to fall
+/// from `lean_deg` to horizontal about the rim of its base on the side it falls to, where
+/// the cut left it hanging: its equation of motion is `theta'' = g ((L/2) sin theta - r cos
+/// theta) / (L^2/3 + 5 r^2/4)` (its inertia about a transverse axis through a point of its
+/// base's rim; in balance up to `atan(2 r / L)`), and by energy `theta' = sqrt(2 g ((L/2)
+/// (cos theta0 - cos theta) - r (sin theta - sin theta0)) / I)`, so the time is the integral
+/// of `d theta / theta'`: here by the midpoint rule on `theta = theta0 + u^2`, which takes
+/// the start's square-root singularity out.
+fn rod_fall_s(length_m: f64, radius_m: f64, lean_deg: f64) -> f64 {
+    let theta0 = deg_to_rad(lean_deg);
+    let inertia = length_m * length_m / 3.0 + 1.25 * radius_m * radius_m;
+    let rate = |theta: f64| {
+        let energy = (length_m / 2.0) * (theta0.pcos() - theta.pcos())
+            - radius_m * (theta.psin() - theta0.psin());
+        assert!(energy >= 0.0, "the oracle past its balance: {energy}");
+        (2.0 * GRAVITY_MPS2 * energy / inertia).sqrt()
+    };
+    let steps = 20_000;
+    let end = (std::f64::consts::FRAC_PI_2 - theta0).sqrt();
+    let h = end / f64::from(steps);
+    (0..steps)
+        .map(|at| {
+            let u = (f64::from(at) + 0.5) * h;
+            2.0 * u / rate(theta0 + u * u)
+        })
+        .sum::<f64>()
+        * h
+}
+
+/// Steps until `done` says so, and says how many ticks it took.
+fn until(sim: &mut Sim, mut done: impl FnMut(&Sim) -> bool, most: u32) -> u32 {
+    let mut ticks = 0;
+    while !done(sim) && ticks < most {
+        sim.step(1);
+        ticks += 1;
+    }
+    ticks
+}
+
+#[test]
+fn a_felled_tree_keeps_its_recipe_and_gets_a_stump_and_a_trunk_that_hangs_on_it() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 90.0).unwrap();
+    let record = felled(&sim, oak);
+    assert_eq!(record, Felled::hinged_to(90.0, trunk));
+    assert_ne!(trunk, oak);
+    // The stump: the plant's own entity, its recipe kept, with a solid cylinder of the
+    // trunk's width for its shape.
+    let stump = sim.world().entity(oak).unwrap();
+    assert_eq!(stump.name, OAK.species);
+    let recipe = stump.plant().unwrap();
+    assert_eq!(recipe.species, OAK.species);
+    assert_eq!((recipe.seed, recipe.growth), (0, 1.0));
+    let shape = stump.shape().unwrap();
+    assert_eq!(shape.kind, ShapeKind::Cylinder);
+    let stump_m = stump_height_m(OAK.radius_m);
+    assert_eq!(stump_m, OAK.radius_m + STUMP_ABOVE_RADIUS_M);
+    assert!(shape.solid && shape.visible, "{shape:?}");
+    assert_eq!(
+        shape.size,
+        [2.0 * OAK.radius_m, stump_m, 2.0 * OAK.radius_m]
+    );
+    assert_eq!(stump.position, [0.0, GROUND, 0.0]);
+    // The trunk: a cylinder as long and as wide as the trunk was, weighing its volume at the
+    // world's wood density, on the stump's top, leaning the way it falls: towards -x for a
+    // direction of 90 degrees.
+    let body = sim.world().entity(trunk).unwrap();
+    assert_eq!(body.name, format!("{} trunk", OAK.species));
+    assert_eq!(body.layer, stump.layer);
+    let shape = body.shape().unwrap();
+    assert_eq!(shape.kind, ShapeKind::Cylinder);
+    assert_eq!(
+        shape.size,
+        [2.0 * OAK.radius_m, OAK.length_m, 2.0 * OAK.radius_m]
+    );
+    let volume_m3 = std::f64::consts::PI * OAK.radius_m * OAK.radius_m * OAK.length_m;
+    assert_eq!(
+        body.body().unwrap().mass_kg,
+        Some(volume_m3 * WOOD_DENSITY_DEFAULT_KG_M3)
+    );
+    // On the stump, lifted by what its lean raises the middle of its base over the rim it
+    // hinges on, and a clearance besides: that rim stands clear of the stump's top.
+    let start = start_lean(&OAK);
+    assert_eq!(
+        start, START_LEAN_DEG,
+        "the oak balances below the cut's lean"
+    );
+    let lift = OAK.radius_m * deg_to_rad(start).psin() + BASE_CLEARANCE_M;
+    assert!(lift > 0.03 && lift < 0.06, "{lift}");
+    assert!(
+        close(body.position[0], 0.0, 1e-12)
+            && close(body.position[1], GROUND + stump_m + lift, 1e-12)
+            && close(body.position[2], 0.0, 1e-12),
+        "{:?}",
+        body.position
+    );
+    let a = axis(&sim, trunk);
+    let lean = deg_to_rad(start);
+    assert!(close(lean_deg(&body.orientation()), start, 1e-6), "{a:?}");
+    assert!(close(a[0], -lean.psin(), 1e-6), "{a:?}");
+    assert!(close(a[1], lean.pcos(), 1e-6), "{a:?}");
+    assert!(a[2].abs() < 1e-9, "{a:?}");
+    // A felled plant has no crown any more: a stump hides nobody.
+    assert!(gamecraft_sim::vegetation::crown(stump, &species()[OAK.species]).is_none());
+    // The simulation lists it as hinged, leaning its start lean.
+    let listed = sim.fellings();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].plant, oak);
+    assert_eq!(listed[0].trunk, trunk);
+    assert_eq!(listed[0].direction_deg, 90.0);
+    assert!(close(listed[0].lean_deg, start, 1e-6), "{listed:?}");
+    assert!(listed[0].hinged);
+    assert_eq!(trunk_of(stump, &species()), Err(Trunkless::Felled));
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_hinged_trunk_falls_in_the_time_its_equation_gives_and_lies_a_trunk_length_from_the_stump() {
+    for direction_deg in [90.0, 0.0, 210.0] {
+        let mut world = field();
+        let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+        let mut sim = simulation(world);
+        let trunk = sim.fell(oak, direction_deg).unwrap();
+        let way = yaw_forward(direction_deg);
+        assert!(close(way[1], 0.0, 1e-12) && close(way[0].phypot(way[2]), 1.0, 1e-12));
+        // It is kept awake while it hangs: a body leaning a few degrees moves slower than
+        // the library's sleep threshold for its first ticks, and would else never fall.
+        sim.step(1);
+        assert!(!sim.rigid_body(trunk).unwrap().sleeping);
+        let start = start_lean(&OAK);
+        // It falls in the vertical plane through the way it was felled to fall, hinged, and
+        // is released once it lies horizontal: in the time its equation gives.
+        let ticks = until(
+            &mut sim,
+            |sim| {
+                let entity = sim.world().entity(trunk).unwrap();
+                let lean = lean_deg(&entity.orientation());
+                if felled(sim, oak).hinged {
+                    assert!(lean >= start - 1e-3, "{lean}");
+                    // It falls in the plane, towards the way it was felled to fall: its top
+                    // leans that way, more and more.
+                    let a = axis(sim, trunk);
+                    assert!(
+                        (a[0] * way[2] - a[2] * way[0]).abs() < 1e-6,
+                        "{a:?} {way:?}"
+                    );
+                    assert!(
+                        a[0] * way[0] + a[2] * way[2] > 0.0,
+                        "the trunk leans the other way: {a:?} against {way:?}"
+                    );
+                    // The base stays over its stump, within a radius of the rim it hinges on
+                    // (the stump's edge on the side it falls to), and never under the
+                    // stump's top.
+                    let base = entity.position;
+                    let low = base[1] - OAK.radius_m * deg_to_rad(lean).psin();
+                    assert!(
+                        low >= GROUND + stump_height_m(OAK.radius_m) - 1e-3,
+                        "{base:?} leaning {lean}"
+                    );
+                    let over = [
+                        base[0] - way[0] * OAK.radius_m,
+                        base[2] - way[2] * OAK.radius_m,
+                    ];
+                    assert!(
+                        over[0].phypot(over[1]) <= OAK.radius_m + 0.01,
+                        "{base:?} {way:?}"
+                    );
+                } else {
+                    // Released as it lies horizontal, read once a tick.
+                    assert!((RELEASE_DEG..RELEASE_DEG + 4.0).contains(&lean), "{lean}");
+                }
+                !felled(sim, oak).hinged
+            },
+            600,
+        );
+        let fell_s = f64::from(ticks) * DT;
+        let closed_form_s = rod_fall_s(OAK.length_m, OAK.radius_m, start);
+        assert!(
+            close(fell_s, closed_form_s, 0.05 * closed_form_s),
+            "direction {direction_deg}: the trunk reached horizontal after {ticks} ticks \
+             ({fell_s:.3} s); its equation of motion gives {closed_form_s:.3} s"
+        );
+        // Released: the trunk is a body like any other, and goes on flying.
+        assert!(sim.fellings().is_empty(), "{:?}", sim.fellings());
+        let record = felled(&sim, oak);
+        assert_eq!(record, Felled::hinged_to(direction_deg, trunk).released());
+        assert!(!sim.rigid_body(trunk).unwrap().sleeping);
+        // It lands and lies still, its length along the way it fell, its top a trunk's length
+        // from the stump (the hinge is the stump's edge, which costs the trunk's radius), its
+        // side on the ground; let to sleep again, it sleeps.
+        let settling = until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+        assert!(settling < 600, "the trunk never came to rest");
+        let entity = sim.world().entity(trunk).unwrap();
+        let a = axis(&sim, trunk);
+        assert!(a[1].abs() < 0.01, "not lying: {a:?}");
+        assert!(
+            close(a[0], way[0], 0.01) && close(a[2], way[2], 0.01),
+            "not along the way it fell: {a:?} against {way:?}"
+        );
+        assert!(
+            close(entity.position[1], GROUND + OAK.radius_m, 0.02),
+            "{a:?}"
+        );
+        let the_top = top(&sim, trunk, OAK.length_m);
+        let reach = the_top[0].phypot(the_top[2]);
+        assert!(
+            close(reach, OAK.length_m, 0.5),
+            "the top is {reach:.3} m from the stump, a trunk is {}",
+            OAK.length_m
+        );
+        assert!(
+            close(the_top[1], GROUND + OAK.radius_m, 0.02),
+            "{the_top:?}"
+        );
+        let from = the_top[0] * way[0] + the_top[2] * way[2];
+        assert!(from > 0.0, "the top lies the other way: {the_top:?}");
+        // It lies where it fell: its bark and stubs took its roll, so its base ended within
+        // a metre of the stump's edge, not rolling off across the ground.
+        let base = entity.position;
+        let rolled = base[0].phypot(base[2]) - OAK.radius_m;
+        assert!(
+            rolled < 1.0,
+            "the trunk rolled {rolled:.2} m from its stump"
+        );
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    }
+}
+
+#[test]
+fn the_time_a_trunk_takes_scales_with_its_length_as_the_equation_says() {
+    // A longer trunk falls slower: a rod's time grows with the square root of its length.
+    for tree in [SAPLING, OAK] {
+        let mut world = field();
+        let at = plant(&mut world, tree.species, [0.0, GROUND, 0.0], 0.0);
+        let mut sim = simulation(world);
+        sim.fell(at, 0.0).unwrap();
+        let ticks = until(&mut sim, |sim| !felled(sim, at).hinged, 1200);
+        let fell_s = f64::from(ticks) * DT;
+        let closed_form_s = rod_fall_s(tree.length_m, tree.radius_m, start_lean(&tree));
+        assert!(
+            close(fell_s, closed_form_s, 0.05 * closed_form_s),
+            "{}: {ticks} ticks ({fell_s:.3} s) against {closed_form_s:.3} s",
+            tree.species
+        );
+    }
+}
+
+#[test]
+fn a_character_moves_a_light_trunk_and_a_push_moves_a_heavy_one() {
+    // A sapling once it lies towards -z: a character walking east into its side pushes it.
+    let mut world = field();
+    let sapling = plant(&mut world, SAPLING.species, [0.0, GROUND, 0.0], 0.0);
+    let hero = common::add_character(&mut world, [-1.5, GROUND, -1.5]);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(sapling, 0.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+    let rest = sim.world().entity(trunk).unwrap().position;
+    assert!(top(&sim, trunk, SAPLING.length_m)[2] < -2.5, "{rest:?}");
+    assert!(sim.rigid_body(trunk).unwrap().mass_kg < 100.0);
+    sim.set_input(hero, common::walk(270.0)).unwrap();
+    sim.step(240);
+    let pushed = sim.world().entity(trunk).unwrap().position;
+    assert!(
+        pushed[0] - rest[0] > 0.05,
+        "the character did not move the trunk: {rest:?} then {pushed:?}"
+    );
+    assert!(!sim.rigid_body(trunk).unwrap().sleeping);
+    // The oak, too heavy for a character (a machine pushes it): an impulse moves it.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 90.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+    let rest = sim.world().entity(trunk).unwrap().position;
+    let before = sim.state_hash();
+    sim.impulse_body(trunk, [0.0, 0.0, 2000.0], [0.0; 3], None)
+        .unwrap();
+    assert_ne!(sim.state_hash(), before);
+    sim.step(60);
+    let moved = sim.world().entity(trunk).unwrap().position;
+    assert!(
+        (moved[2] - rest[2]).abs() > 0.05,
+        "the push did not move the trunk: {rest:?} then {moved:?}"
+    );
+}
+
+#[test]
+fn a_felled_tree_stays_felled_through_save_and_load() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 45.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 900);
+    let lay = sim.world().entity(trunk).unwrap().position;
+    let text = sim.world().to_json().unwrap();
+    assert!(text.contains("\"felled\""), "the record is in the document");
+    // Read back: the plant is felled, released, and its trunk lies where it lay; a simulation
+    // of the saved world does not hinge it again.
+    let loaded = World::from_json(&text).unwrap();
+    let record = loaded.entity(oak).unwrap().plant().unwrap().felled.unwrap();
+    assert_eq!(record, Felled::hinged_to(45.0, trunk).released());
+    assert_eq!(loaded.entity(trunk).unwrap().position, lay);
+    let mut again = simulation(loaded.clone());
+    assert!(again.fellings().is_empty());
+    let mut twin = simulation(loaded);
+    again.step(180);
+    twin.step(180);
+    assert_eq!(
+        again.state_hash(),
+        twin.state_hash(),
+        "two loads of one saved world step to the same state"
+    );
+    assert!(again.fellings().is_empty(), "hinged again after a load");
+    let now = again.world().entity(trunk).unwrap().position;
+    assert!(
+        close(now[0], lay[0], 0.01) && close(now[1], lay[1], 0.01) && close(now[2], lay[2], 0.01),
+        "the trunk moved on load: {lay:?} then {now:?}"
+    );
+    assert!(sim.problems().is_empty() && again.problems().is_empty());
+}
+
+#[test]
+fn the_take_over_of_a_felling_is_the_whole_take_over_to_the_bit() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut listed = simulation(world.clone());
+    let mut whole = simulation(world);
+    let trunk = listed.fell(oak, 120.0).unwrap();
+    let mut next = whole.world().clone();
+    let other = gamecraft_sim::felling::fell(&mut next, oak, 120.0, &species()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    assert_eq!(trunk, other);
+    let agree = |listed: &Sim, whole: &Sim, what: &str| {
+        assert_eq!(listed.state_hash(), whole.state_hash(), "{what}");
+        assert_eq!(listed.world(), whole.world(), "{what}");
+        assert_eq!(listed.fellings(), whole.fellings(), "{what}");
+        assert_eq!(listed.problems(), whole.problems(), "{what}");
+    };
+    agree(&listed, &whole, "at the felling");
+    listed.step(400);
+    whole.step(400);
+    agree(&listed, &whole, "after the fall");
+}
+
+#[test]
+fn a_trunk_removed_while_it_hangs_is_forgotten_and_the_stump_stays_felled() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 0.0).unwrap();
+    sim.step(20);
+    assert_eq!(sim.fellings().len(), 1);
+    let mut next = sim.world().clone();
+    next.remove_entity(trunk).unwrap();
+    sim.replace_world(next).unwrap();
+    assert!(sim.fellings().is_empty(), "{:?}", sim.fellings());
+    assert_eq!(felled(&sim, oak).trunk, None);
+    assert!(!felled(&sim, oak).hinged || felled(&sim, oak).trunk.is_none());
+    sim.step(30);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    // A document that names a trunk that is not in the world is refused: the running world
+    // goes on as it was.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 0.0).unwrap();
+    let mut next = sim.world().clone();
+    let record = next
+        .entity_mut(oak)
+        .unwrap()
+        .plant_mut()
+        .unwrap()
+        .felled
+        .take();
+    next.remove_entity(trunk).unwrap();
+    next.entity_mut(oak).unwrap().plant_mut().unwrap().felled = record;
+    let error = sim.replace_world(next).unwrap_err().to_string();
+    assert!(error.contains("plant.felled.trunk"), "{error}");
+    assert_eq!(sim.fellings().len(), 1);
+    assert!(sim.world().entity(trunk).is_some());
+}
+
+#[test]
+fn a_plant_a_hit_brought_down_falls_the_way_it_faces() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 45.0);
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Health(Health::default()));
+    let bush = plant(&mut world, "test-bush", [20.0, GROUND, 0.0], 0.0);
+    world
+        .entity_mut(bush)
+        .unwrap()
+        .set_component(Component::Health(Health {
+            current: 0.0,
+            ..Health::default()
+        }));
+    let mut sim = simulation(world);
+    // The oak is not down: nothing falls.
+    sim.step(5);
+    assert!(
+        sim.world()
+            .entity(oak)
+            .unwrap()
+            .plant()
+            .unwrap()
+            .felled
+            .is_none()
+    );
+    world = sim.world().clone();
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Health(Health {
+            current: 0.0,
+            ..Health::default()
+        }));
+    sim.replace_world(world).unwrap();
+    sim.step(1);
+    let record = felled(&sim, oak);
+    assert!(record.hinged, "{record:?}");
+    assert_eq!(record.direction_deg, 45.0);
+    assert_eq!(sim.fellings().len(), 1);
+    // A bush has no trunk to fall: it stays as it is, and nothing is said.
+    assert!(
+        sim.world()
+            .entity(bush)
+            .unwrap()
+            .plant()
+            .unwrap()
+            .felled
+            .is_none()
+    );
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    sim.step(400);
+    assert!(!felled(&sim, oak).hinged);
+}
+
+#[test]
+fn what_cannot_be_felled_is_refused_by_name_and_changes_nothing() {
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    let bush = plant(&mut world, "test-bush", [20.0, GROUND, 0.0], 0.0);
+    let unknown = plant(&mut world, "test-elm", [40.0, GROUND, 0.0], 0.0);
+    let crate_ = common::add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [1.0; 3],
+        [60.0, GROUND, 0.0],
+        0.0,
+        true,
+    );
+    let mut sim = simulation(world);
+    let before = sim.state_hash();
+    let sentence = |why: SimError| why.to_string();
+    // An id nothing has.
+    let error = sim.fell(EntityId(9999), 90.0).unwrap_err();
+    assert!(
+        matches!(error, SimError::NoEntity(EntityId(9999))),
+        "{error}"
+    );
+    // Not a plant.
+    let error = sentence(sim.fell(crate_, 90.0).unwrap_err());
+    assert!(error.contains("no plant"), "{error}");
+    // A plant without a trunk.
+    let error = sentence(sim.fell(bush, 90.0).unwrap_err());
+    assert!(error.contains("no trunk to fell"), "{error}");
+    // A species the simulation was not handed.
+    let error = sentence(sim.fell(unknown, 90.0).unwrap_err());
+    assert!(error.contains("not handed"), "{error}");
+    // A direction that is not a number: the parameter is named.
+    for bad in [f64::NAN, f64::INFINITY] {
+        let error = sentence(sim.fell(oak, bad).unwrap_err());
+        assert!(error.contains("`direction_deg`"), "{error}");
+        assert!(
+            sim.world()
+                .entity(oak)
+                .unwrap()
+                .plant()
+                .unwrap()
+                .felled
+                .is_none()
+        );
+    }
+    assert_eq!(sim.state_hash(), before);
+    assert_eq!(sim.world().entity_count(), 4);
+    // Felled: a second felling is refused.
+    let trunk = sim.fell(oak, 90.0).unwrap();
+    let error = sentence(sim.fell(oak, 90.0).unwrap_err());
+    assert!(error.contains("felled already"), "{error}");
+    assert_eq!(sim.world().entity_count(), 5);
+    assert_eq!(felled(&sim, oak).trunk, Some(trunk));
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_stump_is_a_solid_a_character_stops_at() {
+    let at = [40.0, GROUND, 0.0];
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, at, 0.0);
+    // The character stands north of the tree; the trunk is felled to fall west.
+    let hero = common::add_character(&mut world, [at[0], GROUND, at[2] + 3.0]);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(oak, 90.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 600);
+    // The stump stands where the tree stood.
+    assert_eq!(sim.world().entity(oak).unwrap().position, at);
+    sim.set_input(hero, common::walk(0.0)).unwrap();
+    sim.step(600);
+    let stopped = common::pos(&sim, hero);
+    assert!(
+        stopped[2] > at[2] + OAK.radius_m + 0.2,
+        "the character walked into the stump: {stopped:?}"
+    );
+    assert!(stopped[2] < at[2] + OAK.radius_m + 0.5, "{stopped:?}");
+    // The stump, the trunk and the character.
+    assert_eq!(sim.world().entity_count(), 3);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}

@@ -360,7 +360,8 @@ pub use falls::{
     WATER_SAFE_ENTRY_MPS,
 };
 pub use felling::{
-    FelledTrunk, Trunk, Trunkless, fell, lean_deg, stump_height_m, stump_top, trunk_of,
+    BASE_CLEARANCE_M, FelledTrunk, Trunk, Trunkless, fell, lean_deg, stump_height_m, stump_top,
+    trunk_of,
 };
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
@@ -1744,6 +1745,9 @@ pub struct Sim {
     /// The trunks still hinged to their stumps with their plants, by trunk, in id order
     /// ([`felling`] docs): derived from the document, the hinge itself lives in the physics.
     fellings: Vec<(EntityId, EntityId)>,
+    /// The trunks released from their stumps and not yet at rest, with the ticks since their
+    /// release, in id order ([`felling`] docs): their roll is damped until they lie still.
+    settling: Vec<(EntityId, u32)>,
     /// The way the rounds that hit a standing plant this tick were going, by plant, for the
     /// felling damage brings about ([`Sim::fell_damaged`]); spent within the tick.
     fell_directions: BTreeMap<EntityId, f64>,
@@ -2050,6 +2054,7 @@ impl Sim {
             holding: BTreeMap::new(),
             loose_items: BTreeMap::new(),
             fellings: Vec::new(),
+            settling: Vec::new(),
             fell_directions: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),

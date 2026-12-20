@@ -6,8 +6,8 @@
 //! and in its place stand `breakable.count` cubes, each a `shape` with a `body`, laid out in
 //! the frame of what broke (its base the origin, its right x, its back z) in as many layers
 //! as it takes, the biggest pieces first over cells the seed shuffles. Their volumes
-//! ([`shares_out`]) add up to the volume of what broke: a share of it by weight, the last one
-//! the rest, so the sum is exact to rounding. A piece weighs its volume at the density of the
+//! ([`shares_out`]) added up one by one are the volume of what broke to the bit: a share of it
+//! by weight, the smallest last and the rest. A piece weighs its volume at the density of the
 //! breakable's material when that names one the world has with a density; else it weighs what
 //! an entity without a mass weighs. A piece is made of that material too.
 //!
@@ -101,9 +101,11 @@ pub fn volume_of(entity: &Entity) -> Option<f64> {
 }
 
 /// Shares `volume_m3` out over `count` pieces: a share by weight, the weights `0.5` to `1.5`
-/// from the seed, and the last piece the rest, so that the volumes add up to the volume
-/// exactly to rounding. In the order the weights were drawn. `None` for no volume or no
-/// piece, or for more pieces than [`PIECES_MAX`].
+/// from the seed, biggest first (of one size, in the order they were drawn), and the last
+/// one the rest, so that the volumes added up one by one are the volume to the bit: the
+/// smallest is last, so what comes before it is at least half the volume and no more than
+/// all of it, over which the subtraction is exact (Sterbenz) and so is the final addition.
+/// `None` for no volume or no piece, or for more pieces than [`PIECES_MAX`].
 pub fn shares_out(volume_m3: f64, count: usize, seed: u64) -> Option<Vec<f64>> {
     if !(volume_m3.is_finite() && volume_m3 > 0.0) || count == 0 || count > PIECES_MAX {
         return None;
@@ -111,15 +113,20 @@ pub fn shares_out(volume_m3: f64, count: usize, seed: u64) -> Option<Vec<f64>> {
     let mut rng = Rng::new(seed).fork(1);
     let weights: Vec<f64> = (0..count).map(|_| 0.5 + rng.unit()).collect();
     let total: f64 = weights.iter().fold(0.0, |sum, weight| sum + weight);
+    let mut shares: Vec<f64> = weights
+        .iter()
+        .map(|weight| volume_m3 * weight / total)
+        .collect();
+    // Biggest first; of one size, in the order they were drawn (a stable sort).
+    shares.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let mut summed = 0.0;
     let mut volumes = Vec::with_capacity(count);
-    let mut left = volume_m3;
-    for (at, weight) in weights.iter().enumerate() {
+    for (at, share) in shares.iter().enumerate() {
         if at + 1 == count {
-            volumes.push(left);
+            volumes.push(volume_m3 - summed);
         } else {
-            let share = volume_m3 * weight / total;
-            volumes.push(share);
-            left -= share;
+            volumes.push(*share);
+            summed += *share;
         }
     }
     Some(volumes)
@@ -148,13 +155,12 @@ pub fn plan(volume_m3: f64, count: usize, seed: u64, footprint: [f64; 2]) -> Opt
     if !footprint.iter().all(|v| v.is_finite() && *v > 0.0) {
         return None;
     }
-    let mut cubes: Vec<(usize, f64)> = volumes
+    // Biggest first, as the volumes came; of one size, in the order they were drawn.
+    let cubes: Vec<(usize, f64)> = volumes
         .iter()
         .enumerate()
         .map(|(at, volume_m3)| (at, volume_m3.pcbrt()))
         .collect();
-    // The biggest first; of one size, in the order they were drawn (a stable sort).
-    cubes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let biggest = cubes.first().map_or(0.0, |(_, side_m)| *side_m);
     let mut per_axis = 1usize;
     while per_axis
@@ -406,5 +412,37 @@ impl Sim {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PIECES_MAX, shares_out};
+
+    #[test]
+    fn the_shares_added_up_one_by_one_are_the_volume_to_the_bit() {
+        for count in 1..=PIECES_MAX {
+            for seed in 0..400u64 {
+                let volume_m3 = 0.001 + (seed % 37) as f64 * 0.731 + count as f64 * 0.017;
+                let shares = shares_out(volume_m3, count, seed).unwrap();
+                assert_eq!(shares.len(), count);
+                let summed = shares.iter().fold(0.0, |sum, share| sum + share);
+                assert_eq!(
+                    summed, volume_m3,
+                    "count {count} seed {seed}: {summed} against {volume_m3}"
+                );
+                assert!(shares.iter().all(|share| *share > 0.0 && share.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_volume_or_no_count_is_refused() {
+        assert_eq!(shares_out(1.0, 0, 1), None);
+        assert_eq!(shares_out(1.0, PIECES_MAX + 1, 1), None);
+        assert_eq!(shares_out(0.0, 3, 1), None);
+        assert_eq!(shares_out(f64::NAN, 3, 1), None);
+        assert_eq!(shares_out(f64::INFINITY, 3, 1), None);
+        assert_eq!(shares_out(-1.0, 3, 1), None);
     }
 }

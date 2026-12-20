@@ -5,21 +5,36 @@
 //! the felling ([`gamecraft_world::Felled`]); it gets its stump as a `shape`, a solid cylinder
 //! of the trunk's width; and a new entity, the trunk, is a cylinder as long and as wide as the
 //! trunk was, with a `body` that weighs its volume at the world's wood density
-//! (`physics.felling.wood_density_kg_m3`), standing on the stump's top and leaning
-//! [`START_LEAN_DEG`] the way it is felled to fall. Nothing else is stored: the fall follows
+//! (`physics.felling.wood_density_kg_m3`), standing on the stump and leaning
+//! [`start_lean_deg`] the way it is felled to fall. Nothing else is stored: the fall follows
 //! from the document.
 //!
-//! **The hinge.** While `felled.hinged` is true the simulation keeps the trunk's base hinged to
-//! the stump's top: after every take-over ([`Sim::sync_fellings`]) a hinge of the physics, a
-//! revolute joint to the world whose axis is horizontal and at right angles to the fall
-//! direction, is made satisfied where the trunk stands, so the fall stays in the vertical
-//! plane through that direction; the trunk is kept from falling asleep while it hangs (one
-//! leaning a few degrees starts slower than the library's sleep threshold, and would else lie
-//! asleep on its lean forever). After every step ([`Sim::settle_fellings`]) the trunk's lean
-//! from upright is read off its pose; once it is past [`RELEASE_DEG`] the felling is released:
-//! `hinged` is set false in the running world (a change taken over like any other, touching the
-//! plant alone, so the trunk goes on flying), the hinge goes and the trunk may sleep again.
-//! From then on it is a body like any other, which a machine or a character may push.
+//! **The hinge.** While `felled.hinged` is true the simulation keeps the trunk hanging on its
+//! stump where a cut leaves it: the edge of the stump on the side the tree falls to, where
+//! the notch of the face cut closes. After every take-over ([`Sim::sync_fellings`]) a hinge of
+//! the physics, a revolute joint to the world, is made satisfied where the trunk stands: its
+//! axis is horizontal and at right angles to the fall direction, through the point of the
+//! trunk's base rim on that side, so the trunk turns about that edge, the back of its base
+//! lifting off the stump as a felled tree's does, and the fall stays in the vertical plane
+//! through the direction. Its base stands a finger's width clear of the stump
+//! ([`BASE_CLEARANCE_M`]) so the physics meets nothing between the two while it hangs. The
+//! trunk is kept from falling asleep while it hangs (one leaning a few degrees starts slower
+//! than the library's sleep threshold, and would else lie asleep on its lean forever). After
+//! every step ([`Sim::settle_fellings`]) the trunk's lean from upright is read off its pose;
+//! once it is past [`RELEASE_DEG`] the felling is released: `hinged` is set false in the
+//! running world (a change taken over like any other, touching the plant alone, so the trunk
+//! goes on flying), the hinge goes and the trunk may sleep again. From then on it is a body
+//! like any other, which a machine or a character may push, with one thing done for it until
+//! it lies still: its spin about its own axis is damped ([`ROLL_DAMPING_PER_S`]), because a
+//! trunk's bark and branch stubs do not let it roll where a smooth cylinder on flat ground
+//! rolls on forever.
+//!
+//! **The oracle.** A trunk is a solid cylinder of length `L` and radius `r` turning about a
+//! transverse axis through a point of its base's rim: `theta'' = g ((L/2) sin theta - r cos
+//! theta) / (L^2/3 + 5 r^2/4)`, with `theta` the lean from upright; it is in balance up to
+//! `atan(2 r / L)`, so the start lean is past that ([`start_lean_deg`]), and the time to
+//! horizontal is the integral of its energy (the tests of `gamecraft-sim` work it out): a
+//! trunk 10 m long and 0.3 m wide takes 3.9 s from 5 degrees, 235 ticks.
 //!
 //! A plant with a `health` component is felled by damage too ([`Sim::fell_damaged`]): when a
 //! hit takes its health to 0, the way the round was going.
@@ -30,22 +45,45 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gamecraft_math::{Orientation, Portable, rad_to_deg, yaw_forward, yaw_of};
+use gamecraft_math::{Orientation, Portable, deg_to_rad, rad_to_deg, yaw_forward, yaw_of};
 use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG};
 use gamecraft_world::{
     Body, Component, Entity, EntityDraft, EntityId, Felled, Scale, Shape, ShapeKind, World,
 };
 use serde::Serialize;
 
+use crate::DT;
 use crate::PlantSpecies;
 use crate::Sim;
 use crate::SimError;
-use crate::physics::{JointSpec, Link};
+use crate::physics::{JointSpec, Link, Velocity};
 
 /// How far a felled trunk leans towards the way it is felled to fall when the felling makes
-/// it, degrees from upright. Upright it would stand in balance and never fall (a hinge holds
-/// its base, so nothing tips it); the cut's hinge wood leaves a tree leaning a few degrees.
-pub const START_LEAN_DEG: f64 = 3.0;
+/// it, degrees from upright, at least ([`start_lean_deg`]). Upright it would stand in
+/// balance and never fall (a hinge holds its base, so nothing tips it); a cut leaves a tree
+/// leaning a few degrees, enough to go past its balance.
+pub const START_LEAN_DEG: f64 = 5.0;
+
+/// How far past its balance a felled trunk starts, degrees: the lean it is made with is at
+/// least this over the lean it is in balance at ([`balance_lean_deg`]).
+pub const PAST_BALANCE_DEG: f64 = 1.0;
+
+/// The lean from upright, degrees, at which a trunk `trunk` hinged at the rim of its base is
+/// in balance: its middle exactly over the hinge, `atan(2 r / L)`.
+pub fn balance_lean_deg(trunk: &Trunk) -> f64 {
+    if trunk.length_m.is_finite() && trunk.length_m > 1e-9 {
+        rad_to_deg((2.0 * trunk.radius_m).patan2(trunk.length_m))
+    } else {
+        90.0
+    }
+}
+
+/// The lean towards the way it falls that the trunk `trunk` is made with, degrees from
+/// upright: [`START_LEAN_DEG`], or [`PAST_BALANCE_DEG`] past its balance ([`balance_lean_deg`])
+/// when that is more (a short fat trunk balances at a large lean).
+pub fn start_lean_deg(trunk: &Trunk) -> f64 {
+    START_LEAN_DEG.max(balance_lean_deg(trunk) + PAST_BALANCE_DEG)
+}
 
 /// How far from upright, degrees, a hinged trunk's axis must lean for the felling to be
 /// released: at 90 the trunk is horizontal, its side a hand's width over the ground
@@ -55,10 +93,30 @@ pub const RELEASE_DEG: f64 = 90.0;
 /// How high a stump is at least, metres.
 pub const STUMP_MIN_M: f64 = 0.3;
 
-/// How high a stump stands over the trunk's radius, metres: a trunk hinged at the stump's top
+/// How high a stump stands over the trunk's radius, metres: a trunk hinged at its stump's edge
 /// lies horizontal with its side this far over the ground, so when it is released it falls
-/// that last bit onto the ground and does not hang in its hinge.
+/// that last bit onto the ground and does not hang on its stump.
 pub const STUMP_ABOVE_RADIUS_M: f64 = 0.1;
+
+/// How high the near rim of a felled trunk's base stands clear of its stump's top, metres, so
+/// the physics meets nothing between the two while it hangs and the fall is the hinge's alone
+/// (more than the library's prediction distance of a contact).
+pub const BASE_CLEARANCE_M: f64 = 0.01;
+
+/// How fast the roll of a released trunk dies out, per second, from its release until it
+/// lies still ([`SETTLING_TICKS`] at most): its spin about its own axis and the speed it
+/// rolls with, together, as what a trunk's bark and branch stubs take off the roll a smooth
+/// cylinder keeps, so it settles along the way it fell.
+pub const ROLL_DAMPING_PER_S: f64 = 4.0;
+
+/// A roll slower than this, radians per second, is stopped outright while a released trunk
+/// settles: the bark bites. (The ground's mesh keeps a cylinder creeping at a roll under
+/// this, faster than the library lets a body sleep at.)
+pub const ROLL_STICK_RADPS: f64 = 0.1;
+
+/// How many ticks at most after its release a trunk's roll is damped: after that it is a
+/// body like any other, whether it came to rest or not.
+pub const SETTLING_TICKS: u32 = 300;
 
 /// The colour of a stump in a picture: sawn wood, linear RGB.
 pub const STUMP_COLOR: [f32; 3] = [0.42, 0.3, 0.18];
@@ -188,9 +246,22 @@ pub fn stump_top(world: &World, plant: EntityId) -> Option<[f64; 3]> {
     Some([e.position[0], e.position[1] + height, e.position[2]])
 }
 
-/// The hinge of the trunk `trunk` of the felled plant `plant`: a hinge to the world at the
-/// stump's top, about the horizontal axis at right angles to the fall direction, in the
-/// trunk's own frame. `None` when either entity is gone or the plant is not felled.
+/// The radius of the cylinder `entity`'s `shape` makes, metres (half its width, its middle
+/// scale applied); `None` for anything else.
+fn cylinder_radius(entity: &Entity) -> Option<f64> {
+    let shape = entity
+        .shape()
+        .filter(|shape| shape.kind == ShapeKind::Cylinder)?;
+    let radius = shape.size[0] * entity.scale.middle() / 2.0;
+    (radius.is_finite() && radius > 1e-6).then_some(radius)
+}
+
+/// The hinge of the trunk `trunk` of the felled plant `plant`: a hinge to the world about the
+/// horizontal axis at right angles to the fall direction, through the point of the trunk's
+/// base rim on the side it falls to (the stump's edge there, where a cut's notch closes), as
+/// [`JointSpec`] says it: the point in the trunk's own frame and in the world, the axis in the
+/// trunk's own frame. `None` when either entity is gone, the plant is not felled or the trunk
+/// is no cylinder: nothing to hinge, then.
 pub(crate) fn hinge_spec(world: &World, trunk: EntityId, plant: EntityId) -> Option<JointSpec> {
     let entity = world.entity(trunk)?;
     let felled = world
@@ -200,25 +271,44 @@ pub(crate) fn hinge_spec(world: &World, trunk: EntityId, plant: EntityId) -> Opt
         .as_ref()
         .filter(|f| f.direction_deg.is_finite())?;
     let direction = yaw_forward(felled.direction_deg);
-    // The axis at right angles to the fall direction, in the world: the fall's cross product
-    // with up.
-    let axis_world = [-direction.z, 0.0, direction.x];
-    let length = (axis_world[0] * axis_world[0] + axis_world[2] * axis_world[2]).sqrt();
-    if !(length.is_finite() && length > 1e-9) {
+    let flat = direction.x.phypot(direction.z);
+    if !(flat.is_finite() && flat > 1e-9) {
         return None;
     }
-    let axis_world = [axis_world[0] / length, 0.0, axis_world[2] / length];
-    let axis = entity.orientation().unturn(axis_world);
-    Some(JointSpec {
-        link: Link::Revolute {
-            axis,
-            limits: None,
-            motor: None,
-        },
-        // The trunk's base, where the body's frame is.
-        anchor: [0.0, 0.0, 0.0],
-        other_anchor: stump_top(world, plant),
-    })
+    let orientation = entity.orientation();
+    // The axis at right angles to the fall direction, horizontal, in the trunk's own frame.
+    let axis = orientation.unturn([-direction.z / flat, 0.0, direction.x / flat]);
+    // The fall direction in the trunk's own frame, flattened on its base, and the point of
+    // the base's rim on that side.
+    let towards = orientation.unturn([direction.x, 0.0, direction.z]);
+    let across = towards[0].phypot(towards[2]);
+    let radius = cylinder_radius(entity)?;
+    if !(across.is_finite() && across > 1e-9) {
+        return None;
+    }
+    let anchor = [
+        radius * towards[0] / across,
+        0.0,
+        radius * towards[2] / across,
+    ];
+    let turned = orientation.turn(anchor);
+    let other_anchor = [
+        entity.position[0] + turned[0],
+        entity.position[1] + turned[1],
+        entity.position[2] + turned[2],
+    ];
+    other_anchor
+        .iter()
+        .all(|v| v.is_finite())
+        .then_some(JointSpec {
+            link: Link::Revolute {
+                axis,
+                limits: None,
+                motor: None,
+            },
+            anchor,
+            other_anchor: Some(other_anchor),
+        })
 }
 
 /// A cylinder `shape` of diameter `diameter_m` and `height_m`, solid and drawn, in `color`.
@@ -266,9 +356,14 @@ pub fn fell(
     // In the plant's own units, before its scale: the stump is the plant entity's shape.
     let radius = trunk.radius_m / middle;
     let stump = stump_height_m(radius);
+    // On the stump, leaning: lifted by what its lean dips the near rim of its base and a
+    // clearance besides, so that rim, where the hinge takes it, stands just clear of the
+    // stump's top and the back of its base lifts off it.
+    let lean_deg = start_lean_deg(&trunk);
+    let lift = trunk.radius_m * deg_to_rad(lean_deg).psin() + BASE_CLEARANCE_M;
     let top = [
         entity.position[0],
-        entity.position[1] + stump * scale.y,
+        entity.position[1] + stump * scale.y + lift,
         entity.position[2],
     ];
     if !top.iter().all(|v| v.is_finite()) {
@@ -282,7 +377,7 @@ pub fn fell(
     let mass_kg =
         (volume_m3 * world.wood_density_kg_m3()).clamp(BODY_MASS_MIN_KG, BODY_MASS_MAX_KG);
     let direction = yaw_forward(direction_deg);
-    let lean = Orientation::leaning([direction.x, 1.0, direction.z], START_LEAN_DEG, 0.0);
+    let lean = Orientation::leaning([direction.x, 1.0, direction.z], lean_deg, 0.0);
     let trunk_id = world
         .add_entity(EntityDraft {
             name: format!("{name} trunk"),
@@ -430,9 +525,13 @@ impl Sim {
         }
     }
 
-    /// Takes the hinge off the trunk `trunk` and lets it sleep again.
+    /// Takes the hinge off the trunk `trunk`, lets it sleep again and notes it as settling:
+    /// its roll is damped from now until it lies still or [`SETTLING_TICKS`] have passed.
     fn release_hinge(&mut self, trunk: EntityId) {
         self.physics.remove_joint(trunk);
+        if !self.settling.iter().any(|&(t, _)| t == trunk) {
+            self.settling.push((trunk, 0));
+        }
         if self.physics.is_dynamic(trunk) == Some(true)
             && let Err(why) = self.physics.set_may_sleep(trunk, true)
         {
@@ -444,8 +543,16 @@ impl Sim {
 
     /// Reads the felled trunks after the step: one that still hangs on its stump and leans
     /// past [`RELEASE_DEG`] is released, its plant's record set to `hinged: false` in one
-    /// change taken over, so the hinge goes and the trunk goes on flying as a free body.
+    /// change taken over, so the hinge goes and the trunk goes on flying as a free body. Then
+    /// the roll of every trunk released and not yet at rest is damped
+    /// ([`ROLL_DAMPING_PER_S`]): a trunk settles along the way it fell, and lies still.
     pub(crate) fn settle_fellings(&mut self) {
+        self.release_lying();
+        self.settle_rolls();
+    }
+
+    /// Releases the felled trunks that lean past [`RELEASE_DEG`].
+    fn release_lying(&mut self) {
         let released: Vec<(EntityId, EntityId)> = self
             .fellings
             .iter()
@@ -480,6 +587,76 @@ impl Sim {
                 self.release_hinge(trunk);
             }
         }
+    }
+
+    /// Damps the spin about their own axis of the trunks released and not yet at rest, and
+    /// forgets those at rest, gone, or out of time ([`SETTLING_TICKS`]). In the order of
+    /// their ids, so the damping is the same on every run.
+    fn settle_rolls(&mut self) {
+        if self.settling.is_empty() {
+            return;
+        }
+        let share = ROLL_DAMPING_PER_S * DT / (1.0 + ROLL_DAMPING_PER_S * DT);
+        let settling = std::mem::take(&mut self.settling);
+        let mut kept = Vec::with_capacity(settling.len());
+        for &(trunk, ticks) in &settling {
+            let Some(axis) = self
+                .world
+                .entity(trunk)
+                .map(|e| e.orientation().turn([0.0, 1.0, 0.0]))
+            else {
+                continue;
+            };
+            let resting = self.physics.is_sleeping(trunk).unwrap_or(true);
+            let done = resting || ticks >= SETTLING_TICKS;
+            if !done {
+                let velocity = self.physics.velocity(trunk).unwrap_or(Velocity::ZERO);
+                // Its spin about its own axis, and the way it rolls for it: the horizontal
+                // direction at right angles to the axis. Both are damped together, or the
+                // ground's grip would spin it up again from its slide.
+                let along = velocity.angular[0] * axis[0]
+                    + velocity.angular[1] * axis[1]
+                    + velocity.angular[2] * axis[2];
+                let roll = [along * axis[0], along * axis[1], along * axis[2]];
+                let flat = axis[0].phypot(axis[2]);
+                let rolling = if flat > 1e-9 {
+                    [-axis[2] / flat, 0.0, axis[0] / flat]
+                } else {
+                    [0.0; 3]
+                };
+                let rolling_speed =
+                    velocity.linear[0] * rolling[0] + velocity.linear[2] * rolling[2];
+                let share = if along.abs() < ROLL_STICK_RADPS {
+                    1.0
+                } else {
+                    share
+                };
+                let damped = Velocity {
+                    linear: [
+                        velocity.linear[0] - rolling[0] * rolling_speed * share,
+                        velocity.linear[1],
+                        velocity.linear[2] - rolling[2] * rolling_speed * share,
+                    ],
+                    angular: [
+                        velocity.angular[0] - roll[0] * share,
+                        velocity.angular[1] - roll[1] * share,
+                        velocity.angular[2] - roll[2] * share,
+                    ],
+                };
+                if damped.is_finite() {
+                    let given = self.physics.slow_down(trunk, damped);
+                    if let Err(why) = given {
+                        self.problem(format!(
+                            "the roll of the released trunk {trunk} could not be damped: {why}"
+                        ));
+                    }
+                }
+            }
+            if !done {
+                kept.push((trunk, ticks + 1));
+            }
+        }
+        self.settling = kept;
     }
 
     /// Fells the standing plant `plant` of the running world so its trunk falls towards
