@@ -29,9 +29,6 @@ fn playing() -> Host {
     h
 }
 
-/// The tick the delay makes a record be for: the input delay of every run here.
-const DELAY: u64 = 2;
-
 /// A record of the scout's peer (`a`) and of the walker's (`b`) at frame `at`: `a` walks
 /// and runs every seventh frame, `b` walks sideways from frame 5, changing its footing every
 /// frame (a record that changes is the only one a peer sends), and jumps at frame 10.
@@ -218,29 +215,25 @@ impl Relay {
     }
 }
 
-/// A session alone that plays both characters with the same records (a record sent at frame
-/// `at` is for tick `at + DELAY`), to `ticks`.
-fn one_session(ticks: u64) -> String {
+/// A session alone that plays both characters with the records the peers stepped with
+/// (`log`, the confirmed ticks' records of one of them), to `ticks`. The records are taken
+/// as the peers stepped them, not as the hosts sampled them per frame: a peer that waits a
+/// frame (by the session's pace, when the other's packets are lost) samples the tick it aims
+/// at twice, and what it says last is what every peer steps with.
+fn one_session(log: &[gamecraft_engine::rollback::TickInputs], ticks: u64) -> String {
     let mut h = playing();
-    let ids: Vec<u64> = h
-        .session()
-        .live()
-        .unwrap()
-        .world()
-        .entities()
-        .filter(|entity| entity.character().is_some() && entity.parent.is_none())
-        .map(|entity| entity.id.0)
-        .collect();
-    assert_eq!(ids.len(), 2, "{ids:?}");
     for tick in 1..=ticks {
-        if let Some(at) = tick.checked_sub(DELAY).filter(|at| *at >= 1) {
-            let (a, b) = records(at);
-            let mut input = a;
-            input["entity"] = json!(ids[0]);
-            ok(&mut h, "sim.input", input);
-            if let Some(mut input) = b {
-                input["entity"] = json!(ids[1]);
-                ok(&mut h, "sim.input", input);
+        for changes in log.iter().filter(|changes| changes.tick == tick) {
+            for record in &changes.records {
+                // The fields the records here are made of, as `sim.input` takes them (the
+                // stored record carries every field, most of them at their default).
+                let all = serde_json::to_value(&record.input).unwrap();
+                let mut input = serde_json::Map::new();
+                for field in ["forward", "right", "run", "jump"] {
+                    input.insert(field.into(), all[field].clone());
+                }
+                input.insert("entity".into(), json!(record.entity.0));
+                ok(&mut h, "sim.input", Value::Object(input));
             }
         }
         ok(&mut h, "sim.step", json!({"ticks": 1}));
@@ -265,7 +258,15 @@ fn two_hosts_play_one_session_of_peers_by_relaying_their_packets() {
             r.hold_b = Some(40..=44);
         }
         r.run(120);
-        let want = one_session(120);
+        let log = r.a.session().rollback().unwrap().log_since(1);
+        // A record that changes is the only one a peer sends, and the log keeps what each
+        // tick stepped with: the last change may lie before the last tick.
+        assert!(
+            log.last()
+                .is_some_and(|changes| changes.tick <= 120 && changes.tick >= 118),
+            "{log:?}"
+        );
+        let want = one_session(&log, 120);
         assert_eq!(r.tick(0), 120, "delay {delay}");
         assert_eq!(r.tick(1), 120, "delay {delay}");
         assert_eq!(r.hash(0), want, "delay {delay}: a");
