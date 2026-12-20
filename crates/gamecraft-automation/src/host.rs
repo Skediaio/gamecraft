@@ -518,6 +518,10 @@ pub struct BodyState {
     /// blends its getting up from it (`docs/design/animation.md`, *Down and alive, and getting
     /// up*).
     pub up_since_tick: Option<u64>,
+    /// A body in its hands, as the simulation holds it ([`gamecraft_sim::Sim::carry`]): a
+    /// picture puts the hands on it (`docs/design/characters.md`, *Carrying a body*). `None`
+    /// with empty hands.
+    pub carry: Option<gamecraft_sim::Carry>,
 }
 
 /// Where a character sits, as the simulation has it for a picture

@@ -39,7 +39,7 @@ use crate::pose::{
     Motion, Skeleton, StancePose, matrix, matrix_to_trs, origin, rotation_of, two_bone,
 };
 use gamecraft_math::Portable;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 /// Where a character sits, as the host hands it over with its body
 /// ([`crate::rig::BodyMotion::seat`]): how the pose is made.
@@ -322,6 +322,7 @@ impl Skeleton {
                 target,
                 Vec3::new(side * 0.4, -1.0, 0.3),
                 down,
+                None,
                 &mut drawn.pose.locals,
                 &globals,
             ));
@@ -431,19 +432,30 @@ impl Skeleton {
     /// Solves one arm (`[shoulder, elbow, wrist]`, its nodes) so that the wrist lands on
     /// `target`, as far as its bones reach ([`REACH_SHARE`]), the elbow bent towards `pole`;
     /// both in the space the legs were solved in: the rig's moved down by `down` (model
-    /// units). The hand keeps the turn its clip gave it. Writes the solution into `locals`
-    /// without `down` (the fit carries it): how far the wrist then is from `target`, in the
-    /// model's units (the caller scales it). An arm that cannot be solved stays where it was.
-    fn reach_arm(
+    /// units). The hand ends with the turn `turn` (its rotation in model space) when one is
+    /// given, and the forearm takes [`crate::hold::FOREARM_ROLL_SHARE`] of the twist that
+    /// needs about itself, so the wrist does not break, as the weapon hold does; without one
+    /// the hand keeps the turn its clip gave it. Writes the solution into `locals` without
+    /// `down` (the fit carries it): how far the wrist then is from the `target` that was
+    /// asked, in the model's units (the caller scales it): 0 for one the arm reaches, what is
+    /// short for one beyond it. An arm that cannot be solved stays where it was.
+    ///
+    /// Shared with the carry pose ([`crate::carry`]): one arm onto a point, the same way. Until
+    /// 2026-12-19 it answered the distance to the target as far as the arm reaches, 0 for
+    /// every solved arm, which hid how far a body out of reach was.
+    #[allow(clippy::too_many_arguments)] // the solve's inputs, each by name
+    pub(crate) fn reach_arm(
         &self,
         arm: [usize; 3],
         target: Vec3,
         pole: Vec3,
         down: Vec3,
+        turn: Option<Quat>,
         locals: &mut [crate::keyframes::Trs],
         globals: &[Mat4],
     ) -> f32 {
         let [upper, lower, hand] = arm;
+        let asked = target;
         let (shoulder, elbow, wrist) = (
             origin(globals, upper) + down,
             origin(globals, lower) + down,
@@ -453,7 +465,7 @@ impl Skeleton {
         if !(lengths.0.is_finite() && lengths.1.is_finite() && lengths.0 > 1e-6 && lengths.1 > 1e-6)
             || !target.is_finite()
         {
-            return (wrist - target).length();
+            return (wrist - asked).length();
         }
         // As far as the bones reach, and no further than they are nearly straight.
         let want = target - shoulder;
@@ -471,9 +483,20 @@ impl Skeleton {
         );
         let Some(solved) = two_bone(shoulder, elbow, wrist, target, pole, upper_turn, lower_turn)
         else {
-            return (wrist - target).length();
+            return (wrist - asked).length();
         };
-        let hand_rot = rotation_of(matrix(globals, hand));
+        let hand_rot = turn.unwrap_or_else(|| rotation_of(matrix(globals, hand)));
+        // The forearm's own axis, in its frame: the wrist's offset from the elbow.
+        let along = locals.get(hand).map_or(Vec3::ZERO, |t| {
+            Vec3::from(t.translation).normalize_or_zero()
+        });
+        let lower_rot = match turn {
+            Some(_) if along.is_finite() && along.length_squared() > 1.0e-6 => {
+                let twist = crate::hold::twist_about(solved.lower.inverse() * hand_rot, along);
+                solved.lower * Quat::IDENTITY.slerp(twist, crate::hold::FOREARM_ROLL_SHARE)
+            }
+            _ => solved.lower,
+        };
         let above = self
             .rig
             .parents
@@ -483,7 +506,7 @@ impl Skeleton {
             .and_then(|p| globals.get(p).copied())
             .unwrap_or(Mat4::IDENTITY);
         let upper_at = Mat4::from_rotation_translation(solved.upper, shoulder - down);
-        let lower_at = Mat4::from_rotation_translation(solved.lower, solved.knee - down);
+        let lower_at = Mat4::from_rotation_translation(lower_rot, solved.knee - down);
         let hand_at = Mat4::from_rotation_translation(hand_rot, solved.reached - down);
         for (node, at) in [
             (upper, above.inverse() * upper_at),
@@ -494,7 +517,7 @@ impl Skeleton {
                 *slot = matrix_to_trs(at);
             }
         }
-        (solved.reached - target).length()
+        (solved.reached - asked).length()
     }
 }
 

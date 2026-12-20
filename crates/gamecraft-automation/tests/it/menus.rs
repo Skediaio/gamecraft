@@ -800,3 +800,198 @@ fn a_press_button_turns_a_declared_action_on_in_the_record_of_the_player() {
     let e = err(&mut h, "ui.act", json!({"op": "press"}));
     assert!(e.contains("`action` is needed"), "{e}");
 }
+
+/// A menu with two text fields and a button for each that reads its field.
+fn lobby_menu() -> gamecraft_project::menu::Catalog {
+    let text = json!({"gamecraft_menu": 1, "id": "lobby", "screens": [{
+        "id": "main", "title": "Lobby", "columns": [{"items": [
+            {"kind": "field", "id": "name", "label": "Your name", "value": "Liese",
+             "max_chars": 8},
+            {"kind": "field", "id": "count", "value": "3"},
+            {"kind": "button", "id": "go", "text": "Go",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "player", "value": {"bind": "field.name"}}}},
+            {"kind": "button", "id": "add", "text": "Add",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "score", "add": {"bind": "field.count"}}}}
+        ]}], "foot": {"refusal": true, "items": []}
+    }]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "pack",
+        &[std::sync::Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "pack/menus/lobby.json").unwrap(),
+        )],
+    );
+    catalog
+}
+
+/// A text field of a data menu (`docs/design/ui.md`, *A text field*; 2026-12-20): `ui.act`
+/// with `type` sets it and `focus` picks it, `ui.state` shows its value and the focus, a
+/// wrong item or a control character is an error naming the parameter, a value past the
+/// field's cap is refused, any other operation leaves the field, and a `command` button
+/// reads the field through `{"bind": "field.<id>"}`: its text, or the number its parameter
+/// takes.
+#[test]
+fn a_text_field_is_set_by_ui_act_shown_by_ui_state_and_read_by_a_command_button() {
+    let mut h = host();
+    h.session_mut().set_menus(lobby_menu());
+    // No menu open: `ui.act` is the inventory screen's, as it is for every operation of a
+    // menu then (`pause_menu.rs`): the ops are refused, naming `op` and the screen's own.
+    for (bad, op) in [
+        (json!({"op": "type", "field": "name", "value": "x"}), "type"),
+        (json!({"op": "focus", "field": "name"}), "focus"),
+    ] {
+        let e = err(&mut h, "ui.act", bad.clone());
+        assert!(
+            e.contains("`op`") && e.contains(op) && e.contains("take_all"),
+            "{bad}: {e}"
+        );
+    }
+    ok(&mut h, "ui.open", json!({"menu": "lobby"}));
+    let shown = state(&mut h);
+    assert_eq!(shown["focus"], Value::Null);
+    assert_eq!(
+        shown["columns"][0][0]["rows"][0]["text"],
+        json!("Liese"),
+        "the file's default"
+    );
+    assert_eq!(shown["columns"][0][0]["max_chars"], json!(8));
+    assert_eq!(shown["columns"][0][0]["placeholder"], Value::Null);
+    // Typed: the whole value, shown by ui.state; nothing is sent.
+    let answer = act(
+        &mut h,
+        json!({"op": "type", "field": "name", "value": "Senne"}),
+    );
+    assert_eq!(answer["sent"], json!([]));
+    assert_eq!(answer["columns"][0][0]["rows"][0]["text"], json!("Senne"));
+    assert_eq!(answer["focus"], Value::Null);
+    // Focused, and the errors that name the item.
+    let answer = act(&mut h, json!({"op": "focus", "field": "name"}));
+    assert_eq!(answer["focus"], json!("name"));
+    for bad in [
+        json!({"op": "focus", "field": "nope"}),
+        json!({"op": "type", "field": "nope", "value": "x"}),
+    ] {
+        let e = err(&mut h, "ui.act", bad.clone());
+        assert!(
+            e.contains("`field`")
+                && e.contains("nope")
+                && e.contains("the text fields of the screen are name, count"),
+            "{e}"
+        );
+    }
+    assert_eq!(
+        state(&mut h)["focus"],
+        json!("name"),
+        "a refused op changes nothing"
+    );
+    // Past the cap: refused, and the value stays.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "123456789"}),
+    );
+    assert!(
+        e.contains("`value`") && e.contains("9 characters") && e.contains("at most 8"),
+        "{e}"
+    );
+    assert_eq!(
+        state(&mut h)["columns"][0][0]["rows"][0]["text"],
+        json!("Senne")
+    );
+    // A control character is refused by the op itself, wherever a menu is.
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "a\u{b}b"}),
+    );
+    assert!(
+        e.contains("`value`") && e.contains("control character") && e.contains("U+000B"),
+        "{e}"
+    );
+    for bad in [
+        json!({"op": "type", "field": "name", "value": 3}),
+        json!({"op": "type", "field": "name"}),
+        json!({"op": "type", "field": "a b", "value": "x"}),
+        json!({"op": "focus", "field": "a b"}),
+        json!({"op": "focus", "field": 7}),
+    ] {
+        let e = err(&mut h, "ui.act", bad.clone());
+        assert!(e.contains("`value`") || e.contains("`field`"), "{bad}: {e}");
+    }
+    // The scroll leaves the focus; `focus` with no item leaves the field.
+    act(&mut h, json!({"op": "scroll", "by": 0}));
+    assert_eq!(state(&mut h)["focus"], json!("name"));
+    let answer = act(&mut h, json!({"op": "focus"}));
+    assert_eq!(answer["focus"], Value::Null);
+    // Opened again, the screen is at rest: the default again.
+    act(&mut h, json!({"op": "back"}));
+    ok(&mut h, "ui.open", json!({"menu": "lobby"}));
+    assert_eq!(
+        state(&mut h)["columns"][0][0]["rows"][0]["text"],
+        json!("Liese")
+    );
+    // A command button reads the field: the text for a parameter that takes any value, a
+    // number for one that takes a number.
+    act(
+        &mut h,
+        json!({"op": "type", "field": "name", "value": "Liese M"}),
+    );
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set",
+               "params": {"name": "player", "value": {"bind": "field.name"}}}),
+    );
+    assert_eq!(
+        answer["sent"][0]["params"],
+        json!({"name": "player", "value": "Liese M"}),
+        "{answer}"
+    );
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set",
+               "params": {"name": "score", "add": {"bind": "field.count"}}}),
+    );
+    assert_eq!(
+        answer["sent"][0]["params"],
+        json!({"name": "score", "add": 3}),
+        "{answer}"
+    );
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    // A text that is not the number the parameter takes: the error names the parameter.
+    act(
+        &mut h,
+        json!({"op": "type", "field": "count", "value": "loud"}),
+    );
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "command", "command": "var.set",
+               "params": {"name": "score", "add": {"bind": "field.count"}}}),
+    );
+    assert!(
+        e.contains("`add`")
+            && e.contains("loud")
+            && e.contains("not a number")
+            && e.contains("\"count\""),
+        "{e}"
+    );
+    // A bind of another store is the command's to read, not the field's.
+    let answer = act(
+        &mut h,
+        json!({"op": "command", "command": "var.set",
+               "params": {"name": "player", "value": {"bind": "var.score"}}}),
+    );
+    assert_eq!(
+        answer["sent"][0]["params"]["value"],
+        json!({"bind": "var.score"}),
+        "{answer}"
+    );
+    // Any other operation leaves the field it typed into.
+    act(&mut h, json!({"op": "focus", "field": "name"}));
+    act(&mut h, json!({"op": "back"}));
+    assert!(matches!(state(&mut h)["open"], Value::Bool(false)));
+}

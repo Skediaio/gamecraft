@@ -3093,6 +3093,9 @@ pub struct WorldRenderer {
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
+    /// What each character carried in its hands last and how far the carry pose is blended
+    /// in, by entity ([`crate::carry`]): the last carry stays while the pose blends out.
+    carrying: BTreeMap<EntityId, (gamecraft_sim::Carry, f32)>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
     /// The clip each character plays by name, by entity ([`Self::set_plays`]).
@@ -3881,6 +3884,7 @@ impl WorldRenderer {
             bodies: BTreeMap::new(),
             feet_ground: BTreeMap::new(),
             raised: BTreeMap::new(),
+            carrying: BTreeMap::new(),
             reloads: BTreeMap::new(),
             plays: BTreeMap::new(),
             waters: BTreeMap::new(),
@@ -6575,6 +6579,7 @@ impl WorldRenderer {
             holds,
             lying,
             rising,
+            carrying,
             gear,
             socket_frames,
             ..
@@ -6769,6 +6774,50 @@ impl WorldRenderer {
                     && !e.is_down()
                 {
                     rig.skeleton.sits(&mut drawn, &motion);
+                }
+                // A body in its hands ([`crate::carry`]): the wrists go onto it where the
+                // simulation holds it, over the legs' clip, blended in and out over
+                // `carry::FADE_S` as the carry begins and ends. Before the weapon hold: a
+                // character with a weapon keeps it in its right hand and carries with the
+                // other arm. Not seated, not in the water, not down (nothing is held there),
+                // and as the other corrections, once a get-up bears weight.
+                {
+                    let now = body
+                        .carry
+                        .filter(|_| corrects && !seated && !in_water && !down);
+                    match carrying.get_mut(id) {
+                        Some((last, weight)) => {
+                            if let Some(carry) = now {
+                                *last = carry;
+                            }
+                            *weight = crate::carry::fade(*weight, now.is_some(), dt);
+                        }
+                        None => {
+                            if let Some(carry) = now {
+                                // A carry found on the first picture of a character, with no
+                                // time passed since one before, is fully in: a still must show
+                                // it, as the weapon's raise takes its state at once.
+                                let weight = if dt > 0.0 {
+                                    crate::carry::fade(0.0, true, dt)
+                                } else {
+                                    1.0
+                                };
+                                carrying.insert(*id, (carry, weight));
+                            }
+                        }
+                    }
+                    let blended_out =
+                        now.is_none() && carrying.get(id).is_some_and(|(_, weight)| *weight <= 0.0);
+                    if blended_out {
+                        carrying.remove(id);
+                    }
+                    if let Some((carry, weight)) = carrying.get(id).copied()
+                        && weight > 0.0
+                        && let Some(e) = world.and_then(|w| w.entity(*id))
+                        && !e.is_down()
+                    {
+                        rig.skeleton.carries(&mut drawn, &carry, weight, &motion);
+                    }
                 }
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it
@@ -7403,6 +7452,8 @@ impl WorldRenderer {
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
+        // A character gone from the picture takes its carry with it.
+        carrying.retain(|id, _| bodies.contains_key(id));
         // What is kept of a character down and alive, and of one getting up, goes with the
         // character.
         lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());

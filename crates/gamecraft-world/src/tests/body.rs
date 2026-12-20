@@ -59,6 +59,7 @@ fn a_body_is_read_and_written_like_every_component() {
             events: false,
             events_above_impulse_ns: None,
             centre_of_mass_offset_m: [0.0; 3],
+            carry: None,
             mass_kg: Some(20.0),
             friction: Some(0.7),
             restitution: Some(0.25),
@@ -162,6 +163,7 @@ fn bad_values_name_the_field_and_the_range() {
                         events: false,
                         events_above_impulse_ns: None,
                         centre_of_mass_offset_m: [0.0; 3],
+                        carry: None,
                         mass_kg: mass,
                         friction,
                         restitution,
@@ -299,6 +301,7 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
                     events: false,
                     events_above_impulse_ns: None,
                     centre_of_mass_offset_m: [0.0; 3],
+                    carry: None,
                     mass_kg: Some(120.0),
                     friction: Some(0.8),
                     restitution: None,
@@ -324,6 +327,7 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
             events: false,
             events_above_impulse_ns: None,
             centre_of_mass_offset_m: [0.0; 3],
+            carry: None,
             mass_kg: Some(120.0),
             friction: Some(0.8),
             restitution: None,
@@ -669,4 +673,82 @@ fn a_centre_of_mass_offset_is_written_only_when_it_moves_something_and_is_checke
         ])
         .unwrap();
     }
+}
+
+#[test]
+fn a_body_says_how_it_is_carried_written_only_when_set_and_the_default_is_by_what_it_is() {
+    use crate::CarryStyle;
+    use crate::limits::{CARRY_ONE_HAND_MAX_KG, CARRY_ONE_HAND_MAX_M};
+    // Left out is the same body as before the field existed, and nothing is written.
+    let plain: Component = serde_json::from_str(r#"{"type":"body","mass_kg":1.0}"#).unwrap();
+    assert_eq!(
+        plain,
+        Component::Body(Body {
+            mass_kg: Some(1.0),
+            ..Body::default()
+        })
+    );
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"type":"body","mass_kg":1.0}"#
+    );
+    // Both ways read and write by name.
+    for (text, style) in [
+        ("one_hand", CarryStyle::OneHand),
+        ("two_hands", CarryStyle::TwoHands),
+    ] {
+        let c: Component =
+            serde_json::from_str(&format!(r#"{{"type":"body","carry":"{text}"}}"#)).unwrap();
+        assert_eq!(
+            c,
+            Component::Body(Body {
+                carry: Some(style),
+                ..Body::default()
+            })
+        );
+        assert!(
+            serde_json::to_string(&c)
+                .unwrap()
+                .contains(&format!(r#""carry":"{text}""#))
+        );
+        assert_eq!(style.name(), text);
+        assert_eq!(CarryStyle::of_name(text), Some(style));
+    }
+    assert_eq!(CarryStyle::of_name("teeth"), None);
+    // A word that is not a way to carry is refused, naming what is.
+    let e = serde_json::from_str::<Component>(r#"{"type":"body","carry":"teeth"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("unknown variant `teeth`")
+            && e.contains("`one_hand`")
+            && e.contains("`two_hands`"),
+        "{e}"
+    );
+    // The default: one hand for a light, small body, both hands for anything else, at the
+    // edges included; a number that is not a way is both hands.
+    assert_eq!(CarryStyle::by_default(1.0, 0.08), CarryStyle::OneHand);
+    assert_eq!(
+        CarryStyle::by_default(CARRY_ONE_HAND_MAX_KG, CARRY_ONE_HAND_MAX_M),
+        CarryStyle::OneHand
+    );
+    assert_eq!(CarryStyle::by_default(16.0, 0.3), CarryStyle::TwoHands);
+    assert_eq!(
+        CarryStyle::by_default(CARRY_ONE_HAND_MAX_KG + 0.1, 0.08),
+        CarryStyle::TwoHands
+    );
+    assert_eq!(
+        CarryStyle::by_default(1.0, CARRY_ONE_HAND_MAX_M + 0.001),
+        CarryStyle::TwoHands
+    );
+    assert_eq!(CarryStyle::by_default(f64::NAN, 0.08), CarryStyle::TwoHands);
+    assert_eq!(CarryStyle::by_default(1.0, f64::NAN), CarryStyle::TwoHands);
+    assert_eq!(CarryStyle::by_default(-1.0, 0.08), CarryStyle::TwoHands);
+    // What the body says stands over the default.
+    let says = Body {
+        carry: Some(CarryStyle::OneHand),
+        ..Body::default()
+    };
+    assert_eq!(says.carry_style(16.0, 0.3), CarryStyle::OneHand);
+    assert_eq!(Body::default().carry_style(16.0, 0.3), CarryStyle::TwoHands);
 }

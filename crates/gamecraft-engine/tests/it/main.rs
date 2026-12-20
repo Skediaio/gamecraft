@@ -12,6 +12,7 @@ mod behaviour_graph;
 mod bleed_out;
 mod bodies;
 mod cables;
+mod carry;
 mod clock_cmds;
 mod colliders;
 mod combat_cmds;

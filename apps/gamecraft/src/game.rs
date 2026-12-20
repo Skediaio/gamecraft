@@ -1540,6 +1540,11 @@ impl Game {
         if self.menu_takes_key(input, pressed) {
             return Some(Action::Release);
         }
+        // A text field of the menu that is focused takes the keys (the window's own actions
+        // wait; Escape and Enter leave the field): the mouse stays the menu's.
+        if self.menu_field_key(input, pressed) {
+            return None;
+        }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
@@ -1594,11 +1599,11 @@ impl Game {
 
     /// Does what the window actions that fired ask of the game itself; whether one of them
     /// releases the pointer. The actions of a mode that is on (the game master's) are the
-    /// mode's. While the game master's search is typed into, the keys are the search's: the
-    /// window's own actions wait, except the one that releases the pointer (Esc), which ends
-    /// the typing too.
+    /// mode's. While a text field of the menu, the game master's search or a marker's text is
+    /// typed into, the keys are theirs: the window's own actions wait, except the one that
+    /// releases the pointer (Esc), which ends the typing too.
     fn acted(&mut self) -> Option<Action> {
-        let typing = self.gm_typing() || self.map_typing();
+        let typing = self.menu_typing() || self.gm_typing() || self.map_typing();
         let mut release = false;
         for action in self.controls.take_actions() {
             if typing && action != Action::Release {
@@ -2524,6 +2529,8 @@ impl Game {
                         swimming,
                         under_water,
                         life,
+                        // A body in its hands (`gamecraft_render::carry`).
+                        carry: live.and_then(|sim| sim.carry(id)),
                     },
                 ))
             })

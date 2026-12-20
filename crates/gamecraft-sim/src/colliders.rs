@@ -236,6 +236,42 @@ pub(crate) fn bounding_radius(shape: &Shape) -> f64 {
     }
 }
 
+/// How far a collider's shape reaches from the centre of its own frame along the direction
+/// `d` of that frame (not necessarily unit), metres: the farthest of its corners' projections
+/// for what has corners, the ball's radius, and a cylinder's side and cap. Where its faces
+/// are, for hands to find (`gamecraft_sim::throw::Carry`).
+pub(crate) fn reach_along(shape: &Shape, d: gamecraft_math::DVec3) -> f64 {
+    let length = d.length();
+    if !(length.is_finite() && length > 1.0e-12) {
+        return 0.0;
+    }
+    let d = d / length;
+    let project = |points: &[[f64; 3]]| {
+        points
+            .iter()
+            .map(|p| (d.x * p[0] + d.y * p[1] + d.z * p[2]).abs())
+            .fold(0.0, f64::max)
+    };
+    let reach = match shape {
+        Shape::Cuboid { half } => d.x.abs() * half[0] + d.y.abs() * half[1] + d.z.abs() * half[2],
+        Shape::Ball { radius } => *radius,
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => d.y.abs() * *half_height + *radius * (d.x * d.x + d.z * d.z).sqrt(),
+        Shape::Convex { hull } => project(hull.points()),
+        Shape::Decomposed { hulls } => hulls
+            .iter()
+            .map(|hull| project(hull.points()))
+            .fold(0.0, f64::max),
+    };
+    if reach.is_finite() {
+        reach.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// The fixed colliders of a solid entity: its solid shape, else its solid model's boxes.
 /// `None` for anything that is not solid, for a character (it keeps the solids the characters
 /// meet) and for a body (its collider moves with it). `ground` is the height field the world

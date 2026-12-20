@@ -8,7 +8,7 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_sim::{Held, Sim, SimError};
+use gamecraft_sim::{Sim, SimError};
 use gamecraft_world::EntityId;
 use serde_json::{Map, Value, json};
 
@@ -28,22 +28,37 @@ pub(crate) const SPECS: &[Registration] = &[
     },
 ];
 
-/// What a character holds, as the answers and `sim.state` show it; `None` for empty hands.
-pub(crate) fn held_json(held: &Held) -> Value {
-    json!({
+/// What the character `who` holds, as the answers and `sim.state` show it; `None` for empty
+/// hands. `carry` says how it carries the body and where the simulation puts it, in the
+/// character's own frame (`gamecraft_sim::Carry`; `design/characters.md`, *Carrying a body*).
+pub(crate) fn held_value(sim: &Sim, who: EntityId) -> Option<Value> {
+    let held = sim.holding(who)?;
+    let mut value = json!({
         "body": held.body.0,
         "ticks": held.ticks,
         "charge": held.charge,
         "speed_mps": held.speed_mps,
         "direction": held.direction,
-    })
+    });
+    if let Some(carry) = sim.carry(who)
+        && let Value::Object(fields) = &mut value
+    {
+        fields.insert("carry".to_owned(), json!(carry));
+    }
+    Some(value)
 }
+
+/// The notation of what a character holds and how it carries it, for the specs.
+pub(crate) const HELD_DOC: &str = "{body, ticks, charge, speed_mps, direction, carry: {body, \
+    style: \"one_hand\" | \"two_hands\", point: [x, y, z], half: [x, y, z]}} (the body's \
+    centre in the character's own frame, x right, y up, z back, and how far it reaches along \
+    those axes, metres)";
 
 /// Puts what the character `id` holds in `fields` (`held`), only while it holds a body: every
 /// other report reads as it did before the mechanism existed.
 pub(crate) fn put_held(fields: &mut Map<String, Value>, sim: &Sim, id: EntityId) {
-    if let Some(held) = sim.holding(id) {
-        fields.insert("held".to_owned(), held_json(&held));
+    if let Some(held) = held_value(sim, id) {
+        fields.insert("held".to_owned(), held);
     }
 }
 
@@ -82,7 +97,7 @@ fn pick_up_spec() -> CommandSpec {
             )
             .required(),
         ],
-        "{by, body, held: {body, ticks, charge, speed_mps, direction}}",
+        &format!("{{by, body, held: {HELD_DOC}}}"),
         json!({"entity": "Crate", "by": "Scout"}),
     )
     .play()
@@ -100,7 +115,7 @@ fn pick_up(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
     sim.pick_up(by, Some(body)).map_err(refused)?;
     session.bump_view();
     let sim = running(session)?;
-    let held = sim.holding(by).map(|held| held_json(&held));
+    let held = held_value(sim, by);
     Ok(json!({"by": by.0, "body": body.0, "held": held}))
 }
 

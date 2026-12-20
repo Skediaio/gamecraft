@@ -390,8 +390,9 @@ pub use teams::{
     WEDGE_BACK_SHARE, WEDGE_SIDE_SHARE, WaitingFor, offsets,
 };
 pub use throw::{
-    ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
-    Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
+    ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, Carry, HOLD_AHEAD_M, HOLD_BELOW_EYE_M,
+    HOLD_LOWEST_M, Held, LET_GO_AHEAD_M, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after,
+    charge_ticks, direction, hand_point,
 };
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,

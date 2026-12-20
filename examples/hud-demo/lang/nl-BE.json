@@ -1,0 +1,14 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "hud_demo.scorecard": "Scorekaart",
+    "hud_demo.scorecard_title": "Scorekaart",
+    "hud_demo.scorecard_about": "Typ je roepnaam en hoeveel treffers er bijkomen, en duw dan op de knoppen: het commando van elke knop leest het veld erboven.",
+    "hud_demo.callsign": "Roepnaam",
+    "hud_demo.callsign_hint": "jouw roepnaam",
+    "hud_demo.remember": "Roepnaam onthouden",
+    "hud_demo.hits": "Treffers bijkomen",
+    "hud_demo.add": "Bij de score tellen"
+  }
+}

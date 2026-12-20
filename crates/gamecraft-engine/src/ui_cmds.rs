@@ -1489,6 +1489,12 @@ fn act_spec() -> CommandSpec {
          `for` (a character's id or name; left out, the character the window plays): in its \
          input record, `actions` on (`sim.input`), as a tap of the action's key is, which a \
          session of peers carries as every record does, and the window's next record turns off. \
+         `type` with `field` (a text field of the menu, as ui.state lists it) and `value` sets the \
+         field's whole text, as the window sends it for each character typed within the field's \
+         `max_chars`; `focus` with `field` makes the window's keys go to that field (a click on \
+         its row), and with no item leaves it (Enter, Escape), as any other operation does. The \
+         value is the session's, outside the world and the journal: ui.state shows it, and a \
+         `command` button reads it as `{\"bind\": \"field.<item>\"}`. Nothing is sent. \
          Each change is the command, answered under `sent`.",
         vec![
             param(
@@ -1497,7 +1503,7 @@ fn act_spec() -> CommandSpec {
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
                  drop, scroll, fold, split, split_count or split_cancel; on a menu resume, hud, \
                  language, text_size, palette, reduce_motion, rebind, cancel_rebind, scroll, \
-                 volume, quit, restart, open, command, back or press.",
+                 volume, quit, restart, open, command, back, press, type or focus.",
             )
             .required()
             .allowed(&[
@@ -1528,6 +1534,8 @@ fn act_spec() -> CommandSpec {
                 "command",
                 "back",
                 "press",
+                "type",
+                "focus",
             ]),
             param(
                 "item",
@@ -1650,6 +1658,20 @@ fn act_spec() -> CommandSpec {
                 T::Integer,
                 "For split: how many units to take off the stack `item`. Left out, the count \
                  entry opens for the stack (half of it), or confirms when it is open for it.",
+            ),
+            param(
+                "value",
+                T::String,
+                "For type: the text field `field`'s whole text, in one line (no control \
+                 character) and at most the field's `max_chars` characters, as ui.state gives \
+                 them. An empty string empties the field.",
+            ),
+            param(
+                "field",
+                T::String,
+                "For type and focus: a text field of the open menu, its id as ui.state lists \
+                 it (`item` is an entity of the world, an inventory screen's item). For focus, \
+                 left out leaves the field.",
             ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \

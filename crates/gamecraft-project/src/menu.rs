@@ -7,7 +7,9 @@
 //! refusal. An item is a `button` (its operation is the `ui.act` it sends: resume, quit, open
 //! another menu, any command with its params), a `choice` (a setting: a HUD profile, the
 //! language, the text size, the palette, reduced motion), a `slider` (the player's own volume
-//! of a bus), `bindings` (the key bindings of the controls), `text` (a key with arguments) or
+//! of a bus), `bindings` (the key bindings of the controls), `text` (a key with arguments),
+//! `field` (a text field a person types into and an agent sets, `ui.act` with `type`; a
+//! `command` button reads it as `{"bind": "field.<id>"}`; 2026-12-20) or
 //! `saves` (a row per saved game of the host's slots, each a click that loads it: `sim.load`
 //! with its slot, as a button's `command` sends `sim.save`; `docs/design/save.md`, 2026-12-06).
 //! A `score` is the score of a game's sides, a row a side: its name in its colour and its
@@ -74,6 +76,9 @@ pub const MAX_COLUMNS: usize = 4;
 pub const MAX_ITEMS: usize = 96;
 /// Most rows a `choice` lists, however much room there is (`max_rows`).
 pub const MAX_LIST_ROWS: usize = 64;
+/// Most characters a `field` item takes (`max_chars`), and what it takes when its file says
+/// neither (2026-12-20).
+pub const MAX_FIELD_CHARS: usize = 64;
 /// Largest gap before an item, in capitals (`space`).
 pub const MAX_SPACE: f64 = 8.0;
 /// The id of the built-in pause menu: what Escape opens.
@@ -214,6 +219,20 @@ pub enum Kind {
         /// Its words.
         text: Words,
     },
+    /// A text field (2026-12-20): a row a person types into and an agent sets (`ui.act` with
+    /// `type`), its value read by a `command` button of its screen (`{"bind": "field.<id>"}`
+    /// in a parameter). What was typed is the session's, never the file's: the file gives the
+    /// default.
+    Field {
+        /// Its words at the left of its row; `None`: the field takes the whole row.
+        label: Option<Words>,
+        /// Its value until something is typed: text in one line, at most `max_chars` characters.
+        value: String,
+        /// The most characters it takes, 1 to [`MAX_FIELD_CHARS`].
+        max_chars: usize,
+        /// Its words, dim, while its value is empty; `None`: none.
+        placeholder: Option<Words>,
+    },
     /// The saved games of the host's slots, a row each (the newest first), a click loading
     /// it: `sim.load` with its slot. With no saved game, one row that says so and does nothing.
     Saves {
@@ -268,6 +287,7 @@ impl Kind {
             Kind::Slider { .. } => "slider",
             Kind::Bindings { .. } => "bindings",
             Kind::Text { .. } => "text",
+            Kind::Field { .. } => "field",
             Kind::Saves { .. } => "saves",
             Kind::Score { .. } => "score",
         }
@@ -279,9 +299,11 @@ impl Kind {
         match self {
             Kind::Bindings { .. } | Kind::Saves { .. } => true,
             Kind::Choice { setting, .. } => setting.is_list(),
-            Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } | Kind::Score { .. } => {
-                false
-            }
+            Kind::Button { .. }
+            | Kind::Slider { .. }
+            | Kind::Text { .. }
+            | Kind::Field { .. }
+            | Kind::Score { .. } => false,
         }
     }
 }
@@ -323,6 +345,25 @@ impl Item {
             }
             Kind::Text { text } => {
                 map.insert("text".into(), text.to_value());
+            }
+            Kind::Field {
+                label,
+                value,
+                max_chars,
+                placeholder,
+            } => {
+                if let Some(label) = label {
+                    map.insert("label".into(), label.to_value());
+                }
+                if !value.is_empty() {
+                    map.insert("value".into(), json!(value));
+                }
+                if *max_chars != MAX_FIELD_CHARS {
+                    map.insert("max_chars".into(), json!(max_chars));
+                }
+                if let Some(placeholder) = placeholder {
+                    map.insert("placeholder".into(), placeholder.to_value());
+                }
             }
             Kind::Saves {
                 text,
@@ -702,6 +743,16 @@ impl Menu {
                 }
                 match &item.kind {
                     Kind::Button { text, .. } | Kind::Text { text } => add(text),
+                    Kind::Field {
+                        label, placeholder, ..
+                    } => {
+                        if let Some(words) = label {
+                            add(words);
+                        }
+                        if let Some(words) = placeholder {
+                            add(words);
+                        }
+                    }
                     Kind::Slider {
                         text: Some(text), ..
                     } => add(text),
@@ -863,6 +914,7 @@ impl Menu {
             pause: self.pause,
             texts: BTreeMap::new(),
             mixer: values.mixer.clone(),
+            focus: values.focus.clone(),
         }
     }
 
@@ -892,6 +944,8 @@ impl Menu {
             act: None,
             of: None,
             images: None,
+            max_chars: None,
+            placeholder: None,
         };
         match &item.kind {
             Kind::Button { text, act } => {
@@ -921,6 +975,33 @@ impl Menu {
                     points: None,
                     lit: None,
                     act: None,
+                }];
+            }
+            Kind::Field {
+                label,
+                value,
+                max_chars,
+                placeholder,
+            } => {
+                // A text field: its label as its words, its cap and its placeholder, and one
+                // row whose words are its value and whose click focuses it.
+                element.kind = ElementKind::Field;
+                element.text = label.as_ref().map(resolve).unwrap_or_default();
+                element.max_chars = Some(*max_chars);
+                element.placeholder = placeholder.as_ref().map(resolve);
+                element.rows = vec![ElementRow {
+                    id: item.id.clone(),
+                    text: values
+                        .fields
+                        .get(&item.id)
+                        .cloned()
+                        .unwrap_or_else(|| value.clone()),
+                    keys: Vec::new(),
+                    chosen: false,
+                    color: None,
+                    points: None,
+                    lit: None,
+                    act: Some(json!({"op": "focus", "field": item.id})),
                 }];
             }
             Kind::Saves {
@@ -1519,6 +1600,7 @@ fn parse_screen(
             ));
         }
     }
+    check_field_binds(at, path, &out, &foot)?;
     Ok(Screen {
         id,
         title,
@@ -1527,6 +1609,99 @@ fn parse_screen(
         card,
         tint,
     })
+}
+
+/// The prefix of a parameter of a `command` button that reads a text field of its screen:
+/// `field.<item>` is the value of the field `item` (2026-12-20). A menu's words bind a world
+/// variable's or a record's value the same way (`{"bind": "var.score"}`).
+pub const FIELD_BINDING: &str = "field.";
+
+/// The item a binding to a text field names (`field.name` gives `name`), `None` for another
+/// binding or for no plain item's id after the prefix.
+pub fn is_field_binding(name: &str) -> Option<&str> {
+    let item = name.strip_prefix(FIELD_BINDING)?;
+    is_plain_name(item).then_some(item)
+}
+
+/// Every `command` button of a screen whose parameters bind a text field
+/// (`{"bind": "field.<id>"}`) names a `field` item of that screen, in one of its columns or in
+/// its foot: the error names the button's parameter, the field it binds and the fields the
+/// screen has. A bind of another store (`var.<name>`) is the command's to read.
+fn check_field_binds(
+    at: &Where<'_>,
+    path: &str,
+    columns: &[Column],
+    foot: &Foot,
+) -> Result<(), ProjectError> {
+    let mut fields: Vec<&str> = Vec::new();
+    for item in columns
+        .iter()
+        .flat_map(|c| c.items.iter())
+        .chain(foot.items.iter())
+    {
+        if matches!(item.kind, Kind::Field { .. }) {
+            fields.push(item.id.as_str());
+        }
+    }
+    let mut buttons: Vec<(String, &Map<String, Value>)> = Vec::new();
+    for (c, column) in columns.iter().enumerate() {
+        for (i, item) in column.items.iter().enumerate() {
+            if let Kind::Button { act, .. } = &item.kind
+                && act.get("op").and_then(Value::as_str) == Some("command")
+                && let Some(Value::Object(params)) = act.get("params")
+            {
+                buttons.push((format!("{path}.columns[{c}].items[{i}]"), params));
+            }
+        }
+    }
+    for (i, item) in foot.items.iter().enumerate() {
+        if let Kind::Button { act, .. } = &item.kind
+            && act.get("op").and_then(Value::as_str) == Some("command")
+            && let Some(Value::Object(params)) = act.get("params")
+        {
+            buttons.push((format!("{path}.foot.items[{i}]"), params));
+        }
+    }
+    for (button, params) in buttons {
+        for (name, value) in params {
+            // A parameter that is a bind and nothing else (`{"bind": "..."}`).
+            let Some(bind) = value
+                .as_object()
+                .filter(|object| object.len() == 1)
+                .and_then(|object| object.get("bind"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if !bind.starts_with(FIELD_BINDING) {
+                continue;
+            }
+            let field_path = format!("{button}.act.params.{name}");
+            let Some(item) = is_field_binding(bind) else {
+                return Err(at.fail(
+                    &field_path,
+                    format!(
+                        "binds {bind:?}, which names no text field; it is \"{FIELD_BINDING}<item>\", \
+                         the id of a text field of this screen"
+                    ),
+                ));
+            };
+            if !fields.contains(&item) {
+                return Err(at.fail(
+                    &field_path,
+                    format!(
+                        "binds {bind:?}, which is not a text field of this screen; {}",
+                        if fields.is_empty() {
+                            "the screen has no text field".to_string()
+                        } else {
+                            format!("its text fields are {}", fields.join(", "))
+                        }
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads a screen's `tint`: `{"bind": "var.winner", "colors": {"Liese": [r, g, b]}, "else":
@@ -1710,7 +1885,7 @@ fn parse_item(
             path,
             format!(
                 "must be an object {{\"kind\": \"button\" | \"choice\" | \"slider\" | \"bindings\" \
-                 | \"text\" | \"saves\" | \"score\", ...}}, got {}",
+                 | \"text\" | \"field\" | \"saves\" | \"score\", ...}}, got {}",
                 shown(value)
             ),
         ));
@@ -1718,7 +1893,7 @@ fn parse_item(
     let kind = map.get("kind").and_then(Value::as_str).ok_or_else(|| {
         at.fail(
             &format!("{path}.kind"),
-            "is missing; it is button, choice, slider, bindings, text, saves or score",
+            "is missing; it is button, choice, slider, bindings, text, field, saves or score",
         )
     })?;
     let index = *items;
@@ -1742,6 +1917,16 @@ fn parse_item(
         "slider" => &["id", "kind", "bus", "text", "heading", "space"],
         "bindings" => &["id", "kind", "heading", "space", "bound_only"],
         "text" => &["id", "kind", "text", "heading", "space"],
+        "field" => &[
+            "id",
+            "kind",
+            "label",
+            "value",
+            "max_chars",
+            "placeholder",
+            "heading",
+            "space",
+        ],
         "saves" => &[
             "id", "kind", "heading", "space", "text", "max_rows", "min_rows",
         ],
@@ -1753,7 +1938,7 @@ fn parse_item(
                 &format!("{path}.kind"),
                 format!(
                     "{other:?} is not a kind of item; an item is a button, a choice, a slider, \
-                     the bindings, text, the saved games or a score"
+                     the bindings, text, a text field, the saved games or a score"
                 ),
             ));
         }
@@ -1929,6 +2114,58 @@ fn parse_item(
             let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
             item.kind = Kind::Text { text };
         }
+        "field" => {
+            // A text field: its label and its placeholder are words by key, its default is
+            // text in one line within its cap, and its cap is 1 to the most a field takes.
+            let label = match map.get("label") {
+                None => None,
+                Some(v) => Some(menu_words(at, &format!("{path}.label"), v)?),
+            };
+            let max_chars = match map.get("max_chars") {
+                None => MAX_FIELD_CHARS,
+                Some(v) => match v.as_u64() {
+                    Some(n) if (1..=MAX_FIELD_CHARS as u64).contains(&n) => n as usize,
+                    Some(n) => {
+                        return Err(at.fail(
+                            &format!("{path}.max_chars"),
+                            format!("is {n}; a text field takes 1 to {MAX_FIELD_CHARS} characters"),
+                        ));
+                    }
+                    None => {
+                        return Err(at.fail(
+                            &format!("{path}.max_chars"),
+                            format!(
+                                "must be a whole number from 1 to {MAX_FIELD_CHARS}, got {}",
+                                shown(v)
+                            ),
+                        ));
+                    }
+                },
+            };
+            let value = match map.get("value") {
+                None => String::new(),
+                Some(Value::String(text)) => {
+                    check_field_text(at, &format!("{path}.value"), text, max_chars)?;
+                    text.clone()
+                }
+                Some(other) => {
+                    return Err(at.fail(
+                        &format!("{path}.value"),
+                        format!("must be text, got {}", shown(other)),
+                    ));
+                }
+            };
+            let placeholder = match map.get("placeholder") {
+                None => None,
+                Some(v) => Some(menu_words(at, &format!("{path}.placeholder"), v)?),
+            };
+            item.kind = Kind::Field {
+                label,
+                value,
+                max_chars,
+                placeholder,
+            };
+        }
         "saves" => {
             // A row's words are by key, with the slot and the times as their arguments.
             let text = match map.get("text") {
@@ -2083,6 +2320,35 @@ fn parse_item(
     Ok(item)
 }
 
+/// The text of a text field, as a file gives its default: at most `max_chars` characters and
+/// no control character (text in one line); the error names the field.
+fn check_field_text(
+    at: &Where<'_>,
+    path: &str,
+    text: &str,
+    max_chars: usize,
+) -> Result<(), ProjectError> {
+    let chars = text.chars().count();
+    if chars > max_chars {
+        return Err(at.fail(
+            path,
+            format!(
+                "is {chars} characters; a text field takes at most {max_chars} (its max_chars)"
+            ),
+        ));
+    }
+    if let Some(c) = text.chars().find(|c| c.is_control()) {
+        return Err(at.fail(
+            path,
+            format!(
+                "has a control character (U+{:04X}); a text field takes text in one line",
+                c as u32
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain
 /// value, a world variable's (`{"bind": "var.score"}`) or a record's
 /// (`{"bind": "record.best_s"}`): a menu is not a character's, so it reads no binding of
@@ -2147,6 +2413,12 @@ pub struct Values {
     /// The saved games of the host's slots, newest first: what a `saves` item lists. A host's
     /// (`Host::menu_view` hands them over); empty from the engine alone.
     pub saves: Vec<SaveRow>,
+    /// What was typed into the text fields of the screen shown, by item id: the value in the
+    /// field's row in place of its default (2026-12-20). The session's, outside the world, the
+    /// hash and the journal; an item the screen has not is never read.
+    pub fields: BTreeMap<String, String>,
+    /// The text field the window's keys go to, while one is focused: its item id.
+    pub focus: Option<String>,
 }
 
 impl Values {
@@ -2262,6 +2534,8 @@ pub enum ElementKind {
     Saves,
     /// The score of a game's sides: a row a side, its points as marks.
     Score,
+    /// A text field: its value in one row, a click focuses it.
+    Field,
 }
 
 /// One row of an element as a menu shows it.
@@ -2323,6 +2597,13 @@ pub struct Element {
     /// The pack's images of a score's mark, the lit one and the dark one; `None` elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<[String; 2]>,
+    /// The most characters a text field takes (`max_chars`); `None` for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_chars: Option<usize>,
+    /// A text field's words, in the language in use, while its value is empty; `None` for every
+    /// other kind and for a field with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
 }
 
 /// What a menu's screen shows, worked out without pixels: the oracle of the renderer and of
@@ -2383,6 +2664,9 @@ pub struct MenuView {
     /// The sliders: the player's own volume of `master`, `music`, `effects` and `ui`, their
     /// names in the language in use.
     pub mixer: Vec<MixRow>,
+    /// The text field the window's keys go to, while one is focused: its item id in this
+    /// screen, drawn with a caret; `None` when none is (2026-12-20).
+    pub focus: Option<String>,
 }
 
 impl Element {
@@ -2392,9 +2676,11 @@ impl Element {
         match self.kind {
             ElementKind::Bindings | ElementKind::Saves => true,
             ElementKind::Choice => self.setting.is_some_and(Setting::is_list),
-            ElementKind::Button | ElementKind::Slider | ElementKind::Text | ElementKind::Score => {
-                false
-            }
+            ElementKind::Button
+            | ElementKind::Slider
+            | ElementKind::Text
+            | ElementKind::Score
+            | ElementKind::Field => false,
         }
     }
 }
@@ -2592,11 +2878,28 @@ pub enum MenuOp {
         /// The character: an id or a name.
         who: Option<Value>,
     },
+    /// Set the text of the text field `field` of the open screen (2026-12-20): the whole
+    /// value, as the window sends it for each character typed and an agent sends it for a
+    /// field. A control character is refused here; the field's own cap is the session's to
+    /// check, for it knows the screen. Nothing is sent: the value is the session's.
+    Type {
+        /// The field's id in the screen (`field`, never `item`: `ui.act`'s `item` is an entity).
+        field: String,
+        /// Its whole text, in one line.
+        value: String,
+    },
+    /// Type into the text field `field` of the open screen (a click on its row): the window's
+    /// keys go to it until Enter or Escape leaves it (`field` left out) or another row is
+    /// clicked. Nothing is sent.
+    Focus {
+        /// The field's id in the screen; `None`: leave the field.
+        field: Option<String>,
+    },
 }
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 16] = [
+    pub const OPS: [&'static str; 18] = [
         "resume",
         "hud",
         "language",
@@ -2613,6 +2916,8 @@ impl MenuOp {
         "command",
         "back",
         "press",
+        "type",
+        "focus",
     ];
 
     /// Whether `command` is a command's id as the registry names one: letters, digits, `.`
@@ -2671,6 +2976,16 @@ impl MenuOp {
                     && let Value::Object(map) = &mut act
                 {
                     map.insert("for".into(), who.clone());
+                }
+                act
+            }
+            MenuOp::Type { field, value } => json!({"op": "type", "field": field, "value": value}),
+            MenuOp::Focus { field } => {
+                let mut act = json!({"op": "focus"});
+                if let Some(field) = field
+                    && let Value::Object(map) = &mut act
+                {
+                    map.insert("field".into(), json!(field));
                 }
                 act
             }
@@ -2853,6 +3168,53 @@ impl MenuOp {
                 };
                 Ok(MenuOp::Press { action, who })
             }
+            "type" => {
+                let field = text("field")?;
+                if !is_plain_name(&field) {
+                    return Err(format!(
+                        "`field` is {field:?}; it is the id of a text field of the screen, as \
+                         ui.state lists it"
+                    ));
+                }
+                let value = match map.get("value") {
+                    Some(Value::String(value)) => value,
+                    Some(other) => {
+                        return Err(format!(
+                            "`value` is {other}; it is the field's whole text, in one line"
+                        ));
+                    }
+                    None => {
+                        return Err(
+                            "`value` (the field's whole text) is needed for the op \"type\""
+                                .to_string(),
+                        );
+                    }
+                };
+                if let Some(c) = value.chars().find(|c| c.is_control()) {
+                    return Err(format!(
+                        "`value` has a control character (U+{:04X}); a text field takes text in one \
+                         line",
+                        c as u32
+                    ));
+                }
+                Ok(MenuOp::Type {
+                    field,
+                    value: value.clone(),
+                })
+            }
+            "focus" => {
+                let field = match map.get("field") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) if is_plain_name(id) => Some(id.clone()),
+                    Some(other) => {
+                        return Err(format!(
+                            "`field` is {other}; it is the id of a text field of the screen, as \
+                             ui.state lists it, or null to leave the field"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Focus { field })
+            }
             other => Err(format!(
                 "`op` is {:?}; on a menu it is {}",
                 other.chars().take(40).collect::<String>(),
@@ -2923,6 +3285,8 @@ mod tests {
             restart: false,
             vars: BTreeMap::new(),
             saves: Vec::new(),
+            fields: BTreeMap::new(),
+            focus: None,
         }
     }
 
@@ -3862,10 +4226,18 @@ mod tests {
                 params: json!({}),
                 makes_move: true,
             },
+            MenuOp::Type {
+                field: "name".into(),
+                value: "Liese \u{1F342}".into(),
+            },
+            MenuOp::Focus {
+                field: Some("name".into()),
+            },
+            MenuOp::Focus { field: None },
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
-        assert_eq!(MenuOp::OPS.len(), 16);
+        assert_eq!(MenuOp::OPS.len(), 18);
         // A press: the action's name is checked as a declaration's is, the character is an id
         // or a name or the window's own.
         for (act, action, who) in [
@@ -4515,5 +4887,342 @@ mod tests {
                 "{why}"
             );
         }
+    }
+
+    // ---- a text field (2026-12-20) ---------------------------------------------------------------
+
+    /// A translator over a pack's own words.
+    struct Pack(BTreeMap<String, String>);
+    impl Translate for Pack {
+        fn text(&self, key: &str, _args: &[(&str, Value)]) -> String {
+            self.0.get(key).cloned().unwrap_or_else(|| key.to_string())
+        }
+    }
+
+    fn pack_words() -> Pack {
+        Pack(BTreeMap::from([
+            ("lobby.title".to_string(), "Lobby".to_string()),
+            ("lobby.name".to_string(), "Your name".to_string()),
+            ("lobby.name_hint".to_string(), "type a name".to_string()),
+            ("lobby.host".to_string(), "Host".to_string()),
+        ]))
+    }
+
+    /// A menu with a text field `name` (a label, a default, a cap and a placeholder), a field
+    /// without an id and a button whose command reads the first field's value.
+    fn lobby() -> Value {
+        json!({"gamecraft_menu": 1, "id": "lobby", "screens": [{
+            "id": "main", "title": {"key": "lobby.title"}, "columns": [{"items": [
+                {"kind": "field", "id": "name", "label": {"key": "lobby.name"}, "value": "Liese",
+                 "max_chars": 24, "placeholder": {"key": "lobby.name_hint"}},
+                {"kind": "field"},
+                {"kind": "button", "id": "host", "text": {"key": "lobby.host"},
+                 "act": {"op": "command", "command": "var.set",
+                         "params": {"name": "player", "value": {"bind": "field.name"}}}}
+            ]}], "foot": {"refusal": true, "items": []}
+        }]})
+    }
+
+    /// The field `name` of [`lobby`] with the fields of `patch` over it.
+    fn field(patch: Value) -> Value {
+        let mut item = json!({"kind": "field", "id": "name"});
+        for (name, value) in patch.as_object().unwrap() {
+            item[name] = value.clone();
+        }
+        let mut menu = lobby();
+        menu["screens"][0]["columns"][0]["items"][0] = item;
+        menu
+    }
+
+    /// A `field` item reads its label, its default, its cap and its placeholder, and is written
+    /// back as it read; an item without an id is `field<n>`, without a label, with an empty
+    /// value, the cap and no placeholder. Every word it names is a key of the language files.
+    #[test]
+    fn a_text_field_reads_its_fields_and_writes_them_back() {
+        let menu = parse(lobby()).unwrap();
+        let screen = menu.screen(None).unwrap();
+        let item = |id: &str| Menu::items(screen).find(|i| i.id == id).unwrap();
+        assert_eq!(item("name").kind.name(), "field");
+        assert!(!item("name").kind.is_list());
+        assert_eq!(
+            menu.to_json()["screens"][0]["columns"][0]["items"][0],
+            json!({"kind": "field", "id": "name", "label": {"key": "lobby.name"},
+                   "value": "Liese", "max_chars": 24,
+                   "placeholder": {"key": "lobby.name_hint"}})
+        );
+        assert_eq!(item("field1").id, "field1");
+        assert_eq!(
+            menu.to_json()["screens"][0]["columns"][0]["items"][1],
+            json!({"kind": "field", "id": "field1"})
+        );
+        assert_eq!(
+            menu.keys(),
+            BTreeSet::from([
+                "lobby.host".to_string(),
+                "lobby.name".to_string(),
+                "lobby.name_hint".to_string(),
+                "lobby.title".to_string(),
+            ])
+        );
+        assert_eq!(parse(menu.to_json()).unwrap(), menu);
+        // A label and a placeholder may be literal words too, as a button's may.
+        let plain = field(json!({"label": "Name", "placeholder": "yours"}));
+        assert_eq!(
+            parse(plain).unwrap().to_json()["screens"][0]["columns"][0]["items"][0]["label"],
+            json!("Name")
+        );
+    }
+
+    /// Every field of a text field that is wrong is refused naming its path and what it takes:
+    /// the cap (1 to [`MAX_FIELD_CHARS`], a whole number), the default (text, at most the cap,
+    /// no control character) and a label that binds a character's.
+    #[test]
+    fn every_bad_field_of_a_text_field_is_named_with_its_path() {
+        for (patch, path, expected) in [
+            (json!({"max_chars": 0}), "items[0].max_chars", "1 to 64"),
+            (json!({"max_chars": 65}), "items[0].max_chars", "1 to 64"),
+            (
+                json!({"max_chars": 2.5}),
+                "items[0].max_chars",
+                "a whole number from 1 to 64",
+            ),
+            (
+                json!({"max_chars": "24"}),
+                "items[0].max_chars",
+                "a whole number from 1 to 64",
+            ),
+            (
+                json!({"value": "x".repeat(65)}),
+                "items[0].value",
+                "at most 64",
+            ),
+            (
+                json!({"value": "ab", "max_chars": 1}),
+                "items[0].value",
+                "at most 1",
+            ),
+            (
+                json!({"value": "a\nb"}),
+                "items[0].value",
+                "control character",
+            ),
+            (json!({"value": 7}), "items[0].value", "must be text"),
+            (
+                json!({"label": {"key": "x", "args": {"a": {"bind": "stance"}}}}),
+                "items[0].label.args.a",
+                "a character's",
+            ),
+            (
+                json!({"other": 1}),
+                "items[0].other",
+                "is not a field of a field",
+            ),
+        ] {
+            let why = parse(field(patch.clone())).unwrap_err();
+            assert!(
+                why.contains(&format!("screens[0].columns[0].{path}")) && why.contains(expected),
+                "{patch}: {why}"
+            );
+        }
+        // A value at the cap, with a space and an emoji, is text.
+        assert!(parse(field(json!({"value": "x".repeat(64)}))).is_ok());
+        assert!(
+            parse(field(
+                json!({"value": "Lieselot van den Berghe \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"})
+            ))
+            .is_ok()
+        );
+    }
+
+    /// The `type` and `focus` ops read their fields, round to the same parameters, and a bad
+    /// one names the parameter: a value that is not text, empty of its item, over a control
+    /// character (by its code); an item that is not a plain name.
+    #[test]
+    fn the_type_and_focus_ops_read_their_fields_and_a_bad_one_names_it() {
+        let read = |v: Value| MenuOp::from_params(v.as_object().unwrap());
+        assert_eq!(
+            read(json!({"op": "type", "field": "name", "value": "Liese"}))
+                .unwrap()
+                .to_value(),
+            json!({"op": "type", "field": "name", "value": "Liese"})
+        );
+        assert_eq!(
+            read(json!({"op": "type", "field": "name", "value": ""}))
+                .unwrap()
+                .to_value(),
+            json!({"op": "type", "field": "name", "value": ""})
+        );
+        assert_eq!(
+            read(json!({"op": "focus", "field": "name"}))
+                .unwrap()
+                .to_value(),
+            json!({"op": "focus", "field": "name"})
+        );
+        assert_eq!(
+            read(json!({"op": "focus"})).unwrap().to_value(),
+            json!({"op": "focus"})
+        );
+        assert_eq!(
+            read(json!({"op": "focus", "field": null}))
+                .unwrap()
+                .to_value(),
+            json!({"op": "focus"})
+        );
+        for (act, named) in [
+            (json!({"op": "type", "field": "name"}), "`value`"),
+            (json!({"op": "type", "value": "x"}), "`field`"),
+            (
+                json!({"op": "type", "field": "a b", "value": "x"}),
+                "`field`",
+            ),
+            (json!({"op": "type", "field": 7, "value": "x"}), "`field`"),
+            (
+                json!({"op": "type", "field": "name", "value": 7}),
+                "`value`",
+            ),
+            (
+                json!({"op": "type", "field": "name", "value": "a\tb"}),
+                "`value`",
+            ),
+            (
+                json!({"op": "type", "field": "name", "value": "a\nb"}),
+                "`value`",
+            ),
+            (
+                json!({"op": "type", "field": "name", "value": "a\u{b}b"}),
+                "`value`",
+            ),
+            (json!({"op": "focus", "field": "a b"}), "`field`"),
+            (json!({"op": "focus", "field": 7}), "`field`"),
+        ] {
+            let why = read(act.clone()).unwrap_err();
+            assert!(why.contains(named), "{act}: {why}");
+        }
+        // A control character is named by its code, and text of any script is text.
+        let why = read(json!({"op": "type", "field": "name", "value": "a\u{b}b"})).unwrap_err();
+        assert!(why.contains("U+000B"), "{why}");
+        assert!(
+            read(json!({"op": "type", "field": "name", "value": "Lieselot \u{1F3F3}"})).is_ok()
+        );
+        assert_eq!(MenuOp::OPS.len(), 18);
+    }
+
+    /// A `command` button's parameter that binds a text field (`{"bind": "field.<id>"}`) is
+    /// checked when the menu is read: the field must be one of the screen's (its columns' or
+    /// its foot's), and the error names the parameter, the field and the fields there are.
+    #[test]
+    fn a_command_button_that_binds_a_text_field_is_checked_against_its_screen() {
+        assert!(parse(lobby()).is_ok(), "a field of the same screen");
+        let with_bind = |bind: &str| {
+            let mut menu = lobby();
+            menu["screens"][0]["columns"][0]["items"][2]["act"]["params"]["value"] =
+                json!({"bind": bind});
+            menu
+        };
+        for (bind, named) in [
+            ("field.nope", "its text fields are name, field1"),
+            ("field.host", "its text fields are name, field1"),
+            ("field.", "field.<item>"),
+        ] {
+            let why = parse(with_bind(bind)).unwrap_err();
+            assert!(
+                why.contains("screens[0].columns[0].items[2].act.params.value")
+                    && why.contains(&format!("{bind:?}"))
+                    && why.contains(named),
+                "{bind}: {why}"
+            );
+        }
+        // A button in the foot reads a column's field, and one in a column the foot's.
+        let mut cross = lobby();
+        cross["screens"][0]["foot"]["items"] = json!([
+            {"kind": "field", "id": "seat", "value": "1"},
+            {"kind": "button", "id": "go", "text": "Go",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "p", "value": {"bind": "field.name"}}}}
+        ]);
+        cross["screens"][0]["columns"][0]["items"][2]["act"]["params"]["value"] =
+            json!({"bind": "field.seat"});
+        assert!(parse(cross).is_ok());
+        // Another screen is another screen: its field is not this one's.
+        let mut other = lobby();
+        let with_field = other["screens"][0].clone();
+        other["screens"] = json!([
+            {"id": "two", "title": "T", "columns": [{"items": [
+                {"kind": "button", "id": "go", "text": "Go",
+                 "act": {"op": "command", "command": "var.set",
+                         "params": {"name": "p", "value": {"bind": "field.name"}}}}]}],
+             "foot": {"refusal": false, "items": []}},
+            with_field
+        ]);
+        let why = parse(other).unwrap_err();
+        assert!(
+            why.contains("screens[0].columns[0].items[0].act.params.value")
+                && why.contains("the screen has no text field"),
+            "{why}"
+        );
+        // A bind of another store is the command's to read, not the menu's to check.
+        assert!(parse(with_bind("var.score")).is_ok());
+    }
+
+    /// The view shows a text field as an element of kind `field`: its label as its words, its
+    /// cap and its placeholder, and one row whose words are its value and whose click focuses
+    /// it (`{op: "focus", item}`). What the session was given for the item stands in for the
+    /// default, and the view's `focus` is the item the window's keys go to; `ui.state` answers
+    /// both as JSON.
+    #[test]
+    fn the_view_shows_a_text_field_s_value_and_whether_it_is_focused() {
+        let menu = parse(lobby()).unwrap();
+        let screen = menu.screen(None).unwrap();
+        let element = |view: &MenuView, id: &str| {
+            view.element(id)
+                .unwrap_or_else(|| panic!("no element {id}"))
+                .clone()
+        };
+        let v = values();
+        let view = menu.view(screen, &v, None, &pack_words());
+        let name = element(&view, "name");
+        assert!(matches!(name.kind, ElementKind::Field) && !name.is_list());
+        assert_eq!(name.text, "Your name");
+        assert_eq!(name.max_chars, Some(24));
+        assert_eq!(name.placeholder.as_deref(), Some("type a name"));
+        assert_eq!(name.act, None);
+        assert_eq!(name.rows.len(), 1);
+        assert_eq!(name.rows[0].id, "name");
+        assert_eq!(name.rows[0].text, "Liese");
+        assert_eq!(
+            name.rows[0].act,
+            Some(json!({"op": "focus", "field": "name"}))
+        );
+        let bare = element(&view, "field1");
+        assert_eq!(bare.text, "");
+        assert_eq!(bare.max_chars, Some(MAX_FIELD_CHARS));
+        assert_eq!(bare.placeholder, None);
+        assert_eq!(bare.rows[0].text, "");
+        assert_eq!(view.focus, None);
+        // What was typed stands in for the default (the label stays); the focus is the item.
+        let mut v = v;
+        v.fields.insert("name".into(), "Senne".into());
+        v.fields.insert("gone".into(), "x".into());
+        v.focus = Some("name".into());
+        let view = menu.view(screen, &v, None, &pack_words());
+        let name = element(&view, "name");
+        assert_eq!(name.rows[0].text, "Senne");
+        assert_eq!(name.text, "Your name");
+        assert_eq!(element(&view, "field1").rows[0].text, "");
+        assert_eq!(view.focus.as_deref(), Some("name"));
+        // As `ui.state` answers it.
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            json["columns"][0][0],
+            json!({
+                "id": "name", "kind": "field", "text": "Your name",
+                "rows": [{"id": "name", "text": "Senne", "keys": [], "chosen": false,
+                           "act": {"op": "focus", "field": "name"}}],
+                "max_rows": 64, "min_rows": 1, "max_chars": 24, "placeholder": "type a name",
+                "setting": null, "bus": null, "heading": null, "value": null, "space": null,
+                "act": null
+            })
+        );
+        assert_eq!(json["focus"], json!("name"));
     }
 }

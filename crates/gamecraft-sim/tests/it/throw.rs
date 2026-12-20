@@ -123,8 +123,9 @@ fn a_press_takes_the_light_ball_in_front_of_the_character_where_it_meets_nothing
     assert_eq!(sim.holding(hero), None);
     assert_eq!(sim.reachable_body(hero), Some(ball));
     press(&mut sim, hero);
-    // The event, the holding, and the ball a chest height, 0.75 m ahead: the capsule's
-    // radius, the hand's reach and the ball's own.
+    // The event, the holding, and the ball at chest height, 0.60 m ahead: the capsule's
+    // radius, `HOLD_AHEAD_M` and the ball's own radius (where the arms hold it, since
+    // 2026-12-19; 0.75 m before).
     let events = kinds(&mut sim);
     assert!(
         events.contains(&EventKind::PickedUp {
@@ -137,7 +138,7 @@ fn a_press_takes_the_light_ball_in_front_of_the_character_where_it_meets_nothing
     assert_eq!(held.body, ball);
     assert_eq!((held.ticks, held.charge, held.speed_mps), (0, 0.0, 5.0));
     assert_eq!(sim.holder_of(ball), Some(hero));
-    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.75], 1e-9));
+    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.6], 1e-9));
     assert_eq!(sim.rigid_body(ball).unwrap().velocity_mps, [0.0; 3]);
     assert_ne!(
         sim.state_hash(),
@@ -147,7 +148,7 @@ fn a_press_takes_the_light_ball_in_front_of_the_character_where_it_meets_nothing
     // It stays there: not falling, though nothing is under it.
     for _ in 0..120 {
         sim.step(1);
-        assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.75], 1e-9));
+        assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.6], 1e-9));
         assert_eq!(sim.rigid_body(ball).unwrap().velocity_mps, [0.0; 3]);
     }
     // The character walks east and the ball goes along, in front of it.
@@ -165,7 +166,7 @@ fn a_press_takes_the_light_ball_in_front_of_the_character_where_it_meets_nothing
         let hero_at = pos(&sim, hero);
         let ball_at = centre(&sim, ball, 0.2);
         assert!(
-            (ball_at[0] - hero_at[0] - 0.75).abs() < 0.05
+            (ball_at[0] - hero_at[0] - 0.6).abs() < 0.05
                 && (ball_at[1] - 1.25).abs() < 1e-9
                 && (ball_at[2] - hero_at[2]).abs() < 0.02,
             "{hero_at:?} {ball_at:?}"
@@ -291,7 +292,7 @@ fn a_thrown_ball_lands_where_the_arc_says_and_the_arc_starts_in_the_hands() {
     .unwrap();
     sim.step(60);
     let points = sim.throw_arc(hero).unwrap();
-    let from = [0.0, 1.25, -0.75];
+    let from = [0.0, 1.25, -0.6];
     assert!(close(points[0], from, 1e-9));
     assert!(points.len() > 10);
     let end = *points.last().unwrap();
@@ -431,7 +432,7 @@ fn nothing_in_reach_does_nothing_and_a_second_press_puts_the_body_down() {
     );
     assert_eq!(sim.holding(hero), None);
     // Still in front, a tick of falling lower.
-    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.75], 0.01));
+    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.6], 0.01));
     for _ in 0..60 {
         sim.step(1);
     }
@@ -463,7 +464,7 @@ fn a_command_on_a_held_body_is_refused_and_a_command_that_changes_it_frees_it() 
         }));
     sim.replace_world(world).unwrap();
     assert_eq!(sim.holding(hero).unwrap().body, ball);
-    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.75], 1e-9));
+    assert!(close(centre(&sim, ball, 0.2), [0.0, 1.25, -0.6], 1e-9));
     // A change that moves the ball frees it where the world puts it.
     let mut world = sim.world().clone();
     world.entity_mut(ball).unwrap().position = [3.0, 0.0, 3.0];
@@ -550,7 +551,7 @@ fn body_throw_and_body_put_down_are_the_commands() {
     let thrown: Thrown = sim.throw_body(ball, Some(0.25)).unwrap();
     assert_eq!((thrown.who, thrown.body), (hero, ball));
     assert!((thrown.speed_mps - 8.25).abs() < 1e-9, "{thrown:?}");
-    assert!(close(thrown.from, [0.0, 1.25, -0.75], 1e-9));
+    assert!(close(thrown.from, [0.0, 1.25, -0.6], 1e-9));
     assert_eq!(sim.holding(hero), None);
     // A full throw by default.
     assert!(sim.pick_up(hero, Some(ball)).unwrap());
