@@ -367,7 +367,9 @@ mod session {
         /// The link says the hello itself as soon as the relay's card came ([`Transport::greet`]):
         /// reading the card then only checks it.
         greeted: bool,
-        /// The peers the welcome said were present.
+        /// The peers the welcome said were present, for the whole session
+        /// (`present_at_welcome` of `net.state`): whoever leaves later does not change
+        /// what the relay's card said at the welcome.
         present: Vec<u8>,
         /// The records of the late join so far, and the tick the next chunk must start at.
         log: Vec<TickInputs>,
@@ -873,7 +875,8 @@ mod session {
                     ) =>
                 {
                     let _ = session.rollback_peer_left(usize::from(seat));
-                    self.present.retain(|present| *present != seat);
+                    // `present` stays what the welcome said: the leaving is this event and
+                    // the session's `rollback_peer_left`, not a rewriting of the card.
                     events.push(PeerEvent::Left { seat });
                 }
                 Message::Snapshot { seat } if self.phase == Phase::Running => {
@@ -1228,5 +1231,65 @@ mod tests {
             "{events:?}"
         );
         assert!(fake.borrow().closed, "the connection is closed");
+    }
+    /// `present_at_welcome` is what the welcome said, for the whole session: a peer that
+    /// leaves later is an event and a `rollback_peer_left`, not a rewriting of the card.
+    #[test]
+    fn a_peer_that_left_later_stays_in_who_was_present_at_the_welcome() {
+        let world = two_characters();
+        let settings = RollbackSettings::default();
+        let fingerprint = crate::identity::fingerprint(&world);
+        let mut host = Session::new(world.clone());
+        host.run("sim.start", &Value::Null).unwrap();
+        host.join_rollback(settings, 1, None).unwrap();
+        let (link, fake) = FakeLink::new(false);
+        let mut peer = session::PeerSession::over(
+            Box::new(link),
+            "ws://127.0.0.1:1/",
+            settings,
+            1,
+            None,
+            "page",
+            &world,
+        )
+        .expect("a peer's end");
+        fake.borrow_mut().card(fingerprint);
+        assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+        assert_eq!(peer.phase(), &session::Phase::Helloed);
+        let welcome = Message::Welcome {
+            seat: 1,
+            peers: 2,
+            input_delay_ticks: 2,
+            others: vec![crate::relay::Other {
+                seat: 0,
+                entities: None,
+            }],
+            late: false,
+        }
+        .encode()
+        .expect("the welcome is written");
+        fake.borrow_mut().inbox.push_back(welcome);
+        assert_eq!(
+            peer.before_tick(2, &mut host),
+            vec![session::PeerEvent::Welcomed {
+                seat: 1,
+                late: false
+            }],
+            "welcomed beside peer 0"
+        );
+        let left = Message::Left { seat: 0 }
+            .encode()
+            .expect("the leaving is written");
+        fake.borrow_mut().inbox.push_back(left);
+        let events = peer.before_tick(3, &mut host);
+        assert!(
+            events.contains(&session::PeerEvent::Left { seat: 0 }),
+            "the other peer left: {events:?}"
+        );
+        assert_eq!(
+            peer.link_json()["relay"]["present_at_welcome"],
+            Value::Array(vec![Value::from(0)]),
+            "the welcome said peer 0 was there"
+        );
     }
 }
