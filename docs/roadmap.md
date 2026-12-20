@@ -1559,7 +1559,10 @@ of the wrist's twist; a body narrower than 8 cm on each side is held from under 
 lower edge. Until then the wrists rested on the near face with the forearms straight, which
 read as pushing. The hand point and every hash stay as they were; the bottom of a narrow
 body taller than 16 cm is beyond a straight arm at the hand point's height, which is left to
-the hold point.
+the hold point. batch23 (2026-12-20) merged the carry pose and its grip with the text field of
+data menus (M10): the hold point and the let-go point stay apart (`decisions.md`), and Kindle
+Isle's round is the same tick for tick (its lantern hangs 0.26 m nearer while it is carried, in
+both hands by the default rule, and its end hash does not move).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
 feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and
@@ -2274,9 +2277,10 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   The widgets are painted with egui (the layer in `gamecraft-render/src/ui.rs` the inventory
   screen reuses); the screen effects are renderer passes, `desaturate` and `blur` approximated.
   Two generic example profiles in `examples/hud-demo`. The window's text input is a menu item
-  since 2026-12-20: a `field` of a data menu, typed into in the window and set by `ui.act` with
-  `type`, read by a `command` button (`{"bind": "field.<id>"}`); `design/ui.md`, *A text field*,
-  and `examples/hud-demo`'s score card (`menus/scorecard.json`) shows it.
+  since 2026-12-20 (merged in batch23): a `field` of a data menu, typed into in the window and
+  set by `ui.act` with `type`, read by a `command` button (`{"bind": "field.<id>"}`);
+  `design/ui.md`, *A text field*, and `examples/hud-demo`'s score card (`menus/scorecard.json`)
+  shows it.
 - ~~**Slice 5, the inventory screen**~~: done 2026-12-03 (`design/ui.md`). Two panes, the own
   container tree and the other (an opened container, else the ground within reach); `ui.open`,
   `ui.close`, `ui.state` (the oracle) and `ui.act` (the screen's operations as a command),
