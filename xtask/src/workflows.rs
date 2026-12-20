@@ -1,8 +1,9 @@
 //! What CI must keep true of the workflow files in `.github/workflows`, read as text (xtask has
 //! no YAML parser, and the files are small and written by hand): GitHub runs only the light jobs
 //! on a pull request and nothing on a push, the matrix of the picture shards is the shard count
-//! of `gpu_tests`, a release publishes only after its gate passed, and nothing cancels a run of
-//! the gate the release pipeline calls.
+//! of `gpu_tests`, a release publishes only after its gate passed, nothing cancels a run of
+//! the gate the release pipeline calls, and a job that tests the window on its own builds the
+//! command line its relay tests start.
 
 use crate::gpu_tests::SHARD_COUNT;
 
@@ -425,4 +426,80 @@ fn a_pull_request_cancels_the_run_before_it_and_never_a_release() {
     assert!(block_of(CI, 4, "concurrency").is_none());
     // The release workflow itself has no group: nothing cancels a release run.
     assert!(!RELEASE.contains("\nconcurrency:"));
+}
+
+/// The step that builds the command line for the window's tests: `kindle_isle_peers` and
+/// `relay_page` (`apps/gamecraft/tests`) start `gamecraft-cli` beside the window's own binary.
+/// `cargo test --workspace` builds it for the command line's own tests; a job that tests the
+/// window on its own does not, so each builds it first, in the same debug profile and with the
+/// lock as it is. The release of showcase.42 failed its gate's `native-audio` job on this
+/// (`.../target/debug/gamecraft-cli is not there: build the command line first`).
+const CLI_BUILD: &str = "cargo build --locked -p gamecraft-cli";
+
+/// The command line's build in `job` and where it stands against the line `after`: the build is
+/// in the job and comes before it.
+fn builds_the_cli_before(job: &str, job_name: &str, after: &str) {
+    let Some(build_at) = job.find(CLI_BUILD) else {
+        panic!(
+            "ci.yml: {job_name} does not build the command line (`{CLI_BUILD}`) before `{after}`:\n{job}"
+        );
+    };
+    let Some(after_at) = job.find(after) else {
+        panic!("ci.yml: {job_name} does not run `{after}`:\n{job}");
+    };
+    assert!(
+        build_at < after_at,
+        "ci.yml: {job_name} runs `{after}` before it builds the command line:\n{job}"
+    );
+}
+
+/// Every job that may test the window on its own builds the command line first (showcase.42's
+/// release gate, 2026-12-20): `native-audio`, always, and `quick-tests` when the window is
+/// among the crates the pull request changes (its list is one `-p <crate>` a changed crate, each
+/// followed by a space, so `-p gamecraft ` names the window and never `gamecraft-cli`). No
+/// other job names the window's tests without the workspace, and the release workflow tests
+/// nothing: a job that would is added here.
+#[test]
+fn a_job_that_tests_the_window_on_its_own_builds_the_command_line_first() {
+    builds_the_cli_before(
+        block(CI, 2, "native-audio"),
+        "native-audio",
+        "cargo test -p gamecraft --features native-audio",
+    );
+    let quick = block(CI, 2, "quick-tests");
+    let step = concat!(
+        "- name: The command line the window's relay tests start\n",
+        "        if: contains(steps.crates.outputs.pkgs, '-p gamecraft ')\n",
+        "        run: cargo build --locked -p gamecraft-cli\n"
+    );
+    assert!(
+        quick.contains(step),
+        "ci.yml: quick-tests lacks the step that builds the command line when the window is among \
+         the changed crates:\n{quick}"
+    );
+    // The list that step reads: every changed crate as `-p <crate>`, a space after each.
+    assert!(
+        quick.contains("sed 's/^/-p /' | tr '\\n' ' '"),
+        "ci.yml: the changed crates are no longer listed as `-p <crate>`, a space after each:\n{quick}"
+    );
+    builds_the_cli_before(
+        quick,
+        "quick-tests",
+        "cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}",
+    );
+    // The window's tests alone are named once, by `native-audio`; nowhere else.
+    assert_eq!(
+        CI.matches("cargo test -p gamecraft ").count(),
+        1,
+        "ci.yml: another job runs `cargo test -p gamecraft` alone: give it the command line's \
+         build first, and say so in this test"
+    );
+    assert!(
+        !RELEASE.contains("cargo test"),
+        "release.yml runs tests: {}",
+        RELEASE
+            .lines()
+            .find(|line| line.contains("cargo test"))
+            .unwrap_or("")
+    );
 }
