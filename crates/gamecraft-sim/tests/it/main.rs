@@ -86,6 +86,7 @@ mod settings_and_care;
 mod sides;
 mod sight_water;
 mod soft_ground;
+mod soil_collider;
 mod solids;
 mod sound;
 mod spall;

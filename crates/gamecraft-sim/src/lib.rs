@@ -3833,6 +3833,13 @@ impl Sim {
         self.cover_weighs
     }
 
+    /// How many height samples the terrain collider was built from since the simulation was
+    /// made ([`physics::Physics::terrain_samples_built`]): the whole field each time a change
+    /// of the ground made it again.
+    pub fn terrain_samples_built(&self) -> u64 {
+        self.physics.terrain_samples_built()
+    }
+
     /// The physics' work of every tick since the start, summed tick by tick
     /// ([`physics::Work`]): the work of a run, for a test that divides by its ticks, as
     /// [`Sim::solid_tests`] is read. The awake bodies it counts are body-steps: 1,000 awake
