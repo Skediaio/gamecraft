@@ -87,6 +87,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "scatter",
             "road-flatten",
             "road-junctions",
+            "soil-moved",
             "navigation",
             "walk-the-mesh",
             "held-back",
@@ -4063,4 +4064,107 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The native checkpoints of `soil-moved`, pinned on 2026-12-20: the ground after a trench,
+/// a heap of clay and a wagon's load were moved, the answers of the soil queries, the
+/// document and the document read back, the ground built in one go, and two crates that come
+/// to rest on the heap and in the trench in two sessions. `cargo xtask wasm-hash` and CI's
+/// `wasm-hash` job compare them with wasm. (A test that finds other values prints the pins to
+/// paste here.)
+const SOIL_MOVED_HASHES: [&str; 22] = [
+    "4c0cabbc9ea08fef",
+    "243c93fa07096818",
+    "0c858222f49a9799",
+    "44796d40c1b58d2d",
+    "3bf3f5960be9e1aa",
+    "ac71294b03fae942",
+    "737a2d3d3dab0ea7",
+    "4455ce8ae7383fe2",
+    "dc7d529de7beccfc",
+    "1ff7b6bf106d74e7",
+    "1ff7b6bf106d74e7",
+    "4c0cabbc9ea08fef",
+    "59ed7d21005f60fc",
+    "3d80da82745a948a",
+    "e4acdcb414daf26c",
+    "9ceb1feee0cfec9e",
+    "78354673939a59f3",
+    "59ed7d21005f60fc",
+    "3d80da82745a948a",
+    "e4acdcb414daf26c",
+    "9ceb1feee0cfec9e",
+    "78354673939a59f3",
+];
+
+/// The soil scenario (`soil-moved`) hashes the ground after the edits, `height_at` round
+/// what moved, seven answers, the document, the document read back and the whole build; then
+/// every second of two sessions for three seconds and where their crates lie.
+#[test]
+fn the_soil_scenario_hashes_the_moved_ground_the_answers_the_document_and_the_crates() {
+    let o = outcome("soil-moved");
+    let mut all = labels(&o);
+    assert_eq!(
+        all.split_off(12),
+        [
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crates on the heap and in the trench, tick 180",
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "crates from the saved document, tick 180",
+        ],
+        "{all:?}"
+    );
+    assert_eq!(
+        all,
+        [
+            "ground after the edits",
+            "height_at round the trench and the heaps",
+            "query.soil {\"x\":8,\"z\":-10}",
+            "query.soil {\"x\":4,\"z\":-10}",
+            "query.soil {\"x\":-30,\"z\":20}",
+            "query.soil {\"x\":40,\"z\":40}",
+            "query.soil {\"x\":60,\"z\":60}",
+            "query.ground_height {\"x\":-30,\"z\":20}",
+            "soil.inspect {}",
+            "document",
+            "document read back",
+            "ground built in one go",
+        ],
+        "{all:?}"
+    );
+    // Ground rebuilt edit by edit, and built in one go from the saved document: the same
+    // bits; a document read from its text is written the same; the two sessions play the
+    // same and their crates lie alike (the scenario says so, or it would have been an
+    // error, as it says that they rest on the moved ground).
+    assert_eq!(
+        o.hashes[0].1, o.hashes[11].1,
+        "a rebuild in place is not the whole build"
+    );
+    assert_eq!(
+        o.hashes[9].1, o.hashes[10].1,
+        "the document read back differs"
+    );
+    for tick in 0..4 {
+        assert_eq!(
+            o.hashes[12 + tick].1,
+            o.hashes[17 + tick].1,
+            "the two sessions part at tick {}",
+            60 * tick
+        );
+    }
+    assert_eq!(o.hashes[16].1, o.hashes[21].1, "the crates stand apart");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    if got != SOIL_MOVED_HASHES || SOIL_MOVED_HASHES[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
 }

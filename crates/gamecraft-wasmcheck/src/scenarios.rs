@@ -918,6 +918,208 @@ pub fn road_junctions(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Ground a tool moved (`docs/design/soil.md`): a trench cut out of flat ground, a heap of
+/// clay poured at a point and settled to its angle of repose, a wagon filled from one cut and
+/// emptied over a disc, with the firm ground under the painted `grass` digging up `topsoil`.
+/// The whole ground is hashed as it stands after the edits and as the saved document builds
+/// it in one go (the two must be the same bits), with the answers of the soil queries at
+/// points in and round the trench and the heaps; then a crate dropped on the heap and one
+/// into the trench play three seconds in both sessions.
+pub fn soil_moved(hashes: &mut Hashes) -> Result<(), String> {
+    /// The whole ground of `session`'s document, and `height_at` in and round what moved.
+    fn ground(session: &Session) -> Result<[u64; 2], String> {
+        let field = session
+            .document_heights()
+            .ok_or_else(|| "the world has no ground".to_owned())?;
+        let mut all = StateHasher::new();
+        for v in field.heights() {
+            all.write_f32(*v);
+        }
+        let mut points = StateHasher::new();
+        for x in [-32.0, -30.0, -28.0, 0.0, 4.0, 8.0, 12.0, 36.0, 40.0, 44.0] {
+            for z in [18.0, 20.0, 22.0, -14.0, -10.0, -6.0, 2.0, 36.0, 40.0, 44.0] {
+                let g = field
+                    .height_at(x, z)
+                    .ok_or_else(|| format!("no ground at [{x}, {z}]"))?;
+                points.write_f64(g);
+            }
+        }
+        Ok([all.finish(), points.finish()])
+    }
+
+    /// Where the two crates lie, six numbers: the one on the heap, the one in the trench.
+    fn crates(play: &Play<'_>) -> Result<[f64; 6], String> {
+        let mut out = [f64::NAN; 6];
+        let sim = play
+            .session
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        for (slot, name) in out
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(["OnHeap", "InTrench"])
+        {
+            let at = sim
+                .world()
+                .entities()
+                .find(|e| e.name == name)
+                .map(|e| e.position)
+                .ok_or_else(|| format!("{name} is gone"))?;
+            slot.copy_from_slice(at.get(0..3).ok_or("a position has three numbers")?);
+        }
+        Ok(out)
+    }
+
+    /// Plays `world` for three seconds: the tick and state hash at the end, and where the
+    /// crates lie, hashed under `label`.
+    fn play_crates(
+        world: World,
+        hashes: &mut Hashes,
+        label: &str,
+    ) -> Result<((u64, u64), [f64; 6]), String> {
+        let mut play = Play::start(world, hashes)?;
+        play.step(180)?;
+        let state = play.state()?;
+        let at = crates(&play)?;
+        let mut lies = StateHasher::new();
+        for v in at {
+            lies.write_f64(v);
+        }
+        hashes.push((label.to_owned(), hex(lies.finish())));
+        Ok((state, at))
+    }
+
+    let mut session = Session::new(World::new("soil", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 0}),
+    )?;
+    run(
+        &mut session,
+        "terrain.layers",
+        &json!({"layers": [{"name": "grass", "color": [0.1, 0.3, 0.05]},
+                           {"name": "sand", "color": [0.8, 0.7, 0.5]}]}),
+    )?;
+    run(
+        &mut session,
+        "soil.define",
+        &json!({"name": "topsoil", "layer": "grass", "repose_deg": 40}),
+    )?;
+    run(
+        &mut session,
+        "soil.take",
+        &json!({"at": [8, -10], "radius_m": 4, "depth_m": 0.5}),
+    )?;
+    run(
+        &mut session,
+        "soil.put",
+        &json!({"at": [-30, 20], "volume_m3": 16, "soil": "clay"}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wagon", "position": [0, 0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [4, 1.5, 2]}]}),
+    )?;
+    run(
+        &mut session,
+        "soil.take",
+        &json!({"at": [0, 0], "radius_m": 2, "depth_m": 1, "into": "Wagon"}),
+    )?;
+    run(
+        &mut session,
+        "soil.put",
+        &json!({"at": [40, 40], "volume_m3": 20, "from": "Wagon", "spread_m": 3}),
+    )?;
+    let [edited, points] = ground(&session)?;
+    hashes.push(("ground after the edits".to_owned(), hex(edited)));
+    hashes.push((
+        "height_at round the trench and the heaps".to_owned(),
+        hex(points),
+    ));
+    for (command, params) in [
+        ("query.soil", json!({"x": 8, "z": -10})),
+        ("query.soil", json!({"x": 4, "z": -10})),
+        ("query.soil", json!({"x": -30, "z": 20})),
+        ("query.soil", json!({"x": 40, "z": 40})),
+        ("query.soil", json!({"x": 60, "z": 60})),
+        ("query.ground_height", json!({"x": -30, "z": 20})),
+        ("soil.inspect", json!({})),
+    ] {
+        let answer = run(&mut session, command, &params)?;
+        hashes.push((
+            format!("{command} {}", params),
+            hash_text(&answer.to_string()),
+        ));
+    }
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    hashes.push(("document".to_owned(), hash_text(&text)));
+    let again = World::from_json(&text)
+        .map_err(|e| format!("the document does not load: {e}"))?
+        .to_json()
+        .map_err(|e| format!("the document read back does not serialise: {e}"))?;
+    hashes.push(("document read back".to_owned(), hash_text(&again)));
+    let [whole, _] = ground(&Session::new(
+        World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+    ))?;
+    hashes.push(("ground built in one go".to_owned(), hex(whole)));
+    // A crate dropped on the clay heap from 3 m up, and one into the trench. They come to
+    // rest on the heap and on the bottom of the trench, the same from the edited session and
+    // from the saved document.
+    for (name, at) in [
+        ("OnHeap", [-30.0, 3.5, 20.0]),
+        ("InTrench", [8.0, 3.5, -10.0]),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": at, "components": [
+                {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+                {"type": "body", "mass_kg": 50}
+            ]}),
+        )?;
+    }
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    let ((ta, ha), pa) = play_crates(
+        session.document().clone(),
+        hashes,
+        "crates on the heap and in the trench, tick 180",
+    )?;
+    let ((tb, hb), pb) = play_crates(
+        World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+        hashes,
+        "crates from the saved document, tick 180",
+    )?;
+    if (ta, ha) != (tb, hb) {
+        return Err(format!(
+            "the two sessions part: tick {ta} hash {ha:x} against tick {tb} hash {hb:x}"
+        ));
+    }
+    if pa != pb {
+        return Err("the crates stand apart".to_owned());
+    }
+    // The heap of 16 m3 of clay stands over a metre at its top (a cone of it would be
+    // 1.81 m), the trench is half a metre deep: the crates' centres rest at least 0.9 m up
+    // and at the bottom's level.
+    if ta != 180
+        || pa.get(1).copied().unwrap_or(f64::NAN) < 0.9
+        || pa.get(4).copied().unwrap_or(f64::NAN) > 0.05
+    {
+        return Err(format!(
+            "the crates did not come to rest on the moved ground: tick {ta}, {pa:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The navigation mesh of a small built world (`docs/design/navigation.md`): flat ground with
 /// a wall, stairs, a platform and deep water; every tile's hash, then the answers of two
 /// paths, one of them for another agent. The tiles are integers from the ground up, so their
