@@ -23,14 +23,24 @@
 //!   that side), an engine gives no torque (the throttle is not read: it coasts), and a tank
 //!   leaks `leak_l_per_s` of its `capacity_l`; at 0 litres the engine gives no torque as well.
 //!   `vehicle.repair` mends.
+//! - **Wear (2026-12-20).** A zone that still has health may already have lost something: an
+//!   engine gives the share of its torque that its `torque_at_health` curve leaves it (the
+//!   weakest of its engine zones sets it), and the tyre of a zone below its `puncture_below`
+//!   share of health loses `leak_kpa_per_s` of air a second, its spring following, until at no
+//!   air it is flat as a zone at no health is ([`VehicleDamage::step`],
+//!   [`VehicleDamage::engine_power`]).
+//!   What a run leaves of the zones is written into the document when a session keeps it, and
+//!   read back from it ([`VehicleDamage::document`]).
 //!
 //! Every number here is finite or the round stops: a card that is not a number, a normal that is
 //! not one or a speed that is not one give a round that does not go through. A round meets at
 //! most [`crate::penetrate::MAX_SURFACES_PER_SUBSTEP`] faces in a substep, as it meets surfaces.
 
 use gamecraft_math::{Orientation, Rng, StateHasher};
-use gamecraft_world::limits::{ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL};
-use gamecraft_world::{Entity, EntityId, Penetration, VehicleZone, World};
+use gamecraft_world::limits::{
+    TYRE_PRESSURE_DEFAULT_KPA, ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL,
+};
+use gamecraft_world::{Entity, EntityId, Penetration, TorqueAtHealth, VehicleZone, Wheel, World};
 
 use crate::combat::{Field, Projectile};
 use crate::events::{EventKind, VehicleOutcome};
@@ -64,6 +74,18 @@ pub const SAME_M: f64 = 1e-9;
 /// The label of the stream that turns a round through armour (forked from the world seed).
 pub const LABEL_ARMOUR: u64 = 0xA4D0_0004_A4D0_0004;
 
+/// A tyre's puncture: below what health its zone's tyre loses air, and how fast
+/// (`docs/design/physics.md`, *Vehicle damage*).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Puncture {
+    /// Below this share of the zone's whole health the tyre loses air, 0 to 1.
+    pub below: f64,
+    /// How fast it loses it, kilopascals per second.
+    pub kpa_per_s: f64,
+    /// The pressure of the wheel's own tyre, kilopascals: what a repair inflates it to.
+    pub whole_pressure_kpa: f64,
+}
+
 /// A zone's card for the simulation: what does not change while it is hurt
 /// ([`crate::physics::VehicleSpec::zones`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -77,33 +99,59 @@ pub struct ZoneCard {
     pub hollow: bool,
     /// Its health whole.
     pub health: f64,
+    /// The health the document gives it now: whole, less what a kept run left
+    /// ([`gamecraft_world::VehicleZone::health_left`]).
+    pub health_now: f64,
     /// How much fuel its tank holds, litres; `None` where it is no tank.
     pub capacity_l: Option<f64>,
+    /// The litres its tank has as the document gives them: a kept run's, else full; `None`
+    /// where it is no tank.
+    pub fuel_now: Option<f64>,
     /// How fast its tank leaks at no health, litres per second.
     pub leak_l_per_s: f64,
     /// The wheel it is the tyre of, by its place in the vehicle's wheels; `None` for a box.
     pub wheel: Option<usize>,
+    /// How the torque of an engine falls with its health, where the zone's data gives the
+    /// curve.
+    pub torque: Option<TorqueAtHealth>,
+    /// Its tyre's puncture, where the zone's data gives a leak.
+    pub puncture: Option<Puncture>,
+    /// The pressure of its tyre as the document gives it now, kilopascals: a kept run's.
+    pub pressure_now: Option<f64>,
 }
 
 impl ZoneCard {
-    /// The card of the zone `zone` of the component.
-    pub fn of(zone: &VehicleZone) -> ZoneCard {
+    /// The card of the zone `zone` of the component; `wheel` is the wheel whose tyre it is,
+    /// where it is one (the pressure a repair inflates it to is that wheel's own).
+    pub fn of(zone: &VehicleZone, wheel: Option<&Wheel>) -> ZoneCard {
+        let whole_pressure_kpa = wheel
+            .and_then(|wheel| wheel.tyre_pressure_kpa)
+            .unwrap_or(TYRE_PRESSURE_DEFAULT_KPA);
+        let tank = zone.is_part(ZONE_PART_FUEL);
         ZoneCard {
             name: zone.name.clone(),
             hollow: zone.is_part(ZONE_PART_CREW),
             part: zone.part.clone(),
             health: zone.health,
-            capacity_l: if zone.is_part(ZONE_PART_FUEL) {
-                zone.capacity_l
-            } else {
-                None
+            health_now: zone.health_left(),
+            capacity_l: if tank { zone.capacity_l } else { None },
+            fuel_now: match (tank, zone.capacity_l) {
+                (true, Some(capacity)) => Some(zone.fuel_l.unwrap_or(capacity)),
+                _ => None,
             },
-            leak_l_per_s: if zone.is_part(ZONE_PART_FUEL) {
+            leak_l_per_s: if tank {
                 zone.leak_l_per_s_or_default()
             } else {
                 0.0
             },
             wheel: zone.wheel,
+            torque: zone.torque_at_health.clone(),
+            puncture: zone.punctures().then(|| Puncture {
+                below: zone.puncture_below_or_default(),
+                kpa_per_s: zone.leak_kpa_per_s.unwrap_or(0.0),
+                whole_pressure_kpa,
+            }),
+            pressure_now: zone.tyre_pressure_kpa,
         }
     }
 
@@ -116,9 +164,17 @@ impl ZoneCard {
     pub fn is_fuel(&self) -> bool {
         self.part.as_deref() == Some(ZONE_PART_FUEL)
     }
+
+    /// The pressure its tyre starts a run at, kilopascals: what the document kept, else the
+    /// wheel's own; `None` where its tyre holds its air.
+    pub fn start_pressure_kpa(&self) -> Option<f64> {
+        self.puncture
+            .map(|puncture| self.pressure_now.unwrap_or(puncture.whole_pressure_kpa))
+    }
 }
 
-/// What a vehicle with zones keeps from tick to tick: each zone's health and each tank's fuel.
+/// What a vehicle with zones keeps from tick to tick: each zone's health, each tank's fuel
+/// and each punctured tyre's pressure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VehicleDamage {
     /// Each zone's health, by its place.
@@ -127,6 +183,9 @@ pub struct VehicleDamage {
     fuel_l: Vec<Option<f64>>,
     /// How many litres each tank has lost, leaks and use alike.
     leaked_l: Vec<f64>,
+    /// Each punctured tyre's pressure, kilopascals; `None` where the zone's tyre holds its
+    /// air.
+    pressure_kpa: Vec<Option<f64>>,
 }
 
 /// A zone as `sim.state` and `vehicle.inspect` read it.
@@ -140,27 +199,43 @@ pub struct ZoneRead {
     pub hollow: bool,
     /// The wheel it is the tyre of, by its place in the vehicle's wheels; `None` for a box.
     pub wheel: Option<usize>,
+    /// Whether its wheel's tyre is flat: the zone at no health, or its air gone. `false` for
+    /// a zone that is no wheel's.
+    pub flat: bool,
     /// Its health now, and whole.
     pub health: f64,
     pub health_max: f64,
+    /// The share of the engine's torque its curve leaves it as its health is, where the zone
+    /// is an engine with a curve.
+    pub torque: Option<f64>,
     /// Its litres left, where it is a tank.
     pub fuel_l: Option<f64>,
     /// How many litres it has lost, where it is a tank.
     pub leaked_l: Option<f64>,
+    /// Its tyre's pressure now, kilopascals, where its tyre can puncture.
+    pub tyre_pressure_kpa: Option<f64>,
 }
 
 impl VehicleDamage {
-    /// The zones of `cards` whole and the tanks full.
+    /// The zones of `cards` as the document gives them: whole and the tanks full and the
+    /// tyres at their pressure, less what a kept run left in it.
     pub fn of(cards: &[ZoneCard]) -> VehicleDamage {
         VehicleDamage {
-            health: cards.iter().map(|card| card.health).collect(),
-            fuel_l: cards.iter().map(|card| card.capacity_l).collect(),
-            leaked_l: vec![0.0; cards.len()],
+            health: cards.iter().map(|card| card.health_now).collect(),
+            fuel_l: cards.iter().map(|card| card.fuel_now).collect(),
+            leaked_l: cards
+                .iter()
+                .map(|card| match (card.capacity_l, card.fuel_now) {
+                    (Some(capacity), Some(fuel)) => (capacity - fuel).max(0.0),
+                    _ => 0.0,
+                })
+                .collect(),
+            pressure_kpa: cards.iter().map(|card| card.start_pressure_kpa()).collect(),
         }
     }
 
-    /// Whether it is the damage of these cards: as many zones, named the same in the same
-    /// order, so a zone list changed in between makes it whole again.
+    /// Whether it is the damage of these cards: as many zones, with tanks and punctured tyres
+    /// where they were, so a zone list changed in between makes it as the document says.
     pub fn fits(&self, cards: &[ZoneCard]) -> bool {
         self.health.len() == cards.len()
             && self
@@ -168,6 +243,11 @@ impl VehicleDamage {
                 .iter()
                 .zip(cards)
                 .all(|(fuel, card)| fuel.is_some() == card.capacity_l.is_some())
+            && self
+                .pressure_kpa
+                .iter()
+                .zip(cards)
+                .all(|(pressure, card)| pressure.is_some() == card.puncture.is_some())
     }
 
     /// A zone's health; `None` where there is no such zone.
@@ -175,17 +255,39 @@ impl VehicleDamage {
         self.health.get(zone).copied()
     }
 
+    /// A punctured tyre's pressure, kilopascals; `None` where the zone is no puncture or
+    /// there is no such zone.
+    pub fn pressure_kpa(&self, zone: usize) -> Option<f64> {
+        self.pressure_kpa.get(zone).copied().flatten()
+    }
+
+    /// The pressure of the wheel `wheel`'s tyre, kilopascals, where a zone of it can
+    /// puncture; `None` where none can or the physics keeps no pressure for it.
+    pub fn pressure_of_wheel(&self, cards: &[ZoneCard], wheel: usize) -> Option<f64> {
+        cards.iter().enumerate().find_map(|(index, card)| {
+            (card.wheel == Some(wheel) && card.puncture.is_some())
+                .then(|| self.pressure_kpa(index))
+                .flatten()
+        })
+    }
+
     /// Whether the zone `zone` is disabled: at no health (`false` where there is no such zone).
     pub fn disabled(&self, zone: usize) -> bool {
         self.health.get(zone).is_some_and(|health| *health <= 0.0)
     }
 
-    /// Whether the wheel `wheel` has a flat tyre: a zone of that wheel at no health.
+    /// Whether the tyre of the zone `zone` has no air left: a punctured tyre at 0 kilopascals.
+    fn out_of_air(&self, zone: usize) -> bool {
+        self.pressure_kpa(zone)
+            .is_some_and(|pressure| pressure <= 0.0)
+    }
+
+    /// Whether the wheel `wheel` has a flat tyre: a zone of that wheel at no health, or a
+    /// punctured one with no air left.
     pub fn flat(&self, cards: &[ZoneCard], wheel: usize) -> bool {
-        cards
-            .iter()
-            .enumerate()
-            .any(|(index, card)| card.wheel == Some(wheel) && self.disabled(index))
+        cards.iter().enumerate().any(|(index, card)| {
+            card.wheel == Some(wheel) && (self.disabled(index) || self.out_of_air(index))
+        })
     }
 
     /// Whether the engine gives torque: every `engine` zone has health, every tank has fuel
@@ -207,6 +309,28 @@ impl VehicleDamage {
         })
     }
 
+    /// The share of its torque the engine gives as its zones are: the least its `engine`
+    /// zones' curves say at the share of health each has left. 1 without a curve: the whole
+    /// torque until the zone has no health ([`Self::engine_runs`]).
+    pub fn engine_power(&self, cards: &[ZoneCard]) -> f64 {
+        let mut power: f64 = 1.0;
+        for (index, card) in cards.iter().enumerate() {
+            let Some(curve) = card.torque.as_ref().filter(|_| card.is_engine()) else {
+                continue;
+            };
+            let Some(health) = self.health.get(index).copied() else {
+                continue;
+            };
+            let share = if card.health > 0.0 {
+                health / card.health
+            } else {
+                0.0
+            };
+            power = power.min(curve.at(share));
+        }
+        power
+    }
+
     /// Takes `damage` off the zone `zone`: its health before and after; `None` where there is
     /// no such zone. The health never goes below 0, and a damage that is not a number is
     /// nothing.
@@ -219,7 +343,9 @@ impl VehicleDamage {
         Some((before, *health))
     }
 
-    /// What the tick `dt` seconds long takes off the tanks that leak: whether anything changed.
+    /// What the tick `dt` seconds long takes off the tanks that leak, and off the air of the
+    /// tyres below the health their zone names: whether anything changed. A tyre loses
+    /// `leak_kpa_per_s` a second down to no air, and nothing more.
     pub fn step(&mut self, cards: &[ZoneCard], dt: f64) -> bool {
         let mut changed = false;
         for (index, card) in cards.iter().enumerate() {
@@ -244,10 +370,34 @@ impl VehicleDamage {
                 changed = true;
             }
         }
+        for (index, card) in cards.iter().enumerate() {
+            let Some(puncture) = &card.puncture else {
+                continue;
+            };
+            let (Some(health), Some(pressure)) = (
+                self.health.get(index).copied(),
+                self.pressure_kpa.get_mut(index),
+            ) else {
+                continue;
+            };
+            let Some(pressure) = pressure.as_mut() else {
+                continue;
+            };
+            let below = card.health > 0.0 && health / card.health < puncture.below;
+            if !below || !(dt.is_finite() && dt > 0.0) || *pressure <= 0.0 {
+                continue;
+            }
+            let now = (*pressure - puncture.kpa_per_s * dt).max(0.0);
+            if now != *pressure {
+                *pressure = now;
+                changed = true;
+            }
+        }
         changed
     }
 
-    /// Mends the zone `zone`, or every zone when `None`: the places it mended, in order.
+    /// Mends the zone `zone`, or every zone when `None`: the places it mended, in order. A
+    /// mended zone is whole, its tank full and its tyre at its wheel's pressure.
     pub fn repair(&mut self, cards: &[ZoneCard], zone: Option<usize>) -> Vec<usize> {
         let places: Vec<usize> = match zone {
             Some(zone) => vec![zone],
@@ -264,6 +414,11 @@ impl VehicleDamage {
             {
                 *fuel = card.capacity_l;
             }
+            if let (Some(pressure), Some(puncture)) =
+                (self.pressure_kpa.get_mut(index), card.puncture.as_ref())
+            {
+                *pressure = Some(puncture.whole_pressure_kpa);
+            }
             mended.push(index);
         }
         mended
@@ -274,37 +429,54 @@ impl VehicleDamage {
         cards
             .iter()
             .enumerate()
-            .map(|(index, card)| ZoneRead {
-                name: card.name.clone(),
-                part: card
-                    .wheel
-                    .map_or_else(|| card.part.clone(), |_| Some("wheel".to_owned())),
-                hollow: card.hollow,
-                wheel: card.wheel,
-                health: self.health.get(index).copied().unwrap_or(0.0),
-                health_max: card.health,
-                fuel_l: self.fuel_l.get(index).copied().flatten(),
-                leaked_l: card
-                    .capacity_l
-                    .map(|_| self.leaked_l.get(index).copied().unwrap_or(0.0)),
+            .map(|(index, card)| {
+                let health = self.health.get(index).copied().unwrap_or(0.0);
+                let share = if card.health > 0.0 {
+                    health / card.health
+                } else {
+                    0.0
+                };
+                ZoneRead {
+                    name: card.name.clone(),
+                    part: card
+                        .wheel
+                        .map_or_else(|| card.part.clone(), |_| Some("wheel".to_owned())),
+                    hollow: card.hollow,
+                    wheel: card.wheel,
+                    flat: card.wheel.is_some_and(|wheel| self.flat(cards, wheel)),
+                    health,
+                    health_max: card.health,
+                    torque: card
+                        .torque
+                        .as_ref()
+                        .filter(|_| card.is_engine())
+                        .map(|curve| curve.at(share)),
+                    fuel_l: self.fuel_l.get(index).copied().flatten(),
+                    leaked_l: card
+                        .capacity_l
+                        .map(|_| self.leaked_l.get(index).copied().unwrap_or(0.0)),
+                    tyre_pressure_kpa: self.pressure_kpa(index),
+                }
             })
             .collect()
     }
 
     /// Writes what it keeps into the state's hash: every zone's health, every tank's litres
-    /// left and every tank's litres gone.
+    /// left, every tank's litres gone and every punctured tyre's pressure.
     pub fn write(&self, hasher: &mut StateHasher) {
         for value in self
             .health
             .iter()
             .chain(self.fuel_l.iter().flatten())
             .chain(self.leaked_l.iter())
+            .chain(self.pressure_kpa.iter().flatten())
         {
             hasher.write_f64(*value);
         }
     }
 
-    /// Whether anything is not as it was whole: a zone hurt, a tank not full.
+    /// Whether anything is not as it was whole: a zone hurt, a tank not full, a tyre not at
+    /// its wheel's pressure.
     pub fn is_whole(&self, cards: &[ZoneCard]) -> bool {
         self.health
             .iter()
@@ -315,6 +487,59 @@ impl VehicleDamage {
                 .iter()
                 .zip(cards)
                 .all(|(fuel, card)| *fuel == card.capacity_l)
+            && self.pressure_kpa.iter().zip(cards).all(|(pressure, card)| {
+                pressure.is_none_or(|pressure| {
+                    card.puncture
+                        .as_ref()
+                        .is_some_and(|puncture| pressure == puncture.whole_pressure_kpa)
+                })
+            })
+    }
+
+    /// Writes what it keeps into the zones `zones` of the document, in their order, as a
+    /// session that keeps the run leaves them ([`crate::Sim::into_world`]): a hurt zone's
+    /// `health_now`, a tank's `fuel_l` and a punctured tyre's `tyre_pressure_kpa`, each the
+    /// number the simulation kept, and none of them where the zone is whole, whatever the
+    /// document said of it before.
+    pub fn document(&self, cards: &[ZoneCard], zones: &mut [VehicleZone]) {
+        for (index, (card, zone)) in cards.iter().zip(zones.iter_mut()).enumerate() {
+            let health = self.health.get(index).copied().unwrap_or(card.health);
+            zone.health_now = (health != card.health).then_some(health);
+            zone.fuel_l = match (card.capacity_l, self.fuel_l.get(index).copied().flatten()) {
+                (Some(capacity), Some(fuel)) if fuel != capacity => Some(fuel),
+                _ => None,
+            };
+            zone.tyre_pressure_kpa = card
+                .puncture
+                .zip(self.pressure_kpa(index))
+                .filter(|(puncture, pressure)| *pressure != puncture.whole_pressure_kpa)
+                .map(|(_, pressure)| pressure);
+        }
+    }
+
+    /// Hears what the document says of each zone's health, fuel and pressure where it says
+    /// else than it did: `before` are the cards the vehicle had and `now` those it has, so a
+    /// `vehicle.set` that gives a zone another `health_now`, `fuel_l` or `tyre_pressure_kpa`
+    /// (or its wheel another `tyre_pressure_kpa`) is heard while the run goes on, and what it
+    /// does not change stays the run's.
+    pub fn reseed(&mut self, before: &[ZoneCard], now: &[ZoneCard]) {
+        for (index, (was, card)) in before.iter().zip(now).enumerate() {
+            if was.health_now != card.health_now
+                && let Some(health) = self.health.get_mut(index)
+            {
+                *health = card.health_now;
+            }
+            if was.fuel_now != card.fuel_now
+                && let Some(fuel) = self.fuel_l.get_mut(index)
+            {
+                *fuel = card.fuel_now;
+            }
+            if was.start_pressure_kpa() != card.start_pressure_kpa()
+                && let Some(pressure) = self.pressure_kpa.get_mut(index)
+            {
+                *pressure = card.start_pressure_kpa();
+            }
+        }
     }
 }
 
@@ -777,9 +1002,15 @@ mod tests {
     #[test]
     fn a_zone_disabled_stops_the_engine_and_a_flat_wheel_is_found() {
         let cards = vec![
-            ZoneCard::of(&VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine")),
-            ZoneCard::of(&VehicleZone::of_wheel("front_left", 0)),
-            ZoneCard::of(&VehicleZone::boxed("tank", [0.0; 3], [1.0; 3]).with_part("fuel")),
+            ZoneCard::of(
+                &VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine"),
+                None,
+            ),
+            ZoneCard::of(&VehicleZone::of_wheel("front_left", 0), None),
+            ZoneCard::of(
+                &VehicleZone::boxed("tank", [0.0; 3], [1.0; 3]).with_part("fuel"),
+                None,
+            ),
         ];
         let mut damage = VehicleDamage::of(&cards);
         assert!(damage.engine_runs(&cards));
@@ -813,8 +1044,11 @@ mod tests {
         tank.capacity_l = Some(10.0);
         tank.leak_l_per_s = Some(2.0);
         let cards = vec![
-            ZoneCard::of(&tank),
-            ZoneCard::of(&VehicleZone::boxed("e", [0.0; 3], [1.0; 3]).with_part("engine")),
+            ZoneCard::of(&tank, None),
+            ZoneCard::of(
+                &VehicleZone::boxed("e", [0.0; 3], [1.0; 3]).with_part("engine"),
+                None,
+            ),
         ];
         let mut damage = VehicleDamage::of(&cards);
         assert!(!damage.step(&cards, 1.0), "whole, nothing leaks");
@@ -941,15 +1175,342 @@ mod tests {
 
     #[test]
     fn cards_fit_a_damage_or_it_is_made_whole_again() {
-        let cards = vec![ZoneCard::of(&VehicleZone::boxed("a", [0.0; 3], [1.0; 3]))];
+        let cards = vec![ZoneCard::of(
+            &VehicleZone::boxed("a", [0.0; 3], [1.0; 3]),
+            None,
+        )];
         let damage = VehicleDamage::of(&cards);
         assert!(damage.fits(&cards));
         assert!(!damage.fits(&[]));
         let other = vec![ZoneCard::of(
             &VehicleZone::boxed("b", [0.0; 3], [1.0; 3]).with_part("fuel"),
+            None,
         )];
         // (A fuel zone without a capacity is no tank: the card says so, and the damage still
         // fits by its count and its tanks.)
         assert!(damage.fits(&other));
+    }
+
+    /// A wheel with a tyre at `pressure` kilopascals (the default when `None`).
+    fn tyred(pressure: Option<f64>) -> Wheel {
+        Wheel {
+            wheel_mass_kg: Some(35.0),
+            tyre_pressure_kpa: pressure,
+            ..Wheel::at([0.8, 0.0, -1.3])
+        }
+    }
+
+    #[test]
+    fn a_hurt_engine_gives_the_torque_its_curve_says_and_the_weakest_engine_zone_sets_it() {
+        let mut curved = VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine");
+        curved.health = 800.0;
+        curved.torque_at_health = Some(TorqueAtHealth(vec![[0.5, 0.6], [0.0, 0.0]]));
+        let plain = VehicleZone::boxed("turbo", [0.0; 3], [1.0; 3]).with_part("engine");
+        let cards = vec![ZoneCard::of(&curved, None), ZoneCard::of(&plain, None)];
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.engine_power(&cards), 1.0, "whole: the whole torque");
+        assert_eq!(damage.read(&cards)[0].torque, Some(1.0));
+        assert_eq!(
+            damage.read(&cards)[1].torque,
+            None,
+            "no curve, no share to read"
+        );
+        // 480 of 800: between half the health and whole, 68 %.
+        assert_eq!(damage.hurt(0, 320.0), Some((800.0, 480.0)));
+        assert!(close(damage.engine_power(&cards), 0.68, 1e-12));
+        assert!(close(
+            damage.read(&cards)[0].torque.unwrap_or(0.0),
+            0.68,
+            1e-12
+        ));
+        // The other engine zone, without a curve, keeps the whole torque until it has none.
+        assert_eq!(damage.hurt(1, 50.0), Some((100.0, 50.0)));
+        assert!(close(damage.engine_power(&cards), 0.68, 1e-12));
+        // Below half: linear from 60 % at half to none just above no health.
+        assert_eq!(damage.hurt(0, 170.0), Some((480.0, 310.0)));
+        assert!(close(damage.engine_power(&cards), 0.465, 1e-12));
+        // A second curve, weaker at its health: the least of them is the engine's.
+        let mut weak = VehicleZone::boxed("injector", [0.0; 3], [1.0; 3]).with_part("engine");
+        weak.torque_at_health = Some(TorqueAtHealth(vec![[0.5, 0.2]]));
+        let mut with_weak = cards.clone();
+        with_weak.push(ZoneCard::of(&weak, None));
+        let mut damage = VehicleDamage::of(&with_weak);
+        assert_eq!(damage.hurt(2, 60.0), Some((100.0, 40.0)));
+        assert_eq!(damage.hurt(0, 320.0), Some((800.0, 480.0)));
+        assert!(close(damage.engine_power(&with_weak), 0.2, 1e-12));
+        assert_eq!(damage.hurt(2, 20.0), Some((40.0, 20.0)));
+        assert!(
+            close(damage.engine_power(&with_weak), 0.2, 1e-12),
+            "below the first point of its curve: what it gives there"
+        );
+        damage.repair(&with_weak, Some(2));
+        assert!(close(damage.engine_power(&with_weak), 0.68, 1e-12));
+        // A zone at no health is disabled whatever its curve says just above it.
+        assert_eq!(damage.hurt(0, 480.0), Some((480.0, 0.0)));
+        assert_eq!(damage.engine_power(&with_weak), 0.0);
+        assert!(!damage.engine_runs(&with_weak));
+        // A kept world starts where the run left it: the health the document has.
+        let mut kept = curved.clone();
+        kept.health_now = Some(310.0);
+        let kept = vec![ZoneCard::of(&kept, None), ZoneCard::of(&plain, None)];
+        let damage = VehicleDamage::of(&kept);
+        assert_eq!(damage.health(0), Some(310.0));
+        assert!(close(damage.engine_power(&kept), 0.465, 1e-12));
+        assert!(!damage.is_whole(&kept));
+        // The health of a zone whose card is not a number's: nothing, never a number that is
+        // not one.
+        let mut odd = curved;
+        odd.health = 0.0;
+        let odd = vec![ZoneCard::of(&odd, None)];
+        let mut damage = VehicleDamage::of(&odd);
+        assert_eq!(damage.health(0), Some(0.0));
+        assert_eq!(damage.engine_power(&odd), 0.0);
+        damage.health[0] = f64::NAN;
+        assert!(close(damage.engine_power(&odd), 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_punctured_tyre_loses_its_air_at_its_rate_and_is_flat_with_none_left() {
+        let mut zone = VehicleZone::of_wheel("front_left", 0);
+        zone.health = 1000.0;
+        zone.leak_kpa_per_s = Some(20.0);
+        let cards = vec![ZoneCard::of(&zone, Some(&tyred(Some(220.0))))];
+        assert_eq!(
+            cards[0].puncture.map(|p| p.below),
+            Some(1.0),
+            "any loss of health"
+        );
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.pressure_kpa(0), Some(220.0));
+        assert!(!damage.flat(&cards, 0));
+        assert!(damage.is_whole(&cards));
+        assert!(!damage.step(&cards, 1.0), "whole: nothing leaks");
+        assert_eq!(damage.hurt(0, 500.0), Some((1000.0, 500.0)));
+        assert!(!damage.flat(&cards, 0), "hurt, with its air in: it rolls");
+        assert!(!damage.is_whole(&cards));
+        // A second: 20 kilopascals gone.
+        assert!(damage.step(&cards, crate::DT));
+        for _ in 0..59 {
+            damage.step(&cards, crate::DT);
+        }
+        assert!(
+            close(damage.pressure_kpa(0).unwrap_or(0.0), 200.0, 1e-9),
+            "{}",
+            damage.pressure_kpa(0).unwrap_or(0.0)
+        );
+        let read = &damage.read(&cards)[0];
+        assert_eq!(
+            read.tyre_pressure_kpa,
+            Some(damage.pressure_kpa(0).unwrap())
+        );
+        assert!(!read.flat);
+        // Ten more seconds: no air, and nothing more comes out; flat while its zone has
+        // health.
+        for _ in 0..600 {
+            damage.step(&cards, crate::DT);
+        }
+        assert_eq!(damage.pressure_kpa(0), Some(0.0));
+        assert!(close(damage.pressure_kpa(0).unwrap(), 0.0, 0.0));
+        assert!(
+            !damage.step(&cards, 1.0),
+            "an empty tyre loses nothing more"
+        );
+        assert!(damage.flat(&cards, 0), "no air: flat");
+        assert_eq!(damage.health(0), Some(500.0));
+        assert!(damage.read(&cards)[0].flat);
+        assert!(damage.engine_runs(&cards), "a flat tyre stops no engine");
+        // Mended: whole, at its wheel's pressure.
+        assert_eq!(damage.repair(&cards, Some(0)), vec![0]);
+        assert_eq!(damage.pressure_kpa(0), Some(220.0));
+        assert!(!damage.flat(&cards, 0));
+        assert!(damage.is_whole(&cards));
+
+        // A threshold: below 80 % of its health it leaks, not above.
+        let mut picky = zone.clone();
+        picky.puncture_below = Some(0.8);
+        let cards = vec![ZoneCard::of(&picky, Some(&tyred(Some(220.0))))];
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.hurt(0, 100.0), Some((1000.0, 900.0)));
+        assert!(
+            !damage.step(&cards, 1.0),
+            "90 % of its health: above 80 %, it holds"
+        );
+        assert_eq!(damage.hurt(0, 110.0), Some((900.0, 790.0)));
+        assert!(damage.step(&cards, 1.0));
+        assert!(close(damage.pressure_kpa(0).unwrap_or(0.0), 200.0, 1e-9));
+        assert!(!damage.flat(&cards, 0));
+        // What a kept run left is where it starts, and a whole zone there is not whole.
+        let mut kept = zone.clone();
+        kept.tyre_pressure_kpa = Some(150.0);
+        let cards = vec![ZoneCard::of(&kept, Some(&tyred(None)))];
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.pressure_kpa(0), Some(150.0));
+        assert!(!damage.is_whole(&cards), "150 of the default 220");
+        assert!(
+            !damage.step(&cards, 1.0),
+            "whole in health: it holds what it has"
+        );
+        // A tyre that cannot puncture never runs out of air, whatever its wheel's pressure.
+        let mut bare = VehicleZone::of_wheel("front_right", 1);
+        bare.health = 1000.0;
+        let cards = vec![ZoneCard::of(&bare, Some(&tyred(Some(0.0))))];
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.pressure_kpa(1), None);
+        assert_eq!(damage.hurt(0, 500.0), Some((1000.0, 500.0)));
+        assert!(!damage.flat(&cards, 1));
+        assert!(!damage.step(&cards, 1.0));
+        assert!(
+            !damage.is_whole(&cards),
+            "hurt, though its air is no state of the run"
+        );
+    }
+
+    #[test]
+    fn the_hash_and_the_document_say_the_wear_and_nothing_of_a_world_without_it() {
+        // A world without curves and punctures hashes as before: the health, the tanks' litres
+        // and the litres gone, nothing more.
+        let mut tank = VehicleZone::boxed("tank", [0.0; 3], [1.0; 3]).with_part("fuel");
+        tank.capacity_l = Some(10.0);
+        tank.leak_l_per_s = Some(1.0);
+        let plain = vec![
+            ZoneCard::of(
+                &VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine"),
+                None,
+            ),
+            ZoneCard::of(&tank, None),
+        ];
+        let mut damage = VehicleDamage::of(&plain);
+        damage.hurt(0, 40.0);
+        damage.hurt(1, 100.0);
+        damage.step(&plain, 1.0);
+        let mut hasher = StateHasher::new();
+        damage.write(&mut hasher);
+        let mut by_hand = StateHasher::new();
+        for value in [60.0, 0.0, 9.0, 0.0, 1.0] {
+            by_hand.write_f64(value);
+        }
+        assert_eq!(hasher.finish(), by_hand.finish());
+        // A punctured tyre's pressure goes into the hash after them.
+        let mut leaking = VehicleZone::of_wheel("front_left", 0);
+        leaking.health = 100.0;
+        leaking.leak_kpa_per_s = Some(20.0);
+        let mut worn = plain.clone();
+        worn.insert(0, ZoneCard::of(&leaking, Some(&tyred(Some(220.0)))));
+        let mut damage = VehicleDamage::of(&worn);
+        assert!(damage.is_whole(&worn), "whole with everything it can lose");
+        assert_eq!(damage.hurt(0, 50.0), Some((100.0, 50.0)));
+        damage.step(&worn, 1.0);
+        // The zones' health, then the tanks' litres, the litres gone and the tyres' pressure.
+        let mut hasher = StateHasher::new();
+        damage.write(&mut hasher);
+        let mut by_hand = StateHasher::new();
+        for value in [50.0, 100.0, 100.0, 10.0, 0.0, 0.0, 0.0, 200.0] {
+            by_hand.write_f64(value);
+        }
+        assert_eq!(hasher.finish(), by_hand.finish());
+
+        // The document: what the run leaves, each the number the simulation kept, and nothing
+        // where the zone is whole.
+        let mut zones = vec![
+            VehicleZone::of_wheel("front_left", 0),
+            VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine"),
+            {
+                let mut tank = VehicleZone::boxed("tank", [0.0; 3], [1.0; 3]).with_part("fuel");
+                tank.capacity_l = Some(10.0);
+                tank.leak_l_per_s = Some(2.0);
+                tank
+            },
+        ];
+        zones[0].health = 100.0;
+        zones[0].leak_kpa_per_s = Some(20.0);
+        zones[0].health_now = Some(90.0);
+        zones[0].tyre_pressure_kpa = Some(100.0);
+        zones[2].fuel_l = Some(4.0);
+        let cards: Vec<ZoneCard> = zones
+            .iter()
+            .map(|zone| ZoneCard::of(zone, Some(&tyred(None))))
+            .collect();
+        let mut damage = VehicleDamage::of(&cards);
+        assert_eq!(damage.health(0), Some(90.0));
+        assert_eq!(damage.pressure_kpa(0), Some(100.0));
+        assert_eq!(damage.read(&cards)[2].fuel_l, Some(4.0));
+        assert_eq!(damage.read(&cards)[2].leaked_l, Some(6.0));
+        // Half a second: the tyre from 100 kPa at 20 a second, the tank at no health at 2 L.
+        assert_eq!(damage.hurt(2, 100.0), Some((100.0, 0.0)));
+        for _ in 0..30 {
+            damage.step(&cards, crate::DT);
+        }
+        damage.document(&cards, &mut zones);
+        assert_eq!(zones[0].health_now, Some(90.0));
+        assert!((zones[0].tyre_pressure_kpa.unwrap_or(0.0) - 90.0).abs() < 1e-9);
+        assert_eq!(zones[1].health_now, None, "whole: nothing written");
+        assert_eq!(zones[2].health_now, Some(0.0));
+        assert!((zones[2].fuel_l.unwrap_or(0.0) - 3.0).abs() < 1e-9);
+        // Whole again, the fields go, whatever the document said before.
+        damage.repair(&cards, None);
+        assert!(damage.is_whole(&cards));
+        damage.document(&cards, &mut zones);
+        assert!(
+            zones.iter().all(|zone| zone.health_now.is_none()
+                && zone.fuel_l.is_none()
+                && zone.tyre_pressure_kpa.is_none()),
+            "{zones:?}"
+        );
+        assert!(
+            zones[0].leak_kpa_per_s.is_some(),
+            "the data of the zone stays"
+        );
+    }
+
+    #[test]
+    fn a_set_that_says_else_of_a_zone_is_heard_and_the_rest_is_the_run_s() {
+        let mut engine = VehicleZone::boxed("engine", [0.0; 3], [1.0; 3]).with_part("engine");
+        engine.health = 800.0;
+        let mut tyre = VehicleZone::of_wheel("front_left", 0);
+        tyre.health = 1000.0;
+        tyre.leak_kpa_per_s = Some(20.0);
+        let before = vec![
+            ZoneCard::of(&engine, None),
+            ZoneCard::of(&tyre, Some(&tyred(Some(220.0)))),
+        ];
+        let mut damage = VehicleDamage::of(&before);
+        assert_eq!(damage.hurt(0, 300.0), Some((800.0, 500.0)));
+        assert_eq!(damage.hurt(1, 500.0), Some((1000.0, 500.0)));
+        damage.step(&before, 1.0);
+        // The same zones again (another field of the vehicle set): the run's stays.
+        let mut same = engine.clone();
+        same.health_now = Some(800.0);
+        let now = vec![
+            ZoneCard::of(&same, None),
+            ZoneCard::of(&tyre, Some(&tyred(None))),
+        ];
+        damage.reseed(&before, &now);
+        assert_eq!(damage.health(0), Some(500.0));
+        assert_eq!(damage.pressure_kpa(1), Some(200.0));
+        // The document says the engine has 200 left, the tyre starts at 300 and the wheel's
+        // own pressure is another: heard.
+        let mut said = engine.clone();
+        said.health_now = Some(200.0);
+        let mut pumped = tyre.clone();
+        pumped.tyre_pressure_kpa = Some(300.0);
+        let now = vec![
+            ZoneCard::of(&said, None),
+            ZoneCard::of(&pumped, Some(&tyred(Some(250.0)))),
+        ];
+        damage.reseed(&before, &now);
+        assert_eq!(damage.health(0), Some(200.0));
+        assert_eq!(damage.pressure_kpa(1), Some(300.0));
+        assert_eq!(damage.read(&now)[1].tyre_pressure_kpa, Some(300.0));
+        // Without the kept pressure, the wheel's own is where it starts.
+        let now = vec![
+            ZoneCard::of(&said, None),
+            ZoneCard::of(&tyre, Some(&tyred(Some(250.0)))),
+        ];
+        damage.reseed(&before, &now);
+        assert_eq!(damage.pressure_kpa(1), Some(250.0));
+        // A shorter list changes nothing of what remains by index beyond its end.
+        damage.reseed(&now, &now[..1]);
+        assert_eq!(damage.health(0), Some(200.0));
+        assert_eq!(damage.pressure_kpa(1), Some(250.0));
     }
 }

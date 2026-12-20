@@ -2071,9 +2071,18 @@ impl Sim {
 
     /// Ends the simulation and hands back the running world, with the ruts its wheels left in
     /// soft ground as they stand (AGENTS.md rule 6: the document keeps the result of the run
-    /// where the session says so).
+    /// where the session says so), and what the run left of every vehicle's zones
+    /// ([`crate::vehicle_damage`]): a hurt zone's `health_now`, a tank's `fuel_l` and a
+    /// punctured tyre's `tyre_pressure_kpa`, each the number the simulation kept, and none of
+    /// them where the zone is whole.
     pub fn into_world(mut self) -> World {
         self.world.deformation = self.ruts.document(self.tick);
+        let Sim { physics, world, .. } = &mut self;
+        for (id, damage, cards) in physics.with_zones() {
+            if let Some(vehicle) = world.entity_mut(id).and_then(Entity::vehicle_mut) {
+                damage.document(cards, &mut vehicle.zones);
+            }
+        }
         self.world
     }
 
@@ -10690,7 +10699,12 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
         zones: vehicle
             .zones
             .iter()
-            .map(crate::vehicle_damage::ZoneCard::of)
+            .map(|zone| {
+                crate::vehicle_damage::ZoneCard::of(
+                    zone,
+                    zone.wheel.and_then(|index| vehicle.wheels.get(index)),
+                )
+            })
             .collect(),
     }
 }

@@ -134,9 +134,9 @@ use crate::vehicle_damage::{
     ZoneRead,
 };
 use crate::vehicle_dynamics::{
-    Chassis, ContactPlane, Dynamics, Landing, ModelError, SoftStand, SteeringAsk, TyreAsk,
-    VehicleModel, VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing, mat_inverse, mat_vec,
-    wheel_frame,
+    Chassis, ContactPlane, Dynamics, Landing, ModelError, STOP_RATIO, SoftStand, SteeringAsk,
+    TyreAsk, TyreModel, VehicleModel, VehicleTick, WheelDynamic, WheelFrame, WheelTick, landing,
+    mat_inverse, mat_vec, wheel_frame,
 };
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
@@ -1958,7 +1958,11 @@ impl Vehicle {
     /// ([`gamecraft_sim::vehicle_dynamics::STEERING_STILL_MPS`] over the ground); under
     /// that it stands, and is still, as a parked car's does. Else the block's rate moves the
     /// wheels towards the angle asked.
-    fn feed(&mut self, input: &VehicleInput, speed_mps: f64, dt: f64) {
+    ///
+    /// `power` is how much of the engine the throttle has to give
+    /// ([`crate::drivetrain::Drive::power`]): without a `drivetrain` block the force at the
+    /// driven wheels is the throttle's share of it.
+    fn feed(&mut self, input: &VehicleInput, speed_mps: f64, dt: f64, power: f64) {
         // The brake and a throttle the other way: the brake while it still moves ([`pedals`]).
         let asked = pedals(*input, speed_mps);
         let input = &asked;
@@ -2049,7 +2053,7 @@ impl Vehicle {
             *steer = if spec.steer { angle } else { 0.0 };
             asked.steer = *steer;
             asked.drive_force_n = if spec.drive && self.spec.drivetrain.is_none() {
-                input.throttle * share(self.spec.engine_force_n, driven)
+                input.throttle * power * share(self.spec.engine_force_n, driven)
             } else {
                 0.0
             };
@@ -2587,10 +2591,11 @@ pub struct Physics {
     /// Every vehicle by the entity whose it is, in id order when read
     /// ([`Physics::sync_vehicle`]).
     vehicles: BTreeMap<EntityId, Vehicle>,
-    /// The state of the wheels of the vehicles whose body was taken out with its entity's
-    /// change and will be made again: it waits for the vehicle made on the new body, when
-    /// that has as many wheels ([`Physics::sync_vehicle`]).
-    parked: BTreeMap<EntityId, (Dynamics, Vec<f64>)>,
+    /// What the vehicles whose body was taken out with its entity's change keep for the
+    /// vehicle made again on the new body: the state of their wheels, when that has as many,
+    /// and the cards of their zones, so that a set saying else of a zone's `health_now`,
+    /// `fuel_l` or `tyre_pressure_kpa` than it did is heard ([`Physics::sync_vehicle`]).
+    parked: BTreeMap<EntityId, (Dynamics, Vec<f64>, Vec<ZoneCard>)>,
     /// What the vehicles with hit zones keep from tick to tick, by entity
     /// ([`crate::vehicle_damage`]): each zone's health and each tank's litres. It belongs to
     /// the entity's vehicle, not to its body: it outlives a body made again and goes when the
@@ -3460,7 +3465,8 @@ impl Physics {
             // A vehicle is the body: it goes with it, and how far its wheels have compressed
             // waits for the vehicle the next take-over makes on the body's successor.
             if let Some(vehicle) = self.vehicles.remove(&id) {
-                self.parked.insert(id, (vehicle.state, vehicle.spin));
+                self.parked
+                    .insert(id, (vehicle.state, vehicle.spin, vehicle.spec.zones));
             }
             if was_dynamic {
                 self.dynamic = self.dynamic.saturating_sub(1);
@@ -3841,9 +3847,11 @@ impl Physics {
                 body.wake_up(true);
             }
             // What hurt zones do ([`crate::vehicle_damage`]): the tanks that leak lose their
-            // litres over the tick, an engine at no health or an empty one gives no torque,
-            // and a wheel at no health is flat. Nothing of it where the vehicle has no zones.
-            let (runs, flats) = {
+            // litres over the tick and a punctured tyre its air, an engine at no health or an
+            // empty one gives no torque and a hurt one the share of it its curve leaves it,
+            // and a wheel at no health or with no air is flat. Nothing of it where the vehicle
+            // has no zones.
+            let (runs, power, flats, pressures) = {
                 let Some(vehicle) = self.vehicles.get(&id) else {
                     continue;
                 };
@@ -3854,9 +3862,17 @@ impl Physics {
                         let flats: Vec<bool> = (0..count)
                             .map(|wheel| damage.flat(&vehicle.spec.zones, wheel))
                             .collect();
-                        (damage.engine_runs(&vehicle.spec.zones), flats)
+                        let pressures: Vec<Option<f64>> = (0..count)
+                            .map(|wheel| damage.pressure_of_wheel(&vehicle.spec.zones, wheel))
+                            .collect();
+                        (
+                            damage.engine_runs(&vehicle.spec.zones),
+                            damage.engine_power(&vehicle.spec.zones),
+                            flats,
+                            pressures,
+                        )
                     }
-                    _ => (true, Vec::new()),
+                    _ => (true, 1.0, Vec::new(), Vec::new()),
                 }
             };
             let asked_of = VehicleInput {
@@ -3881,17 +3897,8 @@ impl Physics {
                 let speed = facing.x * stood.velocity[0]
                     + facing.y * stood.velocity[1]
                     + facing.z * stood.velocity[2];
-                vehicle.feed(&asked_of, speed, dt);
-                // A flat tyre stands lower: at the share of its radius the rule gives.
-                for (index, wheel) in vehicle.model.wheels.iter_mut().enumerate() {
-                    if let Some(spec) = vehicle.spec.wheels.get(index) {
-                        wheel.radius_m = if flats.get(index) == Some(&true) {
-                            spec.radius * FLAT_RADIUS_SHARE
-                        } else {
-                            spec.radius
-                        };
-                    }
-                }
+                vehicle.feed(&asked_of, speed, dt, power);
+                wear_wheels(&mut vehicle.model, &vehicle.spec, &flats, &pressures);
                 cast_wheels(
                     vehicle,
                     &stood,
@@ -4001,6 +4008,7 @@ impl Physics {
             }
             let drive = crate::drivetrain::Drive {
                 throttle: asked_of.throttle,
+                power,
                 clutch: input.clutch,
                 gear_up: input.gear_up,
                 gear_down: input.gear_down,
@@ -5350,15 +5358,26 @@ impl Physics {
             .check(mass, gravity_xyz, dt)
             .map_err(|e| model_refused(id, e))?;
         let count = spec.wheels.len();
-        // What the zones keep: as it was while the zones are the same, whole otherwise, and
-        // nothing while the vehicle has no zones.
+        // What the zones keep: as the run left it while the zones are the same and the
+        // document says of them what it said, as the document says where it says else of a
+        // zone's health, fuel or pressure than it did ([`VehicleDamage::reseed`]) or where
+        // the zones are not the same, and nothing while the vehicle has no zones.
+        let before = self
+            .vehicles
+            .get(&id)
+            .map(|previous| previous.spec.zones.clone())
+            .or_else(|| self.parked.get(&id).map(|(_, _, zones)| zones.clone()));
         if spec.zones.is_empty() {
             self.damage.remove(&id);
-        } else if self
+        } else if let Some(damage) = self
             .damage
-            .get(&id)
-            .is_none_or(|damage| !damage.fits(&spec.zones))
+            .get_mut(&id)
+            .filter(|damage| damage.fits(&spec.zones))
         {
+            if let Some(before) = before {
+                damage.reseed(&before, &spec.zones);
+            }
+        } else {
             self.damage.insert(id, VehicleDamage::of(&spec.zones));
         }
         // What the wheels keep: their state, when the vehicle is made again on its body with
@@ -5369,7 +5388,11 @@ impl Physics {
                 Some((previous.state.clone(), previous.spin.clone()))
             }
             // The body was made again: what its wheels kept waits for it.
-            _ => self.parked.remove(&id).filter(|(state, _)| as_many(state)),
+            _ => self
+                .parked
+                .remove(&id)
+                .filter(|(state, _, _)| as_many(state))
+                .map(|(state, spin, _)| (state, spin)),
         };
         let stood = stood_of(body).map(|(stood, _)| stood);
         let frames: Vec<WheelFrame> = spec
@@ -5415,6 +5438,9 @@ impl Physics {
                 drivetrain: None,
             },
         );
+        // A tyre the document says has less air is that tyre from the first step, and as it
+        // is read before any.
+        self.wear_wheels_of(id);
         let Some(vehicle) = self.vehicles.get_mut(&id) else {
             return Ok(true);
         };
@@ -5523,24 +5549,51 @@ impl Physics {
         if zone.is_some_and(|zone| zone >= vehicle.spec.zones.len()) {
             return Err(SimError::NoVehicle(id));
         }
-        Ok(damage
+        let repaired: Vec<String> = damage
             .repair(&vehicle.spec.zones, zone)
             .into_iter()
             .filter_map(|index| vehicle.spec.zones.get(index).map(|card| card.name.clone()))
-            .collect())
+            .collect();
+        // A tyre mended is the whole one from now, not from the next tick: as it is read.
+        self.wear_wheels_of(id);
+        Ok(repaired)
     }
 
-    /// The vehicles whose zones are hurt or whose tanks are not full, in id order, with what
-    /// they keep: what the state's hash writes ([`VehicleDamage::write`]).
-    pub fn damaged(&self) -> impl Iterator<Item = (EntityId, &VehicleDamage, &[ZoneCard])> {
+    /// The wheels of vehicle `id` as its zones have them now ([`wear_wheels`]): what a start
+    /// reads of the document and a repair leaves, without a step in between.
+    fn wear_wheels_of(&mut self, id: EntityId) {
+        let Some(vehicle) = self.vehicles.get_mut(&id) else {
+            return;
+        };
+        let Some(damage) = self.damage.get(&id) else {
+            return;
+        };
+        let count = vehicle.spec.wheels.len();
+        let flats: Vec<bool> = (0..count)
+            .map(|wheel| damage.flat(&vehicle.spec.zones, wheel))
+            .collect();
+        let pressures: Vec<Option<f64>> = (0..count)
+            .map(|wheel| damage.pressure_of_wheel(&vehicle.spec.zones, wheel))
+            .collect();
+        wear_wheels(&mut vehicle.model, &vehicle.spec, &flats, &pressures);
+    }
+
+    /// Every vehicle with zones, in id order, with what they keep and their cards: whole or
+    /// hurt, as a session that keeps the run writes them into the document
+    /// ([`VehicleDamage::document`]).
+    pub fn with_zones(&self) -> impl Iterator<Item = (EntityId, &VehicleDamage, &[ZoneCard])> {
         self.damage.iter().filter_map(|(id, damage)| {
             let vehicle = self.vehicles.get(id)?;
-            (!damage.is_whole(&vehicle.spec.zones)).then_some((
-                *id,
-                damage,
-                vehicle.spec.zones.as_slice(),
-            ))
+            (!vehicle.spec.zones.is_empty()).then_some((*id, damage, &vehicle.spec.zones[..]))
         })
+    }
+
+    /// The vehicles whose zones are hurt, whose tanks are not full or whose tyres are not at
+    /// their pressure, in id order, with what they keep: what the state's hash writes
+    /// ([`VehicleDamage::write`]).
+    pub fn damaged(&self) -> impl Iterator<Item = (EntityId, &VehicleDamage, &[ZoneCard])> {
+        self.with_zones()
+            .filter(|(_, damage, cards)| !damage.is_whole(cards))
     }
 
     /// Whether the world holds a vehicle: something the step drives.
@@ -6932,6 +6985,45 @@ fn dynamic_body(pose: Pose, velocity: Velocity) -> RigidBody {
         .build();
     body.set_rotation(rotation(pose.rotation), false);
     body
+}
+
+/// The wheels of a vehicle's model as the run has them: a flat one (its zone at no health,
+/// or its tyre without air) stands lower, at the share of its radius the rule gives, and a
+/// tyre that lost air is a softer spring: its stiffness and its rim's stop follow its
+/// pressure, of the tyre's own radius, as the wheel was resolved.
+fn wear_wheels(
+    model: &mut VehicleModel,
+    spec: &VehicleSpec,
+    flats: &[bool],
+    pressures: &[Option<f64>],
+) {
+    for (index, wheel) in model.wheels.iter_mut().enumerate() {
+        let Some(wheel_spec) = spec.wheels.get(index) else {
+            continue;
+        };
+        wheel.radius_m = if flats.get(index) == Some(&true) {
+            wheel_spec.radius * FLAT_RADIUS_SHARE
+        } else {
+            wheel_spec.radius
+        };
+        let Some(tyre) = wheel.tyre.as_mut() else {
+            continue;
+        };
+        let Some(pressure) = pressures.get(index).copied().flatten() else {
+            continue;
+        };
+        if tyre.pressure_kpa == pressure {
+            continue;
+        }
+        tyre.stiffness_n_per_m = TyreModel::stiffness_n_per_m(
+            pressure,
+            tyre.width_m,
+            tyre.sidewall_m,
+            wheel_spec.radius,
+        );
+        tyre.rim_n_per_m = STOP_RATIO * tyre.stiffness_n_per_m;
+        tyre.pressure_kpa = pressure;
+    }
 }
 
 impl ZoneHealth for Physics {

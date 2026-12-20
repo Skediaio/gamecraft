@@ -105,6 +105,7 @@ mod trimesh;
 mod tyre_grip;
 mod vault;
 mod vehicle_damage;
+mod vehicle_wear;
 mod vehicles;
 mod walk;
 mod water;

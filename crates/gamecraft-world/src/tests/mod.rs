@@ -64,6 +64,7 @@ mod trimesh;
 mod validation;
 mod vehicle;
 mod vehicle_sound;
+mod vehicle_wear;
 mod view;
 mod water;
 mod wetness;

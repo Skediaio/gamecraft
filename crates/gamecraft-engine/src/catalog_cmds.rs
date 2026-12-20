@@ -1997,7 +1997,8 @@ const VEHICLE_FIELDS: &[Field] = &[
     field(
         "zones",
         "[{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
-health?, capacity_l?, leak_l_per_s?}]",
+health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, \
+fuel_l?, tyre_pressure_kpa?}]",
         None,
         "The vehicle's hit zones, 0 to 32: the parts a round can meet, each with its armour \
 and its health (design/physics.md, *Vehicle damage*). `name` is how the events and \
@@ -2018,8 +2019,14 @@ more oblique (`thickness / cos(angle)`): it goes through what its launcher's car
 its speed (`penetration_mm`), and stops otherwise; below `ricochet_deg` (0 to 90, 20) \
 between its path and the surface it bounces off. A round that goes in takes `health` (above \
 0 to 1e6, 100) off the zone; at 0 the zone is disabled. A vehicle with zones is not a wall to \
-a round: the round meets its zones and passes where there is none. Left out: none. Not \
-written while empty.",
+a round: the round meets its zones and passes where there is none. A zone is hurt before it \
+is at 0 too (*Partial damage*): an `engine` zone's `torque_at_health`, 1 to 16 points of \
+`[health, torque]` as shares 0 to 1 (linear between them, through [1, 1]), makes the engine's \
+torque fall with its health, and the tyre of a wheel's zone with `leak_kpa_per_s` (above 0 \
+to 1500) loses that many kilopascals a second below `puncture_below` (0 to 1, 1: any loss) of \
+its health until it is flat. `health_now` (0 to `health`), a tank's `fuel_l` and a punctured \
+tyre's `tyre_pressure_kpa` are what a kept run leaves (`sim.stop` with `keep`), and start the \
+zone where they say. Left out: none. Not written while empty.",
     ),
     field(
         "sound",
@@ -2615,9 +2622,10 @@ const KINDS: &[Kind] = &[
                 "axles": [{"wheels": [2, 3], "differential": {"kind": "limited_slip", "bias_ratio": 2.5, "lockable": true}}]
             }, "brakes": {"torque_nm": 1500.0, "bias": 0.55, "handbrake_wheels": [2, 3],
                 "handbrake_torque_nm": 2500.0}, "steering": {"rate_dps": 50.0}, "zones": [
-                {"name": "front_left", "wheel": 0},
+                {"name": "front_left", "wheel": 0, "puncture_below": 0.8, "leak_kpa_per_s": 20.0},
                 {"name": "engine", "box": {"at": [0.0, 0.9, -1.6], "size": [1.4, 0.8, 1.0]},
-                 "part": "engine", "armour_mm": 6.0, "health": 800.0},
+                 "part": "engine", "armour_mm": 6.0, "health": 800.0,
+                 "torque_at_health": [[0.0, 0.0], [0.5, 0.6]]},
                 {"name": "tank", "box": {"at": [-0.5, 0.7, 1.4], "size": [0.8, 0.6, 0.8]},
                  "part": "fuel", "armour_mm": 6.0, "capacity_l": 95.0, "leak_l_per_s": 0.2},
                 {"name": "cabin", "box": {"at": [0.0, 1.2, -0.5], "size": [1.8, 0.9, 1.8]},

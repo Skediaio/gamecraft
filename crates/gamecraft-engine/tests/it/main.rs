@@ -134,6 +134,7 @@ mod ui_screen;
 mod vault;
 mod vehicle_damage;
 mod vehicle_sound;
+mod vehicle_wear;
 mod vehicles;
 mod view_cmds;
 mod walk;
