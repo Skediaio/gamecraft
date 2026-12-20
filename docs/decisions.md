@@ -8,6 +8,104 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A kept world keeps who sits in which seat, as a field of the character
+
+Roadmap M2/M4 (`design/physics.md`, *Seats*). The orchestrator's decision, after the tyre-flat
+and vehicle-wear work each found a driver of a kept world standing beside the car. Decisions:
+
+- **`seated {vehicle, seat}` on the `character` component, written by `sim.stop {keep: true}`
+  and read by `sim.start`.** A seat was run state only (`Body::seated`), so a kept or saved
+  world began with nobody seated; engines keep occupancy in a save. Chosen over a field on the
+  seat (an `occupant`): the document then could not say a vehicle or a seat was gone, the two
+  faults a hand edit makes, and the `character` component already carries what a run leaves
+  (`transfers`) and travels with every format (layers, prefabs' overrides, the cooked form)
+  where a field of the entity itself does not. The seat is named by id, never by its place in
+  the list (rule 7).
+- **While the world plays the running document has none of it.** The seat is the run's from the
+  start on: a `vehicle.set` that takes a seat from under its occupant stands it where it was,
+  as ever, and is not refused for a stale field; `entity.get`'s `seated` is the simulation's.
+  The field is taken out of the document at a take-over, before the still hash is taken, so a
+  kept world hashes as the same world without the field and no pinned hash of any scene that
+  keeps nobody moves. A character whose body a take-over makes (everybody at a start, a
+  character that joins a running world) takes the seat its document names; one the running
+  world already has keeps the seat the run gave it.
+- **No `entered` event, and at rest.** Nobody got in: the seat is where the run left the
+  character, posed as `vehicle.enter` poses and seen from the seat's `eye` or `cushion`. The
+  velocities, the engine's rpm and the suspension start from rest, as any kept world's do
+  (the wear work's rule 4).
+- **The `vehicle-wear` wasm scene no longer seats its driver again after the keep.** Its pins
+  moved once, in the commit that made the scene so, with the reason: the kept document has the
+  seat, the kept world's tick 0 has its rider, and its run has one event fewer.
+
+Why: rule 2 (the document keeps the result of a run where the session says so, and a seat is
+part of where the run left the world), rule 4 (a kept seat is asked for as any field is,
+`entity.get`), rule 6 and rule 12 (a hand-edited seat is refused by name: a vehicle that is
+gone, a seat the vehicle has not, two characters in one seat; never a panic).
+
+### 2026-12-20: A tyre that runs out of air is an event about the vehicle, said once on the tick it happens, with nobody acting
+
+Roadmap M4, the follow-up of the vehicle wear (`design/physics.md`, *Vehicle damage*,
+*Events*). Decisions:
+
+- **`vehicle_tyre_flat {target, zone, wheel}`, and no `who`.** `vehicle_disabled` keeps its
+  meaning (a zone reached no health): a punctured tyre goes flat while its zone keeps its
+  health, so a trigger had nothing to wait for. The round that opened the tyre is not named:
+  it may have landed minutes before, or in a run that was kept, and the shooter may be gone.
+  Chosen over naming the shooter of the last `vehicle_hit` on the zone: that would be a guess
+  from history the simulation does not keep, and wrong for a kept world. Like `limb_lost`, the
+  event has a `$target` and no `$who`; the trigger's form is `{"event": "vehicle_tyre_flat",
+  "target"?}`, and a `who` filter or a `$who` in its `do` is refused by name.
+- **Said once a running-out, not once while flat.** The simulation keeps no flag for it: the
+  vehicles' step sees a tyre with air before the tick and none after it (`VehicleDamage::has_air`
+  around `step`) and hands it to the simulation (`Physics::take_flat_tyres`), which says it in
+  that tick, before the landings of the tick. So nothing enters the state hash and no pinned
+  hash moves; a repair, a `vehicle.set` that gives the tyre air, and a kept world that starts
+  with air each set up the next running-out, and a kept world that starts with no air is not
+  said: it ran out in another run, and `flat` says what it is. A tyre that went flat because its
+  zone has no health kept its air and had none to lose: `vehicle_disabled` alone says it.
+- **The oracle is the closed form of the leak.** The event comes on the tick the leak's first
+  tick plus the air over the rate, in ticks, less one: 220 kPa at 20 kPa/s is 660 ticks of
+  leak, the event 660 ticks after the round was booked (the leak starts the tick after the
+  booking). The stepping arithmetic (a subtraction of the rate a tick) reaches none on that
+  tick too, to the bit, natively and as wasm: the sim test states it, and the `vehicle-wear`
+  scene of the wasm check pins it with the air a kept world starts with.
+
+Why: rule 1 (a running world raises what a rule can act on: a game master or a pack mends a
+tyre, or a mission notices it, the tick it happens), rule 4 (nothing is hidden: the running-out
+is an event as the disabling of a zone is), rule 3 (no state added, so no hash moves), rule 7
+(the event names the vehicle by id and the zone by name, and the wheel as the component does,
+by its place in `wheels`).
+
+### 2026-12-20: Kindle Isle's players type their names on two screens of the start menu; `view.render` pictures one screen of a menu
+
+The first game use of the text field (the decision below), built in local mode (the brief
+`kindlename`). Decided by the orchestrator:
+
+- **Host and Join are screens of the start menu**, not menus of their own: the window starts the
+  world at a button of the *start menu* that opens a session (`at_start_menu`), so a menu of
+  their own would leave the world waiting. Each has a `field` for the player's name (16
+  characters at most; "Liese" and "Senne" are the defaults) and one for the relay's address (64;
+  the shipped `ws://127.0.0.1:7100/`; the host's since the follow-up `feat/host-addr` the same
+  day: at first the host's `relay` stayed the file's, so a host whose relay runs elsewhere had to
+  change the file). The buttons' `name` is a bind (`{"bind": "field.name"}`), the addresses
+  too (`net.open`'s `relay`, `net.join`'s `url`). The name is the peer's at the relay (every
+  peer's `net.state` shows it); the characters stay Liese and Senne, as the rules' scripts, the
+  seats' entities and the playthrough name them: a name is who plays, not whom. The window
+  shows no relay address of its own for the host to read out: it never starts a relay (the
+  server process does, `gamecraft-cli serve --relay`, and says the address on its first line);
+  `net.open` dials one.
+- **A session's button that is refused leaves the window as it was** (the window's `menu_act`).
+  The world is started before `net.open` or `net.join` is sent, since the engine refuses them
+  while nothing plays; refused (a name left empty, a relay nobody runs), it used to play on
+  behind the screen, and the round began alone two seconds later, when the start menu's
+  condition ended. Now the world stops at once: the screen stays, with the refusal in its foot.
+- **`view.render {ui, screen}`**: a picture could show a menu's first screen only, so the two
+  screens could not be looked at (rule 17). `screen` names the screen by the id `ui.state`
+  gives it, drawn with what the open menu remembers when it is that menu on that screen (a
+  typed name, the focus); left out, the first screen. An unknown screen is refused naming
+  `screen` and the screens there are; `screen` goes with a menu's `ui` only.
+- **The lantern is carried in one hand**: the carry-pose decision of this day says it, below.
+
 ### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
 
 The open point of M10 slice 4, "the window's text input" (a pack's menu could not ask for a
@@ -65,6 +163,8 @@ next begins by itself ten seconds after. Decided by the orchestrator:
 - **The start menu's buttons make the peers**: *Host at a relay* is `net.open` and *Join a
   relay* `net.join {seat: 1, entities: ["Senne"]}`, and the window starts the simulation when
   such a button is pressed, since a session of peers opens on a world that plays at tick 0.
+  (Since the text field, the same day: *Host a game* and *Join a game* on the start menu's Host
+  and Join screens, with the typed name: the decision above.)
   Each window follows the character its seat plays (`follow_own`): seat 1 would otherwise
   follow the first character by id, which is the other player's.
 - **The oracles:** the agents' round (3 to 1 at 23 s) played by one session ends on a state
@@ -11583,8 +11683,56 @@ an item is let go of should move with it; the orchestrator decided it should not
   (the lantern hangs 0.26 m nearer than before), and the round is the same tick for tick (lit
   at 438, 738, 1068 and 1410, 3 to 1), so its end hash at tick 1440, `b669103ba0c9cfae`, stays:
   no lantern is left there. No other pin moved (`cargo xtask wasm-hash`, batch23's gate).
+- **The lantern of Kindle Isle is carried in one hand** (2026-12-20, feat/kindle-name): its
+  prefab's `body` says `carry: "one_hand"`, the lantern by its handle in the left hand, the right
+  free for a throw's charge. Left out, the engine chose two hands for it: the glass box reaches
+  0.223 m from its centre, over `CARRY_ONE_HAND_MAX_M` (0.2), whatever it weighs. The word is in
+  the document, so the hash moved (`b669103ba0c9cfae` to `ffc5f1ef97436f5b`, every pin in one
+  commit: this file, `rollback.md`, the CLI test, the wasm scenario, the example's README) while
+  the round is the same tick for tick (the same four lit ticks, the same eight takings and
+  put-downs, the same poses on all 1440 ticks): the way a body is carried changes what the window
+  draws from `held.carry`, not a step of the simulation.
 
 Why: rule 3 (the hash is the oracle: a point in the simulation is a named constant, and a pin
 that moves is re-pinned in one commit with its reason), rule 8 (metres, named constants with
 their range in `limits.rs`), rule 11 (the trace of a round tick by tick is the evidence that
 a moved point changed the picture and not the game).
+
+### 2026-12-20: A zone keeps the health it has now and a tyre the air it has, as data of the document; the engine's torque and the tyre's spring follow, and a world without it hashes as before
+
+- **The kept health of a zone is `health_now`**, the health it has now (0 to its `health`),
+  absent where the zone is whole; not a `damage` the zone took. A document holds `health`, and
+  health minus a damage in floating point does not come back as the same bits; the health
+  itself does. A kept run writes it beside what a tank has (`fuel_l`) and what a punctured
+  tyre has (`tyre_pressure_kpa`), and a start reads the three (`design/physics.md`, *Partial
+  damage*).
+- **A curve is points of shares, in any order.** `torque_at_health` is 1 to 16 points of
+  `[health, torque]`, each a share 0 to 1 of the zone's whole health and of the torque the
+  engine keeps there, read in any order and kept by rising health; between two points the share
+  is linear. The weakest engine zone with a curve sets the engine's power. With the engine as a
+  force the throttle's force is scaled; with a `drivetrain` block only the engine's curve is
+  (`Drive::power`), never its braking, its idle or its limiter, so the clutch and the gearbox
+  decide as ever and the closed forms of the top speed hold with the engine's power times the
+  share. Chosen over a curve keyed on damage: a zone that is hurt without a curve drives as
+  before, to the bit, and a pack writes a curve in the units it thinks in.
+- **A slow puncture is a rate and a threshold.** `puncture_below` (a share of the health, 1
+  where nothing is said: any loss) with `leak_kpa_per_s` (above 0 to 1500) on a wheel's tyre;
+  the tyre loses that much air a second below the threshold and is flat at none, while its zone
+  keeps its health. Its spring is the tyre's law at the pressure it has, in every tick and as
+  `vehicle.inspect` reads it before the first and after a repair.
+- **What a run leaves is the document's, heard again.** `sim.stop {keep: true}` writes the
+  three; `vehicle.set` that says else of them than the document did is heard from the next
+  tick while the world plays, and what it says as before stays the run's; a `vehicle.repair`
+  empties them. A start from a document whose tank is less than full counts its litres gone
+  again from the capacity: equal to the last of them, not to the bit, as the incremental leak
+  arithmetic stays so no pinned hash moves.
+- **Proven by** the tests of `vehicle_wear` (`gamecraft-world`, `gamecraft-sim`,
+  `gamecraft-engine`) and of `vehicle_damage`: the closed forms of the top speed within
+  percent of the simulation, the leak to the bit, a kept world read back to the bit and one
+  hash on two starts, and a world without the fields driving and hashing as before.
+
+Why: rule 2 (the document is the source of truth and holds only what cannot be recomputed:
+what a run left), rule 3 (the hash is the oracle, and nothing moves for a world without the
+data), rule 4 (nothing is hidden: the torque left and the air left are in `vehicle.inspect`),
+rule 8 (shares and kilopascals, limits in `limits.rs`), rule 16 (a mechanism: any pack's
+engine, tyre and tank).

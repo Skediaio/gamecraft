@@ -415,6 +415,48 @@ fn every_event_and_condition_form_reads_and_writes() {
 }
 
 #[test]
+fn a_vehicle_tyre_flat_trigger_is_about_a_vehicle_with_nobody_acting() {
+    // The other event about an entity with no `$who`: a puncture and time act, and `$target`
+    // is the vehicle whose tyre ran out of air (`design/physics.md`, *Vehicle damage*).
+    let text = r#"{"gamecraft": 1, "triggers": [{"id": "flat", "when": {"event": "vehicle_tyre_flat",
+        "target": "tag:car"}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    let when = w.triggers[0].when.clone();
+    assert_eq!(when.event(), "vehicle_tyre_flat");
+    assert!(!when.has_who(), "nobody lets a tyre run out of air");
+    assert!(when.has_target());
+    assert_eq!(
+        serde_json::to_value(&when).unwrap(),
+        serde_json::json!({"event": "vehicle_tyre_flat", "target": "tag:car"})
+    );
+    // Without a vehicle: every tyre that runs out.
+    let bare: When =
+        serde_json::from_value(serde_json::json!({"event": "vehicle_tyre_flat"})).unwrap();
+    assert!(matches!(bare, When::VehicleTyreFlat { target: None }));
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"event": "vehicle_tyre_flat"})
+    );
+    // The event has no `who`, a reference that is empty is refused, naming the field.
+    let said = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "flat", "when": {"event": "vehicle_tyre_flat",
+            "who": "Gun"}, "do": []}]}"#,
+    );
+    assert!(
+        said.contains("unknown field `who`") && said.contains("`target`"),
+        "{said}"
+    );
+    let said = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "flat", "when": {"event": "vehicle_tyre_flat",
+            "target": ""}, "do": []}]}"#,
+    );
+    assert!(
+        said.contains("when.target") && said.contains("empty"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_weapon_when_reads_its_character_and_the_slots_it_switches_between() {
     let text = r#"{"gamecraft": 1, "triggers": [
         {"id": "a", "when": {"event": "weapon", "who": "tag:player", "from": "rifle", "to": "sidearm"}, "do": []},

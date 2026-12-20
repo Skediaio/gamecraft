@@ -236,10 +236,20 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      the pack's layout (design/ui.md); or a menu's id as ui.state's `menu` and \
                      menu.list give them (the engine's `pause`, `settings`, `start`, a pack's \
                      own), its first screen with the host's controls as ui.state reports it, \
-                     open or not. The answer's `ui` says {screen, menu, drawn}: the inventory \
-                     screen's items, a menu's rows (its buttons, lists, sliders, the controls, \
-                     the refusal; what fits the picture is the renderer's). Left out: no \
-                     screen.",
+                     open or not; with `screen`, that screen of it. The answer's `ui` says \
+                     {screen, menu, drawn}: the inventory screen's items, a menu's rows (its \
+                     buttons, lists, sliders, the controls, the refusal; what fits the picture \
+                     is the renderer's). Left out: no screen.",
+                ),
+                param(
+                    "screen",
+                    T::String,
+                    "The screen of the menu `ui` names, its id as ui.state's `screen` gives \
+                     it: a menu of several screens (a game's start menu with a Host screen and \
+                     a Join screen) is drawn on the screen a person opened, with what the open \
+                     menu remembers when it is that menu on that screen. Left out: the menu's \
+                     first screen. It goes with the id of a menu only: the inventory screen has \
+                     no screens, and without `ui` there is nothing to name a screen of.",
                 ),
                 param(
                     "for",
@@ -363,7 +373,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              net.receive are refused: the relay carries the packets. A host without a socket \
              refuses `relay`. The world plays as it did (sim.step steps one tick a frame, \
              sim.input is for this peer's characters only; nothing steps before the relay says \
-             start, and a peer that does not run yet says so in net.state's `phase`); \
+             start, and a peer that does not run yet says so in net.state's `phase`). sim.step \
+             steps one tick a frame, and none while this peer stands more than `pace` ticks \
+             ahead of the peer furthest behind: it waits for it, so a slow peer's input is never \
+             let go; a host may set its own pace, and a peer that falls behind anyway gives the \
+             record with the controls let go for the ticks it steps without input (counted \
+             `ungiven_ticks`, and `repeats` per link on the others: net.state's `warning` says \
+             it in a sentence); \
              net.state and net.profile tell what the session knows. Nothing playing refuses it: \
              sim.start first. A host already in a session (of peers, serving or joined) refuses \
              it: net.leave first. The answer is this peer's first net.state.",
@@ -379,6 +395,21 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     T::Integer,
                     "The ticks a peer's own input is delayed by, 0 to 8: what a peer waits to \
                      hide the latency of the link. Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "pace",
+                    T::Integer,
+                    "The pace: how many ticks a peer may stand ahead of the one furthest \
+                     behind before it steps nothing for a frame and waits, 0 to 8; 0 is off. \
+                     Default 2, the threshold at which a peer that is behind gives no input, so \
+                     beside peers that keep the pace no peer falls behind it and every record is \
+                     given for its tick; the session then plays at the pace of the slowest, as \
+                     rollback engines do with their frame advantage. Peers that keep up are \
+                     never behind each other, whatever the link's delay. A peer's pace is its \
+                     own: the others are not told, and one that steps on regardless leaves a \
+                     slow peer behind, whose input is then let go while it catches up \
+                     (net.state says so in `warning`).",
                 )
                 .default(json!(2)),
                 param(
@@ -403,11 +434,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      shows it). Default: `peer`.",
                 ),
             ],
-            "{role: \"peer\", mode, seat, peers, tick, own, links: [{seat, joined, known_tick, entities}], \
-             input_delay_ticks, window_ticks, confirmed_tick, waiting_for, desync, last_rollback, \
-             frames, predicted_ticks, rollbacks, resimulated_ticks, late_inputs, hash_checks, \
+            "{role: \"peer\", mode, seat, peers, tick, own, input_delay_ticks, pace_ticks, \
+             window_ticks, confirmed_tick, waiting_for, pacing_for, warning, desync, \
+             last_rollback, frames, predicted_ticks, rollbacks, resimulated_ticks, \
+             late_inputs, ungiven_ticks, pace_waits, catch_up_ticks, hash_checks, \
              hash_matched, hash_unverified, packets_sent, packets_received, bad_packets, \
-             stale_packets}",
+             stale_packets, links: [{seat, joined, left, known_tick, acked_tick, \
+             confirmed_tick, seen, behind, repeats, entities}]}",
             json!({"peers": 2}),
         ),
         host_spec(
@@ -422,7 +455,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              names the request), and none runs here: the world is the server's. A seat this \
              client held before it dropped is returned to with `seat`. With `seat` 1 or more: \
              the session of peers net.open describes (docs/design/rollback.md), which that peer \
-             opened, at that seat; `peers`, `input_delay_ticks` and `entities` are net.open's. \
+             opened, at that seat; `peers`, `input_delay_ticks`, `pace` and `entities` are \
+             net.open's. \
              With `url` and `peers` the url is a relay's (net.open's `relay`): the peers meet \
              there over this host's socket, and a session that runs already is joined late, by \
              replaying the records of its confirmed ticks to the others' hash. A host that \
@@ -454,6 +488,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     T::Integer,
                     "Of a session of peers: the ticks a peer's own input is delayed by, 0 to 8 \
                      (net.open). Default 2.",
+                )
+                .default(json!(2)),
+                param(
+                    "pace",
+                    T::Integer,
+                    "Of a session of peers: how many ticks this peer may stand ahead of the one \
+                     furthest behind before it waits, 0 to 8, 0 off (net.open). Default 2.",
                 )
                 .default(json!(2)),
                 param(
@@ -1290,9 +1331,27 @@ impl Host {
         })?;
         let delay = u8::try_from(delay)
             .map_err(|_| format!("`input_delay_ticks` is {delay}, and a delay is 0 to 8 ticks"))?;
+        let pace = match p.raw("pace") {
+            None => Some(u64::from(gamecraft_engine::rollback::PACE_TICKS)),
+            Some(pace) => pace.as_u64(),
+        }
+        .ok_or_else(|| {
+            format!(
+                "`pace` is {}, and a pace is a whole number of ticks, 0 to {}",
+                describe(p.raw("pace").unwrap_or(&Value::Null)),
+                gamecraft_engine::rollback::MAX_PACE_TICKS
+            )
+        })?;
+        let pace = u8::try_from(pace).map_err(|_| {
+            format!(
+                "`pace` is {pace}, and a pace is 0 to {} ticks (0 is off)",
+                gamecraft_engine::rollback::MAX_PACE_TICKS
+            )
+        })?;
         let settings = gamecraft_engine::rollback::RollbackSettings {
             peers,
             input_delay_ticks: delay,
+            pace_ticks: pace,
         };
         let entities = self.entities_of(p, "entities")?;
         let seat = usize::try_from(seat)
@@ -2595,8 +2654,10 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout; or a menu, with this host's controls.
+        // pack's layout; or a menu, with this host's controls: its first screen, or the one
+        // `screen` names (a menu of several screens: the one a person opened).
         let screen = p.str("ui").map_err(strip_owner)?;
+        let named_screen = p.str("screen").map_err(strip_owner)?;
         let menu = match screen {
             Some(id) if id != "inventory" => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -2608,11 +2669,20 @@ impl Host {
                     );
                 }
                 let view = self
-                    .menu_view_of(id, None)
-                    .map_err(|why| format!("`ui` {}", why.replacen("`menu` is", "is", 1)))?;
+                    .menu_view_of(id, named_screen)
+                    .map_err(menu_picture_error)?;
                 Some(crate::host::MenuRequest { view })
             }
-            _ => None,
+            _ => {
+                if named_screen.is_some() {
+                    return Err(
+                        "`screen` names a screen of the menu `ui` names: give `ui` a menu's id \
+                         (the inventory screen has no screens of its own)"
+                            .into(),
+                    );
+                }
+                None
+            }
         };
         let ui = match screen {
             Some(id) if id != "inventory" => None,
@@ -3742,6 +3812,18 @@ fn refused(index: usize, error: &str, terse: bool) -> Value {
 fn set(report: &mut Value, key: &str, value: impl Into<Value>) {
     if let Some(map) = report.as_object_mut() {
         map.insert(key.into(), value.into());
+    }
+}
+
+/// Why a picture cannot draw the menu `ui` names, or the screen `screen` names of it
+/// (`Host::view_render`): a menu that is not is said of `ui`, the parameter its id was given
+/// in; a screen the menu lacks is said of `screen`, as the engine names it with the screens
+/// there are.
+fn menu_picture_error(why: String) -> String {
+    if why.starts_with("`menu` is") {
+        why.replacen("`menu` is", "`ui` is", 1)
+    } else {
+        why
     }
 }
 

@@ -452,6 +452,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
             | (Happening::Sim(EventKind::VehicleHit { .. }), When::VehicleHit { .. })
             | (Happening::Sim(EventKind::VehicleDisabled { .. }), When::VehicleDisabled { .. })
+            | (Happening::Sim(EventKind::VehicleTyreFlat { .. }), When::VehicleTyreFlat { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -1133,8 +1134,10 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Weapon { who, .. }
         | When::ClipEnded { who, .. }
         | When::Fall { who } => (None, who.as_ref(), "who"),
-        // About a character, with nobody acting.
-        When::LimbLost { target } => (target.as_ref(), None, "target"),
+        // About a character or a vehicle, with nobody acting.
+        When::LimbLost { target } | When::VehicleTyreFlat { target } => {
+            (target.as_ref(), None, "target")
+        }
         When::Interact { target, who }
         | When::Reperfused { who, target }
         | When::Entered { who, target }

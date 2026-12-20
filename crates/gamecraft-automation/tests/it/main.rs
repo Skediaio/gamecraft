@@ -54,6 +54,7 @@ mod reimport;
 mod remote;
 mod render;
 mod saves;
+mod seat_keep;
 mod sounds;
 mod sprites;
 mod streaming;

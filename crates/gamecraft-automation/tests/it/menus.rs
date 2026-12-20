@@ -434,6 +434,146 @@ fn a_picture_of_any_menu_is_view_render_with_its_id() {
     );
 }
 
+/// A menu of several screens (`ui.act` with `open` goes from one to the next; a game's Host
+/// and Join screens, 2026-12-20): `view.render` with `screen` names the one to draw, its id as
+/// `ui.state`'s `screen` gives it; left out, the menu's first screen, as before. With the menu
+/// open on that screen the picture shows what it remembers (a field typed into, the focus);
+/// closed, or on another screen, it is at rest. A screen the menu lacks is refused naming
+/// `screen` and the screens there are, a menu that is not naming `ui`, and `screen` goes with
+/// a menu's `ui` only.
+#[test]
+fn a_picture_of_one_screen_of_a_menu_is_view_render_with_its_id_and_screen() {
+    let text = json!({"gamecraft_menu": 1, "id": "rooms", "screens": [
+        {"id": "main", "title": "Rooms", "columns": [{"items": [
+            {"kind": "button", "id": "more", "text": "More",
+             "act": {"op": "open", "menu": "rooms", "screen": "more"}}]}],
+         "foot": {"refusal": true, "items": []}},
+        {"id": "more", "title": "More", "columns": [{"items": [
+            {"kind": "field", "id": "name", "label": "Your name", "value": "Liese", "max_chars": 16},
+            {"kind": "button", "id": "go", "text": "Go",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "player", "value": {"bind": "field.name"}}}}]}],
+         "foot": {"refusal": true, "items": [
+            {"kind": "button", "id": "back", "text": "Back", "act": {"op": "back"}}]}}
+    ]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "pack",
+        &[std::sync::Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "pack/menus/rooms.json").unwrap(),
+        )],
+    );
+    let (mut h, seen) = host_with_pictures(host());
+    h.session_mut().set_menus(catalog);
+    let last_view = |seen: &std::cell::RefCell<Vec<common::Seen>>| {
+        let request = seen.borrow().last().unwrap().request.clone();
+        let menu = request.menu.expect("the menu over the picture");
+        menu.view
+    };
+    // Left out: the menu's first screen, as before.
+    let picture = ok(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms"}),
+    );
+    assert_eq!(picture["ui"]["screen"], json!("main"), "{picture}");
+    assert_eq!(last_view(&seen).screen, "main");
+    // The second screen, while no menu is open: at rest, the field's default.
+    let picture = ok(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms", "screen": "more"}),
+    );
+    assert_eq!(picture["ui"]["menu"], json!("rooms"), "{picture}");
+    assert_eq!(picture["ui"]["screen"], json!("more"), "{picture}");
+    let view = last_view(&seen);
+    assert_eq!(view.screen, "more");
+    assert_eq!(view.element("name").unwrap().rows[0].text, "Liese");
+    assert_eq!(view.focus, None);
+    // Open on that screen, a name typed and the field focused: the picture shows both.
+    ok(
+        &mut h,
+        "ui.open",
+        json!({"menu": "rooms", "screen": "more"}),
+    );
+    act(
+        &mut h,
+        json!({"op": "type", "field": "name", "value": "Raven"}),
+    );
+    act(&mut h, json!({"op": "focus", "field": "name"}));
+    ok(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms", "screen": "more"}),
+    );
+    let view = last_view(&seen);
+    assert_eq!(view.element("name").unwrap().rows[0].text, "Raven");
+    assert_eq!(view.focus.as_deref(), Some("name"));
+    // The menu's first screen while the second is open: that screen, and nothing of this one.
+    ok(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms", "screen": "main"}),
+    );
+    let view = last_view(&seen);
+    assert_eq!(view.screen, "main");
+    assert!(view.element("name").is_none());
+    assert!(view.element("more").is_some());
+    assert_eq!(
+        state(&mut h)["screen"],
+        json!("more"),
+        "the picture opened nothing"
+    );
+    // A screen the menu lacks: naming `screen` and the screens there are.
+    let e = err(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms", "screen": "nope"}),
+    );
+    assert!(
+        e.contains("`screen`") && e.contains("nope") && e.contains("main, more"),
+        "{e}"
+    );
+    // Hostile values of `screen`: a number, empty, a control character and a long one are
+    // refused naming the parameter, never a crash, and the host lives on.
+    for screen in [json!(5), json!(""), json!("\u{0}"), json!("x".repeat(5000))] {
+        let e = err(
+            &mut h,
+            "view.render",
+            json!({"width": 1280, "height": 720, "ui": "rooms", "screen": screen}),
+        );
+        assert!(e.contains("`screen`") || e.contains("main, more"), "{e}");
+    }
+    let alive = ok(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "rooms"}),
+    );
+    assert_eq!(alive["ui"]["menu"], json!("rooms"), "{alive}");
+    // A menu that is not: naming `ui`, as before, whatever `screen` says.
+    let e = err(
+        &mut h,
+        "view.render",
+        json!({"width": 1280, "height": 720, "ui": "nope", "screen": "more"}),
+    );
+    assert!(
+        e.contains("`ui`") && e.contains("nope") && !e.contains("`screen`"),
+        "{e}"
+    );
+    // `screen` goes with a menu's `ui` only.
+    for params in [
+        json!({"width": 1280, "height": 720, "screen": "more"}),
+        json!({"width": 1280, "height": 720, "ui": "inventory", "screen": "more"}),
+    ] {
+        let e = err(&mut h, "view.render", params.clone());
+        assert!(
+            e.contains("`screen`") && e.contains("`ui`"),
+            "{params}: {e}"
+        );
+    }
+}
+
 /// A project `game/` whose pack gives `menus/pause.json` (replacing the engine's) and, when
 /// `command` is some, `menus/tools.json` with a button sending that command.
 fn project_with_menus(command: Option<&str>) -> (common::TempDir, Host) {

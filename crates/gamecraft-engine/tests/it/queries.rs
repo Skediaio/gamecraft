@@ -1185,6 +1185,26 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             let id = s.current_world().find("Brass key").unwrap().0;
             example["key"] = json!(id);
         }
+        if example["type"] == "character" {
+            // Its example seats the character in a vehicle: one with a driver's seat, which
+            // gets one first.
+            s.run(
+                "entity.add",
+                &json!({"name": "Car", "position": [0, 0, 0], "components": [
+                    {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                    {"type": "body"},
+                    {"type": "vehicle", "wheels": [
+                        {"position": [-0.8, 0.0, -1.3], "steer": true},
+                        {"position": [0.8, 0.0, -1.3], "steer": true},
+                        {"position": [-0.8, 0.0, 1.3], "drive": true},
+                        {"position": [0.8, 0.0, 1.3], "drive": true}
+                    ], "seats": [{"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]}]}
+                ]}),
+            )
+            .unwrap();
+            let id = s.current_world().find("Car").unwrap().0;
+            example["seated"] = json!({"vehicle": id, "seat": "driver"});
+        }
         if example["type"] == "worker" {
             // A worker is a character that does tasks.
             let mut with = gamecraft_engine::Session::new(gamecraft_engine::example_world());

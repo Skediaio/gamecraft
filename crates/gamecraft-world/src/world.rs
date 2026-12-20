@@ -1800,6 +1800,25 @@ impl World {
             .collect()
     }
 
+    /// The characters a kept world has seated in one of `vehicles`, in id order
+    /// (`Character::seated`): the entities a change to those vehicles (a seat renamed or taken
+    /// out, a `vehicle` component taken off) or their removal can leave without a seat,
+    /// checked as by [`World::validate_change`].
+    pub fn seated_in(&self, vehicles: &[EntityId]) -> Vec<EntityId> {
+        if vehicles.is_empty() {
+            return Vec::new();
+        }
+        self.entities
+            .values()
+            .filter(|e| {
+                e.character()
+                    .and_then(|c| c.seated.as_ref())
+                    .is_some_and(|seated| vehicles.binary_search(&seated.vehicle).is_ok())
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// The entities whose parent is `id`, in id order.
     pub fn children(&self, id: EntityId) -> Vec<EntityId> {
         self.entities
@@ -2639,11 +2658,23 @@ impl World {
         let regrid = crate::ground::grid_changed(self.terrain.as_ref(), before);
         let checked = match before.and_then(|b| self.changed_entities(b)) {
             Some(changes) => {
+                // A character a kept world has seated in a vehicle the change touched or
+                // removed: its seat may be gone or renamed under it. Looked for only where a
+                // vehicle is among them, as it is a walk of the world (AGENTS.md rule 18).
+                let vehicles = merged(changes.changed.clone(), changes.removed.clone());
+                let is_vehicle = |id: EntityId| {
+                    self.entity(id).is_some_and(|e| e.vehicle().is_some())
+                        || before
+                            .is_some_and(|b| b.entity(id).is_some_and(|e| e.vehicle().is_some()))
+                };
                 let mut keys = changes.changed;
                 if !changes.removed.is_empty() {
                     keys = merged(keys, self.referring_to(&changes.removed));
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
+                }
+                if vehicles.iter().any(|&id| is_vehicle(id)) {
+                    keys = merged(keys, self.seated_in(&vehicles));
                 }
                 // A terrain gained or lost: a prism on it is checked again, as it would
                 // stand on nothing (its rule asks only whether there is a terrain).
@@ -2687,6 +2718,7 @@ impl World {
                 )?;
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_seats(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -2706,6 +2738,7 @@ impl World {
                 self.check_below(Some(self), self.entities.values())?;
                 self.check_joints(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
+                self.check_seats(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.check_physics_counts(None, None)?;
                 self.entities.len()
@@ -3216,6 +3249,91 @@ impl World {
                 ),
                 None => Ctx::WORLD.invalid(counted.field, format!("a count of {count}"), allowed),
             });
+        }
+        Ok(())
+    }
+
+    /// The kept seats of the characters among `checked` (`Character::seated`;
+    /// `design/physics.md`, *Seats*): each names an entity of the world that has a `vehicle`
+    /// component with a seat of that id, and no other character sits in the same seat. A
+    /// fault is refused naming `character.seated.vehicle` or `character.seated.seat`, the
+    /// value and the nearest valid one.
+    fn check_seats<'a>(&self, checked: impl Iterator<Item = &'a Entity>) -> Result<(), WorldError> {
+        let seated: Vec<&Entity> = checked
+            .filter(|entity| entity.character().is_some_and(|c| c.seated.is_some()))
+            .collect();
+        if seated.is_empty() {
+            return Ok(());
+        }
+        // Every seat taken in the world, and by whom: a seat holds one character. One walk of
+        // the world, only where a kept seat is checked.
+        let mut taken: BTreeMap<(EntityId, &str), Vec<EntityId>> = BTreeMap::new();
+        for entity in self.entities.values() {
+            if let Some(seated) = entity.character().and_then(|c| c.seated.as_ref()) {
+                taken
+                    .entry((seated.vehicle, seated.seat.as_str()))
+                    .or_default()
+                    .push(entity.id);
+            }
+        }
+        for entity in seated {
+            let Some(seated) = entity.character().and_then(|c| c.seated.as_ref()) else {
+                continue;
+            };
+            let ctx = Ctx::entity(entity.id);
+            let vehicle = match self.entities.get(seated.vehicle) {
+                None => {
+                    return Err(ctx.invalid(
+                        "character.seated.vehicle",
+                        seated.vehicle,
+                        "no entity of this world has that id; name the vehicle whose seat it \
+                         is (a vehicle.add), or take `seated` off the character",
+                    ));
+                }
+                Some(named) if named.vehicle().is_none() => {
+                    return Err(ctx.invalid(
+                        "character.seated.vehicle",
+                        format!("entity {}", seated.vehicle),
+                        "that entity has no `vehicle` component, and a seat is a vehicle's; \
+                         name a vehicle of this world, or take `seated` off the character",
+                    ));
+                }
+                Some(named) => named.vehicle(),
+            };
+            let Some(seats) = vehicle else {
+                continue;
+            };
+            if !seats.seats.iter().any(|seat| seat.id == seated.seat) {
+                let ids: Vec<String> = seats
+                    .seats
+                    .iter()
+                    .map(|seat| format!("{:?}", seat.id))
+                    .collect();
+                return Err(ctx.invalid(
+                    "character.seated.seat",
+                    format!("{:?}", seated.seat),
+                    format!(
+                        "entity {} has no seat with that id; its seats are {}; name one of \
+                         them, or take `seated` off the character",
+                        seated.vehicle,
+                        ids.join(", ")
+                    ),
+                ));
+            }
+            let sitters = taken
+                .get(&(seated.vehicle, seated.seat.as_str()))
+                .map_or(&[][..], Vec::as_slice);
+            if let Some(other) = sitters.iter().find(|&&other| other != entity.id) {
+                return Err(ctx.invalid(
+                    "character.seated.seat",
+                    format!("{:?}", seated.seat),
+                    format!(
+                        "entity {} sits in seat {:?} of entity {} already; a seat holds one \
+                         character: take `seated` off the other",
+                        other, seated.seat, seated.vehicle
+                    ),
+                ));
+            }
         }
         Ok(())
     }

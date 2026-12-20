@@ -304,11 +304,11 @@ Options:
   --peers N        Of a peer at a relay: how many peers the session has, 2 to 4
   --seat S         Of a peer at a relay: its seat, 0 (the peer that opens the session) or more
   --settle N       Of a peer: frames the link is pumped after the last tick (default 12)
-  --pace N         Of a peer: step only while no peer stands more than N ticks behind it, for a
-                   session with a slow peer, a page on a software adapter: a peer that is behind
-                   the present by more than two ticks gives no input, so this one waits (2 keeps
-                   both giving input; 0 is never ahead of the slowest, which then catches up
-                   without input itself)
+  --pace N         Of a peer: how many ticks it may stand ahead of the peer furthest behind
+                   before it steps nothing for a frame (the session's pace, default 2): beside a
+                   slow peer, a page on a software adapter, the session plays at that peer's pace
+                   and the peer's input is never let go. 0 steps on regardless; a slow peer then
+                   catches up without input, giving the empty record (net.state says so)
   --wait N         Of a peer: frames to wait for the relay to start the session (default 1800:
                    half a minute); a peer that is not started by then ends, saying so
   --script FILE    Of a peer: the records it gives its characters, a JSON list of

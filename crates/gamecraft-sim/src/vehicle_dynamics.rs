@@ -2529,6 +2529,7 @@ impl VehicleModel {
         let mut clutch = ClutchHeld {
             engagement: 0.0,
             share: 0.0,
+            power: 1.0,
         };
         let mut drivetrain_sums = crate::drivetrain::Sums::new(count);
         if let (Some(model), Some(drivetrain)) =

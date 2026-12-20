@@ -1309,6 +1309,12 @@ pub const ZONE_RICOCHET_DEFAULT_DEG: f64 = 20.0;
 pub const ZONE_HEALTH_DEFAULT: f64 = 100.0;
 /// Largest health of a zone.
 pub const ZONE_HEALTH_MAX: f64 = 1.0e6;
+/// Most points in the curve of an engine zone's `torque_at_health`: a share of the torque
+/// for a share of its health.
+pub const ZONE_TORQUE_POINTS_MAX: usize = 16;
+/// Below this share of its whole health a wheel's tyre punctures when its zone gives none
+/// (`puncture_below`): at any loss of health.
+pub const ZONE_PUNCTURE_DEFAULT_BELOW: f64 = 1.0;
 /// Each side of a zone's box, metres, at least this and at most this: a part of a vehicle,
 /// not a world.
 pub const ZONE_BOX_MIN_M: f64 = 0.001;
@@ -1320,6 +1326,9 @@ pub const FUEL_LEAK_DEFAULT_L_PER_S: f64 = 0.1;
 pub const FUEL_LEAK_MAX_L_PER_S: f64 = 100.0;
 /// Largest capacity of a fuel tank, litres.
 pub const FUEL_CAPACITY_MAX_L: f64 = 1.0e5;
+/// Fastest a punctured tyre loses air (`leak_kpa_per_s` of its zone), kilopascals per second:
+/// a tyre at the largest pressure empties in a second.
+pub const TYRE_LEAK_MAX_KPA_PER_S: f64 = TYRE_PRESSURE_MAX_KPA;
 /// Largest penetration of a round's card (`launcher.penetration_mm`), millimetres of rolled
 /// homogeneous armour equivalent.
 pub const PENETRATION_MAX_MM: f64 = 1000.0;

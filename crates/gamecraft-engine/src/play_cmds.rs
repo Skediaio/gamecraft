@@ -767,7 +767,9 @@ fn start_spec() -> CommandSpec {
          world, not the document, until sim.stop. Triggers and scripts waiting for `start` run. \
          A new journal starts (journal.get): it records the commands sent to change the running \
          world and rederives rule actions on replay. The entities with a `body` component become the rigid bodies \
-         (body.add). Refused while the terrain names a heightmap that has no samples yet: \
+         (body.add). A character the document has seated (the `seated` of its character, as a \
+         kept run leaves it) begins the run in that seat, posed and seen from it as before, and \
+         its input drives at once. Refused while the terrain names a heightmap that has no samples yet: \
          there is no ground to stand on.",
         vec![],
         "{tick: 0, hash, characters: [ids], bodies: [ids], problems: [sentences], \
@@ -832,7 +834,9 @@ fn stop_spec() -> CommandSpec {
         "sim.stop",
         "Stop",
         "Stops the simulation and throws the running world away, or with `keep` makes it the \
-         document, as one undo step; a `once` trigger the run disabled is enabled again in \
+         document, as one undo step, with what the run left of the vehicles' zones and of who \
+         sits in which seat (each seated character's `seated`); a `once` trigger the run \
+         disabled is enabled again in \
          that document (it had run in that run; a world that starts again from the document is \
          a new run). Its journal stays readable until the next sim.start.",
         vec![
@@ -895,6 +899,16 @@ fn step_spec() -> CommandSpec {
         vec![
             param("ticks", T::Integer, "Ticks to advance, 0 to 36000.").default(json!(1)),
             param("seconds", T::Number, "Simulated time to advance, 0 to 600.").unit("s"),
+            param(
+                "frame_ticks",
+                T::Integer,
+                "How many ticks of time the frame that steps took, 0 to 36000: a host whose \
+                 frames are longer than a tick says so (a page that frames twice a second says \
+                 30), and the clock of a session of peers counts it, so that the hosts measure \
+                 their links in the same time (design/rollback.md). In a world that is no \
+                 session of peers it changes nothing. Default 1.",
+            )
+            .default(json!(1)),
             param(
                 "move",
                 T::Boolean,
@@ -1033,6 +1047,11 @@ fn turns_only(what: &str, given: impl std::fmt::Display) -> CommandError {
 
 fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let ticks = step_ticks(p)?;
+    // The time the frame took, for the clock of a session of peers: at most a step's worth.
+    let frame_ticks = p
+        .u64("frame_ticks")?
+        .unwrap_or(1)
+        .min(u64::from(MAX_STEP_TICKS));
     let sim = running(session)?;
     needs_ground(sim.world(), "the simulation can step")?;
     let turn_based = sim.world().view.turn_based;
@@ -1076,7 +1095,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // work, so that the frame starts (the `var` events of the tick before, the answer) as it
     // does on every peer (`crate::rollback::prepare`).
     if in_rollback {
-        crate::rollback::prepare(session, ticks)?;
+        crate::rollback::prepare(session, ticks, frame_ticks)?;
     }
     triggers::begin_report(session);
     triggers::run_pending(session, start);

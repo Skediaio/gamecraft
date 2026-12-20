@@ -579,11 +579,19 @@ pub struct Game {
     /// What the session of peers said since the last call, a line each, for the page
     /// (`take_peer_lines`): the same lines as `told`.
     peer_lines: Vec<String>,
+    /// Whether the session of peers' last warning (`Rollback::warning`: this peer behind and
+    /// catching up without input, a peer whose repeats were rolled back, a peer waited for
+    /// by the pace) was told already: it is told once each time it starts, not a frame long.
+    peer_warning_told: bool,
     /// The script a peer of a session at a relay follows (`Game::follow_script`): the input
     /// records of its character, by tick.
     script: Option<Value>,
     /// The tick a peer's session holds at (`Game::hold_at`): `None` at no tick.
     hold: Option<u64>,
+    /// The ticks of time under one that the frames of a session of peers took so far and the
+    /// clock did not count yet (`sim.step {frame_ticks}`): a frame of a 144 Hz display takes
+    /// less than a tick, and the fraction is kept for the next.
+    clock_owed: f64,
     /// The name of the bundled game the window is titled with ([`Game::titled`]); `None`
     /// titles it GameCraft.
     title: Option<String>,
@@ -1072,8 +1080,10 @@ impl Game {
             noticed: false,
             told: Vec::new(),
             peer_lines: Vec::new(),
+            peer_warning_told: false,
             script: None,
             hold: None,
+            clock_owed: 0.0,
             title: None,
             last_error: None,
             hits: Vec::new(),
@@ -2918,12 +2928,28 @@ impl Game {
                 .map_or(0, |rollback| rollback.catch_up_ticks());
             ticks = ticks.max(1 + catch_up as u32);
         }
+        // The time the frame took, for the clock of a session of peers (`sim.step
+        // {frame_ticks}`): said with the frame's first step, whether it steps or only waits.
+        let frame_ticks = if self.peering() {
+            // The frame's time in whole ticks, the fraction kept for the next frame.
+            if frame_s.is_finite() && frame_s > 0.0 {
+                self.clock_owed += frame_s * f64::from(gamecraft_sim::TICK_HZ);
+            }
+            let whole = self.clock_owed.floor().max(0.0);
+            self.clock_owed -= whole;
+            let whole = whole.min(3600.0);
+            self.clock_owed = self.clock_owed.min(1.0);
+            whole as u64
+        } else {
+            0
+        };
+        let mut first = true;
         let mut ran: u32 = 0;
         // The tick the simulation stands on: a step's answer says whether it moved (a world
         // that steps on its input gives no tick for a step without a move, and the frame's
         // count is of ticks, not of steps).
         let mut at = self.session().live().map_or(0, |sim| sim.tick());
-        for _ in 0..ticks {
+        for _ in 0..ticks.max(u32::from(self.peering())) {
             // A server the window hosts takes its seats' input before the step, and sends
             // what the step moved after it (`game/net.rs`).
             if self.serving() {
@@ -2933,18 +2959,26 @@ impl Game {
             // the window never reads it. A peer that waits for another within the rollback
             // window (a late joiner's handshake, a slow peer), or holds at its tick, steps
             // nothing this frame, but reads what came and sends the frame's packets.
+            // The session's pace holds a peer that stands more than `pace_ticks` ahead of
+            // the one furthest behind: the frame reads and sends as one that waits.
             let waiting = self.peering()
-                && self
-                    .session()
-                    .rollback()
-                    .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
+                && self.session().rollback().is_some_and(|rollback| {
+                    !rollback.waiting_for(at.saturating_add(1)).is_empty()
+                        || !rollback.pacing_for(at.saturating_add(1)).is_empty()
+                });
             // The hold is met tick by tick: a long frame or a catch-up step ends on the tick
             // the window holds at, not over it (`Game::hold_at`), and the ticks left in the
             // frame read what came and send the packets all the same.
             let holding = holding || (self.peering() && self.hold.is_some_and(|tick| at >= tick));
+            let said_ticks = if first { frame_ticks } else { 0 };
+            first = false;
             match self.session_mut().run(
                 "sim.step",
-                &json!({"ticks": u64::from(!waiting && !holding), "hash": false}),
+                &json!({
+                    "ticks": u64::from(!waiting && !holding && ticks > 0),
+                    "frame_ticks": said_ticks,
+                    "hash": false
+                }),
             ) {
                 Ok(answer) => {
                     self.note_step(&answer);
@@ -2971,6 +3005,9 @@ impl Game {
             if self.net_plays() && !holding && !self.peer_catches_up() {
                 self.send_input();
             }
+        }
+        if self.peering() {
+            self.tell_peer_warning();
         }
         if self.serving() {
             self.serve_epoch(at);
@@ -4042,6 +4079,25 @@ impl Game {
         std::mem::take(&mut self.told)
     }
 
+    /// Tells what is wrong with the session of peers, in the sentence the engine gives
+    /// (`Rollback::warning`: this peer is behind and catches up without input, a peer's
+    /// repeats were rolled back, this peer waits by the pace), once each time it starts, and
+    /// nothing while it goes on: the counts are in `net.state` and the page's `peer` readout.
+    fn tell_peer_warning(&mut self) {
+        let said = self
+            .session()
+            .rollback()
+            .and_then(|rollback| rollback.warning());
+        match said {
+            Some(said) if !self.peer_warning_told => {
+                self.tell_peer(said);
+                self.peer_warning_told = true;
+            }
+            Some(_) => {}
+            None => self.peer_warning_told = false,
+        }
+    }
+
     /// The lines the session of peers said since the last call (a handshake that went on, a
     /// peer that came or went, a refusal with its reason, a connection that ended): what the
     /// page shows beside the canvas, as the server's replies are ([`Game::take_net_lines`]).
@@ -4241,6 +4297,20 @@ impl Game {
         // what the controls ask for now, so nothing is sent until they change (and an agent's
         // input is not overwritten meanwhile).
         self.sent = self.player().map(|id| (id, self.controls.record()));
+    }
+
+    /// Ends the simulation a button of the start menu started for a session of peers whose
+    /// command was then refused (`game/menu.rs`, `menu_act`; 2026-12-20): no tick was stepped,
+    /// so the window is as it was before the press, the start menu over a world that waits.
+    /// Before, the world played on behind the screen, and the round began alone two seconds
+    /// later, when the start menu's condition ended.
+    fn unstart(&mut self) {
+        if let Err(e) = self.session_mut().run("sim.stop", &json!({})) {
+            self.error(e.to_string());
+        }
+        self.poses = Poses::default();
+        self.step.reset();
+        self.sent = None;
     }
 
     /// Stores the controls' record for the player when it differs from the last one sent

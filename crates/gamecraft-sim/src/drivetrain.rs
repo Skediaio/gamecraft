@@ -13,7 +13,10 @@
 //!   and a closed throttle its braking torque, growing from nothing at the idle to all of it at
 //!   the limiter. At or over the limiter the fuel is cut and it gives its braking torque only.
 //!   An engine under its idle is held there: the torque of the curve comes back over a quarter
-//!   of the way down, whatever the throttle, so a closed throttle never stalls it.
+//!   of the way down, whatever the throttle, so a closed throttle never stalls it. A hurt
+//!   engine has less of its curve to give ([`Drive::power`], from its `engine` zones'
+//!   `torque_at_health`): the throttle's share of what is left, its braking, idle and limiter
+//!   being its own.
 //! - **The clutch** carries a torque up to its capacity times how far it is engaged. Whether it
 //!   holds is decided per substep: the torque that would keep the engine and the gearbox's
 //!   input at one speed is worked out in closed form from where both stand and from what the
@@ -249,9 +252,10 @@ impl EngineModel {
         self.curve.last().map_or(0.0, |last| last[1])
     }
 
-    /// The torque the engine gives at `omega` with `share` of the throttle, newton-metres:
-    /// what accelerates the engine and its load.
-    fn torque(&self, omega: f64, share: f64) -> f64 {
+    /// The torque the engine gives at `omega` with `share` of the throttle and `power` of
+    /// its curve to give ([`Drive::power`]; a number that is not one of 0 to 1 is none),
+    /// newton-metres: what accelerates the engine and its load.
+    fn torque(&self, omega: f64, share: f64, power: f64) -> f64 {
         let curve = self.torque_at(omega);
         let under =
             ((self.idle_rad_s - omega) / (IDLE_HOLD_BAND * self.idle_rad_s)).clamp(0.0, 1.0);
@@ -260,10 +264,15 @@ impl EngineModel {
             return holder - self.braking_nm;
         }
         let share = share.clamp(0.0, 1.0);
+        let power = if power.is_finite() {
+            power.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let drag = (1.0 - share)
             * self.braking_nm
             * ((omega - self.idle_rad_s) / (self.limiter_rad_s - self.idle_rad_s)).clamp(0.0, 1.0);
-        holder + share * curve - drag
+        holder + share * power * curve - drag
     }
 }
 
@@ -402,12 +411,24 @@ struct AxleModel {
     differential: DiffModel,
 }
 
+impl Default for Drive {
+    /// Nothing asked, of a whole engine ([`Drive::COAST`]).
+    fn default() -> Drive {
+        Drive::COAST
+    }
+}
+
 /// What the driver asks of the drivetrain over a tick, as the vehicle's input gives it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
     /// -1 to 1: the share of the engine's torque; its way picks nothing by itself, the gear
     /// does, and an automatic changes gear where the throttle asks the other way.
     pub throttle: f64,
+    /// 0 to 1: how much of its curve the engine has to give, whatever the throttle: the least
+    /// its `engine` zones' `torque_at_health` curves leave it as their health is
+    /// ([`crate::vehicle_damage`]), 1 without such a curve. Only what the throttle asks of
+    /// the curve is less: the engine's braking, its idle and its limiter are its own.
+    pub power: f64,
     /// 0 to 1: the clutch pedal; 1 holds the clutch open.
     pub clutch: f64,
     /// The gear up button: it shifts once, when it turns true.
@@ -425,9 +446,11 @@ pub struct Drive {
 
 impl Drive {
     /// Nothing asked: a coasting drivetrain.
+    /// Nothing asked, of a whole engine.
     pub const COAST: Drive = Drive {
         pressed: [false; 3],
         throttle: 0.0,
+        power: 1.0,
         clutch: 0.0,
         gear_up: false,
         gear_down: false,
@@ -470,12 +493,14 @@ pub struct WheelLoad {
     pub spin_damping: f64,
 }
 
-/// What a tick holds for the clutch: its engagement, and the share of the engine's torque the
-/// throttle asks for in the gear.
+/// What a tick holds for the clutch: its engagement, the share of the engine's torque the
+/// throttle asks for in the gear, and how much of its curve the engine has to give
+/// ([`Drive::power`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Held {
     pub engagement: f64,
     pub share: f64,
+    pub power: f64,
 }
 
 /// The drivetrain, resolved.
@@ -757,7 +782,11 @@ impl DrivetrainModel {
                     + (1.0 - LAUNCH_ENGAGEMENT_MIN)
                         * ((rho * case_rad_s).max(0.0) / self.engine.idle_rad_s).clamp(0.0, 1.0))
         };
-        Held { engagement, share }
+        Held {
+            engagement,
+            share,
+            power: drive.power,
+        }
     }
 
     /// Solves one substep `h`: the engine, the clutch and the differentials against the
@@ -783,7 +812,9 @@ impl DrivetrainModel {
         if !(h.is_finite() && h > 0.0 && state.engine_rad_s.is_finite() && rho.is_finite()) {
             return Err(DynamicsError::NotFinite);
         }
-        let t_e = self.engine.torque(state.engine_rad_s, held.share);
+        let t_e = self
+            .engine
+            .torque(state.engine_rad_s, held.share, held.power);
         // Each driven wheel: its inertia with its tyre's slip damping taken at the end of
         // the substep, and what holds it back: its tyre, and its brake against the way it
         // turns. The brake counts here too: a braked wheel in gear slows the engine with it,
@@ -1271,8 +1302,8 @@ mod tests {
             "a speed that is not a number gives nothing"
         );
 
-        let full = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 1.0);
-        let shut = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 0.0);
+        let full = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 1.0, 1.0);
+        let shut = |rpm: f64| engine.torque(rpm * RAD_S_PER_RPM, 0.0, 1.0);
         assert_eq!(
             full(800.0),
             105.0,
@@ -1308,11 +1339,14 @@ mod tests {
             "holder and throttle add to the curve"
         );
         assert_eq!(
-            engine.torque(IDLE, 2.0),
-            engine.torque(IDLE, 1.0),
+            engine.torque(IDLE, 2.0, 1.0),
+            engine.torque(IDLE, 1.0, 1.0),
             "the share is clamped"
         );
-        assert_eq!(engine.torque(IDLE, -1.0), engine.torque(IDLE, 0.0));
+        assert_eq!(
+            engine.torque(IDLE, -1.0, 1.0),
+            engine.torque(IDLE, 0.0, 1.0)
+        );
     }
 
     #[test]
@@ -1620,7 +1654,8 @@ mod tests {
             held,
             Held {
                 engagement: 1.0,
-                share: 1.0
+                share: 1.0,
+                power: 1.0
             }
         );
         assert_eq!((state.shift_left, state.gear), (0, 1));
@@ -1636,7 +1671,8 @@ mod tests {
                 held,
                 Held {
                     engagement: 0.0,
-                    share: 0.0
+                    share: 0.0,
+                    power: 1.0
                 },
                 "the clutch is open and the throttle cut during a shift"
             );
@@ -2126,6 +2162,7 @@ mod tests {
                 Held {
                     engagement: LAUNCH_ENGAGEMENT_MIN,
                     share: 0.0,
+                    power: 1.0,
                 },
                 &parked,
                 H,
@@ -2153,13 +2190,14 @@ mod tests {
         let mut drive_nm = [0.0; 4];
         let mut final_spin = [None; 4];
         let mut sums = Sums::new(4);
-        let idle_torque = model.engine.torque(IDLE, 1.0);
+        let idle_torque = model.engine.torque(IDLE, 1.0, 1.0);
         let locked = model
             .solve(
                 &mut state,
                 Held {
                     engagement: LAUNCH_ENGAGEMENT_MIN,
                     share: 1.0,
+                    power: 1.0,
                 },
                 &parked,
                 H,
@@ -2196,6 +2234,7 @@ mod tests {
                 Held {
                     engagement: LAUNCH_ENGAGEMENT_MIN,
                     share: 1.0,
+                    power: 1.0,
                 },
                 &parked,
                 H,
@@ -2205,7 +2244,7 @@ mod tests {
             )
             .expect("the substep solves");
         assert!(!locked, "the wheels stand still: it slips");
-        let pull = model.engine.torque(launch, 1.0);
+        let pull = model.engine.torque(launch, 1.0, 1.0);
         assert!(
             pull < CLUTCH_TORQUE_DEFAULT_NM,
             "within the clutch's capacity"
@@ -2239,6 +2278,7 @@ mod tests {
                 Held {
                     engagement: 1.0,
                     share: 1.0,
+                    power: 1.0,
                 },
                 &parked,
                 H,
@@ -2280,6 +2320,7 @@ mod tests {
                 Held {
                     engagement: 1.0,
                     share: 1.0,
+                    power: 1.0,
                 },
                 &wheels,
                 H,
@@ -2297,7 +2338,7 @@ mod tests {
             "locked, the engine waits for the wheels"
         );
         assert!(!sums.slipping);
-        let t_e = model.engine.torque(engine_rad_s, 1.0);
+        let t_e = model.engine.torque(engine_rad_s, 1.0, 1.0);
         let t_c = sums.clutch_torque_nm / H;
         assert!((sums.engine_torque_nm / H - t_e).abs() < 1e-9);
         // The engine's acceleration is the gear times the case's, with the tyre's slip
@@ -2366,6 +2407,7 @@ mod tests {
                     Held {
                         engagement: 1.0,
                         share: 1.0,
+                        power: 1.0,
                     },
                     &wheels,
                     H,
@@ -2425,7 +2467,8 @@ mod tests {
                 &mut state,
                 Held {
                     engagement: 1.0,
-                    share: 1.0
+                    share: 1.0,
+                    power: 1.0
                 },
                 &wheels,
                 H,
@@ -2441,7 +2484,8 @@ mod tests {
                 &mut state,
                 Held {
                     engagement: 1.0,
-                    share: 1.0
+                    share: 1.0,
+                    power: 1.0
                 },
                 &wheels,
                 f64::NAN,
@@ -2457,7 +2501,8 @@ mod tests {
                 &mut state,
                 Held {
                     engagement: 1.0,
-                    share: 1.0
+                    share: 1.0,
+                    power: 1.0
                 },
                 &two,
                 H,

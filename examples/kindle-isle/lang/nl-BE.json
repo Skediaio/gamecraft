@@ -9,8 +9,8 @@
     "kindle_isle.rules4": "Door te springen, of doordat iemand tegen je botst, laat je de lantaarn vallen.",
     "kindle_isle.keys1": "W A S D: stappen.  Shift: lopen.  Muis: kijken.  Spatie: springen.",
     "kindle_isle.keys2": "E: oppakken, neerzetten.  Linkermuisknop: werpen.  Esc: pauze.",
-    "kindle_isle.host": "Spel starten via de relay (speler 1)",
-    "kindle_isle.join": "Meedoen via de relay (speler 2)",
+    "kindle_isle.host": "Een spel starten (speler 1)",
+    "kindle_isle.join": "Meedoen met een spel (speler 2)",
     "kindle_isle.two": "Twee spelers op deze machine",
     "kindle_isle.two_title": "Twee spelers op deze machine",
     "kindle_isle.two1": "Open een terminal en start een relay op deze machine, met de map van het spel:",
@@ -35,6 +35,14 @@
     "kindle_isle.msg_win": "{winner} laat drie vuurbakens branden!",
     "kindle_isle.msg_time": "Tijd om: {winner} heeft er meer brandend.",
     "kindle_isle.msg_draw": "Tijd om, en evenveel brandend aan beide kanten.",
-    "kindle_isle.msg_round": "Ronde {round}."
+    "kindle_isle.msg_round": "Ronde {round}.",
+    "kindle_isle.host_title": "Een spel starten",
+    "kindle_isle.host1": "Jij bent speler 1: Liese, in het westen. Typ het adres van de relay in en geef het door aan de andere speler. Twee spelers op deze machine zegt hoe je er een start.",
+    "kindle_isle.host_go": "Het spel starten",
+    "kindle_isle.join_title": "Meedoen met een spel",
+    "kindle_isle.join1": "Jij bent speler 2: Senne, in het oosten. De speler die het spel start, geeft je het adres van de relay.",
+    "kindle_isle.join_go": "Meedoen aan het spel",
+    "kindle_isle.your_name": "Je naam",
+    "kindle_isle.relay_address": "Adres van de relay"
   }
 }
