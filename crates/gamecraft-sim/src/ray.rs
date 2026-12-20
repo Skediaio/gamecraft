@@ -5,7 +5,8 @@
 //! [`line_of_sight`] against the terrain, every entity's `shape`, every model's collider boxes
 //! (and the triangles of a `trimesh` collider, [`cut_mesh`]) and the surface of every `road`
 //! ([`gamecraft_world::raycast_roads`]); a plant only where the
-//! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). The
+//! caller says what to hit ([`PlantCylinder`]: the engine's queries with `plants: true`; a
+//! round, at the trunk of a standing plant with a `health` component). The
 //! leaves are no wall to a ray: what they take away from a line of sight is
 //! [`crate::vegetation::visibility`], beside the hit. Pure
 //! `f64` functions,
@@ -999,10 +1000,12 @@ pub fn cut_shape_on(
 
 /// The upright cylinder a plant is hit as, where a ray hits plants: its radius and height in
 /// metres, standing on the entity's position (world size: the species' own, sized by the
-/// plant's growth and the entity's scale). The engine's queries give a trunk where the species
-/// has one and the cylinder around the whole plant otherwise; the simulation's own rays give
-/// none, so projectiles pass through plants. What the leaves of a plant take away from sight
-/// is not a hit but [`crate::vegetation`].
+/// plant's growth and the entity's scale). The engine's queries with `plants: true` give a
+/// trunk where the species has one and the cylinder around the whole plant otherwise; a round
+/// ([`strike_in_with_plants`], `combat::trunk_with_health`) gives the trunk of a
+/// standing plant with a `health` component, the tree that can be shot down, and nothing of
+/// any other plant; the simulation's other rays give none, so they pass through every plant.
+/// What the leaves of a plant take away from sight is not a hit but [`crate::vegetation`].
 pub type PlantCylinder = (f64, f64);
 
 /// Whom a ray meets beyond what it is cast against: the entities `skip` names it passes
@@ -1305,6 +1308,26 @@ pub fn strike_in<'w>(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Strike<'w>> {
+    strike_in_with_plants(world, heights, index, origin, dir, max_m, skip, &no_plants)
+}
+
+/// [`strike_in`] with the plants `plants` says hit too: for a plant entity, `plants` gives
+/// the cylinder it is hit as ([`PlantCylinder`]); `None` passes it through. What is met has
+/// no far side and names no material: the round stops there, as in the ground. The
+/// simulation's projectile cast gives the trunk of a standing plant with a `health` component
+/// (`combat::trunk_with_health`) and no other plant, so a round stops at a tree a
+/// pack made possible to shoot down and passes through every other plant, as it always did.
+#[allow(clippy::too_many_arguments)]
+pub fn strike_in_with_plants<'w>(
+    world: &'w World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    skip: impl Fn(EntityId) -> bool,
+    plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
+) -> Option<Strike<'w>> {
     cast_among_indexed(
         world,
         heights,
@@ -1314,7 +1337,7 @@ pub fn strike_in<'w>(
         max_m,
         &Rules {
             skip: &skip,
-            plants: &no_plants,
+            plants,
         },
     )
     .0

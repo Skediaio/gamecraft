@@ -1389,8 +1389,10 @@ pub struct Sim {
     solids: solid::Solids,
     index: SpatialIndex,
     /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
-    /// holds the plants by and the crowns that hide a character ([`vegetation`]); empty for a
-    /// simulation on its own, which then sees through every plant.
+    /// holds the plants by, the crowns that hide a character ([`vegetation`]) and the trunk a
+    /// round meets of a standing plant with a `health` component (`combat::trunk_with_health`);
+    /// empty for a simulation on its own, which then sees through every plant and shoots
+    /// through it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
@@ -3716,6 +3718,7 @@ impl Sim {
             bodies: &self.bodies,
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
+            plants: &self.plants,
         }
     }
 
@@ -3759,9 +3762,10 @@ impl Sim {
     /// Hands over the plant library's species (by id: their mature size, where their leaves
     /// begin and how thick these are), so that the index also holds the plants, a query with
     /// `plants: true` finds them while playing, and the crowns hide a character from another
-    /// ([`vegetation`]). The index is built again. The simulation's own rays never hit plants;
-    /// what a character sees may change from its next decision, and nothing of it is written
-    /// into the state hash.
+    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants, and
+    /// neither do rounds, but for the trunk of a standing plant with a `health` component
+    /// (`combat::trunk_with_health`, since 2026-12-20). What a character sees may
+    /// change from its next decision; nothing of the seeing is written into the state hash.
     pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
         self.plants = plants;
         self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
@@ -5184,6 +5188,7 @@ impl Sim {
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
+                &self.plants,
                 &self.characters,
                 &mut self.bodies,
                 &mut self.pending_downs,

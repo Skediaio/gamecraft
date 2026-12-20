@@ -6,7 +6,8 @@
 //! above where its leaves begin (the ground for a bush, a tuft of grass or ground cover; the
 //! top of the trunk for a tree, a conifer or a palm), centred on that position and sized by
 //! the plant's growth and the entity's scale, as the renderer sizes it. The trunk is no cover:
-//! too narrow to hide a character; it is a ray's to hit (`query.raycast` with `plants: true`).
+//! too narrow to hide a character; it is a ray's to hit (`query.raycast` with `plants: true`),
+//! and a round's where the plant has a `health` component ([`crate::combat`]).
 //!
 //! Every crown a line crosses takes visibility away by Beer-Lambert's law, as the mist and the
 //! rain do: the share left is `exp(-density * length inside)`, over the crowns of the line
