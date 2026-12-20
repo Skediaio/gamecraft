@@ -751,12 +751,14 @@ const WHOLE: (u32, u32, u32, u32) = (0, 0, 1280, 720);
 
 /// The Host and Join screens of the start menu (2026-12-20), drawn as the window draws them
 /// (`view.render` with `ui` and `screen`): the host screen with a name typed into its field
-/// and the field focused (its ring and its caret), and the join screen in Flemish Dutch, at
-/// 100 % and at 150 %. The typed name is on the picture (the screen differs from the same
-/// screen with its default below the title, and not in the title), the two screens differ,
-/// and no word is cut (no problem is reported). They need a GPU, as every picture does.
+/// and the field focused (its ring and its caret), then with the relay's address typed into its
+/// second field and that one focused; and the Host screen and the Join screen in Flemish Dutch,
+/// at 100 % and at 150 %. The typed name is on the picture (the screen differs from the same
+/// screen with its default below the title, and not in the title), the typed address too, the
+/// Dutch words are (the title band changes with the language), the two screens differ, and no
+/// word is cut (no problem is reported). They need a GPU, as every picture does.
 #[test]
-fn the_host_and_join_screens_are_drawn_with_the_typed_name() {
+fn the_host_and_join_screens_are_drawn_with_the_typed_name_and_address() {
     let dir = Temp::new("kindle-isle-names");
     let root = dir.0.display().to_string();
     let mut s = Server::start(
@@ -772,7 +774,7 @@ fn the_host_and_join_screens_are_drawn_with_the_typed_name() {
     copy_tree(&example("kindle-isle"), &dir.path("kindle-isle"));
     s.ok("project.open", json!({"path": "kindle-isle"}));
     let still = |file: &str, screen: &str| json!({"width": 1280, "height": 720, "path": file, "ui": "start", "screen": screen});
-    // The host screen as its file gives it: the default in the field, nothing focused.
+    // The host screen as its file gives it: the defaults in both fields, nothing focused.
     let first = s.reply("view.render", still("host-default.png", "host"));
     if first["ok"] != true && !has_gpu(first["error"].as_str().unwrap_or("")) {
         return;
@@ -808,6 +810,35 @@ fn the_host_and_join_screens_are_drawn_with_the_typed_name() {
         json!("name"),
         "the picture left the field: {ui}"
     );
+    // The relay's address, typed over the default in the Host screen's second field (it asks
+    // for it too since 2026-12-20) and that field focused: what it holds is on the picture,
+    // under the title, and the title is as it was.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    s.ok("ui.act", json!({"op": "focus", "field": "address"}));
+    let address = s.ok("view.render", still("host-address.png", "host"));
+    assert_eq!(address["problems"], json!([]), "{address}");
+    assert_eq!(address["ui"]["screen"], json!("host"), "{address}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(
+        ui["focus"],
+        json!("address"),
+        "the picture left the field: {ui}"
+    );
+    // The Host screen in Flemish Dutch with both fields, at 100 % and at a text size of
+    // 150 %, where its longer words must still fit.
+    s.ok("ui.act", json!({"op": "language", "lang": "nl-BE"}));
+    let host_nl = s.ok("view.render", still("host-nl-BE.png", "host"));
+    assert_eq!(host_nl["problems"], json!([]), "{host_nl}");
+    assert_eq!(host_nl["ui"]["screen"], json!("host"), "{host_nl}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["title"], "Een spel starten", "{ui}");
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.5}));
+    let host_big = s.ok("view.render", still("host-nl-BE-150.png", "host"));
+    assert_eq!(host_big["problems"], json!([]), "{host_big}");
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.0}));
     // The join screen in Flemish Dutch, with an address typed over the default; and the same
     // at a text size of 150 %, where the longer words must still fit.
     s.ok(
@@ -830,27 +861,54 @@ fn the_host_and_join_screens_are_drawn_with_the_typed_name() {
     assert!(s.finish());
 
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
-    let (default, typed) = (pic("host-default.png"), pic("host-typed.png"));
+    let (default, typed, address) = (
+        pic("host-default.png"),
+        pic("host-typed.png"),
+        pic("host-address.png"),
+    );
     let (below, title) = (
         differing(&default, &typed, (0, 96, 1280, 720)),
         differing(&default, &typed, TITLE_BAND),
     );
+    let (address_below, address_title) = (
+        differing(&typed, &address, (0, 96, 1280, 720)),
+        differing(&typed, &address, TITLE_BAND),
+    );
+    let host_nl = pic("host-nl-BE.png");
+    let dutch_title = differing(&address, &host_nl, TITLE_BAND);
     let join = pic("join-nl-BE.png");
     let screens = differing(&typed, &join, WHOLE);
     println!(
-        "names: the typed name changed {below} pixels under the title and {title} in it; the host and the join screens differ in {screens} pixels"
+        "names: the typed name changed {below} pixels under the title and {title} in it; the typed address {address_below} and {address_title}; the Dutch title differs in {dutch_title} pixels; the host and the join screens differ in {screens} pixels"
     );
     assert!(below > 300, "the typed name is not on the picture: {below}");
     assert_eq!(title, 0, "the title changed with the field");
+    assert!(
+        address_below > 300,
+        "the typed address is not on the picture: {address_below}"
+    );
+    assert_eq!(address_title, 0, "the title changed with the address");
+    assert!(
+        dutch_title > 100,
+        "the Host screen's title is not in Flemish Dutch: {dutch_title}"
+    );
     assert!(screens > 20000, "the two screens look alike: {screens}");
     // The stills, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
     // folder next to the checkout (outside git).
     let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/kindlename-evidence"),
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/kindle-isle-evidence"),
         PathBuf::from,
     );
     if std::fs::create_dir_all(&out).is_ok() {
-        for name in ["host-default", "host-typed", "join-nl-BE", "join-nl-BE-150"] {
+        for name in [
+            "host-default",
+            "host-typed",
+            "host-address",
+            "host-nl-BE",
+            "host-nl-BE-150",
+            "join-nl-BE",
+            "join-nl-BE-150",
+        ] {
             let _ = std::fs::copy(
                 dir.path(&format!("{name}.png")),
                 out.join(format!("{name}.png")),

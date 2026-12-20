@@ -298,30 +298,35 @@ on the 290th day at 50.85 degrees north.
   score as lit braziers, the line of the win and of a draw, **Rematch** starting the next round
   with the island as it was, **Menu** asking for the restart); the lantern is carried in one hand
   (the script, the world, the prefab file and the simulation over the control channel); the Host
-  and Join screens pass the typed names to `net.open` and `net.join` as an agent sends them,
-  and a blank name is refused naming it; the players are the mannequin in two colours; the
+  and Join screens pass the typed names and relay addresses to `net.open` and `net.join` as an
+  agent sends them, and a blank name is refused naming it; the players are the mannequin in two
+  colours; the
   icons are the pack's own pictures; and two headless peers over a relay with delay, jitter,
   loss and duplication end on that hash (`net.relay`).
 - `apps/gamecraft-cli/tests/kindle_isle_pictures.rs`: the stills with the HUD, before and after
   the round, the result menu, a lantern in the hands with the arc and the charge, and the
   fumble (Senne runs into Liese at a run: she lets go 91 ticks after he starts, the lantern
   lies on the ground a step before her, and the HUD no longer says she holds it); the Host
-  screen with a typed name (on the picture: it differs from the default under the title) and
-  the Join screen in Flemish Dutch at 100 % and 150 % (`view.render {ui, screen}`).
+  screen with a typed name and then a typed address (each on the picture: the screen differs
+  from the picture before it under the title) and in Flemish Dutch at 100 % and 150 %, and the
+  Join screen in Flemish Dutch at 100 % and 150 % (`view.render {ui, screen}`).
 - `apps/gamecraft/tests/kindle_isle_peers.rs`: two windows that become peers by the start menu's
-  own screens and buttons (a click on the field, the keys, the button), the relay knowing each
-  by the name typed, play their own characters and see the round begin, at a relay bound in the
-  test; the same at the relay of the command line above, told the game's folder, the joiner
-  typing its address into the field: it seats both windows and they check each other's hashes;
-  a name left empty and a relay nobody runs are refused naming them, and the screen stays; and
+  own screens and buttons (a click on the fields, the keys, the button: the name, and the
+  relay's address on both screens), the relay knowing each by the name typed, play their own
+  characters and see the round begin, at a relay bound in the test; the same at the relay of the
+  command line above, told the game's folder, the host and the joiner typing its address into
+  the field of their screen: it seats both windows and they check each other's hashes; the
+  host's `net.open` gets the address it typed, or names the one nobody listens at; a name left
+  empty and a relay nobody runs are refused naming them, and the screen stays; and
   a window that joins the way a page does (`?relay=`): the start menu closes, nothing shows
   over the wait for the relay's start.
 - `crates/gamecraft-wasmcheck`: the scenario `kindle-isle-round`, the same hash natively and as
   wasm.
 
-The stills, to look at: `python3 examples/kindle-isle/tools/shots.py` renders twelve into
+The stills, to look at: `python3 examples/kindle-isle/tools/shots.py` renders fourteen into
 `examples/kindle-isle/shots/` (the start menu in English and in Flemish Dutch, the Host screen
-with a typed name, the Join screen in Flemish Dutch, the island before, a lantern in the hands,
+with a typed name, then in Flemish Dutch with a typed address at 100 % and 150 %, the Join
+screen in Flemish Dutch, the island before, a lantern in the hands,
 the charge climbing, the fumble, the island with both scores, the result card in both
 languages); it needs a built CLI and a GPU. From an exported bundle, with
 the command line inside it, `bash examples/kindle-isle/tools/bundle_shots.sh <AppImage>` renders
