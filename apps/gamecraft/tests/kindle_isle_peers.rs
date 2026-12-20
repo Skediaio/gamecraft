@@ -1,19 +1,23 @@
 //! Kindle Isle in two windows that are peers at a relay, without a GPU (`src/game/net.rs`,
 //! `src/game/menu.rs`): the window's own code path stands in for two native windows on one
 //! machine. Each opens the example's project on its start menu, and the menu's own buttons
-//! make them peers: *Host at a relay* (`net.open`, seat 0) and *Join a relay* (`net.join`,
-//! seat 1), read from `examples/kindle-isle/menus/start.json` as the window draws them.
+//! make them peers: *Host a game* and *Join a game* open the start menu's `host` and `join`
+//! screens, where the name is typed in a text field (and the relay's address by the joiner),
+//! and the button of each screen runs `net.open` (seat 0) and `net.join` (seat 1) with what the
+//! fields hold, read from `examples/kindle-isle/menus/start.json` as the window sends them.
 //!
 //! The oracles: the button starts the world at tick 0 and the window is a peer that plays,
 //! with no menu over the wait for the other; while the relay has not said start nothing steps
 //! and the start menu does not come back; each window plays the character its seat plays (the
-//! first by id would be the other player's for seat 1); once both said hello the relay starts
-//! the session, both step the same ticks, and the round begins by the world's own rules (the
-//! judge's clock: `phase` 1) with nobody pressing Play. The relay there is bound in the test,
-//! told the project's document; the second test runs the relay the README names,
-//! `gamecraft-cli serve --relay --world examples/kindle-isle --net ADDR`, the folder both
-//! windows open: it seats both windows (it refuses a peer of another world before the hello),
-//! starts the session, and the peers check each other's hashes.
+//! first by id would be the other player's for seat 1); the relay knows each peer by the name
+//! typed in its field; once both said hello the relay starts the session, both step the same
+//! ticks, and the round begins by the world's own rules (the judge's clock: `phase` 1) with
+//! nobody pressing Play. The relay there is bound in the test, told the project's document;
+//! the second test runs the relay the README names, `gamecraft-cli serve --relay --world
+//! examples/kindle-isle --net ADDR`, the folder both windows open: the joiner types its
+//! address into the field; it seats both windows (it refuses a peer of another world before
+//! the hello), starts the session, and the peers check each other's hashes. A name left empty
+//! and a relay nobody runs are refused naming them, and the screen stays.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them.
@@ -31,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gamecraft::game::{Follows, Game, Start};
+use gamecraft_engine::controls::Input;
 use gamecraft_net::Relay;
 use gamecraft_project::menu::MenuOp;
 use gamecraft_sim::DT;
@@ -54,42 +59,94 @@ fn window(menu: bool) -> Game {
     .expect("the window opens Kindle Isle")
 }
 
-/// What pressing the button `id` of the start menu's `screen` does, as `examples/kindle-isle/menus/start.json`
-/// says: its `act` as the operation the window sends the host.
-fn start_button(screen: &str, id: &str) -> MenuOp {
+/// The `act` of the button `id` of the screen `screen` of `examples/kindle-isle/menus/start.json`,
+/// as the window sends it to the host: the operation the file gives the button.
+fn act(screen: &str, id: &str) -> Value {
     let text = std::fs::read_to_string(example().join("menus/start.json")).expect("the start menu");
     let menu: Value = serde_json::from_str(&text).expect("the start menu is JSON");
-    let mut items = menu["screens"]
+    let shown = menu["screens"]
         .as_array()
         .unwrap()
         .iter()
         .find(|s| s["id"] == screen)
-        .unwrap_or_else(|| panic!("no screen {screen}"))["columns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|column| column["items"].as_array().unwrap().iter())
-        .chain(
-            menu["screens"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["id"] == screen)
-                .unwrap()["foot"]["items"]
-                .as_array()
-                .into_iter()
-                .flatten(),
-        );
-    let act = items
+        .unwrap_or_else(|| panic!("no screen {screen}"));
+    let items = || {
+        shown["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|column| column["items"].as_array().unwrap().iter())
+            .chain(shown["foot"]["items"].as_array().into_iter().flatten())
+    };
+    items()
         .find(|item| item["id"] == id)
         .unwrap_or_else(|| panic!("no button {id} on the {screen} screen"))["act"]
-        .clone();
-    assert_eq!(act["op"], "command", "{id}: {act}");
-    MenuOp::Command {
-        command: act["command"].as_str().unwrap().to_owned(),
-        params: act["params"].clone(),
-        makes_move: false,
+        .clone()
+}
+
+/// Presses the button `id` of the screen `screen` as the person at the window does: the
+/// button's `act` as `menus/start.json` says, as `ui.act` to the host. `with` replaces the
+/// command parameters it names: a relay's address, where the test's relay listens on a port
+/// of its own and the file ships `ws://127.0.0.1:7100/` (the host screen has no field for it).
+/// The answer is `ui.act`'s.
+fn press(game: &mut Game, screen: &str, id: &str, with: &[(&str, &str)]) -> Value {
+    let act = act(screen, id);
+    let mut op = MenuOp::from_params(act.as_object().expect("a button's act is an object"))
+        .expect("the act is an operation");
+    if let MenuOp::Command { params, .. } = &mut op
+        && let Some(map) = params.as_object_mut()
+    {
+        for (key, value) in with {
+            assert!(
+                map.contains_key(*key),
+                "{id}: no parameter {key} in {map:?}"
+            );
+            map.insert((*key).to_owned(), json!(value));
+        }
     }
+    game.menu_op(&op)
+        .unwrap_or_else(|e| panic!("{id} on the {screen} screen: {e}"))
+}
+
+/// The text the field `id` of the open screen holds: the default of its file, or what was typed.
+fn field(game: &Game, id: &str) -> String {
+    game.session()
+        .menu_field_value(id)
+        .unwrap_or_else(|| panic!("no text field {id} on the open screen"))
+}
+
+/// Types `text` into the field `id` of the open screen as a person does: a click on its row
+/// focuses it, Backspace erases what is there, character by character, and each character of
+/// `text` goes in as the window sends it (`ui.act` with `type`, the whole value).
+fn type_into(game: &mut Game, id: &str, text: &str) {
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().expect("the menu is open");
+    let row = placed.row(id).unwrap_or_else(|| panic!("no row {id}")).area;
+    let answer = game
+        .menu_click(at(row.centre()))
+        .expect("the menu took the click")
+        .expect("the field is focused");
+    assert_eq!(answer["focus"], json!(id), "{answer}");
+    assert_eq!(
+        answer["sent"],
+        json!([]),
+        "nothing is sent for a focus: {answer}"
+    );
+    assert!(game.menu_typing(), "the keys go to the field");
+    for _ in 0..field(game, id).chars().count() {
+        game.input(Input::Backspace, true);
+        game.input(Input::Backspace, false);
+    }
+    assert_eq!(field(game, id), "", "Backspace erased the field");
+    for c in text.chars() {
+        game.text(&c.to_string());
+    }
+    assert_eq!(field(game, id), text, "what was typed is the field's");
+}
+
+/// A point of the laid-out menu, in the window's pixels.
+fn at(p: [f32; 2]) -> [f64; 2] {
+    [f64::from(p[0]), f64::from(p[1])]
 }
 
 /// The value of a variable of the world the window shows.
@@ -108,7 +165,9 @@ fn follows(game: &Game, name: &str) -> bool {
 
 #[test]
 fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own_character() {
-    // The first window hosts: its button starts the world at tick 0 and makes it seat 0.
+    // The first window hosts: on the start screen *Host a game* opens the host screen, where
+    // the name is typed; its button starts the world at tick 0 and makes it seat 0, known at
+    // the relay by the name typed.
     let mut host = window(true);
     assert!(host.at_start_menu());
     // The relay is told the world the windows open, the document of the project as the window
@@ -120,21 +179,40 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
     assert!(!host.session().is_playing());
     assert_eq!(host.net_role(), None);
-    let MenuOp::Command {
-        command, params, ..
-    } = start_button("start", "host")
-    else {
-        panic!("a button's command")
-    };
-    assert_eq!(command, "net.open");
-    assert_eq!(params["entities"], json!(["Liese"]));
-    let params = json!({"relay": url, "peers": 2, "name": "Liese", "entities": ["Liese"]});
-    host.menu_op(&MenuOp::Command {
-        command,
-        params,
-        makes_move: false,
-    })
-    .expect("the button ran");
+    assert_eq!(
+        act("start", "host"),
+        json!({"op": "open", "menu": "start", "screen": "host"})
+    );
+    press(&mut host, "start", "host", &[]);
+    assert_eq!(host.session().open_menu(), Some(("start", "host")));
+    assert!(
+        host.at_start_menu(),
+        "a screen of the start menu is the start menu"
+    );
+    assert_eq!(field(&host, "name"), "Liese", "the file's default");
+    assert!(
+        !host.session().is_playing(),
+        "opening the screen starts nothing"
+    );
+    // Typed over: the click focuses the field, the keys are the field's, and Enter leaves it.
+    type_into(&mut host, "name", "Raven");
+    assert!(host.menu_typing());
+    assert_eq!(
+        host.input(Input::KeyE, true),
+        None,
+        "the field takes the key that would take a lantern"
+    );
+    host.input(Input::KeyE, false);
+    host.input(Input::Enter, true);
+    host.input(Input::Enter, false);
+    assert_eq!(host.menu_focus(), None, "Enter leaves the field");
+    assert!(host.menu_open(), "and keeps the screen");
+    assert_eq!(field(&host, "name"), "Raven");
+    let pressed = press(&mut host, "host", "host", &[("relay", &url)]);
+    assert_eq!(pressed["sent"][0]["command"], "net.open", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "Raven", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["entities"], json!(["Liese"]));
+    assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
     assert_eq!(
         host.net_role(),
         Some("peer"),
@@ -169,37 +247,56 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
         assert_eq!(var(&host, "phase"), 0.0);
     }
     assert!(
-        relay.present().iter().any(|(_, name)| *name == "Liese"),
-        "the relay knows the host: {:?}",
+        relay.present().iter().any(|(_, name)| *name == "Raven"),
+        "the relay knows the host by the name typed in the field: {:?}",
         relay.present()
     );
 
-    // The second window joins at seat 1: the same start, and it plays Senne, the character
-    // its seat plays, not the first by id.
+    // The second window joins at seat 1: on the start screen *Join a game* opens the join
+    // screen, where the joiner types the relay's address (this one's, not the shipped one)
+    // and a name; its button makes it a peer, and it plays Senne, the character its seat
+    // plays, not the first by id.
     let mut guest = window(true);
     assert!(guest.at_start_menu());
-    let MenuOp::Command { command, .. } = start_button("start", "join") else {
-        panic!("a button's command")
-    };
-    assert_eq!(command, "net.join");
-    guest
-        .menu_op(&MenuOp::Command {
-            command,
-            params: json!({"url": url, "seat": 1, "peers": 2, "name": "Senne", "entities": ["Senne"]}),
-            makes_move: false,
-        })
-        .expect("the button ran");
+    assert_eq!(
+        act("start", "join"),
+        json!({"op": "open", "menu": "start", "screen": "join"})
+    );
+    press(&mut guest, "start", "join", &[]);
+    assert_eq!(guest.session().open_menu(), Some(("start", "join")));
+    assert_eq!(field(&guest, "name"), "Senne");
+    assert_eq!(
+        field(&guest, "address"),
+        "ws://127.0.0.1:7100/",
+        "as shipped"
+    );
+    type_into(&mut guest, "address", &url);
+    type_into(&mut guest, "name", "Sander");
+    let pressed = press(&mut guest, "join", "join", &[]);
+    assert_eq!(pressed["sent"][0]["command"], "net.join", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["url"], url, "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "Sander", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["seat"], 1, "{pressed}");
+    assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
     assert_eq!(guest.net_role(), Some("peer"));
     assert!(!guest.menu_open());
     assert!(guest.session().is_playing());
     assert!(follows(&guest, "Senne"), "{:?}", guest.follows());
 
-    // Both said hello: the relay starts the session, and both step the same ticks until the
-    // round begins by the world's own rules.
+    // Both said hello: the relay reads them at its pumps, seats the joiner by the name typed
+    // and starts the session, and both step the same ticks until the round begins by the
+    // world's own rules.
     let mut began = None;
+    let mut seated = false;
     for _ in 0..900 {
         now += 1;
         relay.pump(now);
+        if relay.present().len() == 2 && !seated {
+            seated = relay
+                .present()
+                .iter()
+                .any(|(seat, name)| *seat == 1 && *name == "Sander");
+        }
         host.frame(DT);
         guest.frame(DT);
         if follows_began(&host, &guest) {
@@ -207,6 +304,11 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
             break;
         }
     }
+    assert!(
+        seated,
+        "the relay seats the joiner by the name typed: {:?}",
+        relay.present()
+    );
     let began = began.unwrap_or_else(|| {
         panic!(
             "the round never began: host tick {:?}, guest tick {:?}, host {:?}",
@@ -334,33 +436,6 @@ impl Drop for Process {
     }
 }
 
-/// Presses the button `id` of the start menu's screen `screen` as the person at the window
-/// does: the button's `act` as `menus/start.json` says, with the relay's address where the
-/// file ships `ws://127.0.0.1:7100/`.
-fn press(game: &mut Game, screen: &str, id: &str, url: &str) {
-    let MenuOp::Command {
-        command,
-        mut params,
-        makes_move,
-    } = start_button(screen, id)
-    else {
-        panic!("{id} is not a button that sends a command");
-    };
-    if let Some(map) = params.as_object_mut() {
-        for key in ["relay", "url"] {
-            if map.contains_key(key) {
-                map.insert(key.to_owned(), json!(url));
-            }
-        }
-    }
-    game.menu_op(&MenuOp::Command {
-        command,
-        params,
-        makes_move,
-    })
-    .unwrap_or_else(|e| panic!("{id}: {e}"));
-}
-
 /// The window's `net.state`.
 fn net_state(game: &mut Game) -> Value {
     let state = game
@@ -375,12 +450,14 @@ fn net_state(game: &mut Game) -> Value {
 
 /// The README's two seats on one machine: a relay of the command line, told with `--world` the
 /// folder both windows open. The relay refuses a peer of another world before it seats it, so
-/// the folder's world and the windows' must be one. It seats the windows that pressed *Host at
-/// a relay* (the start screen) and *Join a relay* (the start screen's *Two seats on this
-/// machine* screen has the same two buttons), starts the session, the round begins on both and
-/// each peer checks the other's hashes. The windows' frames are paced at sixty a second of wall time, as
-/// a window's are beside a relay that keeps its own clock: neither peer stands behind the
-/// other, so no pace (`gamecraft-cli join --pace`) is needed here.
+/// the folder's world and the windows' must be one. It seats the window that pressed *Host a
+/// game* on the start screen and *Host the game* on the host screen (the default name, Liese)
+/// and the one that went *Two seats on this machine* → *Join a game* and pressed *Join the
+/// game* on the join screen with this relay's address typed into its field (the default name,
+/// Senne), starts the session, the round begins on both and each peer checks the other's
+/// hashes. The windows' frames are paced at sixty a second of wall time, as a window's are
+/// beside a relay that keeps its own clock: neither peer stands behind the other, so no pace
+/// (`gamecraft-cli join --pace`) is needed here.
 #[test]
 fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     let game = std::fs::canonicalize(example()).expect("the example");
@@ -388,15 +465,23 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     let url = relay.url.clone();
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
 
+    // The host keeps the default name on the host screen; the guest goes through *Two seats
+    // on this machine* to the join screen and types this relay's address into its field.
     let mut host = window(true);
-    press(&mut host, "start", "host", &url);
+    press(&mut host, "start", "host", &[]);
+    press(&mut host, "host", "host", &[("relay", &url)]);
     assert_eq!(
         host.net_role(),
         Some("peer"),
         "the host is a peer at the relay"
     );
     let mut guest = window(true);
-    press(&mut guest, "two", "join", &url);
+    press(&mut guest, "start", "two", &[]);
+    assert_eq!(guest.session().open_menu(), Some(("start", "two")));
+    press(&mut guest, "two", "join", &[]);
+    assert_eq!(guest.session().open_menu(), Some(("start", "join")));
+    type_into(&mut guest, "address", &url);
+    press(&mut guest, "join", "join", &[]);
     assert_eq!(
         guest.net_role(),
         Some("peer"),
@@ -446,6 +531,59 @@ fn a_relay_of_the_command_line_told_the_game_s_folder_seats_two_windows() {
     assert!(log.contains("Peer 1 (`Senne`) is seated"), "{log}");
     assert!(log.contains("The session starts with peers 0, 1"), "{log}");
     assert!(!log.contains("was refused"), "{log}");
+}
+
+/// What the host screen says when it cannot host (2026-12-20): a name left empty is refused
+/// by `net.open` naming `name`, before anything opens (the relay knows nobody), and a relay
+/// nobody runs is named with its address (the window dials it, natively, and the connection
+/// is refused at once). Each refusal is the menu's, to show under the screen, and the screen
+/// stays: the window is no peer and the start menu is still the one open.
+#[test]
+fn a_blank_name_and_a_relay_nobody_runs_are_refused_naming_them_and_the_screen_stays() {
+    let mut host = window(true);
+    let relay = Relay::bind("127.0.0.1:0", 2, host.session().document()).expect("the relay binds");
+    let url = relay.url();
+    press(&mut host, "start", "host", &[]);
+    type_into(&mut host, "name", "");
+    assert_eq!(field(&host, "name"), "");
+    let pressed = press(&mut host, "host", "host", &[("relay", &url)]);
+    assert_eq!(pressed["sent"][0]["command"], "net.open", "{pressed}");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "", "{pressed}");
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    let refusal = |pressed: &Value| {
+        pressed["refusal"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no refusal shown: {pressed}"))
+            .to_owned()
+    };
+    let said = refusal(&pressed);
+    assert!(
+        said.contains("`name`") && said.contains("1 to 64"),
+        "the refusal names the parameter: {said}"
+    );
+    assert_eq!(
+        host.session().open_menu(),
+        Some(("start", "host")),
+        "the screen stays"
+    );
+    assert_eq!(host.net_role(), None, "no peer");
+    assert!(relay.present().is_empty(), "the relay knows nobody");
+    // A relay at an address nobody listens at: a port that was bound a moment ago and is free.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = unused.local_addr().expect("the address").port();
+    drop(unused);
+    let dead = format!("ws://127.0.0.1:{port}/");
+    type_into(&mut host, "name", "Raven");
+    let pressed = press(&mut host, "host", "host", &[("relay", &dead)]);
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    let said = refusal(&pressed);
+    assert!(
+        said.contains(&dead) && said.contains("relay"),
+        "the refusal names the address: {said}"
+    );
+    assert_eq!(host.session().open_menu(), Some(("start", "host")));
+    assert_eq!(host.net_role(), None, "still no peer");
+    assert!(host.menu_open() && host.at_start_menu());
 }
 
 /// A window that joins the way a page does (`Game::join_peers`, the page's `?relay=`): the

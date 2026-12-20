@@ -389,7 +389,8 @@ impl Game {
         // A button that opens or joins a session of peers starts the simulation when nothing
         // plays, as Play does: every peer starts from tick 0 of the same world, and the
         // engine refuses net.open and net.join while nothing plays.
-        if at_start && !self.session().is_playing() && opens_peers(act) {
+        let started_for_peers = at_start && !self.session().is_playing() && opens_peers(act);
+        if started_for_peers {
             self.start();
         }
         // A press of a declared action for the character this window plays: in its next
@@ -406,6 +407,11 @@ impl Game {
         // What the network commands did to the window itself (`game/net.rs`), as a control
         // line's do: a peer steps for the others, whatever menu was open.
         self.net_command_ran(was_serving, was_joined, was_peering);
+        // The session's button was refused (a name left empty, a relay nobody runs): the world
+        // waits again as before the press, the start menu on its screen with the refusal.
+        if started_for_peers && !self.peering() && refused(&answer) {
+            self.unstart();
+        }
         if self.session().resume_revision() != resume {
             self.present_loaded_game();
             self.sent = None;
@@ -553,6 +559,19 @@ impl Game {
             at[0] * self.menu.picture[0] / window[0],
             at[1] * self.menu.picture[1] / window[1],
         ])
+    }
+}
+
+/// Whether every command a menu operation sent was refused: `ui.act`'s answer is `Ok` with
+/// what was sent under `sent`, a refusal in it as `ok: false` with its error ([`Game::menu_act`]).
+fn refused(answer: &Result<Value, String>) -> bool {
+    match answer {
+        Err(_) => true,
+        Ok(Value::Object(answer)) => answer
+            .get("sent")
+            .and_then(Value::as_array)
+            .is_some_and(|sent| !sent.is_empty() && sent.iter().all(|one| one["ok"] != true)),
+        Ok(_) => false,
     }
 }
 

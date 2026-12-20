@@ -28,7 +28,7 @@ is a bowl on a post.
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `worlds/island/` | The same world as the project's (`project.new`; `tools/make_project.sh` writes it) |
 | `pack.json`, `hud/kindle-isle.json`, `controls.json` | The pack: eight sound events, the HUD profile (the clock and its bar, both scores as three small braziers each that light one a point and small digits, what is held, the charge bar, the aim arc, the notices), and one declared action, `rematch` (Enter, the pad's east button) |
-| `menus/start.json`, `menus/result.json` | The start menu (the rules, the keys, **Play**, **Host at a relay**, **Join a relay**, **Two seats on this machine**, Settings, Quit) and the result, a card centred on the picture in the winner's colour (`tint`), the score as lit braziers (`score`, the pack's own icons), the line of the win or of the draw (`when`), and **Rematch** / **Menu** (`design/ui.md`, *A card, a tint and a score*). The pause menu is the engine's own (Escape) |
+| `menus/start.json`, `menus/result.json` | The start menu, of four screens: the first (the rules, the keys, **Play**, **Host a game**, **Join a game**, **Two seats on this machine**, Settings, Quit), *Two seats on this machine* (how to start a relay), and the **Host** and **Join** screens, where each player types a name in a text field (`field`; the joiner the relay's address too) and the button passes it to `net.open` and `net.join` through a bind (`{"bind": "field.name"}`; `design/ui.md`, *A text field*; 2026-12-20); and the result, a card centred on the picture in the winner's colour (`tint`), the score as lit braziers (`score`, the pack's own icons), the line of the win or of the draw (`when`), and **Rematch** / **Menu** (`design/ui.md`, *A card, a tint and a score*). The pause menu is the engine's own (Escape) |
 | `prefabs/lantern.json` | The lantern as a project keeps a prefab: a file beside the worlds (the world document holds the same prefab). Without it the judge's `prefab.spawn` fails and no lantern appears |
 | `assets/characters/liese.glb`, `senne.glb` | The two players: the engine's mannequin (CC0) with its one material split in four, the shirt of each in the colour of their side with a faint glow of it; the mesh, the skin and the clips are the mannequin's byte for byte (`tools/make_players.py` writes them; a licence record beside each) |
 | `assets/icons/brazier-dark.png`, `brazier-lit.png` | The HUD's and the result's marks: a bowl on a post, dark or with a flame in a halo (`tools/make_icons.py`, standard library only; CC0) |
@@ -72,7 +72,12 @@ burning one for a lit brazier. Under it, what you hold, the charge bar, and a do
 where a throw would go. The braziers themselves are the score a player sees across the arena:
 every lit one is a flame over its bowl, a pool of warm light.
 
-- The start menu: the rules in four lines, the keys, and how to play two players.
+- The start menu: the rules in four lines, the keys, and how to play two players. **Host a
+game** and **Join a game** open two screens of the same menu: a text field with your name
+(Liese and Senne by default; the joiner also types the relay's address, `ws://127.0.0.1:7100/`
+as shipped), and **Host the game** / **Join the game** pass them to `net.open` / `net.join`.
+Click the field to type in it, Enter leaves it; a name left empty is refused naming it, and so
+is a relay that does not answer, naming its address, under the screen.
 - "Take the lanterns to your own braziers. Three lit wins." at the start, "Go!" when the round
   begins, "Liese lights a brazier: 1 to 0." at every brazier, "The lantern went into the sea.
   Another appears." when one is lost.
@@ -98,14 +103,19 @@ open (`--world`: the relay refuses a peer of another world before it seats it):
 gamecraft-cli serve --relay --world examples/kindle-isle --net 127.0.0.1:7100
 ```
 
-Open the game twice (`gamecraft examples/kindle-isle`). In the first window choose **Host at a
-relay**: it opens the session as seat 0 and plays Liese. In the second choose **Join a relay**:
-seat 1, Senne. Once both said hello the relay starts the session; each window follows its own
-character, and the round begins by itself. Close the relay with Ctrl-C.
+Open the game twice (`gamecraft examples/kindle-isle`). In the first window choose **Host a
+game**, type a name on the Host screen (Liese by default) and press **Host the game**: it opens
+the session as seat 0 and plays Liese. In the second choose **Join a game** (also at the end of
+**Two seats on this machine**), type a name (Senne by default) and the relay's address as
+shipped, and press **Join the game**: seat 1, Senne. The relay logs each peer by the name typed
+(`Peer 0 (`Liese`) is seated`). Once both said hello the relay starts the session; each window
+follows its own character, and the round begins by itself. Close the relay with Ctrl-C.
 
 **Over a network.** Start the relay on a machine both reach (`gamecraft-cli serve --relay
---world examples/kindle-isle --net 0.0.0.0:7100`) and put its address in `menus/start.json`:
-the two buttons' `relay` and `url` are `ws://127.0.0.1:7100/` as shipped.
+--world examples/kindle-isle --net 0.0.0.0:7100`). The joiner types its address over the default
+of the Join screen's field. The host's button has no field for it: its `relay` is
+`ws://127.0.0.1:7100/` in `menus/start.json`, so a host window on another machine than the relay
+changes it there.
 
 **Headless**, with the records of the agents' round:
 
@@ -230,8 +240,14 @@ The triggers act on the events and the variables: `picked_up`, `put_down` and `t
 `lit_eN` turning 1 light the brazier (its light on, its flame shown, embers over it, the chime).
 
 The menus open by `phase`: the start menu while it is 0, the result at 3. **Play** starts the
-simulation; **Host at a relay** and **Join a relay** do too and open the session, for
-`net.open` and `net.join` need a world that plays at tick 0. The result does not pause: the
+simulation; **Host the game** (on the start menu's Host screen) and **Join the game** (on its
+Join screen) do too and open the session, for `net.open` and `net.join` need a world that plays
+at tick 0. They are screens of the start menu, not menus of their own, because the window
+starts the world at a button of the start menu that opens a session. Each screen has a text
+field for the name (16 characters at most) and the joiner's one for the relay's address (64);
+the buttons' parameters are binds (`{"bind": "field.name"}`, `{"bind": "field.address"}`)
+that the host replaces by what the fields hold when the button is pressed. The name is the
+peer's at the relay (`net.state` of every peer shows it); the characters stay Liese and Senne. The result does not pause: the
 next round starts by itself, or at once on **Rematch** (`press`, `design/ui.md`: the pack's
 `rematch` action in the player's record, which a session of peers carries as every record
 does, so two windows make the next round alike; `controls.json` binds it to Enter and to the
@@ -266,24 +282,33 @@ on the 290th day at 50.85 degrees north.
   ends the round 3 to 1 on the pinned hash, twice, and the project folder too; the variables of
   the end; the HUD; the HUD lights a brazier a point and the result is a card (the tint, the
   score as lit braziers, the line of the win and of a draw, **Rematch** starting the next round
-  with the island as it was, **Menu** asking for the restart); the players are the mannequin in
-  two colours; the icons are the pack's own pictures; and two headless peers over a relay with
-  delay, jitter, loss and duplication end on that hash (`net.relay`).
+  with the island as it was, **Menu** asking for the restart); the lantern is carried in one hand
+  (the script, the world, the prefab file and the simulation over the control channel); the Host
+  and Join screens pass the typed names to `net.open` and `net.join` as an agent sends them,
+  and a blank name is refused naming it; the players are the mannequin in two colours; the
+  icons are the pack's own pictures; and two headless peers over a relay with delay, jitter,
+  loss and duplication end on that hash (`net.relay`).
 - `apps/gamecraft-cli/tests/kindle_isle_pictures.rs`: the stills with the HUD, before and after
   the round, the result menu, a lantern in the hands with the arc and the charge, and the
   fumble (Senne runs into Liese at a run: she lets go 91 ticks after he starts, the lantern
-  lies on the ground a step before her, and the HUD no longer says she holds it).
+  lies on the ground a step before her, and the HUD no longer says she holds it); the Host
+  screen with a typed name (on the picture: it differs from the default under the title) and
+  the Join screen in Flemish Dutch at 100 % and 150 % (`view.render {ui, screen}`).
 - `apps/gamecraft/tests/kindle_isle_peers.rs`: two windows that become peers by the start menu's
-  own buttons, play their own characters and see the round begin, at a relay bound in the test;
-  the same two buttons at the relay of the command line above, told the game's folder: it seats
-  both windows and they check each other's hashes; and a window that joins the way a page does
-  (`?relay=`): the start menu closes, nothing shows over the wait for the relay's start.
+  own screens and buttons (a click on the field, the keys, the button), the relay knowing each
+  by the name typed, play their own characters and see the round begin, at a relay bound in the
+  test; the same at the relay of the command line above, told the game's folder, the joiner
+  typing its address into the field: it seats both windows and they check each other's hashes;
+  a name left empty and a relay nobody runs are refused naming them, and the screen stays; and
+  a window that joins the way a page does (`?relay=`): the start menu closes, nothing shows
+  over the wait for the relay's start.
 - `crates/gamecraft-wasmcheck`: the scenario `kindle-isle-round`, the same hash natively and as
   wasm.
 
-The stills, to look at: `python3 examples/kindle-isle/tools/shots.py` renders ten into
-`examples/kindle-isle/shots/` (the start menu in English and in Flemish Dutch, the island before,
-a lantern in the hands, the charge climbing, the fumble, the island with both scores, the
-result card in both languages); it needs a built CLI and a GPU. From an exported bundle, with
+The stills, to look at: `python3 examples/kindle-isle/tools/shots.py` renders twelve into
+`examples/kindle-isle/shots/` (the start menu in English and in Flemish Dutch, the Host screen
+with a typed name, the Join screen in Flemish Dutch, the island before, a lantern in the hands,
+the charge climbing, the fumble, the island with both scores, the result card in both
+languages); it needs a built CLI and a GPU. From an exported bundle, with
 the command line inside it, `bash examples/kindle-isle/tools/bundle_shots.sh <AppImage>` renders
 the same pictures and so proves the exported game opens its own world.

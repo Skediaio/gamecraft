@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: Kindle Isle's players type their names on two screens of the start menu; `view.render` pictures one screen of a menu
+
+The first game use of the text field (the decision below), built in local mode (the brief
+`kindlename`). Decided by the orchestrator:
+
+- **Host and Join are screens of the start menu**, not menus of their own: the window starts the
+  world at a button of the *start menu* that opens a session (`at_start_menu`), so a menu of
+  their own would leave the world waiting. Each has a `field` for the player's name (16
+  characters at most; "Liese" and "Senne" are the defaults) and the joiner's one for the relay's
+  address (64; the shipped `ws://127.0.0.1:7100/`). The buttons' `name` is a bind
+  (`{"bind": "field.name"}`), the joiner's `url` too; the host's `relay` stays the file's, so a
+  host whose relay runs elsewhere changes the file. The name is the peer's at the relay (every
+  peer's `net.state` shows it); the characters stay Liese and Senne, as the rules' scripts, the
+  seats' entities and the playthrough name them: a name is who plays, not whom.
+- **A session's button that is refused leaves the window as it was** (the window's `menu_act`).
+  The world is started before `net.open` or `net.join` is sent, since the engine refuses them
+  while nothing plays; refused (a name left empty, a relay nobody runs), it used to play on
+  behind the screen, and the round began alone two seconds later, when the start menu's
+  condition ended. Now the world stops at once: the screen stays, with the refusal in its foot.
+- **`view.render {ui, screen}`**: a picture could show a menu's first screen only, so the two
+  screens could not be looked at (rule 17). `screen` names the screen by the id `ui.state`
+  gives it, drawn with what the open menu remembers when it is that menu on that screen (a
+  typed name, the focus); left out, the first screen. An unknown screen is refused naming
+  `screen` and the screens there are; `screen` goes with a menu's `ui` only.
+- **The lantern is carried in one hand**: the carry-pose decision of this day says it, below.
+
 ### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
 
 The open point of M10 slice 4, "the window's text input" (a pack's menu could not ask for a
@@ -65,6 +91,8 @@ next begins by itself ten seconds after. Decided by the orchestrator:
 - **The start menu's buttons make the peers**: *Host at a relay* is `net.open` and *Join a
   relay* `net.join {seat: 1, entities: ["Senne"]}`, and the window starts the simulation when
   such a button is pressed, since a session of peers opens on a world that plays at tick 0.
+  (Since the text field, the same day: *Host a game* and *Join a game* on the start menu's Host
+  and Join screens, with the typed name: the decision above.)
   Each window follows the character its seat plays (`follow_own`): seat 1 would otherwise
   follow the first character by id, which is the other player's.
 - **The oracles:** the agents' round (3 to 1 at 23 s) played by one session ends on a state

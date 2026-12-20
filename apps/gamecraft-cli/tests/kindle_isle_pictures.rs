@@ -741,3 +741,120 @@ fn a_bump_at_a_run_makes_the_carrier_drop_the_lantern() {
         "the HUD still says she holds it: {told_after}"
     );
 }
+
+/// Where the words of a screen's title are in a 1280 by 720 still of the start menu: the band
+/// at the top of its panel (the title of the Kindle Isle start menu is drawn from 100 px wide
+/// and about 60 px down, one line of capitals).
+const TITLE_BAND: (u32, u32, u32, u32) = (100, 44, 1180, 96);
+/// The whole picture.
+const WHOLE: (u32, u32, u32, u32) = (0, 0, 1280, 720);
+
+/// The Host and Join screens of the start menu (2026-12-20), drawn as the window draws them
+/// (`view.render` with `ui` and `screen`): the host screen with a name typed into its field
+/// and the field focused (its ring and its caret), and the join screen in Flemish Dutch, at
+/// 100 % and at 150 %. The typed name is on the picture (the screen differs from the same
+/// screen with its default below the title, and not in the title), the two screens differ,
+/// and no word is cut (no problem is reported). They need a GPU, as every picture does.
+#[test]
+fn the_host_and_join_screens_are_drawn_with_the_typed_name() {
+    let dir = Temp::new("kindle-isle-names");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&example("kindle-isle"), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
+    let still = |file: &str, screen: &str| json!({"width": 1280, "height": 720, "path": file, "ui": "start", "screen": screen});
+    // The host screen as its file gives it: the default in the field, nothing focused.
+    let first = s.reply("view.render", still("host-default.png", "host"));
+    if first["ok"] != true && !has_gpu(first["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["result"]["problems"], json!([]), "{first}");
+    assert_eq!(first["result"]["ui"]["menu"], json!("start"), "{first}");
+    assert_eq!(first["result"]["ui"]["screen"], json!("host"), "{first}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_ne!(
+        ui["screen"],
+        json!("host"),
+        "a picture opens no screen: {ui}"
+    );
+    // Open on the host screen, a name typed and the field focused: its ring and caret are
+    // in the picture, and the picture changes nothing of the menu.
+    s.ok(
+        "ui.act",
+        json!({"op": "open", "menu": "start", "screen": "host"}),
+    );
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "Raven"}),
+    );
+    s.ok("ui.act", json!({"op": "focus", "field": "name"}));
+    let typed = s.ok("view.render", still("host-typed.png", "host"));
+    assert_eq!(typed["problems"], json!([]), "{typed}");
+    assert_eq!(typed["ui"]["screen"], json!("host"), "{typed}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["screen"], json!("host"), "{ui}");
+    assert_eq!(
+        ui["focus"],
+        json!("name"),
+        "the picture left the field: {ui}"
+    );
+    // The join screen in Flemish Dutch, with an address typed over the default; and the same
+    // at a text size of 150 %, where the longer words must still fit.
+    s.ok(
+        "ui.act",
+        json!({"op": "open", "menu": "start", "screen": "join"}),
+    );
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    s.ok("ui.act", json!({"op": "language", "lang": "nl-BE"}));
+    let join = s.ok("view.render", still("join-nl-BE.png", "join"));
+    assert_eq!(join["problems"], json!([]), "{join}");
+    assert_eq!(join["ui"]["screen"], json!("join"), "{join}");
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(ui["title"], "Meedoen met een spel", "{ui}");
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.5}));
+    let big = s.ok("view.render", still("join-nl-BE-150.png", "join"));
+    assert_eq!(big["problems"], json!([]), "{big}");
+    assert!(s.finish());
+
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (default, typed) = (pic("host-default.png"), pic("host-typed.png"));
+    let (below, title) = (
+        differing(&default, &typed, (0, 96, 1280, 720)),
+        differing(&default, &typed, TITLE_BAND),
+    );
+    let join = pic("join-nl-BE.png");
+    let screens = differing(&typed, &join, WHOLE);
+    println!(
+        "names: the typed name changed {below} pixels under the title and {title} in it; the host and the join screens differ in {screens} pixels"
+    );
+    assert!(below > 300, "the typed name is not on the picture: {below}");
+    assert_eq!(title, 0, "the title changed with the field");
+    assert!(screens > 20000, "the two screens look alike: {screens}");
+    // The stills, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
+    // folder next to the checkout (outside git).
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/kindlename-evidence"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        for name in ["host-default", "host-typed", "join-nl-BE", "join-nl-BE-150"] {
+            let _ = std::fs::copy(
+                dir.path(&format!("{name}.png")),
+                out.join(format!("{name}.png")),
+            );
+        }
+    }
+}

@@ -38,7 +38,8 @@ milestone below has a *Done when*. The order:
    peer of it too (`?relay=`, 2026-12-19); its first game is
    **Kindle Isle** (2026-12-19, `examples/kindle-isle`), two players carrying lanterns to the braziers
    of their side, played by two windows, by two headless agents over a relay and as wasm to one
-   hash (Tidecourt tests the server model, `decisions.md`, 2026-12-16).
+   hash (Tidecourt tests the server model, `decisions.md`, 2026-12-16); the players type their
+   names on the start menu's Host and Join screens since 2026-12-20 (`decisions.md`).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -2283,7 +2284,10 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   since 2026-12-20 (merged in batch23): a `field` of a data menu, typed into in the window and
   set by `ui.act` with `type`, read by a `command` button (`{"bind": "field.<id>"}`);
   `design/ui.md`, *A text field*, and `examples/hud-demo`'s score card (`menus/scorecard.json`)
-  shows it.
+  shows it. Kindle Isle's start menu uses it since 2026-12-20 (feat/kindle-name): a Host screen
+  and a Join screen, each with a field for the player's name (the joiner's too for the relay's
+  address), bound into `net.open` and `net.join`; `view.render {ui, screen}` pictures one screen
+  of a menu; a session's button that is refused leaves the window waiting, the screen up.
 - ~~**Slice 5, the inventory screen**~~: done 2026-12-03 (`design/ui.md`). Two panes, the own
   container tree and the other (an opened container, else the ground within reach); `ui.open`,
   `ui.close`, `ui.state` (the oracle) and `ui.act` (the screen's operations as a command),
@@ -2837,8 +2841,9 @@ Later examples, each for what the first five do not test (the order follows the 
     first with three lit wins; a jump or a bump makes the carrier drop one. Tests the peer mode
     as a game is played: two seats, a round that begins by itself, the same inputs by windows,
     by headless peers and by one session. **Done 2026-12-19** (`examples/kindle-isle`): the island
-    at dusk built by commands, the judge's five scripts, menus with *Host at a relay*, *Join a
-    relay* and *Two seats on this machine*, a HUD in `en` and `nl-BE`, eight sounds; the agents'
+    at dusk built by commands, the judge's five scripts, menus with *Play*, *Host a game* and
+    *Join a game* (two screens of the start menu where each player types a name, 2026-12-20) and
+    *Two seats on this machine*, a HUD in `en` and `nl-BE`, eight sounds; the agents'
     round (3 to 1 at 23 s) to one state hash natively, as wasm and over a lossy relay; stills
     with the HUD looked at.
 

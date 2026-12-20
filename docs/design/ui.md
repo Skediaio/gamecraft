@@ -364,7 +364,11 @@ that number is an error naming the parameter. A bind of another store (`var.scor
 for the menu, its screen and the item until the menu closes, another screen or menu opens, or
 the project's menus are handed over again (`set_menus`): a default is never written back to
 the file. `examples/hud-demo` has a score card with two fields and the buttons that read them
-(`menus/scorecard.json`).
+(`menus/scorecard.json`); `examples/kindle-isle`'s start menu asks each player's name on a
+**Host** screen and a **Join** screen (the joiner types the relay's address too), whose
+buttons pass them to `net.open` and `net.join` (2026-12-20): a screen of the start menu, not a
+menu of its own, because the window starts the world at a button of the start menu that opens
+a session (`at_start_menu`).
 
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`

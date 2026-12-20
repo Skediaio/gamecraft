@@ -4243,6 +4243,20 @@ impl Game {
         self.sent = self.player().map(|id| (id, self.controls.record()));
     }
 
+    /// Ends the simulation a button of the start menu started for a session of peers whose
+    /// command was then refused (`game/menu.rs`, `menu_act`; 2026-12-20): no tick was stepped,
+    /// so the window is as it was before the press, the start menu over a world that waits.
+    /// Before, the world played on behind the screen, and the round began alone two seconds
+    /// later, when the start menu's condition ended.
+    fn unstart(&mut self) {
+        if let Err(e) = self.session_mut().run("sim.stop", &json!({})) {
+            self.error(e.to_string());
+        }
+        self.poses = Poses::default();
+        self.step.reset();
+        self.sent = None;
+    }
+
     /// Stores the controls' record for the player when it differs from the last one sent
     /// (standing still while the game master's camera is up: the keys fly it then), or when
     /// a press the simulation spends was made again since the last tick.

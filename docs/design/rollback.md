@@ -613,15 +613,19 @@ braziers of their side; a fumble (a jump, a bump at a run) is a capability of th
   fiftieth of duplication end on it too, the one with 7 rollbacks, the other with 20
   (`apps/gamecraft-cli/tests/kindle_isle.rs`); the wasm scenario `kindle-isle-round` pins it natively
   and as wasm.
-- **Two windows by the game's own buttons.** The start menu's *Host at a relay* (`net.open
-  {relay, peers: 2, name: Liese, entities: ["Liese"]}`) and *Join a relay* (`net.join {url,
-  seat: 1, ..., entities: ["Senne"]}`) start the simulation and open the session; each window
+- **Two windows by the game's own buttons.** The start menu's *Host the game* (`net.open
+  {relay, peers: 2, name, entities: ["Liese"]}`, on its Host screen) and *Join the game*
+  (`net.join {url, seat: 1, ..., entities: ["Senne"]}`, on its Join screen) start the simulation
+  and open the session; each window
   follows the character its seat plays, steps the same ticks and reads the round's `phase` 1 by
   the world's rules (`apps/gamecraft/tests/kindle_isle_peers.rs`, without a GPU). The same
   file joins a window the way a page does (`?relay=`): the join closes the start menu and the
-  wait shows the world, on every target since the page is a peer's end.
+  wait shows the world, on every target since the page is a peer's end. The name of each peer
+  is the one typed on its screen (2026-12-20: a `field` of the screen, bound into the command;
+  the relay logs `Peer 0 (`Liese`) is seated`), and a button refused (a name left empty, a
+  relay nobody runs) leaves the screen up over a world that waits.
 - **The relay's address is the game's, and it is told the game.** The start menu names
-  `ws://127.0.0.1:7100/`, the address `gamecraft-cli serve --relay --world examples/kindle-isle
+  `ws://127.0.0.1:7100/` (the host button's `relay`, and the default of the joiner's field),
   the address `gamecraft-cli serve --relay --world examples/kindle-isle
   --net 127.0.0.1:7100` listens on (until this day the relay ignored `--net`). Told with
   `--world` the folder both windows open, the relay seats them and would refuse a peer of

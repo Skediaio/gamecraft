@@ -9,8 +9,8 @@
     "kindle_isle.rules4": "A jump, or another player running into you, makes you drop the lantern.",
     "kindle_isle.keys1": "W A S D: walk.  Shift: run.  Mouse: look.  Space: jump.",
     "kindle_isle.keys2": "E: take, set down.  Left mouse button: throw.  Esc: pause.",
-    "kindle_isle.host": "Host at a relay (player 1)",
-    "kindle_isle.join": "Join a relay (player 2)",
+    "kindle_isle.host": "Host a game (player 1)",
+    "kindle_isle.join": "Join a game (player 2)",
     "kindle_isle.two": "Two seats on this machine",
     "kindle_isle.two_title": "Two seats on this machine",
     "kindle_isle.two1": "Open a terminal and start a relay on this machine, told the game's folder:",
@@ -35,6 +35,14 @@
     "kindle_isle.msg_win": "{winner} lights three braziers!",
     "kindle_isle.msg_time": "Time is up: {winner} has more lit.",
     "kindle_isle.msg_draw": "Time is up, and as many lit on both sides.",
-    "kindle_isle.msg_round": "Round {round}."
+    "kindle_isle.msg_round": "Round {round}.",
+    "kindle_isle.host_title": "Host a game",
+    "kindle_isle.host1": "You are player 1: Liese, in the west. The other player joins at your relay; Two seats on this machine says how to start one.",
+    "kindle_isle.host_go": "Host the game",
+    "kindle_isle.join_title": "Join a game",
+    "kindle_isle.join1": "You are player 2: Senne, in the east. The player who hosts gives you the address of the relay.",
+    "kindle_isle.join_go": "Join the game",
+    "kindle_isle.your_name": "Your name",
+    "kindle_isle.relay_address": "Address of the relay"
   }
 }

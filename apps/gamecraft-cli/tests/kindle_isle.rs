@@ -710,6 +710,238 @@ fn the_hud_lights_a_brazier_a_point_and_the_result_is_a_card_that_rematches() {
     s.kill();
 }
 
+/// The element `id` of a menu's view (`ui.state`'s, or `ui.act`'s answer): in a column or in
+/// the foot.
+fn element<'a>(ui: &'a Value, id: &str) -> &'a Value {
+    ui["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c.as_array().unwrap().iter())
+        .chain(ui["foot"].as_array().unwrap().iter())
+        .find(|e| e["id"] == id)
+        .unwrap_or_else(|| panic!("no element {id} in the menu: {ui}"))
+}
+
+/// The text a `field` element shows, and the field the keys go to.
+fn typed(ui: &Value, field: &str) -> (Value, Value) {
+    (
+        element(ui, field)["rows"][0]["text"].clone(),
+        ui["focus"].clone(),
+    )
+}
+
+/// The players type their names (2026-12-20): *Host a game* and *Join a game* on the start
+/// screen open the screens `host` and `join` of the same menu, each with a text field for the
+/// name (the joiner's asks the relay's address too), and the button of each screen passes what
+/// the fields hold to `net.open` and `net.join` (`{"bind": "field.<id>"}`). Over the control
+/// channel, as an agent does it, with the buttons' own `act` as the file gives it and the window
+/// sends it: the menus are read when the project opens; the typed name is in the command's
+/// parameters; a blank name is refused by the command naming `name`, before anything opens; and
+/// a refusal is the menu's, shown while the screen stays. (The window's own path, a click on
+/// the field and the keys, is `apps/gamecraft/tests/kindle_isle_peers.rs`, where a relay gets
+/// the name.)
+#[test]
+fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
+    let dir = Temp::new("kindle-isle-names");
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    copy_tree(&game(), &dir.path("kindle-isle"));
+    s.ok("project.open", json!({"path": "kindle-isle"}));
+    // The start screen: its two buttons open the screens and send nothing; the rest is as it
+    // was (Two seats on this machine, Settings, Quit).
+    let ui = s.ok("ui.state", json!({}));
+    assert_eq!(
+        (ui["menu"].as_str(), ui["screen"].as_str()),
+        (Some("start"), Some("start"))
+    );
+    for (id, screen) in [("host", "host"), ("join", "join"), ("two", "two")] {
+        assert_eq!(
+            element(&ui, id)["act"],
+            json!({"op": "open", "menu": "start", "screen": screen}),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        element(&ui, "settings")["act"],
+        json!({"op": "open", "menu": "settings"})
+    );
+    assert_eq!(element(&ui, "play")["act"]["command"], "var.set");
+    assert_eq!(ids(&ui, "foot"), ["quit"]);
+    assert_eq!(element(&ui, "quit")["act"], json!({"op": "quit"}));
+
+    // The host screen: a line, the name (Liese by default, 16 characters at most) and the
+    // button that hosts; Back and Quit under it.
+    let host = s.ok("ui.act", element(&ui, "host")["act"].clone());
+    assert_eq!(host["sent"], json!([]), "{host}");
+    assert_eq!(
+        (host["menu"].as_str(), host["screen"].as_str()),
+        (Some("start"), Some("host"))
+    );
+    assert_eq!(ids_of(&host["columns"][0]), ["host1", "name", "host"]);
+    assert_eq!(host["title"], "Host a game");
+    assert_eq!(element(&host, "name")["kind"], "field");
+    assert_eq!(element(&host, "name")["max_chars"], 16);
+    assert_eq!(
+        element(&host, "name")["rows"][0]["act"],
+        json!({"op": "focus", "field": "name"})
+    );
+    assert_eq!(typed(&host, "name"), (json!("Liese"), Value::Null));
+    assert_eq!(
+        element(&host, "host")["act"],
+        json!({"op": "command", "command": "net.open", "params": {
+            "relay": "ws://127.0.0.1:7100/", "peers": 2, "name": {"bind": "field.name"},
+            "entities": ["Liese"]}})
+    );
+    assert_eq!(ids(&host, "foot"), ["back", "quit"]);
+    assert_eq!(element(&host, "back")["act"], json!({"op": "back"}));
+
+    // A name left empty: the button's command is refused naming `name`, before anything is
+    // opened, and the refusal is the menu's while the screen stays.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": ""}),
+    );
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "");
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(pressed["sent"][0]["command"], "net.open");
+    assert_eq!(pressed["sent"][0]["params"]["name"], "");
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    let refusal = pressed["refusal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{pressed}"));
+    assert!(
+        refusal.contains("`name`") && refusal.contains("1 to 64"),
+        "{refusal}"
+    );
+    assert_eq!(refusal, pressed["sent"][0]["error"].as_str().unwrap());
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "host");
+
+    // Typed, the whole value for each character as the window sends it: the command gets the
+    // name. (Nothing plays on a host no window draws, so net.open refuses until sim.start;
+    // the window starts the world at the button. The name is in what was sent.)
+    let mut value = String::new();
+    for c in "Raven".chars() {
+        value.push(c);
+        s.ok(
+            "ui.act",
+            json!({"op": "type", "field": "name", "value": value}),
+        );
+    }
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "Raven");
+    let pressed = s.ok("ui.act", element(&host, "host")["act"].clone());
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"relay": "ws://127.0.0.1:7100/", "peers": 2, "name": "Raven", "entities": ["Liese"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    // Past the field's cap: refused naming the parameter, and the value stays.
+    let long = s.reply(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "0123456789abcdefg"}),
+    );
+    assert_eq!(long["ok"], false, "{long}");
+    assert!(
+        long["error"].as_str().unwrap().contains("`value`")
+            && long["error"].as_str().unwrap().contains("at most 16"),
+        "{long}"
+    );
+    assert_eq!(typed(&s.ok("ui.state", json!({})), "name").0, "Raven");
+
+    // Back is the start screen again, and its fields are at rest: opened once more, the host
+    // screen shows the default.
+    s.ok("ui.act", element(&host, "back")["act"].clone());
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+    let again = s.ok("ui.act", element(&ui, "host")["act"].clone());
+    assert_eq!(typed(&again, "name").0, "Liese");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+
+    // Two seats on this machine keeps its three lines and its two buttons, which open the same
+    // two screens; Back from one returns to it, and from it to the start screen.
+    let two = s.ok("ui.act", element(&ui, "two")["act"].clone());
+    assert_eq!(
+        ids_of(&two["columns"][0]),
+        ["two1", "two2", "two3", "host", "join"]
+    );
+    assert_eq!(
+        element(&two, "join")["act"],
+        json!({"op": "open", "menu": "start", "screen": "join"})
+    );
+    assert_eq!(
+        element(&two, "host")["act"],
+        json!({"op": "open", "menu": "start", "screen": "host"})
+    );
+    let join = s.ok("ui.act", element(&two, "join")["act"].clone());
+    assert_eq!(join["screen"], "join");
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "join");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "two");
+    s.ok("ui.act", json!({"op": "back"}));
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "start");
+
+    // The join screen: the name (Senne by default) and the relay's address (as shipped, 64
+    // characters at most), and the button that joins at seat 1 with both.
+    let join = s.ok("ui.act", element(&ui, "join")["act"].clone());
+    assert_eq!(join["screen"], "join");
+    assert_eq!(join["title"], "Join a game");
+    assert_eq!(
+        ids_of(&join["columns"][0]),
+        ["join1", "name", "address", "join"]
+    );
+    assert_eq!(element(&join, "name")["max_chars"], 16);
+    assert_eq!(element(&join, "address")["max_chars"], 64);
+    assert_eq!(
+        typed(&join, "name"),
+        (json!("Senne"), Value::Null),
+        "{join}"
+    );
+    assert_eq!(typed(&join, "address").0, "ws://127.0.0.1:7100/");
+    assert_eq!(
+        element(&join, "join")["act"],
+        json!({"op": "command", "command": "net.join", "params": {
+            "url": {"bind": "field.address"}, "seat": 1, "peers": 2,
+            "name": {"bind": "field.name"}, "entities": ["Senne"]}})
+    );
+    assert_eq!(ids(&join, "foot"), ["back", "quit"]);
+    // The other player's name and the relay another machine runs, as the joiner types them.
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "Senne"}),
+    );
+    s.ok(
+        "ui.act",
+        json!({"op": "type", "field": "address", "value": "ws://192.168.1.20:7100/"}),
+    );
+    let pressed = s.ok("ui.act", element(&join, "join")["act"].clone());
+    assert_eq!(pressed["sent"][0]["command"], "net.join", "{pressed}");
+    assert_eq!(
+        pressed["sent"][0]["params"],
+        json!({"url": "ws://192.168.1.20:7100/", "seat": 1, "peers": 2, "name": "Senne",
+               "entities": ["Senne"]})
+    );
+    assert_eq!(pressed["sent"][0]["ok"], false, "{pressed}");
+    assert!(
+        pressed["refusal"].as_str().unwrap().contains("sim.start"),
+        "{pressed}"
+    );
+    assert_eq!(s.ok("ui.state", json!({}))["screen"], "join");
+    assert!(s.finish(), "serve did not end well");
+}
+
 /// A GLB as its JSON document and its binary chunk.
 fn glb(path: &Path) -> (Value, Vec<u8>) {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
