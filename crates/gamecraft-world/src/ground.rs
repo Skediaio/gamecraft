@@ -313,14 +313,16 @@ impl World {
 
     /// Whether every entity of `touched` is the same flattening road ([`Entity::flattener`])
     /// and the same cutting river ([`Entity::cutter`]) in this world and in `other`, or
-    /// neither in both: what [`World::same_ground`] asks of the entities a change lists,
-    /// whose terrain is known to be the same. Work in proportion to `touched`.
+    /// neither in both, and the soil layer is the same: what [`World::same_ground`] asks of
+    /// the entities a change lists, whose terrain is known to be the same. Work in proportion
+    /// to `touched`.
     pub fn same_roads(&self, other: &World, touched: &[EntityId]) -> bool {
         // The terrain is the same on both sides, so the wall's reach is too.
         let wall_reach = self.wall_reach();
-        touched
-            .iter()
-            .all(|&id| same_shaper(self, other, id, wall_reach))
+        self.soil == other.soil
+            && touched
+                .iter()
+                .all(|&id| same_shaper(self, other, id, wall_reach))
     }
 
     /// The zones of the ground that the entities `touched` of a change from `before` to this
@@ -472,9 +474,14 @@ impl World {
         let old_roads = previous.flatteners();
         let cutters = self.cutters();
         let old_cutters = previous.cutters();
-        // The terrain's own field, from the one it had (the ground itself when no road
-        // flattened it and no river cut it before).
-        let natural_before = before.natural.as_deref().unwrap_or(&before.field);
+        // The terrain's own field, from the one it had: the terrain's own when a road
+        // flattened it or a river cut it, else the ground before the soil layer, else the
+        // ground itself.
+        let natural_before = before
+            .natural
+            .as_deref()
+            .or(before.firm.as_deref())
+            .unwrap_or(&before.field);
         let natural = terrain.rebuild(old_terrain, natural_before)?;
         let grid = terrain.grid()?;
         let old: BTreeMap<EntityId, &Flattener> = old_roads.iter().map(|f| (f.id(), f)).collect();

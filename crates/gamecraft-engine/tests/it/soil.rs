@@ -1,0 +1,492 @@
+//! Soil through the commands: `soil.take` cuts the ground and the file keeps it, `soil.put`
+//! makes a heap that settles to its angle of repose, a load carries what was taken from a
+//! take to a put, soils are defined and forgotten, every hostile parameter is refused naming
+//! it, and it all works on a running world.
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+use common::refuse;
+use gamecraft_engine::{Session, example_world};
+use gamecraft_world::{Terrain, TerrainLayer, TerrainSource, World};
+use serde_json::{Value, json};
+
+/// A session of a flat terrain at height 0, 128 m square, 2 m cells, with three painted
+/// layers (the first covers everything), without entities.
+fn flat() -> Session {
+    let mut w = World::new("Flat", 1);
+    let layer = |name: &str, color: [f64; 3]| TerrainLayer {
+        name: name.into(),
+        color,
+        roughness: 0.9,
+        material: None,
+        made_of: None,
+    };
+    w.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        layers: vec![
+            layer("grass", [0.1, 0.3, 0.05]),
+            layer("dirt", [0.3, 0.2, 0.1]),
+            layer("sand", [0.8, 0.7, 0.5]),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    Session::new(w)
+}
+
+fn height(s: &mut Session, x: f64, z: f64) -> f64 {
+    s.run("query.ground_height", &json!({"x": x, "z": z}))
+        .unwrap()["height_m"]
+        .as_f64()
+        .unwrap()
+}
+
+fn number(v: &Value, key: &str) -> f64 {
+    v[key].as_f64().unwrap()
+}
+
+#[test]
+fn a_take_cuts_the_ground_and_the_file_keeps_it() {
+    let mut s = flat();
+    let taken = s
+        .run(
+            "soil.take",
+            &json!({"at": [8, -10], "radius_m": 4, "depth_m": 0.5}),
+        )
+        .unwrap();
+    // The 13 samples within 4 m of the point, each 4 m2, half a metre deep.
+    assert_eq!(number(&taken, "volume_m3"), 26.0);
+    assert_eq!(taken["samples"], 13);
+    assert_eq!(taken["soil"], "earth");
+    assert_eq!(
+        taken["taken"],
+        json!([{"soil": "earth", "volume_m3": 26.0}])
+    );
+    assert_eq!(number(&taken, "mass_kg"), 26.0 * 1500.0);
+    assert_eq!(taken["load"], Value::Null);
+    assert_eq!(taken["settling"]["moves"], 0, "a flat-bottomed cut rests");
+    assert_eq!(taken["tiles_rebuilt"], 1);
+    assert!((height(&mut s, 8.0, -10.0) + 0.5).abs() < 1e-6);
+    assert_eq!(height(&mut s, 40.0, 40.0), 0.0);
+    let point = s.run("query.soil", &json!({"x": 8, "z": -10})).unwrap();
+    assert_eq!(number(&point, "height_m"), -0.5);
+    assert_eq!(number(&point, "firm_m"), 0.0);
+    assert_eq!(number(&point, "cut_m"), 0.5);
+    assert_eq!(number(&point, "fill_m"), 0.0);
+    assert_eq!(point["soil"], Value::Null);
+    assert_eq!(point["ground_soil"], "earth");
+    assert_eq!(number(&point, "repose_deg"), 35.0);
+    assert_eq!(number(&point, "density_kg_m3"), 1500.0);
+    let layer = s.run("soil.inspect", &json!({})).unwrap();
+    assert_eq!(layer["samples"], 13);
+    assert_eq!(number(&layer, "cut_m3"), 26.0);
+    assert_eq!(number(&layer, "fill_m3"), 0.0);
+    assert_eq!(layer["tiles"], json!([[0, 0]]));
+    assert_eq!(layer["soils"]["sand"]["repose_deg"], 34.0);
+    assert!(s.document().to_json().unwrap().contains("\"soil\": {"));
+    // Outside the terrain: nulls.
+    let out = s.run("query.soil", &json!({"x": 500, "z": 0})).unwrap();
+    assert_eq!(out["height_m"], Value::Null);
+    assert_eq!(out["ground_soil"], Value::Null);
+    // One undo step, undone and redone exactly.
+    let cut = s.document().clone();
+    s.undo().unwrap();
+    assert_eq!(height(&mut s, 8.0, -10.0), 0.0);
+    assert!(s.document().soil.is_none());
+    s.redo().unwrap();
+    assert_eq!(s.document().soil, cut.soil);
+    assert_eq!(height(&mut s, 8.0, -10.0), -0.5);
+}
+
+#[test]
+fn a_put_makes_a_heap_that_settles_to_its_angle_of_repose() {
+    let mut s = flat();
+    let put = s
+        .run(
+            "soil.put",
+            &json!({"at": [8, -10], "volume_m3": 20, "soil": "sand"}),
+        )
+        .unwrap();
+    assert!((number(&put, "volume_m3") - 20.0).abs() < 1e-9);
+    assert_eq!(put["samples"], 1, "poured at a point");
+    assert_eq!(put["soil"], "sand");
+    assert!(
+        (number(&put, "apex_m") - 5.0).abs() < 1e-9,
+        "20 m3 on one sample of 4 m2"
+    );
+    assert_eq!(put["settling"]["at_rest"], true);
+    assert!(put["settling"]["passes"].as_u64().unwrap() >= 2);
+    // A cone of 20 m3 of sand stands 2.05 m high: the heap is no higher (on 2 m cells it
+    // is a little lower than the cone) and it spread over the neighbours.
+    let top = s.run("query.soil", &json!({"x": 8, "z": -10})).unwrap();
+    let fill = number(&top, "fill_m");
+    assert!((1.0..=2.05 * 1.01).contains(&fill), "{fill}");
+    assert_eq!(top["soil"], "sand");
+    assert_eq!(top["ground_soil"], "earth");
+    assert_eq!(number(&top, "repose_deg"), 34.0, "the loose soil's angle");
+    let beside = s.run("query.soil", &json!({"x": 10, "z": -10})).unwrap();
+    assert!(number(&beside, "fill_m") > 0.0);
+    let layer = s.run("soil.inspect", &json!({})).unwrap();
+    assert!((number(&layer, "fill_m3") - 20.0).abs() < 1e-9);
+    assert!(layer["samples"].as_u64().unwrap() > 1);
+    // Set down over a disc: it keeps its top and gains sides at the angle.
+    let mesa = s
+        .run(
+            "soil.put",
+            &json!({"at": [40, 40], "volume_m3": 40, "soil": "gravel", "spread_m": 4}),
+        )
+        .unwrap();
+    assert_eq!(mesa["samples"], 13);
+    assert!(number(&mesa, "apex_m") <= 40.0 / 52.0 + 1e-9);
+    // The heap wears its soil's layer, and the document is valid.
+    assert!(s.document().validate().is_ok());
+    let heights = s.document_heights().unwrap();
+    assert!(heights.height_at(8.0, -10.0).unwrap() > 1.0);
+}
+
+#[test]
+fn a_load_carries_what_a_take_took_to_a_put() {
+    let mut s = flat();
+    s.run(
+        "entity.add",
+        &json!({"name": "wagon", "position": [0, 0, 0], "components": [{"type": "shape", "kind": "box", "size": [4, 1.5, 2]}]}),
+    )
+    .unwrap();
+    let taken = s
+        .run(
+            "soil.take",
+            &json!({"at": [0, 0], "radius_m": 2, "depth_m": 1, "into": "wagon"}),
+        )
+        .unwrap();
+    assert_eq!(number(&taken, "volume_m3"), 20.0);
+    assert_eq!(
+        taken["load"],
+        json!({"entity": 1, "volume_m3": 20.0, "soil": "earth", "mass_kg": 30000.0})
+    );
+    let wagon = s.run("entity.get", &json!({"id": "wagon"})).unwrap();
+    assert_eq!(wagon["components"][1]["type"], "load");
+    assert_eq!(wagon["components"][1]["volume_m3"], 20.0);
+    assert!(
+        wagon["components"][1].get("mass_kg").is_none(),
+        "a pure load keeps no mass of its own"
+    );
+    // More into the same load, out of the settled heap of sand: mostly sand, and a mix
+    // keeps the mass of what it weighed (the load's soil is the most of it: still earth).
+    s.run(
+        "soil.put",
+        &json!({"at": [20, 0], "volume_m3": 8, "soil": "sand"}),
+    )
+    .unwrap();
+    let more = s
+        .run(
+            "soil.take",
+            &json!({"at": [20, 0], "radius_m": 2, "depth_m": 0.4, "into": "wagon"}),
+        )
+        .unwrap();
+    assert_eq!(number(&more, "volume_m3"), 8.0);
+    assert!(
+        number(&more, "mass_kg") > 8.0 * 1500.0,
+        "some of it is sand"
+    );
+    assert_eq!(more["load"]["volume_m3"], 28.0);
+    assert_eq!(more["load"]["soil"], "earth", "the most of it is earth");
+    assert_eq!(
+        number(&more["load"], "mass_kg"),
+        30000.0 + number(&more, "mass_kg")
+    );
+    // Out of the load onto the ground elsewhere: it empties and goes.
+    let put = s
+        .run(
+            "soil.put",
+            &json!({"at": [-30, 0], "volume_m3": 28, "from": "wagon", "spread_m": 2}),
+        )
+        .unwrap();
+    assert_eq!(put["soil"], "earth");
+    assert!((number(&put, "volume_m3") - 28.0).abs() < 1e-9);
+    assert_eq!(put["load"], Value::Null);
+    let wagon = s.run("entity.get", &json!({"id": "wagon"})).unwrap();
+    assert_eq!(wagon["components"].as_array().unwrap().len(), 1);
+    // The layer kept the volume: the 28 m3 set down plus what is left of the sand heap at
+    // (20, 0), and the cuts: the first 20 m3 plus the earth the second take cut under the
+    // heap.
+    let layer = s.run("soil.inspect", &json!({})).unwrap();
+    let (fill_m3, cut_m3) = (number(&layer, "fill_m3"), number(&layer, "cut_m3"));
+    assert!((28.0..=36.0).contains(&fill_m3), "{fill_m3}");
+    assert!((20.0..=28.0).contains(&cut_m3), "{cut_m3}");
+    // What lies loose: the 28 m3 set down and the sand of the heap the second take left,
+    // which is the earth that take cut instead (cut_m3 - 20).
+    assert!(
+        (fill_m3 - (28.0 + (cut_m3 - 20.0))).abs() < 1e-9,
+        "{fill_m3} {cut_m3}"
+    );
+    // A put from an entity without a load, and for more than it holds.
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 1, "from": "wagon"}),
+        &["without a load"],
+    );
+    s.run(
+        "soil.put",
+        &json!({"at": [-30, 0], "volume_m3": 4, "soil": "clay", "spread_m": 2}),
+    )
+    .unwrap();
+    let again = s
+        .run(
+            "soil.take",
+            &json!({"at": [-30, 0], "radius_m": 2, "depth_m": 0.2, "into": "wagon"}),
+        )
+        .unwrap();
+    assert_eq!(number(&again, "volume_m3"), 4.0);
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 100, "from": "wagon"}),
+        &["volume_m3", "holds"],
+    );
+    // Undo takes the whole chain back one command at a time.
+    let before = s.document().clone();
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_ne!(s.document().soil, before.soil);
+}
+
+#[test]
+fn hostile_parameters_are_refused_naming_them() {
+    let mut s = flat();
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2, "box_m": [4, 4], "depth_m": 1}),
+        &["radius_m", "box_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "depth_m": 1}),
+        &["radius_m", "box_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2}),
+        &["volume_m3", "depth_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2, "volume_m3": 1, "depth_m": 1}),
+        &["volume_m3", "depth_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2, "depth_m": 100}),
+        &["depth_m", "50"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2, "volume_m3": -1}),
+        &["volume_m3"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 0.001, "depth_m": 1}),
+        &["radius_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [1000, 0], "radius_m": 2, "depth_m": 1}),
+        &["at"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "box_m": [0, 0], "depth_m": 1}),
+        &["box_m"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": ["0", 0], "radius_m": 2, "depth_m": 1}),
+        &["at"],
+    );
+    refuse(
+        &mut s,
+        "soil.take",
+        json!({"at": [0, 0], "radius_m": 2, "depth_m": 1, "into": "nobody"}),
+        &["nobody"],
+    );
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 1, "soil": "snad"}),
+        &["soil", "sand"],
+    );
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 1}),
+        &["from", "soil"],
+    );
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 1e7, "soil": "sand"}),
+        &["volume_m3"],
+    );
+    refuse(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 0], "volume_m3": 1e6, "soil": "sand"}),
+        &["volume_m3", "100 m"],
+    );
+    refuse(&mut s, "soil.settle", json!({"at": [0, 0]}), &["radius_m"]);
+    refuse(&mut s, "soil.settle", json!({"radius_m": 4}), &["at"]);
+    refuse(
+        &mut s,
+        "soil.define",
+        json!({"name": "ballast", "repose_deg": 30}),
+        &["density_kg_m3"],
+    );
+    refuse(
+        &mut s,
+        "soil.define",
+        json!({"name": "sand", "repose_deg": 120}),
+        &["repose_deg"],
+    );
+    refuse(
+        &mut s,
+        "soil.define",
+        json!({"name": "topsoil", "layer": "basalt"}),
+        &["layer"],
+    );
+    refuse(
+        &mut s,
+        "soil.define",
+        json!({"name": "wet sand!", "density_kg_m3": 1, "repose_deg": 30, "cut_resistance_mpa": 1}),
+        &["name"],
+    );
+    refuse(&mut s, "soil.forget", json!({"name": "ballast"}), &["name"]);
+    // Nothing changed.
+    assert!(s.document().soil.is_none());
+    assert!(s.document().soils.is_empty());
+    assert_eq!(common::undo_depth(&s), 0);
+}
+
+#[test]
+fn soils_are_defined_and_forgotten_and_say_what_the_ground_digs_up() {
+    let mut s = flat();
+    let defined = s
+        .run(
+            "soil.define",
+            &json!({"name": "topsoil", "layer": "grass", "repose_deg": 40}),
+        )
+        .unwrap();
+    assert_eq!(
+        defined["soil"],
+        json!({"density_kg_m3": 1200.0, "repose_deg": 40.0, "cut_resistance_mpa": 1.0, "layer": "grass"})
+    );
+    assert_eq!(defined["soils"]["sand"]["repose_deg"], 34.0);
+    assert_eq!(defined["soils"]["earth"]["layer"], Value::Null);
+    let point = s.run("query.soil", &json!({"x": 0, "z": 0})).unwrap();
+    assert_eq!(point["ground_soil"], "topsoil");
+    assert_eq!(number(&point, "repose_deg"), 40.0);
+    let taken = s
+        .run(
+            "soil.take",
+            &json!({"at": [0, 0], "radius_m": 2, "depth_m": 0.5}),
+        )
+        .unwrap();
+    assert_eq!(taken["soil"], "topsoil");
+    assert_eq!(number(&taken, "mass_kg"), 10.0 * 1200.0);
+    // A soil the engine does not know says all three numbers.
+    s.run(
+        "soil.define",
+        &json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
+    )
+    .unwrap();
+    s.run(
+        "soil.put",
+        &json!({"at": [40, 40], "volume_m3": 8, "soil": "ballast"}),
+    )
+    .unwrap();
+    // Forgetting what a heap is made of is refused; an engine's soil goes back to its own.
+    refuse(
+        &mut s,
+        "soil.forget",
+        json!({"name": "ballast"}),
+        &["soil.samples", "ballast"],
+    );
+    let forgotten = s.run("soil.forget", &json!({"name": "topsoil"})).unwrap();
+    assert_eq!(forgotten["forgotten"], true);
+    let point = s.run("query.soil", &json!({"x": 0, "z": 0})).unwrap();
+    assert_eq!(point["ground_soil"], "earth");
+    assert_eq!(number(&point, "repose_deg"), 35.0);
+    // The engine's own numbers again.
+    assert_eq!(
+        s.document().soil("topsoil"),
+        Some(gamecraft_world::Soil::TOPSOIL)
+    );
+}
+
+#[test]
+fn ground_is_moved_while_the_world_plays() {
+    let mut s = flat();
+    s.run("sim.start", &Value::Null).unwrap();
+    let taken = s
+        .run(
+            "soil.take",
+            &json!({"at": [8, -10], "radius_m": 4, "depth_m": 2}),
+        )
+        .unwrap();
+    assert_eq!(number(&taken, "volume_m3"), 104.0);
+    s.run("sim.step", &json!({"ticks": 10})).unwrap();
+    assert!((height(&mut s, 8.0, -10.0) + 2.0).abs() < 1e-6);
+    let put = s
+        .run(
+            "soil.put",
+            &json!({"at": [-30, 20], "volume_m3": 16, "soil": "clay"}),
+        )
+        .unwrap();
+    assert_eq!(put["settling"]["at_rest"], true);
+    s.run("sim.step", &json!({"ticks": 10})).unwrap();
+    let point = s.run("query.soil", &json!({"x": -30, "z": 20})).unwrap();
+    assert_eq!(point["soil"], "clay");
+    // 16 m3 of clay poured at a point: a cone of it stands 1.81 m high.
+    let fill = number(&point, "fill_m");
+    assert!((1.0..=1.81 * 1.01).contains(&fill), "{fill}");
+    // A running world has no history.
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    assert!((height(&mut s, 8.0, -10.0) + 2.0).abs() < 1e-6, "kept");
+    assert!(s.document().soil.as_ref().map_or(0, |l| l.len()) >= 18);
+}
+
+#[test]
+fn the_example_of_every_soil_command_runs_on_the_example_world() {
+    // `tests/it/examples.rs` runs them; here that the example world's ground takes soil.
+    let mut s = Session::new(example_world());
+    let before = s.document_heights().unwrap().height_at(8.0, -10.0);
+    let taken = s
+        .run(
+            "soil.take",
+            &json!({"at": [8, -10], "radius_m": 4, "depth_m": 0.5}),
+        )
+        .unwrap();
+    assert_eq!(number(&taken, "volume_m3"), 26.0);
+    let after = s.document_heights().unwrap().height_at(8.0, -10.0);
+    assert_eq!(after, before.map(|h| h - 0.5));
+}

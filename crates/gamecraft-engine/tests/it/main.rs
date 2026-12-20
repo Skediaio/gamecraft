@@ -109,6 +109,7 @@ mod side_cmds;
 mod sight_water;
 mod skirmish;
 mod soft_ground;
+mod soil;
 mod sound;
 mod sound_emit;
 mod spall;

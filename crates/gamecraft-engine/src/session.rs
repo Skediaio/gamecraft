@@ -150,6 +150,18 @@ impl Edit<'_> {
         self.ground.as_ref()
     }
 
+    /// The world to change and the ground before the soil layer of the world before the
+    /// command (`gamecraft_world::Ground::firm`, the ground itself where none is kept):
+    /// borrowed apart, so a command changes the one while it reads the other. `None` without
+    /// a ground.
+    pub(crate) fn world_and_firm(&mut self) -> (&mut World, Option<&HeightField>) {
+        let firm = self
+            .ground
+            .as_ref()
+            .map(|g| g.firm.as_deref().unwrap_or(&g.field));
+        (&mut self.world, firm)
+    }
+
     /// Whether the command edits a running world: its changes cannot be undone, since a
     /// running world has no history; otherwise the document is the one being edited.
     pub fn is_playing(&self) -> bool {
@@ -270,6 +282,7 @@ const MODULES: &[&[Registration]] = &[
     crate::team_cmds::SPECS,
     crate::side_cmds::SPECS,
     crate::terrain_cmds::SPECS,
+    crate::soil_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::road_junction_cmds::SPECS,
     crate::marking_cmds::SPECS,

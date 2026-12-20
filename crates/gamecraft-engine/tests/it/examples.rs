@@ -262,6 +262,11 @@ fn session_with_vehicle(playing: bool) -> Session {
     s
 }
 
+/// The commands whose examples need loose soil standing as poured and a soil of the world's
+/// own (`soil.settle`, `soil.forget`): the example world has neither, which would change its
+/// hash; `common::with_soil` gives it both.
+const NEEDS_SOIL: &str = "soil.";
+
 /// The command whose example needs a vehicle with hit zones: `vehicle.repair` mends them.
 const NEEDS_ZONES: &str = "vehicle.repair";
 
@@ -782,6 +787,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_task(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_SOIL) {
+        common::with_soil(scope == Scope::Play)
     } else if name.starts_with(NEEDS_ZONES) {
         session_with_zones(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
@@ -880,6 +887,8 @@ fn queries_change_nothing() {
             [session_with_sheet(false), session_with_sheet(true)]
         } else if spec.name.starts_with(NEEDS_LANE) {
             [session_with_lane(false), session_with_lane(true)]
+        } else if spec.name.starts_with(NEEDS_SOIL) {
+            [common::with_soil(false), common::with_soil(true)]
         } else {
             [example(), playing()]
         };

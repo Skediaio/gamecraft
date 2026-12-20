@@ -550,13 +550,15 @@ fn a_change_past_the_cap_is_refused_and_names_it() {
 }
 
 fn loaded(world: &mut World, name: &str, load: SoilLoad) -> EntityId {
-    world
-        .add_entity(EntityDraft {
-            name: name.into(),
-            components: vec![Component::Load(load)],
-            ..EntityDraft::default()
-        })
-        .unwrap()
+    try_loaded(world, name, load).unwrap()
+}
+
+fn try_loaded(world: &mut World, name: &str, load: SoilLoad) -> Result<EntityId, WorldError> {
+    world.add_entity(EntityDraft {
+        name: name.into(),
+        components: vec![Component::Load(load)],
+        ..EntityDraft::default()
+    })
 }
 
 #[test]
@@ -583,19 +585,18 @@ fn a_load_is_a_component_that_weighs_what_it_says_or_what_its_soil_makes_it() {
         back.entity(id).unwrap().load(),
         Some(&SoilLoad::new(2.5, "sand", None))
     );
-    // The fields are checked, and the soil must be known.
+    // The fields are checked as the entity is added, and the soil must be known.
     let mut bad = field_world();
-    loaded(&mut bad, "a", SoilLoad::new(0.0, "sand", None));
-    let error = bad.validate().unwrap_err();
+    let error = try_loaded(&mut bad, "a", SoilLoad::new(0.0, "sand", None)).unwrap_err();
     assert!(invalid(&error, "load.volume_m3"), "{error}");
     let mut bad = field_world();
-    loaded(&mut bad, "a", SoilLoad::new(1.0, "snad", None));
+    try_loaded(&mut bad, "a", SoilLoad::new(1.0, "snad", None)).unwrap();
+    // The soil is the world's: checked with the world, as a material is.
     let error = bad.validate().unwrap_err();
     assert!(invalid(&error, "components.load.soil"), "{error}");
     assert!(error.to_string().contains("sand"), "{error}");
     let mut bad = field_world();
-    loaded(&mut bad, "a", SoilLoad::new(1.0, "wet sand!", None));
-    let error = bad.validate().unwrap_err();
+    let error = try_loaded(&mut bad, "a", SoilLoad::new(1.0, "wet sand!", None)).unwrap_err();
     assert!(invalid(&error, "load.soil"), "{error}");
     // A world's soil is known.
     let mut own = field_world();

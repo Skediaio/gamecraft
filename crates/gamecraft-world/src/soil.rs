@@ -960,6 +960,19 @@ impl World {
         Ok(self.soil.as_ref().map_or((0.0, 0.0), |s| s.volumes(&grid)))
     }
 
+    /// The tiles `[x, z]` over the moved samples, with the ring round them, in order; empty
+    /// without a terrain or a layer.
+    pub fn soil_tiles(&self) -> Result<Vec<[usize; 2]>, WorldError> {
+        let Some(terrain) = &self.terrain else {
+            return Ok(Vec::new());
+        };
+        let grid = terrain.grid()?;
+        Ok(self
+            .soil
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.tiles(&grid).into_iter().collect()))
+    }
+
     /// The samples of the layer whose ground differs from `before`'s, as a box of the ground
     /// plane one cell larger on every side; `None` when nothing differs, and for a world
     /// without a terrain. What a navigation mesh marks dirty.
