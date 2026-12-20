@@ -314,6 +314,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
 | `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
 | `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
+| `field` | `label?`, `value?`, `max_chars?`, `placeholder?` | A text field (2026-12-20): one row, its label at the left and the box of its value from there to the row's end, a click sends `{op: "focus", field}`. `label` and `placeholder` are words by key (a literal is allowed), `value` the default until something is typed (text in one line, at most `max_chars` characters, 1 to 64 of them; 64 when left out), `placeholder` what the box shows, dim, while its value is empty. What is typed is the session's (*A text field*): never the file's, the world's or the journal's |
 | `score` | `sides`, `of`, `lit`, `dark`; `heading?` | The score of a game's sides (2026-12-19), a row a side, one row tall: its name (by key) in its `color`, and at the right `of` marks (1 to 12: the points that win), lit one a point of the world variable the side `bind`s (`var.score_w`, rounded and kept to 0..of; a value that is not a number is no point). A lit mark is the pack's image `lit`, the others `dark` (paths inside `assets/`, as a HUD icon's); a picture whose host did not hand them over draws dots and says so in its `problems`. At most 8 sides. A click sends nothing |
 | `saves` | `heading?`, `text?`, `max_rows?`, `min_rows?` | The host's saved games by slot (`design/save.md`), newest first (at most 5 rows unless `max_rows`): a row a slot, a click sends `{op: "command", "command": "sim.load", "params": {"slot": ...}}`. The words are the engine's (`menu.save_row`: `1 — 2026-12-06 09:41`, else `menu.save_row_tick`: `1 — tick 120` where the host has no clock), or a pack's own by key with the arguments `slot`, `tick`, `time_s` and `when`. With nothing saved the item is one row, `menu.no_saves` ("No saved games yet"), that sends nothing (2026-12-06) |
 
@@ -331,6 +332,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `scroll` | `by` | Moves the bindings list by so many rows, and with the same counter the blocks of a column that does not fit (since 2026-12-06; see *One layout*) |
 | `quit` | | Asks the window to close |
 | `restart` | | Asks the game to play again from the document: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
+| `type`, `focus` | `field`, `value` | A text field (*A text field*, 2026-12-20): `type` sets the whole text of the field `field` (a plain id, as `ui.state` lists it) and `focus` makes the window's keys go to it; `focus` without `field` leaves it. Nothing is sent: the value is the session's, and `ui.state` shows it (the field's row) and the focus (`focus`) |
 | `press` | `action`, `for?` | Presses a declared action (`design/controls.md`, *A pack's own actions*) for the character the window plays (2026-12-19): in its input record, `actions` on (`sim.input`), as a tap of the action's key is, which a session of peers carries as every record does; the window's next record turns it off, so a press is a tick. `for` names the character (its id or name); left out, the window names its player (in a session of peers its seat's own), and a host no window draws takes the first character of the world. A result's *Rematch* is a script that reads the action inside a tick, so every peer makes the next round alike: `var.set` from a button would run on one peer only, and the engine refuses it in a session (`design/rollback.md`, *Limits and open*). An action nobody declared is the menu's refusal |
 
 **Save and load are data** (2026-12-06, `design/save.md`, *Slots*): a button's `act` is
@@ -340,6 +342,29 @@ the menu: the host keeps the saves where the window or the embedder keeps them, 
 to the session whenever a save or a load may have changed it (`Host::sync_menu_saves`), and a
 refusal (an empty slot, a broken save) is the menu's, as any `command` button's. The window's
 quick save is the slot `quick` of the same list.
+
+**A text field** (2026-12-20). A `field` item is a line a person types into and an agent sets,
+and its value is the input of a button's command. The value is **the session's**: it is in
+neither the world, the state hash nor the journal, and `ui.act` with `type` is not journaled
+either. The window sends `type` with the whole value for each character typed (so a host has
+no key state of its own), within the field's `max_chars`; a control character is refused, and
+so is a value past the cap (the error names the parameter, the field and the cap). A click on
+the row is `focus`; while a field is focused the keys are the field's (what they type goes
+in, Backspace erases the last character, Enter and Escape leave the field and keep the menu
+open) and the window's own actions wait, as they do for the game master's search; the mouse
+stays the menu's. Any other operation on the menu leaves the field. `ui.state` shows each
+field's value in its row (`columns[..][..].rows[0].text`) and the focused one in `focus`. A
+`command` button reads a field with a parameter that is a bind and nothing else:
+`{"bind": "field.<id>"}`; the menu is refused when it is read unless `id` is a `field` of the
+same screen (a column's or the foot's), so a file never names one that is not there. At the
+click the host replaces the bind by the field's value: the text, or the number the command's
+parameter takes when it takes one (a whole number for an integer), and a text that is not
+that number is an error naming the parameter. A bind of another store (`var.score`,
+`record.best`) is the command's to read, as any menu's words are. What was typed is remembered
+for the menu, its screen and the item until the menu closes, another screen or menu opens, or
+the project's menus are handed over again (`set_menus`): a default is never written back to
+the file. `examples/hud-demo` has a score card with two fields and the buttons that read them
+(`menus/scorecard.json`).
 
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
@@ -549,6 +574,9 @@ operations are a host's, and `ui.state` lists no controls.
 - While a rebind waits, the next key or button pressed is bound to its action (`MouseRight` is
   a key too), unless another action has it: then the menu says which one and waits for
   another. Escape calls the rebind off and keeps the menu open; the same row again too.
+- While a text field is focused (a click on its row) the keys are the field's (*A text field*,
+  2026-12-20): what they type goes into it, Backspace erases, Enter and Escape leave it and
+  keep the menu open, the window's own keys wait, and the mouse stays the menu's.
 - While the menu is open the pointer is free, the character stands still and does not fire
   (the window sends a still input record), and the simulation runs on: **the session has no
   pause**, so the menu lies over a running world. The window's own pause (`P`,

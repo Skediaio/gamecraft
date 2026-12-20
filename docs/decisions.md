@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
+
+The open point of M10 slice 4, "the window's text input" (a pack's menu could not ask for a
+name: Kindle Isle's start menu hard-codes "Liese" and "Senne"). Decided while building it, in
+local mode (the brief `textinput`):
+
+- **A text field is an item of a data menu** (`kind: "field"`, 2026-12-20), not a widget of
+  the window: a person types into it in the window and an agent sets it with the same
+  operation, `ui.act {op: "type", field, value}` (rule 1: everything is a command). The kind
+  is `field`, not `text`: `text` is the wrapping label since 2026-12-05.
+- **Its value is the session's**, as the scroll and the rebind are: in neither the world, the
+  state hash nor the journal, and remembered for the menu, its screen and the item until the
+  menu closes, another screen or menu opens, or the menus are handed over again. Not chosen:
+  a world variable per field; it would move the state hash on every keystroke and journal a
+  `var.set` a character.
+- **The window sends the whole value for each character typed**, within the field's
+  `max_chars` (1 to 64): a host keeps no key state, and an agent's `type` is the same op.
+- **A `command` button reads a field by a bind**: a parameter that is `{"bind": "field.<id>"}`
+  and nothing else, checked when the menu is read (the field must be on the same screen, in a
+  column or the foot), and replaced at the click by the text, or the number the command's
+  parameter takes when it takes one. Not chosen: an expression (`{"expr": ...}`, Rhai): more
+  than "the value of that field" needs, and the menu could not check it when it is read.
+- **The ops name the field with `field`**, not `item`: `ui.act`'s `item` is an entity, which
+  the engine resolves against the world before the handler runs.
+- **Proved** by `gamecraft-project` (`menu::tests`, the five text-field tests), the host
+  (`gamecraft-automation`, `menus::a_text_field_is_set_by_ui_act_shown_by_ui_state_and_read_by_a_command_button`),
+  the window (`gamecraft`, `tests::a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button`)
+  and the stills of `scorecard_pictures` (`gamecraft-cli`).
+
 ### 2026-12-19: Kindle Isle is the first game on the peer mode; a fumble is a capability of the engine, and the start menu's buttons make peers
 
 The rollback mode of the decision below had no game. **Kindle Isle** (`examples/kindle-isle`,

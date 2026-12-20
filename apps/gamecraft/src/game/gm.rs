@@ -434,9 +434,10 @@ impl Game {
         self.gm_told();
     }
 
-    /// Characters typed (the search of the list of prefabs, while it is open).
+    /// Characters typed: into the text field of the menu that is focused, else a marker's
+    /// text on the map, else the search of the list of prefabs, while it is open.
     pub fn text(&mut self, text: &str) {
-        if self.map_text(text) {
+        if self.menu_text(text) || self.map_text(text) {
             return;
         }
         if !self.gm.gm.is_typing() {

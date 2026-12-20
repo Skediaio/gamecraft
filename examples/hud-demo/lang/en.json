@@ -1,0 +1,14 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "hud_demo.scorecard": "Score card",
+    "hud_demo.scorecard_title": "Score card",
+    "hud_demo.scorecard_about": "Type your callsign and how many hits to add, then press the buttons: each button's command reads the field above it.",
+    "hud_demo.callsign": "Callsign",
+    "hud_demo.callsign_hint": "your callsign",
+    "hud_demo.remember": "Keep the callsign",
+    "hud_demo.hits": "Hits to add",
+    "hud_demo.add": "Add them to the score"
+  }
+}

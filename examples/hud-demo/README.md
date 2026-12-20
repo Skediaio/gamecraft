@@ -33,3 +33,36 @@ gamecraft-cli run examples/hud-demo --cmd sim.start --cmd hud.state         # th
 
 The `view.render` command draws a profile over a picture (`{"hud": "assisted", "follow":
 {"entity": "Shooter", "view": "first_person"}}`).
+
+## The score card: a menu with text fields
+
+The pack's own start menu (`menus/start.json`: the engine's with one more button) opens a
+**score card** (`menus/scorecard.json`; `docs/design/ui.md`, *A text field*): two text fields
+and the button under each that reads it.
+
+| Item | What it does |
+|---|---|
+| `field` `callsign` | Your callsign, "Shooter" until you type one (at most 16 characters; the dim words are its placeholder) |
+| `button` `remember` | `var.set {name: "callsign", value: {"bind": "field.callsign"}}`: the world's variable `callsign` becomes what the field holds |
+| `field` `hits` | How many hits to add, "1" until you type a number (at most 3 characters) |
+| `button` `add` | `var.set {name: "hits", "add": {"bind": "field.hits"}}`: the field's text, read as the number `add` takes, is added to the score both profiles show |
+
+In the window: click the field, type, press Enter or Escape to leave it (the menu stays open),
+then click the button. An agent sets the same value with the operation the window sends for
+each character, and reads it back from `ui.state`:
+
+```sh
+gamecraft-cli run examples/hud-demo --script examples/hud-demo/evidence.json --out out/range.gamecraft
+gamecraft-cli run examples/hud-demo --cmd ui.open --params '{"menu": "scorecard"}' \
+  --cmd ui.act --params '{"op": "type", "field": "hits", "value": "3"}' \
+  --cmd ui.act --params '{"op": "command", "command": "var.set", "params": {"name": "hits", "add": {"bind": "field.hits"}}}' \
+  --cmd world.inspect --params '{"entities": false}' --out out/range.gamecraft
+gamecraft-cli run examples/hud-demo --cmd ui.open --params '{"menu": "scorecard"}' \
+  --cmd ui.act --params '{"op": "type", "field": "callsign", "value": "Raven"}' \
+  --cmd ui.act --params '{"op": "focus", "field": "callsign"}' \
+  --cmd view.render --params '{"width": 1280, "height": 720, "path": "scorecard.png", "ui": "scorecard"}' \
+  --out out/range.gamecraft   # writes out/scorecard.png
+```
+
+A field's value is the session's: in no file, no state hash and no journal entry, and gone
+when the menu closes.
