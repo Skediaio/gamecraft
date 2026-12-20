@@ -42,8 +42,8 @@ neither is not in the list. The height of the ground at a sample is the firm gro
   smaller area or coarser cells. Unlike the ruts, nothing is dropped to make room: ground that
   was moved must not come back.
 - **In a project** `soil` is a field of `world.json` and `soils` is a table of it, written only
-  where the world has them and merged as any list or table is (a pack's layer replaces the one
-  below it; a pack's soil adds to the table by name). The terrain's edits have a file of their
+  where the world has them and merged as any list or table is (a pack's `soil.samples`
+  replaces the list below it; a pack's soil adds to the table by name, `design/projects.md`). The terrain's edits have a file of their
   own because a sculpting session appends to them by the hundred; the soil layer grows by a
   command at a time and stays in `world.json` until a map shows that is too coarse.
 
@@ -108,12 +108,16 @@ carried mass (`World::carried_mass_kg`) counts a load too, so a barrow one pushe
 
 | Command | Answers |
 |---|---|
-| `soil.take {at, radius_m or box_m (+ rotation_deg), volume_m3 or depth_m, into, falloff? = 0}` | what was taken: `volume_m3`, `mass_kg`, `taken: [{soil, volume_m3}]`, `soil`, the carrier's `load`, the samples, the tiles rebuilt, the settling, the ground's range |
-| `soil.put {at, volume_m3, soil or from, spread_m? = 1, falloff? = 0}` | the pile: `volume_m3`, `mass_kg`, `soil`, the `load` it came out of, `apex_m` (the highest sample), the samples, the tiles rebuilt, the settling |
-| `soil.settle {at?, radius_m?}` | the slump pass over the layer, or a disc of it: `passes`, `moves`, `visits`, `at_rest` |
-| `soil.define {name, density_kg_m3?, repose_deg?, cut_resistance_mpa?, layer?}` and `soil.forget {name}` | the world's soils |
-| `soil.inspect {}` | the layer (`samples`, `cut_m3`, `fill_m3`, `tiles`, the soils among its samples) and the soils the world knows |
-| `query.soil {x, z}` | at a point: `height_m`, `firm_m`, `cut_m`, `fill_m`, `soil` (of the loose soil, null for firm ground), `ground_soil`, `repose_deg`, `density_kg_m3` |
+| `soil.take {at, radius_m or box_m (+ rotation_deg), volume_m3 or depth_m, into?, falloff? = 0}` | what was taken: `volume_m3`, `mass_kg`, `soil`, `taken: [{soil, volume_m3}]`, `samples`, the carrier's `load` (null without `into`), `tiles_rebuilt`, `tiles_total`, `tiles` (the first 64), `min_height_m`, `max_height_m`, `settling` |
+| `soil.put {at, volume_m3, soil or from, spread_m? = 1 or box_m (+ rotation_deg), falloff? = 0}` | the pile: `volume_m3`, `mass_kg`, `soil`, `apex_m` (the highest sample before it settled), `samples`, the `load` it came out of (null without `from`), the tiles rebuilt, the ground's range, `settling` |
+| `soil.settle {at?, radius_m?}` | the slump pass over the layer, or a disc of it: `settling`'s numbers at the top level (`passes`, `moves`, `visits`, `at_rest`, `moved_m3`), `samples`, the tiles rebuilt, the ground's range |
+| `soil.define {name, density_kg_m3?, repose_deg?, cut_resistance_mpa?, layer?}` | `name`, the soil as it now is (`soil`) and every soil the world knows (`soils`), the tiles rebuilt |
+| `soil.forget {name}` | `name`, `forgotten: true`, the tiles rebuilt |
+| `soil.inspect {}` (a query) | the layer (`samples`, `cut_m3`, `fill_m3`, `tiles`, the first 64) and `soils`, every soil the world knows with its numbers |
+| `query.soil {x, z}` | at a point: `height_m`, `firm_m`, `cut_m`, `fill_m`, `soil` (of the loose soil, null for firm ground), `ground_soil`, and the `repose_deg` and `density_kg_m3` of the soil asked of (the loose one where there is any, else the firm ground's); nulls outside the terrain |
+
+Every World command's `settling` is `{passes, moves, visits, at_rest, moved_m3}`, or null
+where there was nothing to settle. `control-protocol.md` has the rows.
 
 **Taking.** The shape is a disc of `radius_m` round `at`, or a box of `box_m` `[x, z]` turned
 by `rotation_deg`; a sample is in it by its position. Exactly one of `volume_m3` and `depth_m`
@@ -199,6 +203,8 @@ between two ticks, as `terrain.sculpt` does.
   finds the samples that differ between the two layers (one walk over the two ordered lists),
   marks their tiles dirty with the terrain's and the roads', and recomputes those only: the
   terrain's own samples, the levelling, the soil and the weights. `Ground.tiles` says which.
+  It goes both ways: an undo (the layer as it was against the ground with it) starts from the
+  firm ground the old ground kept, so the trench closes exactly.
 - **The firm ground is kept** beside the final one (`Ground::firm`) while the world has a
   layer: the slump pass reads it, the painted soil is found on it, and a road's retaining
   walls are the step between the terrain's own ground and the levelled one, as they were (a
@@ -215,9 +221,9 @@ between two ticks, as `terrain.sculpt` does.
   would catch on the seams between tiles: a different physics for a world with soil than for
   one without. Not done in this step; recorded below.
 - **The picture** (`gamecraft-render`). The scene's key holds the soil layer, so a change is
-  never missed. A world drawn in cells redraws the chunks and the cells over the changed
-  samples only; a world drawn whole is built again, as any change of its terrain builds it
-  again today (`architecture.md`, *Structural debt*).
+  never missed; the scene is built again, as any change of the terrain's recipe builds it
+  again today, in cells too (`architecture.md`, *Structural debt*). Redrawing only the chunks
+  and the cells over the changed samples is recorded below.
 
 ## Oracles
 
@@ -233,7 +239,10 @@ between two ticks, as `terrain.sculpt` does.
   form `h = (3 V tan²θ / π)^(1/3)` (a stable heap holds at least the cone's volume below its
   apex) and within `2.5` cells of it.
 - **Round trip.** The changed ground and a carried load written and read give the same world;
-  the same commands in play and in a document give the same state after the same ticks.
+  the ground rebuilt change by change and built in one go from the saved document is the same
+  bits; a crate dropped on a heap and one into a trench come to rest alike from the edited
+  session and from the saved document (`gamecraft-wasmcheck`'s `soil-moved`, its hashes pinned
+  natively and compared with wasm by `cargo xtask wasm-hash`).
 - **Hostile input.** A point that is not a number, a radius of 0 or of a kilometre, a volume
   the ground does not hold, a soil that is not, a sample past the cap: an error naming the
   parameter; `panic_hunt` stays green.
@@ -241,6 +250,9 @@ between two ticks, as `terrain.sculpt` does.
 ## What is not here yet
 
 - **The terrain collider per tile** (above), with the seams solved in the library or accepted.
+- **The picture per chunk.** A change of the layer builds the scene again (above); the
+  chunks and cells over the changed samples only, as the height field's tiles are, once the
+  streamed scene can be told which chunks a change touched.
 - **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry. A
   soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,

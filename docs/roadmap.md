@@ -2838,6 +2838,17 @@ Later examples, each for what the first five do not test (the order follows the 
     relay* and *Two seats on this machine*, a HUD in `en` and `nl-BE`, eight sounds; the agents'
     round (3 to 1 at 23 s) to one state hash natively, as wasm and over a lossy relay; stills
     with the HUD looked at.
+12. **Spoilbank**, a game of digging and heaping: a tool takes ground away, a wagon carries
+    it and a heap grows where it is tipped, in three steps. **Step 1, ground that can be moved,
+    done 2026-12-20** (`design/soil.md`): a soil layer of the document (per sample how deep the
+    firm ground was cut and how high loose soil lies on it), six soils and a world's own, a
+    `load` component, `soil.take`, `soil.put`, `soil.settle`, `soil.define`, `soil.forget`,
+    `soil.inspect` and `query.soil`; a heap settles to its angle of repose by a deterministic
+    slump pass that runs where the terrain is cut, into it and at its edge; the volume taken
+    is the volume set down, the ground is rebuilt in the tiles that changed, on a running
+    world too, and the `soil-moved` scenario hashes alike natively and as wasm. Step 2 is the
+    tools (a blade that cuts by `cut_resistance_mpa`, a bucket an agent fills); step 3 is water
+    that runs and wets the ground.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and
