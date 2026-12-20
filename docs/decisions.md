@@ -8,6 +8,65 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: Water on the ground is a layer of storage cells over the height field, state of the run, and the rain comes only through its sweep
+
+Spoilbank step 3, the brief `runwater` (`design/run-water.md`). In `gamecraft-world` the data
+(the `runoff` section, the `runoff_source` component, `soak_mps` and `manning_n` of a surface,
+their ranges and defaults), in `gamecraft-sim` the layer (the module `runoff`), in the engine
+`water.pour`, `water.source`, `runoff.set` and `query.water_depth`, in `gamecraft-wasmcheck`
+the scene `run-water`.
+
+- **Storage cells, not the shallow-water equations or virtual pipes.** One volume and one soil
+  wetness per cell of a grid counted from the origin (`cell_m`, 4 m by default, 32 768 cells
+  at most); each cell gives to its east and its south neighbour by Manning's uniform flow from
+  the state of the moment, never more than half of what would level the two (Bates and De Roo
+  2000; Horritt and Bates 2001), so a step is a sum per cell in a fixed order, conserved by
+  construction and stable without a Courant limit. Chosen over virtual pipes (Šťava et al.
+  2008), which need an iterative solver a tick cannot bound, and over a solver of the shallow
+  water equations, which is neither portable nor bounded. What is lost: waves, momentum and a
+  current in a puddle.
+- **`h^(3/2)` for Manning's `h^(5/3)`.** The flux is `cell_m * (Chezy / n) * h * sqrt(h * dh /
+  cell_m)`: powers are the one transcendental the deterministic core refuses, a square root it
+  has; the two agree at 5 cm of water (`CHEZY_PER_MANNING`, the reference depth 5 cm), and a
+  puddle of centimetres flows a little slower than Manning says. The limits are Horritt and
+  Bates's half-that-levels rule.
+- **The rain comes only through the sweep.** At most 256 cells are visited a step, in a strided
+  order that is a permutation of the terrain's cells (every cell once per sweep, consecutive
+  visits scattered by a stride near 0.618 of the count), and a visit gives the rain of a whole
+  sweep: to a cell the layer holds as on a pond, to dry ground only where the ground cannot
+  take it (Horton's infiltration excess, by the material's `soak_mps` and the ground's
+  wetness). A first build rained on every held cell every step *and* through the sweep, and
+  counted 47 % too much; the `run-water` scene and `gamecraft-sim`'s sweep test now check that
+  a sweep gives exactly the rain's depth over the terrain.
+- **The layer is state of the running world** (AGENTS.md rule 6): hashed under
+  `HASH_MARK_RUNOFF` only while it holds water or a soaked ground; the document keeps cells
+  only where nobody plays (`water.pour`, a hand, a kept run), and a running world takes the
+  document's cells over at once and clears them. The ledger (`given = on grid + in soil +
+  percolated + evaporated + spilled + refused`) is not hashed: it is the past.
+- **A cell under a `water` component is not held**, and water that reaches it is spilled: the
+  water component is the truth where it stands (wading, swimming, sight, rounds). The
+  terrain's edge and such a cell are a drop a metre deep (`LIP_DROP_M`), so water runs off an
+  edge as down a bank and not as over a level lip, which left a film of a centimetre standing
+  after a minute.
+- **The defaults are the game's clock.** A soil store of 2 mm (a loam is soaked by a puddle in
+  two minutes, mud in seven), a loam at 0.000015 m/s, sand and gravel 0.0001, mud 0.000005,
+  nothing on asphalt, concrete and ice; evaporation 0.00005 m/s; the rain 0.00002 m/s. With a
+  2 cm store and a loam at 0.00001 the ground dried faster than a puddle soaked it, and no
+  soil ever read wet.
+- **Only a cell's soak softens the ground.** The rain's own wetting costs a tyre its quarter
+  (as since 2026-12-09) and changes how nothing sinks, to the bit; standing water costs a
+  quarter of the grip from 2 cm and adds 0.02 of rolling resistance from 10 cm; a cell's soak
+  weakens Bekker's and Mohr-Coulomb's numbers by half at soaked. So a world without a source
+  or a pour drives as before *until its rain ponds*: on loam only a heavy rain on soaked
+  ground, on mud most rains, on asphalt any.
+- **The `surface-dries` scene re-pinned.** The shower of that scene ponds on its asphalt from
+  the tick the rain comes on: its hashes move from tick 120 on, its soaked grip is 0.699
+  (a tenth of a millimetre of standing water) and its stops move a few millimetres; the
+  scene's promise takes the thousandth the rain costs. The other 101 scenarios and the
+  example playthroughs hash as before. Chosen over keeping the pins by a threshold below which
+  water costs no grip: a tyre in a tenth of a millimetre of water does lose a thousandth, and
+  a pin that hides the feature would prove nothing.
+
 ### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
 
 The open point of M10 slice 4, "the window's text input" (a pack's menu could not ask for a
