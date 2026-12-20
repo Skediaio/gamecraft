@@ -1751,6 +1751,11 @@ pub struct Sim {
     /// The way the rounds that hit a standing plant this tick were going, by plant, for the
     /// felling damage brings about ([`Sim::fell_damaged`]); spent within the tick.
     fell_directions: BTreeMap<EntityId, f64>,
+    /// The entities a round hit this tick, or a change taken over brought to no health, that
+    /// a `breakable` or a standing plant with a `health` component is ([`Sim::at_stake`]):
+    /// what a tick breaks or fells is chosen from these, never from a walk of the world.
+    /// Spent within the tick.
+    at_stake: Vec<EntityId>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -2056,6 +2061,7 @@ impl Sim {
             fellings: Vec::new(),
             settling: Vec::new(),
             fell_directions: BTreeMap::new(),
+            at_stake: Vec::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -5212,8 +5218,10 @@ impl Sim {
             events.extend(mine);
             flies
         });
-        // A plant a round hit falls the way the round was going when its health is used up
-        // ([`Sim::fell_damaged`]): noted here, from the hit and the shooter's place.
+        // What a round hit, for the break or the felling damage brings about
+        // ([`Sim::what_damage_brought_about`]): a breakable or a standing plant with a
+        // `health` component is noted here, from the hit, and a plant the way the round was
+        // going, from the hit and the shooter's place.
         for kind in &events {
             if let EventKind::Hit {
                 shooter,
@@ -5222,12 +5230,24 @@ impl Sim {
                 ..
             } = kind
                 && self.world.entity(*target).is_some_and(|e| {
-                    e.plant()
-                        .is_some_and(|plant| plant.felled.is_none() && e.health().is_some())
+                    e.health().is_some()
+                        && (e.breakable().is_some()
+                            || e.plant().is_some_and(|plant| plant.felled.is_none()))
                 })
-                && let Some(from) = self.world.entity(*shooter).map(|e| e.position)
             {
-                self.note_felling_direction(*target, [point[0] - from[0], 0.0, point[2] - from[2]]);
+                self.at_stake.push(*target);
+                let from = self.world.entity(*shooter).map(|e| e.position);
+                if let Some(from) = from
+                    && self
+                        .world
+                        .entity(*target)
+                        .is_some_and(|e| e.plant().is_some_and(|p| p.felled.is_none()))
+                {
+                    self.note_felling_direction(
+                        *target,
+                        [point[0] - from[0], 0.0, point[2] - from[2]],
+                    );
+                }
             }
         }
         self.projectiles = flying;
@@ -6055,8 +6075,7 @@ impl Sim {
             let shots = self.shoot();
             let hits = self.fly();
             // What a hit broke or brought down: a breakable at no health, a tree used up.
-            self.break_damaged();
-            self.fell_damaged();
+            self.what_damage_brought_about();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
             // it interrupts whoever treats among them.
             let hurt = hurt_of(&hits, &falls);
@@ -8306,6 +8325,7 @@ impl Sim {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
         self.sync_fellings(touched);
+        self.note_brought_down(touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);

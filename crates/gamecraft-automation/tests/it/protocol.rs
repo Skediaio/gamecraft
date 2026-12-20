@@ -972,6 +972,15 @@ fn every_listed_example_runs() {
                 json!({"id": "Crate", "parent": "Oak"}),
             );
         }
+        // `entity.break`'s example breaks the crate, which is not breakable in the example
+        // world (giving it a `breakable` would change its hash): it gets one first.
+        if id == "entity.break" {
+            ok(
+                &mut fresh,
+                "entity.set_component",
+                json!({"id": "Crate", "component": {"type": "breakable"}}),
+            );
+        }
         // The sheet and tile map commands' examples name the sheet `town` and the entity
         // `Ground` (as the engine's tests/examples.rs gives them), which the example world has
         // not (giving it either would change its hash): the session gets them first.

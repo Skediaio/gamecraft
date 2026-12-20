@@ -671,17 +671,18 @@ impl Sim {
         Ok(trunk)
     }
 
-    /// Fells the plants a hit brought down: those with a `health` component at 0 that are not
-    /// felled yet, each the way the round that used up its health was going
-    /// ([`Sim::note_felling_direction`]), else the way the plant faces. One change for all. A
-    /// plant without a trunk (a shrub at health 0) is left as it is; what else could not be
-    /// felled is a sentence in `problems`.
-    pub(crate) fn fell_damaged(&mut self) {
+    /// Fells the plants damage brought down: among `at_stake` (the entities a round hit or
+    /// a change brought to no health, in the order of their ids), those with a `health`
+    /// component at 0 that are not felled yet, each the way the round that used up its health
+    /// was going ([`Sim::note_felling_direction`]), else the way the plant faces. One change
+    /// for all. A plant without a trunk (a shrub at health 0) is left as it is; what else
+    /// could not be felled is a sentence in `problems`.
+    pub(crate) fn fell_damaged(&mut self, at_stake: &[EntityId]) {
         let species = Arc::clone(&self.plants);
         let directions = std::mem::take(&mut self.fell_directions);
-        let mut next = self.world.clone();
-        let brought_down: Vec<(EntityId, f64, String)> = next
-            .entities()
+        let brought_down: Vec<(EntityId, f64, String)> = at_stake
+            .iter()
+            .filter_map(|&id| self.world.entity(id))
             .filter(|e| {
                 e.plant().is_some_and(|p| p.felled.is_none())
                     && e.health().is_some_and(|h| h.is_down())
@@ -698,6 +699,7 @@ impl Sim {
         if brought_down.is_empty() {
             return;
         }
+        let mut next = self.world.clone();
         for (plant, direction_deg, name) in brought_down {
             if let Err(why) = fell(&mut next, plant, direction_deg, &species) {
                 self.problem(format!(

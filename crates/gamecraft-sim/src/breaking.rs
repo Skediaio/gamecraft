@@ -2,18 +2,20 @@
 //! (`docs/design/physics.md`, *Felling and breaking*).
 //!
 //! [`break_entity`] is the document edit a breaking is, the one the `entity.break` command
-//! and the simulation's own breaking by damage ([`Sim::break_damaged`]) make: the entity goes,
-//! and in its place stand `breakable.count` cubes, each a `shape` with a `body`, laid out in
-//! the frame of what broke (its base the origin, its right x, its back z) in as many layers
-//! as it takes, the biggest pieces first over cells the seed shuffles. Their volumes
-//! ([`shares_out`]) added up one by one are the volume of what broke to the bit: a share of it
-//! by weight, the smallest last and the rest. A piece weighs its volume at the density of the
-//! breakable's material when that names one the world has with a density; else it weighs what
-//! an entity without a mass weighs. A piece is made of that material too.
+//! and the simulation's own breaking by damage ([`Sim::what_damage_brought_about`]) make: the
+//! entity goes, and in its place stand `breakable.count` cubes, each a `shape` with a `body`,
+//! laid out in the frame of what broke (its base the origin, its right x, its back z) in as
+//! many layers as it takes, the biggest pieces first over cells the seed shuffles. Their
+//! volumes ([`shares_out`]) added up one by one are the volume of what broke to the bit: a
+//! share of it by weight, the smallest last and the rest. A piece weighs its volume at the
+//! density of the breakable's material when that names one the world has with a density; else
+//! it weighs what an entity without a mass weighs. A piece is made of that material too.
 //!
 //! The seed decides everything: the same entity broken with the same seed gives the same
 //! pieces, bit for bit. In play the pieces are thrown from where they stood
-//! ([`Piece::velocity_mps`]), outwards and up, with a spin.
+//! ([`Piece::velocity_mps`]), outwards and up, with a spin. What damage breaks is chosen from
+//! the entities a round hit or a change brought to no health ([`Sim::note_brought_down`]):
+//! a tick never walks the world for it.
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, BREAK_PIECES_MAX};
@@ -224,7 +226,7 @@ pub fn break_entity(world: &mut World, id: EntityId) -> Result<Broken, SimError>
     let Some(breakable) = entity.breakable() else {
         return Err(SimError::BadInput(format!(
             "entity {id} (\"{}\") is not breakable: it has no `breakable` component; add one \
-             with component.add, or name an entity that has one",
+             with entity.set_component, or name an entity that has one",
             entity.name
         )));
     };
@@ -374,27 +376,71 @@ impl Sim {
         let mut next = self.world.clone();
         let broken = break_entity(&mut next, id)?;
         self.replace_world(next)?;
-        self.burst(&broken);
+        self.throw_pieces(&broken);
         Ok(broken)
     }
 
-    /// Breaks what a hit brought to no health: every entity with a `breakable` component and
-    /// a `health` component at 0, one change each, and throws its pieces. What could not be
-    /// broken is a sentence in `problems`.
-    pub(crate) fn break_damaged(&mut self) {
-        let at_no_health: Vec<EntityId> = self
-            .world
-            .entities()
-            .filter(|entity| {
-                entity.breakable().is_some()
-                    && entity.health().is_some_and(|health| health.is_down())
+    /// Throws the pieces of what just broke in the running world: the velocity and the spin
+    /// each was given, as a breaking in play does. For a host that took the document edit of
+    /// a breaking ([`break_entity`]) over itself, as the engine's World commands do; the
+    /// pieces are bodies of the running world by then.
+    pub fn throw_pieces(&mut self, broken: &Broken) {
+        self.burst(broken);
+    }
+
+    /// What a tick breaks or fells for damage ([`break_entity`], [`fell`]): among the
+    /// entities a round hit this tick or a change brought to no health ([`Sim::at_stake`]),
+    /// in the order of their ids and each once, every `breakable` with a `health` component
+    /// at 0 is broken, one change each, and its pieces thrown; then every standing plant with
+    /// a `health` component at 0 is felled ([`Sim::fell_damaged`]), one change for all. The
+    /// list is spent: nothing is looked for again in the next tick. What could not be done is
+    /// a sentence in `problems`.
+    pub(crate) fn what_damage_brought_about(&mut self) {
+        let mut at_stake = std::mem::take(&mut self.at_stake);
+        at_stake.sort_unstable();
+        at_stake.dedup();
+        let breakables: Vec<EntityId> = at_stake
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.world.entity(id).is_some_and(|entity| {
+                    entity.breakable().is_some()
+                        && entity.health().is_some_and(|health| health.is_down())
+                })
             })
-            .map(|entity| entity.id)
             .collect();
-        for id in at_no_health {
+        for id in breakables {
             if let Err(why) = self.break_entity(id) {
                 self.problem(format!("entity {id} was not broken at no health: {why}"));
             }
+        }
+        self.fell_damaged(&at_stake);
+    }
+
+    /// Queues what a change taken over brought to no health ([`Sim::note_brought_down`]
+    /// of the take-over): a `breakable`, or a standing plant with a `health` component, at 0,
+    /// among the entities the change touched, or all of them for the whole world. So a
+    /// document that holds one at no health is set right in the first tick, and a command
+    /// that uses one up in the next, without a tick ever walking the world for it.
+    pub(crate) fn note_brought_down(&mut self, touched: Option<&[EntityId]>) {
+        let brought = |entity: &Entity| {
+            entity.health().is_some_and(|health| health.is_down())
+                && (entity.breakable().is_some()
+                    || entity.plant().is_some_and(|plant| plant.felled.is_none()))
+        };
+        match touched {
+            Some(touched) => self.at_stake.extend(
+                touched
+                    .iter()
+                    .filter(|&&id| self.world.entity(id).is_some_and(brought))
+                    .copied(),
+            ),
+            None => self.at_stake.extend(
+                self.world
+                    .entities()
+                    .filter(|entity| brought(entity))
+                    .map(|entity| entity.id),
+            ),
         }
     }
 

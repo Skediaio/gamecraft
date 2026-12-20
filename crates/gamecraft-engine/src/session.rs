@@ -97,6 +97,9 @@ pub struct Edit<'a> {
     /// The simulation, read only, while the world is a running one: what a handler asks of
     /// the running state before it changes anything.
     live: Option<&'a Sim>,
+    /// The plant species of the session ([`Session::plant_species`]): what a handler that
+    /// fells a plant must know of it.
+    plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// Events of the running world the command raises even when it fails
     /// ([`Edit::raise_even_when_failed`]).
     raise: Vec<gamecraft_sim::EventKind>,
@@ -165,6 +168,12 @@ impl Edit<'_> {
     /// document is edited.
     pub fn simulation(&self) -> Option<&Sim> {
         self.live
+    }
+
+    /// Every species of the plant library the session knows ([`Session::plant_species`]):
+    /// what a plant's trunk is, to fell it.
+    pub(crate) fn plant_species(&self) -> Arc<BTreeMap<String, PlantSpecies>> {
+        Arc::clone(&self.plants)
     }
 
     /// Asks that the running simulation hands out `kind` with its next events, also when
@@ -284,6 +293,7 @@ const MODULES: &[&[Registration]] = &[
     crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
+    crate::felling_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::material_cmds::SPECS,
     crate::expr_cmds::SPECS,
@@ -993,6 +1003,7 @@ impl Session {
                 tick: self.live.as_ref().map(Sim::tick),
                 after: None,
                 live: self.live.as_ref(),
+                plants: Arc::clone(&self.plants),
                 raise: Vec::new(),
             };
             let result = f(&mut edit, params);
@@ -1006,6 +1017,7 @@ impl Session {
                 playing: _,
                 tick: _,
                 live: _,
+                plants: _,
                 raise: _,
             } = edit;
             (result, world, built, after, raise)

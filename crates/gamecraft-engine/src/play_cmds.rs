@@ -2507,7 +2507,10 @@ fn state_spec() -> CommandSpec {
          treatment being applied to it; a launcher's `magazine` names the round it fires next), \
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
          vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
-         on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
+         on its way, who asked and who holds it; door.inspect reads one), the trunks felled and \
+         still hanging on their stumps (`fellings`, written only while there is one: the stump, \
+         the trunk, the way it fell and how far it leans; plant.fell; one released is a body \
+         like any other), the rigid bodies \
          (pose, velocity, sleeping), the items a character dropped or threw and that are still \
          moving (`loose_items`: who let go, how long ago, how fast now and at its fastest; the \
          same items as `bodies`), what could \
@@ -2537,7 +2540,8 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
+             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], fellings?: \
+             [{{plant, trunk, direction_deg, lean_deg, hinged}}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
              ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
@@ -2607,6 +2611,15 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         // answer, and so the hash of its text, that it always had.
         if let Some(wetness) = sim.wetness_apart_from_rain() {
             map.insert("wetness".into(), json!(wetness));
+        }
+        // Only while a trunk hangs on its stump: a world without a felling keeps the answer,
+        // and so the hash of its text, that it always had.
+        let fellings = sim.fellings();
+        if !fellings.is_empty() {
+            map.insert(
+                "fellings".into(),
+                serde_json::to_value(fellings).map_err(failed)?,
+            );
         }
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
