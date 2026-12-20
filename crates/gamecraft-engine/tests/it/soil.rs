@@ -525,6 +525,12 @@ fn a_trench_wears_the_layer_of_the_soil_cut_and_a_heap_its_own_through_the_comma
     let text = s.document().to_json().unwrap();
     let again = Session::new(World::from_json(&text).unwrap());
     let field = again.document_heights().unwrap();
-    assert_eq!(field.top_layer_at(0.0, 0.0), Some(dirt));
-    assert_eq!(field.top_layer_at(20.0, 20.0), Some(sand));
+    assert_eq!(field.top_layer_at(0.0, 0.0), Some(0), "the trench, green");
+    assert_eq!(field.top_layer_at(20.0, 20.0), Some(sand), "the heap");
+    // Undo gives the brown trench back.
+    s.undo().unwrap();
+    assert_eq!(
+        s.document_heights().unwrap().top_layer_at(0.0, 0.0),
+        Some(dirt)
+    );
 }
