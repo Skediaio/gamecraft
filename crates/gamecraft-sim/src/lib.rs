@@ -381,7 +381,7 @@ pub use physics::{
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
     HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
-    RunoffError, RunoffRead, RunoffView, Work,
+    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
@@ -1388,9 +1388,6 @@ pub struct Sim {
     /// the document only by [`Sim::into_world`]. Made from the document's cells when the
     /// simulation starts, kept as it is by a take-over between ticks.
     runoff: runoff::Runoff,
-    /// The layer as a host draws it, shared ([`Sim::runoff_view`]): made again when the layer
-    /// changed since.
-    runoff_view: Option<(u64, Option<Arc<runoff::RunoffView>>)>,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -1939,7 +1936,6 @@ impl Sim {
             ruts: Ruts::EMPTY,
             ruts_view: None,
             runoff: Runoff::empty(),
-            runoff_view: None,
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2170,18 +2166,11 @@ impl Sim {
             .state_at(x, z, soft, self.world.environment.ground_wetness())
     }
 
-    /// The layer of water on the ground to draw or to hand over, shared, as it stood when it
-    /// last changed: the same `Arc` until water is given, flows, soaks or dries.
-    pub fn runoff_view(&mut self) -> Option<Arc<RunoffView>> {
-        let revision = self.runoff.revision();
-        if let Some((seen, _)) = &self.runoff_view
-            && *seen == revision
-        {
-            return self.runoff_view.as_ref().and_then(|(_, view)| view.clone());
-        }
-        let view = self.runoff.view();
-        self.runoff_view = Some((revision, view.clone()));
-        view
+    /// The layer of water on the ground to draw or to hand over, as it stands: its cells
+    /// with their revision, which moves whenever water is given, flows, soaks or dries, so a
+    /// host that draws it makes its picture again only then ([`RunoffView::revision`]).
+    pub fn runoff_view(&self) -> Option<Arc<RunoffView>> {
+        self.runoff.view()
     }
 
     /// The ground of the running world: the height field and, while roads flatten it, the

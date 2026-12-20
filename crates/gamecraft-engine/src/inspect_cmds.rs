@@ -190,6 +190,27 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             json!({"cells": deformation.cells.len(), "deepest_m": deepest_m}),
         );
     }
+    // The water layer's numbers and the cells the document keeps (`design/run-water.md`):
+    // while the world plays the running world's layer holds them (`query.water_depth`).
+    if let Some(runoff) = &world.runoff {
+        out.insert(
+            "runoff".into(),
+            json!({
+                "cell_m": runoff.cell_size(),
+                "rain_m_per_s": runoff.rain_rate(),
+                "evaporation_mps": runoff.evaporation(),
+                "soil_store_m": runoff.store_m(),
+                "cells": runoff.cells.len(),
+                "on_grid_m3": runoff
+                    .cells
+                    .iter()
+                    .map(|cell| cell.depth_m)
+                    .sum::<f64>()
+                    * runoff.cell_size()
+                    * runoff.cell_size(),
+            }),
+        );
+    }
     // The world's sheets, as the file holds them (`design/sprites.md`).
     if !world.sheets.is_empty() {
         let sheets: Map<String, Value> = world

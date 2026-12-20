@@ -187,14 +187,30 @@ pub struct RunoffRead {
     pub wetness: f64,
 }
 
-/// The layer as a host reads it: every cell with its water surface and its depth, shared, as
-/// it stood when it last changed ([`Runoff::view`]).
+/// A cell of the layer as a host reads it ([`RunoffView`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunoffViewCell {
+    /// The cell, as `[ix, iz]`.
+    pub cell: [i64; 2],
+    /// The water surface, metres: the ground at the cell's centre plus the depth.
+    pub level_m: f64,
+    /// How deep the water stands, metres.
+    pub depth_m: f64,
+    /// How soaked the ground under it is, 0 to 1.
+    pub wetness: f64,
+}
+
+/// The layer as a host reads it: every cell with its water surface, its depth and its soak,
+/// shared, as it stood when it last changed ([`Runoff::view`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunoffView {
     /// The side of a cell, metres.
     pub cell_m: f64,
-    /// The cells in the order of their index: the cell, its water surface, its depth.
-    pub cells: Box<[([i64; 2], f64, f64)]>,
+    /// How many times the layer changed since it was made ([`Runoff::revision`]): two views
+    /// with one revision hold the same water.
+    pub revision: u64,
+    /// The cells in the order of their index.
+    pub cells: Box<[RunoffViewCell]>,
 }
 
 impl RunoffView {
@@ -216,8 +232,8 @@ impl RunoffView {
 
     /// The water standing in `cell`: its surface and its depth, metres.
     pub fn in_cell(&self, cell: [i64; 2]) -> Option<(f64, f64)> {
-        let at = self.cells.binary_search_by(|(c, _, _)| c.cmp(&cell)).ok()?;
-        self.cells.get(at).map(|(_, level, depth)| (*level, *depth))
+        let at = self.cells.binary_search_by(|c| c.cell.cmp(&cell)).ok()?;
+        self.cells.get(at).map(|c| (c.level_m, c.depth_m))
     }
 }
 
@@ -917,9 +933,15 @@ impl Runoff {
         }
         Some(Arc::new(RunoffView {
             cell_m: self.cell_m,
+            revision: self.revision,
             cells: self
                 .read()
-                .map(|read| (read.cell, read.level_m, read.depth_m))
+                .map(|read| RunoffViewCell {
+                    cell: read.cell,
+                    level_m: read.level_m,
+                    depth_m: read.depth_m,
+                    wetness: read.wetness,
+                })
                 .collect(),
         }))
     }
