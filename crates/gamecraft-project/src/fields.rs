@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 25] = [
+pub(crate) const WORLD_KEYS: [&str; 27] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -49,6 +49,8 @@ pub(crate) const WORLD_KEYS: [&str; 25] = [
     "physics",
     "deformation",
     "sides",
+    "soils",
+    "soil",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -332,6 +334,17 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     if !world.sides.is_empty() {
         map.insert("sides".into(), to(serde_json::to_value(&world.sides))?);
     }
+    // The soils the world defines (`docs/design/soil.md`) are written only where it defines
+    // any, so a world without keeps its file; a pack's `world.json` adds to a pack below's
+    // table, merged by name. The ground that was moved, the soil layer, is written only where
+    // the world has any: state of a world that becomes a project. Its list of samples
+    // replaces the one below it, as any list does.
+    if !world.soils.is_empty() {
+        map.insert("soils".into(), to(serde_json::to_value(&world.soils))?);
+    }
+    if let Some(soil) = world.soil.as_ref().filter(|s| !s.is_empty()) {
+        map.insert("soil".into(), to(serde_json::to_value(soil))?);
+    }
     Ok(map)
 }
 
@@ -361,6 +374,39 @@ mod sheets_tests {
 
     fn own_sheets(world: &World) -> serde_json::Value {
         world_fields(world).unwrap()["sheets"].clone()
+    }
+}
+
+#[cfg(test)]
+mod soil_tests {
+    use super::world_fields;
+    use gamecraft_world::World;
+
+    #[test]
+    fn a_world_s_soils_and_moved_ground_are_written_to_its_world_json_only_where_it_has_them() {
+        let plain = World::new("T", 1);
+        let fields = world_fields(&plain).unwrap();
+        assert!(!fields.contains_key("soils"));
+        assert!(!fields.contains_key("soil"));
+        let moved = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1,
+                "soils": {"ballast": {"density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}},
+                "soil": {"samples": [
+                    {"at": [1, 0], "cut_m": 0.5},
+                    {"at": [1, 0], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]}}"#,
+        )
+        .unwrap();
+        let fields = world_fields(&moved).unwrap();
+        assert_eq!(
+            fields["soils"],
+            serde_json::json!({"ballast": {"density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}})
+        );
+        assert_eq!(
+            fields["soil"],
+            serde_json::json!({"samples": [
+                {"at": [1, 0], "cut_m": 0.5},
+                {"at": [1, 0], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]})
+        );
     }
 }
 

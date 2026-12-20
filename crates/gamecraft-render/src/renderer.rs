@@ -2654,6 +2654,9 @@ impl DrawnEntity {
 struct GeometryKey {
     terrain: Option<Terrain>,
     heights: Option<FieldShape>,
+    /// The ground a tool moved (`World::soil`, `docs/design/soil.md`): the layer is sparse,
+    /// so it is compared as it is; another layer is another ground (the chunks, the roads).
+    soil: Option<gamecraft_world::SoilLayer>,
     entities: Vec<DrawnEntity>,
     /// The world's sheets ([`Scene::sheets`]): another cut or image of a sheet redraws every
     /// sprite and tile map that shows it, and no entity changes.
@@ -2689,17 +2692,19 @@ impl GeometryKey {
         GeometryKey {
             terrain: world.terrain.clone(),
             heights: heights.map(FieldShape::of),
+            soil: world.soil.clone(),
             entities: world.entities().filter_map(DrawnEntity::of).collect(),
             sheets: world.sheets.clone(),
             assets,
         }
     }
 
-    /// Whether the terrain, the height field, the sheets and the assets are those the key
-    /// was made from.
+    /// Whether the terrain, the height field, the moved ground, the sheets and the assets are
+    /// those the key was made from.
     fn same_inputs(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
         self.terrain == world.terrain
             && self.heights == heights.map(FieldShape::of)
+            && self.soil == world.soil
             && self.sheets == world.sheets
             && self.assets == assets
     }
