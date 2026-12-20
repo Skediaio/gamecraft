@@ -1131,7 +1131,7 @@ impl World {
             return Err(ctx.invalid(
                 "soil",
                 "a soil layer",
-                "the world has no terrain to move: add one with terrain.create, or leave \
+                "the world has no terrain to move: add one with terrain.set, or leave \
                  soil out",
             ));
         };
@@ -1144,7 +1144,7 @@ fn no_terrain(ctx: Ctx) -> WorldError {
     ctx.invalid(
         "at",
         "the ground",
-        "the world has no terrain to move: add one with terrain.create first",
+        "the world has no terrain to move: add one with terrain.set first",
     )
 }
 

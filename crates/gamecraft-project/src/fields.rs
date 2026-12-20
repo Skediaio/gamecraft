@@ -390,22 +390,23 @@ mod soil_tests {
         assert!(!fields.contains_key("soil"));
         let moved = World::from_json(
             r#"{"gamecraft": 1, "name": "T", "seed": 1,
+                "terrain": {"size_m": 16, "cell_m": 1, "source": {"kind": "flat"}},
                 "soils": {"ballast": {"density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}},
                 "soil": {"samples": [
                     {"at": [1, 0], "cut_m": 0.5},
-                    {"at": [1, 0], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]}}"#,
+                    {"at": [1, 1], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]}}"#,
         )
         .unwrap();
         let fields = world_fields(&moved).unwrap();
         assert_eq!(
             fields["soils"],
-            serde_json::json!({"ballast": {"density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}})
+            serde_json::json!({"ballast": {"density_kg_m3": 1800.0, "repose_deg": 30.0, "cut_resistance_mpa": 6.0}})
         );
         assert_eq!(
             fields["soil"],
             serde_json::json!({"samples": [
                 {"at": [1, 0], "cut_m": 0.5},
-                {"at": [1, 0], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]})
+                {"at": [1, 1], "cut_m": 0.5, "fill_m": 0.25, "soil": "ballast"}]})
         );
     }
 }
