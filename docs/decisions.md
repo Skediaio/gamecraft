@@ -11523,3 +11523,39 @@ and `project.info` say in JSON what was read first and what waits), rule 6 (a ru
 takes the same commands: nothing changes for a world already whole), rule 7 (by name until the
 ids are the whole's), rule 12 (a bad file is an error naming it, never a panic), rule 18 (the
 order of the files on disk is counted in a test, and so is what a load parses).
+
+### 2026-12-20: A body in the hands hangs where the arms hold it, an item let go of appears at arm's length, and the two points stay apart
+
+The carry pose (`characters.md`, *Carrying a body*) needed the held body where the arms reach
+it, so the simulation's hand point moved on 2026-12-19. The worker left open whether the point
+an item is let go of should move with it; the orchestrator decided it should not (recorded in
+`carrypose-review.md`, written here as batch23 merges the carry pose and its grip).
+
+- **The hold point is the arms'.** `HOLD_AHEAD_M` is 0.10 m from the capsule to the near face
+  of the body in the hands, by the body's reach towards the character along its turn as it is
+  turned (`gamecraft-sim`'s `colliders::reach_along`). Until 2026-12-19 it was 0.25 m by the
+  radius of the
+  smallest ball round the body, which hung a 0.6 m crate 27 cm beyond a mannequin's wrists.
+  The carry pose puts the wrists on the body it finds there (`gamecraft-render/src/carry.rs`).
+- **The let-go point is arm's length.** `LET_GO_AHEAD_M` is 0.25 m from the capsule to the
+  near face of an item that is let go of, by that ball's radius: a dropped or thrown item of a
+  slot (`crate::loose`), never a body in the hands. It is where the hand is when it opens.
+- **The two stay apart**, as engines keep a hold socket and a drop point apart. Chosen over one
+  point for both: the hold point moved for the arms' sake and the let-go point has no reason
+  to, while moving it would move the 24 pins of `item-tumble` (its 22 tick hashes, its events
+  and its at-rest) and of every scenario whose items start at the hand point, for no gain.
+- **A fumble lets go where the body is** (`physics.md`, *A fumble*): a carrier that jumps or
+  is charged puts the body down at the hold point, as a `body.put_down` does; only an item of
+  a slot appears at the let-go point.
+- **What moved, and what did not.** Tumble's person playthrough, the one pinned run that
+  holds a body, was re-pinned with its reason (`24f3d7e1fc62b76e` to `1af3104fe5794b3f`, in
+  feat/carry-pose). Kindle Isle's round holds a lantern as a body: its hash differs on each of
+  the 577 ticks of 1440 that a lantern is in a player's hands or rests where it was put down
+  (the lantern hangs 0.26 m nearer than before), and the round is the same tick for tick (lit
+  at 438, 738, 1068 and 1410, 3 to 1), so its end hash at tick 1440, `b669103ba0c9cfae`, stays:
+  no lantern is left there. No other pin moved (`cargo xtask wasm-hash`, batch23's gate).
+
+Why: rule 3 (the hash is the oracle: a point in the simulation is a named constant, and a pin
+that moves is re-pinned in one commit with its reason), rule 8 (metres, named constants with
+their range in `limits.rs`), rule 11 (the trace of a round tick by tick is the evidence that
+a moved point changed the picture and not the game).
