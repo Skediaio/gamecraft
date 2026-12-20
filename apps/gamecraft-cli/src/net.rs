@@ -694,6 +694,35 @@ pub fn join(raw: &[String]) -> Res {
     }
 }
 
+/// Whether the session of peers of `host` takes this peer's input now: not while it stands
+/// behind the present of the others by more than the session lets, when it catches up first
+/// without input ([`gamecraft_engine::rollback::Rollback::plays_now`]). `true` alone.
+fn plays_now(host: &Host) -> bool {
+    host.session()
+        .rollback()
+        .is_none_or(|rollback| rollback.plays_now())
+}
+
+/// Gives the script's records of the tick `at` (`sim.input` keeps them for the tick they are
+/// for). A record refused because this peer fell behind the present since the frame asked
+/// is let go for that tick: the peer catches up without input, the tick steps on the empty
+/// record (counted `ungiven_ticks`), and the script goes on from the tick it plays from. Any
+/// other refusal ends the run, naming the tick.
+fn give_records(
+    host: &mut Host,
+    at: u64,
+    records: impl IntoIterator<Item = Value>,
+) -> Result<(), String> {
+    for input in records {
+        match host.session_mut().run("sim.input", &input) {
+            Ok(_) => {}
+            Err(_) if !plays_now(host) => {}
+            Err(e) => return Err(format!("the record for tick {at}: {e}")),
+        }
+    }
+    Ok(())
+}
+
 /// `gamecraft-cli join ws://RELAY/ --file WORLD --peers N --seat S [--pack DIR] [--name NAME]
 /// [--ticks N] [--settle N] [--delay D] [--pace N] [--script FILE | --walk YAW]`: a headless
 /// peer of a
@@ -936,12 +965,7 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                     input.insert("yaw_deg".to_string(), json!(yaw));
                     records.push(Value::Object(input));
                 }
-                for input in records {
-                    host.session_mut()
-                        .run("sim.input", &input)
-                        .map(|_| ())
-                        .map_err(|e| format!("the record for tick {next}: {e}"))?;
-                }
+                give_records(host, next, records)?;
                 // A peer that waits for another within the rollback window steps nothing
                 // this frame (a late joiner's handshake, a slow peer), but reads what came.
                 let waiting = host
@@ -989,12 +1013,11 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
                             }
                             script.remove(0);
                         }
-                        if !catching_up {
-                            for input in of_tick {
-                                host.session_mut()
-                                    .run("sim.input", &input)
-                                    .map_err(|e| format!("the record for tick {at}: {e}"))?;
-                            }
+                        // Asked again after the step before, which read what the others said:
+                        // a peer that fell behind the present meanwhile catches up without
+                        // input (the tick gets the empty record, counted `ungiven_ticks`).
+                        if plays_now(host) {
+                            give_records(host, at, of_tick)?;
                         }
                     }
                     host.session_mut()
