@@ -295,6 +295,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::ridgeback_roofed,
     },
     Scenario {
+        name: "spoilbank-haul",
+        run: scenarios::spoilbank_haul,
+    },
+    Scenario {
         name: "query-aim",
         run: scenarios::aim,
     },

@@ -132,6 +132,14 @@ const RIDGEBACK_ROOFED: &str = include_str!("../../../examples/ridgeback-run/los
 /// script that rolls the car steps to tick 840 by itself.
 const RIDGEBACK_END_S: u64 = 97;
 const RIDGEBACK_ROOFED_END_S: u64 = 14;
+/// The Spoilbank example, as committed: the quarry, its five machines and the rules' fourteen
+/// scripts; the first job hauled and paid: twice from the yard down the descent, a scoop at
+/// the stockpile, up the other side of the ring and a dump at the crusher.
+const SPOILBANK_WORLD: &str = include_str!("../../../examples/spoilbank/world.gamecraft");
+const SPOILBANK_HAUL: &str = include_str!("../../../examples/spoilbank/haul.json");
+/// Spoilbank's haul is played to 253 s: its script's own steps go on to tick 15170, the tick
+/// after the second dump and the judge's.
+const SPOILBANK_HAUL_END_S: u64 = 253;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -558,6 +566,19 @@ pub fn ridgeback(hashes: &mut Hashes) -> Result<(), String> {
         RIDGEBACK_PLAYTHROUGH,
         RIDGEBACK_END_S,
         "course",
+    )
+}
+
+/// Spoilbank's first job hauled and paid: the loader takes job 1 and drives twice down the
+/// descent, scoops at the stockpile, up the other side of the ring and dumps at the crusher;
+/// the job is done and paid, the same natively and as wasm.
+pub fn spoilbank_haul(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        SPOILBANK_WORLD,
+        SPOILBANK_HAUL,
+        SPOILBANK_HAUL_END_S,
+        "haul",
     )
 }
 
