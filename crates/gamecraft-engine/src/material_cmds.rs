@@ -521,8 +521,8 @@ fn surface_set_spec() -> CommandSpec {
                 "How fast the ground takes water once it is soaked, metres a second, 0 to 0.01: \
                  what a puddle drains into it at its slowest (design/run-water.md). Asphalt, \
                  concrete and ice take nothing (0), so any rain ponds on them; gravel and sand \
-                 0.0001 take a shower as it falls; mud 0.000002. Left out: the engine's row \
-                 for the name, else 0.00001.",
+                 0.0001 take a shower as it falls; mud 0.000005. Left out: the engine's row \
+                 for the name, else 0.000015.",
             ),
             param(
                 "manning_n",

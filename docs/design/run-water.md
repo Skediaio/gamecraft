@@ -47,7 +47,8 @@ The layer's own numbers are a section of the document, written only where the wo
   minutes. The engine's clock is the game's, not the weather's: real evaporation is millimetres
   a day.
 - `soil_store_m`: how much water, in metres of depth, the ground under a cell takes before it
-  is soaked. Default [`SOIL_STORE_M_DEFAULT`] (2 cm).
+  is soaked. Default [`SOIL_STORE_M_DEFAULT`] (2 mm: the top of the soil, on the game's
+  clock: a loam is soaked by a puddle in two minutes, mud in seven).
 - `cells`: the water standing on the ground and how soaked it is, as a run leaves it when
   `sim.stop` keeps the result, or as `water.pour` writes it on a document. A running world's
   document keeps none (*What the document keeps*).
@@ -117,8 +118,8 @@ order:
    gives to the lake or to nothing (*Lakes, rivers and the sea*).
 2. **Rain.** *Rain.*
 3. **Flow.** Every cell the layer holds, in the order of its index `[ix, iz]`, gives to the
-   cell east of it and then to the cell north of it, in place (what a cell received from the
-   west and the south is already in it when it gives).
+   cell east of it and then to the cell south of it, in place (what a cell received from the
+   west and the north is already in it when it gives).
 4. **Soak and dry.** Every cell, in the same order: the ground under standing water takes some,
    the store keeps it or it drains; standing water and soaked ground dry.
 5. Cells left with neither water nor wetness leave the layer.
@@ -130,10 +131,11 @@ All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
 
 - `depth_A = volume_A / area`, `head_A = ground_A + depth_A`. For `B` held by the layer the
   same; for `B` on the terrain and dry `head_B = ground_B`; for `B` off the terrain or under a
-  water, `head_B = ground_A` (the edge is a lip the water runs over, with no ground of its own).
-- Nothing flows when `depth_A` is not above 0, when `head_A - head_B` is not above 0, or when
-  the mean depth `(depth_A + depth_B) / 2` is under [`FILM_M`]: a film 2 mm deep is held by the
-  ground and only soaks or dries.
+  water, `head_B = ground_A - LIP_DROP_M` (the edge is a drop a metre deep the water runs
+  over, with no ground of its own: as down a steep bank, not over a level lip).
+- Nothing flows when `depth_A` is under [`FILM_M`] (a film 2 mm deep is held by the ground
+  and only soaks or dries), when `head_A - head_B` is not above 0, or when the ground's
+  roughness is not above 0.
 - Otherwise `Q = cell_m * C * h * sqrt(h * (head_A - head_B) / cell_m)` cubic metres a second,
   with `h` the mean depth, `C = CHEZY_PER_MANNING / manning_n` of the ground under `A`
   (`CHEZY_PER_MANNING` is `MANNING_REFERENCE_M^(1/6)`, 0.607 0: Chézy's coefficient of a sheet
@@ -144,7 +146,8 @@ All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
   ledger counts it and the water is gone.
 
 **Soak and dry.** The ground under a cell takes water at the rate `K_s * (1 + (1 - wetness))`,
-`K_s` the material's `soak_mps`: a dry soil sucks, a soaked one only conducts (Green and Ampt,
+`K_s` the material's `soak_mps` (0.000015 m/s a loam, on the game's clock: 0.0001 sand and
+gravel, 0.000005 mud, nothing asphalt): a dry soil sucks, a soaked one only conducts (Green and Ampt,
 *Studies on soil physics, 1: The flow of air and water through soils*, Journal of Agricultural
 Science 4, 1911, have the rate fall as the ground wets; Horton, *An approach toward a physical
 interpretation of infiltration-capacity*, 1940, has it tend to a final value). Of what it takes, the
@@ -201,13 +204,13 @@ layer with the rain of the whole sweep on it.
 
 **The sweep.** The terrain has too many cells to visit each step, and under a long shower all
 of them pond. So the rain visits at most `RAIN_VISITS_PER_STEP` cells a step, in the order of
-Halton's sequence (Halton, *On the efficiency of certain quasi-random sequences of points in
-evaluating multi-dimensional integrals*, Numerische Mathematik 2, 1960) in bases 2 and 3 over
-the terrain's square: a low-discrepancy order that scatters the visits evenly over the terrain
-within a sweep, with no state (the nth point is a function of n, and n is the step), no table
-and no random draw. A visit gives the rain of one whole sweep, `rain * rain_m_per_s * dt *
-cells / RAIN_VISITS_PER_STEP`, to a cell that is on the terrain, not held, under no water and
-not past the cap. A cell the layer holds gets the rain on it every step directly, as a pond
+a strided sweep: every cell of the terrain's square exactly once per sweep, as the nth visit
+goes to cell `(n * stride) mod cells`, the stride near 0.618 of the count (the golden ratio's
+share, so consecutive visits scatter over the terrain) and sharing no factor with it. Integers
+only, no state (n is the step's count of visits), no table and no random draw: a sweep of 256
+cells is done in a step, one of 4 km at 4 m in 4000 steps (three minutes). A visit gives the
+rain of one whole sweep, `rain * rain_m_per_s * dt * cells / RAIN_VISITS_PER_STEP`, to a cell
+that is on the terrain, not held, under no water and not past the cap. A cell the layer holds gets the rain on it every step directly, as a pond
 does, whether the ground could take it or not: water already standing is not going to soak
 away a shower. Rain that finds no cell (a dry ground that takes it, a layer at its cap) is the
 ground's wetness, as before, and not in the ledger.
@@ -311,8 +314,9 @@ CLI with the picture's request.
   after 30 s every cell's level is within a millimetre of every other's.
 - **Closed form:** the same bowl after 60 s: every level is `floor + volume / (25 * area)`
   within 2 mm, as no water left and none soaked (asphalt).
-- **A slope drains:** a sheet of water on a uniform 5 % slope: within 60 s the upper half holds
-  less than the film, and the ledger's `spilled_m3` is more than 90 % of what was poured.
+- **A slope drains:** 32 m³ of water on a uniform 5 % slope: within 60 s every cell holds no
+  more than the film, and the ledger's `spilled_m3` is more than 80 % of what was poured (the
+  rest is the film, over the cells the sheet spread to).
 - **A dam holds:** a bowl behind a ridge 10 cm above its floor: a volume that fills it to 5 cm
   leaves the far side dry for 60 s; a volume that fills it to 15 cm crosses within 10 s.
 - **Rain ponds where the ground cannot take it:** on sand no rain ponds; on asphalt any rain

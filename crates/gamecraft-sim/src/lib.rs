@@ -299,6 +299,7 @@ pub mod physics;
 mod queries;
 pub mod ray;
 pub mod reports;
+mod runoff;
 mod ruts;
 mod seats;
 mod solid;
@@ -378,6 +379,10 @@ pub use physics::{
     pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
+pub use runoff::{
+    HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
+    RunoffError, RunoffRead, RunoffView, Work,
+};
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPose, SeatedBody};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};

@@ -78,7 +78,7 @@ fn the_document_writes_the_layer_only_where_it_says_something() {
     assert_eq!(Runoff::default().cell_size(), 4.0);
     assert_eq!(Runoff::default().rain_rate(), 2.0e-5);
     assert_eq!(Runoff::default().evaporation(), 5.0e-5);
-    assert_eq!(Runoff::default().store_m(), 0.02);
+    assert_eq!(Runoff::default().store_m(), 0.002);
 }
 
 #[test]
@@ -341,9 +341,9 @@ fn the_engine_s_rows_say_how_the_ground_takes_water() {
         ("ice", 0.0, 0.010),
         ("gravel", 1.0e-4, 0.025),
         ("sand", 1.0e-4, 0.020),
-        ("grass", 1.0e-5, 0.15),
-        ("mud", 2.0e-6, 0.10),
-        ("deep_mud", 1.0e-6, 0.12),
+        ("grass", 1.5e-5, 0.15),
+        ("mud", 5.0e-6, 0.10),
+        ("deep_mud", 2.0e-6, 0.12),
         ("ploughed_field", 2.0e-5, 0.20),
     ];
     for (name, soak, n) in rows {
@@ -351,7 +351,7 @@ fn the_engine_s_rows_say_how_the_ground_takes_water() {
         assert_eq!(surface.soak_mps(), soak, "{name}");
         assert_eq!(surface.manning_n(), n, "{name}");
     }
-    assert_eq!(Surface::FULL.soak_mps(), 1.0e-5);
+    assert_eq!(Surface::FULL.soak_mps(), 1.5e-5);
     assert_eq!(Surface::FULL.manning_n(), 0.05);
     // A world's entry replaces the engine's row whole: one that says nothing of the water
     // takes the engine's default, not the row's.
@@ -363,7 +363,7 @@ fn the_engine_s_rows_say_how_the_ground_takes_water() {
             ..Surface::grip(0.5)
         },
     );
-    assert_eq!(w.surface(Some("mud")).soak_mps(), 1.0e-5);
+    assert_eq!(w.surface(Some("mud")).soak_mps(), 1.5e-5);
     w.surfaces.insert(
         "clay".into(),
         Surface {

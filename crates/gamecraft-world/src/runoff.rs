@@ -29,8 +29,9 @@ pub const RAIN_M_PER_S_DEFAULT: f64 = 2.0e-5;
 /// second: a puddle 5 cm deep is gone in seventeen minutes. The engine's clock is the game's.
 pub const EVAPORATION_MPS_DEFAULT: f64 = 5.0e-5;
 /// How much water the ground under a cell takes before it is soaked where the document says
-/// nothing, in metres of depth.
-pub const SOIL_STORE_M_DEFAULT: f64 = 0.02;
+/// nothing, in metres of depth: the top of the soil, on the game's clock (a loam is soaked
+/// by a puddle in two minutes, mud in seven).
+pub const SOIL_STORE_M_DEFAULT: f64 = 0.002;
 
 /// A source of runoff water: an entity that water comes out of onto the ground under it
 /// (`docs/design/run-water.md`, *The recipe*).

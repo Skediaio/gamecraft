@@ -58,7 +58,7 @@ pub struct Surface {
     /// How fast the ground takes water once it is soaked, metres a second (`soak_mps`;
     /// `docs/design/run-water.md`, *Soak and dry*): what a puddle drains into the ground at
     /// its slowest. Asphalt, concrete and ice take nothing; gravel and sand 0.0001, the
-    /// engine's default 0.00001, mud 0.000002. 0 to [`SURFACE_SOAK_MAX_MPS`]. Left out: the
+    /// engine's default 0.000015, mud 0.000005. 0 to [`SURFACE_SOAK_MAX_MPS`]. Left out: the
     /// engine's row for the name, else [`SURFACE_SOAK_DEFAULT_MPS`]. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soak_mps: Option<f64>,
@@ -72,8 +72,9 @@ pub struct Surface {
 }
 
 /// How fast a surface takes water once soaked where neither it nor the engine's row for its
-/// material says, metres a second: a loam.
-pub const SURFACE_SOAK_DEFAULT_MPS: f64 = 1.0e-5;
+/// material says, metres a second: a loam, on the game's clock (a puddle 5 cm deep drains
+/// into it in half an hour).
+pub const SURFACE_SOAK_DEFAULT_MPS: f64 = 1.5e-5;
 /// Manning's roughness of a sheet over a surface where neither it nor the engine's row for its
 /// material says.
 pub const SURFACE_MANNING_DEFAULT_N: f64 = 0.05;
@@ -436,11 +437,11 @@ impl Surface {
                 friction: 0.45,
                 rolling_resistance: Some(0.065),
                 soft: None,
-                soak_mps: Some(1.0e-5),
+                soak_mps: Some(1.5e-5),
                 manning_n: Some(0.15),
             },
-            "mud" => Surface::soaking(0.6, 0.02, SoftGround::MUD, 2.0e-6, 0.10),
-            "deep_mud" => Surface::soaking(0.8, 0.03, SoftGround::DEEP_MUD, 1.0e-6, 0.12),
+            "mud" => Surface::soaking(0.6, 0.02, SoftGround::MUD, 5.0e-6, 0.10),
+            "deep_mud" => Surface::soaking(0.8, 0.03, SoftGround::DEEP_MUD, 2.0e-6, 0.12),
             "sand" => Surface::soaking(0.55, 0.02, SoftGround::SAND, 1.0e-4, 0.020),
             "ploughed_field" => {
                 Surface::soaking(0.75, 0.02, SoftGround::PLOUGHED_FIELD, 2.0e-5, 0.20)
