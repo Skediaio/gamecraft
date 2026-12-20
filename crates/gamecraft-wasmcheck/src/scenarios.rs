@@ -10,10 +10,11 @@ use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Attachment, AttachmentCollider, Body, Character, Component, ConvexHull, EntityDraft, EntityId,
-    GridHeights, Health, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds, ModelCollider,
-    ModelHull, ModelHulls, ModelMesh, ModelMeshes, RingMount, Seat, Shape, ShapeKind, Socket, Tags,
-    Team, Terrain, TerrainSource, TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
+    Attachment, AttachmentCollider, Body, Breakable, Character, Component, ConvexHull, EntityDraft,
+    EntityId, GridHeights, Health, Joint, JointKind, Launcher, MadeOf, Model, ModelBounds,
+    ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes, Plant, RingMount, Seat, Shape,
+    ShapeKind, Socket, Tags, Team, Terrain, TerrainSource, TriMesh, VarValue, Vehicle, VehicleZone,
+    Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15826,5 +15827,228 @@ pub fn ai_report(hashes: &mut Hashes) -> Result<(), String> {
     run(&mut play.session, "sim.step", &json!({"ticks": 24}))?;
     play.checkpoint()?;
     play.play_to(END_TICK)?;
+    Ok(())
+}
+
+/// The seed of the felling scene.
+const FELLING_SEED: u64 = 0x6a09_e667_f3bc_c90b;
+/// The tick at which the boulder is broken: twelve seconds after the oak was cut.
+const FELLING_BREAK_TICK: u64 = 720;
+/// The felling scene is played to this tick, thirteen seconds after the break.
+const FELLING_TICKS: u64 = 1500;
+
+/// What the felling scene reads of the trunk while it hangs on its stump.
+#[derive(Default)]
+struct Fall {
+    /// The tick after which the trunk's hinge was gone: it lies, a free body.
+    released_at: Option<u64>,
+    /// The widest lean from upright it had at the end of a tick while it hung, degrees.
+    widest_lean_deg: f64,
+}
+
+/// Felling and breaking through the simulation and the commands (`docs/design/physics.md`,
+/// *Felling and breaking*) on flat ground: an oak is cut at tick 0 with `plant.fell` towards
+/// -x, and read tick by tick while it hangs on its stump (the tick its hinge is gone and its
+/// widest lean); at tick [`FELLING_BREAK_TICK`] a boulder with a `breakable` component beside
+/// it is broken with `entity.break`, the pieces it made hashed as the command lists them; then
+/// played to [`FELLING_TICKS`], the hash every 60 ticks and after the break. At the end, in
+/// thousandths: the ticks the trunk hung, its widest lean, how far its top lies from its stump
+/// and above the ground, the pieces (how many, their volume added up, how many lie still) and
+/// the problems. So the fall about the stump's edge, the release and the settling, and the
+/// pieces' layout from the seed and their fall are the same bits on every target.
+pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("felling", FELLING_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let added = |world: &mut World, name: &str, at: [f64; 3], components: Vec<Component>| {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components,
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not a valid entity: {e}"))
+    };
+    let oak = added(
+        &mut world,
+        "Oak",
+        [0.0, 0.0, 0.0],
+        vec![Component::Plant(Plant {
+            species: "quercus-robur".into(),
+            seed: 0,
+            growth: 1.0,
+            leaf_density_per_m: None,
+            felled: None,
+        })],
+    )?;
+    // A boulder of 1.2 m3 on the ground beside it, 8 m away: nothing it breaks into reaches
+    // the trunk.
+    let boulder = added(
+        &mut world,
+        "Boulder",
+        [8.0, 0.5, 0.0],
+        vec![
+            Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.2, 1.0, 1.0],
+                ..Shape::default()
+            }),
+            Component::Breakable(Breakable {
+                count: 8,
+                seed: 5,
+                material: None,
+            }),
+        ],
+    )?;
+    world
+        .validate()
+        .map_err(|e| format!("the felling scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let felled = run(
+        &mut play.session,
+        "plant.fell",
+        &json!({"plant": "Oak", "direction_deg": 90}),
+    )?;
+    let trunk = EntityId(
+        felled
+            .get("trunk")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("`plant.fell` names no trunk: {felled}"))?,
+    );
+    let length_m = number(&felled, "trunk_length_m")?;
+    let radius_m = number(&felled, "trunk_radius_m")?;
+    // Tick by tick while the trunk hangs: the tick its hinge is gone and its widest lean.
+    let mut fall = Fall::default();
+    for _ in 0..FELLING_BREAK_TICK {
+        play.step(1)?;
+        if fall.released_at.is_some() {
+            continue;
+        }
+        let lean = play
+            .session
+            .live()
+            .and_then(|sim| sim.fellings().into_iter().find(|f| f.trunk == trunk))
+            .map(|f| f.lean_deg);
+        match lean {
+            Some(lean) => fall.widest_lean_deg = fall.widest_lean_deg.max(lean),
+            None => fall.released_at = Some(play.state()?.0),
+        }
+    }
+    let broken = run(
+        &mut play.session,
+        "entity.break",
+        &json!({"entity": boulder}),
+    )?;
+    play.mark("after entity.break")?;
+    play.note(
+        "the pieces entity.break made, with the velocity and the spin each was given",
+        &broken.to_string(),
+    );
+    play.play_to(FELLING_TICKS)?;
+    let sim = play
+        .session
+        .live()
+        .ok_or_else(|| "the simulation stopped during the felling scene".to_owned())?;
+    let stump = sim
+        .world()
+        .entity(oak)
+        .ok_or_else(|| "the stump is gone at the end".to_owned())?
+        .position;
+    let lying = sim
+        .world()
+        .entity(trunk)
+        .ok_or_else(|| "the trunk is gone at the end".to_owned())?;
+    let axis = lying.orientation().turn([0.0, 1.0, 0.0]);
+    let top = [
+        lying.position[0] + axis[0] * length_m,
+        lying.position[1] + axis[1] * length_m,
+        lying.position[2] + axis[2] * length_m,
+    ];
+    let from_stump_m = (top[0] - stump[0]).phypot(top[2] - stump[2]);
+    let listed = broken
+        .get("pieces")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("`entity.break` lists no pieces: {broken}"))?;
+    let mut volume_m3 = 0.0;
+    let mut resting = 0_usize;
+    for piece in listed {
+        volume_m3 += number(piece, "volume_m3")?;
+        let id = EntityId(
+            piece
+                .get("entity")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("a piece has no entity: {piece}"))?,
+        );
+        if sim.rigid_body(id).is_some_and(|body| body.sleeping) {
+            resting += 1;
+        }
+    }
+    let problems: Vec<String> = sim.problems().to_vec();
+    hashes.push((
+        "ticks the trunk hung on its stump".to_owned(),
+        fall.released_at.map(|t| t.to_string()).unwrap_or_default(),
+    ));
+    hashes.push((
+        "widest lean while it hung, thousandths of a degree".to_owned(),
+        thousandths(fall.widest_lean_deg),
+    ));
+    hashes.push((
+        "its top from its stump at the end, thousandths of a metre".to_owned(),
+        thousandths(from_stump_m),
+    ));
+    hashes.push((
+        "its top above the ground at the end, thousandths of a metre".to_owned(),
+        thousandths(top[1]),
+    ));
+    hashes.push(("pieces".to_owned(), listed.len().to_string()));
+    hashes.push((
+        "their volume added up, thousandths of a cubic metre".to_owned(),
+        thousandths(volume_m3),
+    ));
+    hashes.push((
+        "pieces lying still at the end".to_owned(),
+        resting.to_string(),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    let Some(released_at) = fall.released_at else {
+        return Err("the trunk still hung on its stump after twelve seconds".to_owned());
+    };
+    if released_at > 600 {
+        return Err(format!("the trunk hung for {released_at} ticks"));
+    }
+    if !(80.0..=100.0).contains(&fall.widest_lean_deg) {
+        return Err(format!(
+            "the trunk's widest lean while it hung was {}",
+            fall.widest_lean_deg
+        ));
+    }
+    let reach_m = radius_m + length_m;
+    if !(reach_m - 0.5..=reach_m + 0.5).contains(&from_stump_m) {
+        return Err(format!(
+            "the trunk's top lies {from_stump_m} m from its stump, not {reach_m}"
+        ));
+    }
+    if !(radius_m * 0.5..=radius_m * 1.5).contains(&top[1]) {
+        return Err(format!(
+            "the trunk's top is {} m above the ground: it does not lie",
+            top[1]
+        ));
+    }
+    if listed.len() != 8 || (volume_m3 - 1.2).abs() > 1e-9 || resting != 8 {
+        return Err(format!(
+            "the boulder broke into {} pieces of {} m3, {resting} lying still",
+            listed.len(),
+            volume_m3
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the felling scene has problems: {problems:?}"));
+    }
     Ok(())
 }

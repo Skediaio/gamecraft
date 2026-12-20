@@ -162,6 +162,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-report",
             "limb-ischaemia",
             "limb-reperfusion",
+            "felling-and-breaking",
         ]
     );
 }
@@ -4063,4 +4064,84 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The felling and breaking scene's checkpoints: tick 0, every 60 ticks to the break at tick
+/// 720, the tick after `entity.break`, then every 60 ticks to tick 1500. They move only when
+/// the Rapier version moves (the root `Cargo.toml`) or when felling, breaking, the tick or the
+/// commands change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const FELLING_HASHES: [&str; 28] = [
+    "393c69d9c09d1de9",
+    "c07ecefc91be7de1",
+    "0be34400f6312c85",
+    "7167c2765dff9d3c",
+    "e110e94dff09c93d",
+    "d739a7f48b978bcc",
+    "0a85115a106bd8c0",
+    "171b92e0a7dfd8c4",
+    "e392d1d1979180f8",
+    "c08672a3ed3e9dc3",
+    "c81b5dfcad301cc7",
+    "7df65058562ef7bb",
+    "3abc6b477ece49ff",
+    "ab2e8569a077ebeb",
+    "900e3924e17fac6e",
+    "227ca3c02e839b42",
+    "e2a44fdb9aef0d8c",
+    "8a6c4d3632a3bf17",
+    "2fb47d0ad9f27b8b",
+    "9a61f3bfcb697f7f",
+    "e7d13e3f140124ec",
+    "4feaa71fa78c2c68",
+    "e7dd9dfec57d8ff4",
+    "5023ef5c4717ee10",
+    "014836a0d975c2b5",
+    "a97b8d72436af611",
+    "3858eb76f6f8639d",
+    "17e8ca7f2f9ddb59",
+];
+
+#[test]
+fn the_felling_scene_hashes_are_pinned_the_trunk_fell_and_the_boulder_broke() {
+    let o = outcome("felling-and-breaking");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(28),
+        [
+            "ticks the trunk hung on its stump",
+            "widest lean while it hung, thousandths of a degree",
+            "its top from its stump at the end, thousandths of a metre",
+            "its top above the ground at the end, thousandths of a metre",
+            "pieces",
+            "their volume added up, thousandths of a cubic metre",
+            "pieces lying still at the end",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    let mut expected: Vec<String> = vec!["tick 0".to_owned()];
+    expected.extend((1..=12).map(|i| format!("tick {}", i * 60)));
+    expected.push("after entity.break".to_owned());
+    expected.push(
+        "the pieces entity.break made, with the velocity and the spin each was given".to_owned(),
+    );
+    expected.extend((13..=25).map(|i| format!("tick {}", i * 60)));
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..28].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, FELLING_HASHES, "golden hash changed");
+    // The trunk hung a while and went past horizontal; it lies a trunk length and its radius
+    // from its stump, its top a radius above the ground; the boulder is eight pieces of its
+    // 1.2 m3, all lying still; nothing went wrong.
+    let hung: i64 = o.hashes[28].1.parse().unwrap();
+    assert!((30..=600).contains(&hung), "{hung}");
+    let widest: i64 = o.hashes[29].1.parse().unwrap();
+    assert!((80_000..=100_000).contains(&widest), "{widest}");
+    let from_stump: i64 = o.hashes[30].1.parse().unwrap();
+    assert!((2_900..=4_700).contains(&from_stump), "{from_stump}");
+    let top: i64 = o.hashes[31].1.parse().unwrap();
+    assert!((350..=1_060).contains(&top), "{top}");
+    assert_eq!(o.hashes[32].1, "8", "{:?}", o.hashes[32]);
+    assert_eq!(o.hashes[33].1, "1200", "{:?}", o.hashes[33]);
+    assert_eq!(o.hashes[34].1, "8", "{:?}", o.hashes[34]);
+    assert_eq!(o.hashes[35].1, "", "{:?}", o.hashes[35]);
 }
