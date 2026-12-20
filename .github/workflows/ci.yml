@@ -90,6 +90,13 @@ jobs:
           pkgs=$(git diff --name-only HEAD^1 HEAD | sed -n -E 's#^(crates|apps)/([^/]+)/.*#\2#p; s#^(xtask)/.*#\1#p' | sort -u | sed 's/^/-p /' | tr '\n' ' ')
           echo "crates: ${pkgs:-none}"
           echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+      # The window's `kindle_isle_peers` and `relay_page` tests start the command line beside its
+      # own binary, which a run of the window's tests alone does not build (`native-audio` says
+      # why): it is built first when the window is among the crates. The list is `-p <crate>` a
+      # crate, a space after each, so `-p gamecraft ` names the window and never `gamecraft-cli`.
+      - name: The command line the window's relay tests start
+        if: contains(steps.crates.outputs.pkgs, '-p gamecraft ')
+        run: cargo build --locked -p gamecraft-cli
       - name: Their tests
         if: steps.crates.outputs.pkgs != ''
         run: cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}
@@ -365,6 +372,11 @@ jobs:
       - name: ALSA (cpal)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
+      # The window's `kindle_isle_peers` and `relay_page` tests start the command line beside its
+      # own binary: a run of the window's tests alone does not build another package's binary, as
+      # the workspace's does, so it is built first, in the same debug profile (the release of
+      # showcase.42 failed here, 2026-12-20).
+      - run: cargo build --locked -p gamecraft-cli
       - run: cargo test -p gamecraft --features native-audio
 
   deny:
