@@ -167,6 +167,7 @@ mod scenario;
 pub mod sculpt;
 mod sides;
 pub mod sky;
+pub mod soil;
 pub mod sound;
 mod sprite;
 pub mod statemachine;
@@ -339,6 +340,7 @@ pub use sculpt::{
 };
 pub use sides::{DEFAULT_RELATION, Relation, SIDE_TAG_PREFIX, Sides};
 pub use sky::Date;
+pub use soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
 pub use sound::{Footsteps, Sound};
 pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};

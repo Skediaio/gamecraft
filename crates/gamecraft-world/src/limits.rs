@@ -353,6 +353,40 @@ pub const RUT_PRESSURE_MAX_PA: f64 = 20.0e6;
 /// Most cells the deformation layer keeps: the oldest rut is dropped for a new one past this
 /// (`docs/design/vehicle-dynamics.md`, *Step 4*). Two wheel tracks 0.5 m wide, 4 km long.
 pub const DEFORMATION_CELLS_MAX: usize = 65_536;
+/// Most soils a world defines in its `soils` table (`docs/design/soil.md`).
+pub const MAX_SOILS: usize = 64;
+/// Least bulk density of a soil, kilograms per cubic metre: fresh snow is 50 to 100.
+pub const SOIL_DENSITY_MIN_KG_M3: f64 = 20.0;
+/// Largest bulk density of a soil, kilograms per cubic metre: an ore or wet clay is 2 500 to
+/// 3 000; nothing a heap is made of is heavier.
+pub const SOIL_DENSITY_MAX_KG_M3: f64 = 5_000.0;
+/// Least angle of repose of a soil, degrees: a saturated mud slumps almost flat.
+pub const SOIL_REPOSE_MIN_DEG: f64 = 1.0;
+/// Largest angle of repose of a soil, degrees: 90 is a cohesive lump that stands as dumped.
+pub const SOIL_REPOSE_MAX_DEG: f64 = 90.0;
+/// Least resistance to cutting of a soil, megapascals (the pressure a blade or a cone meets).
+pub const SOIL_CUT_RESISTANCE_MIN_MPA: f64 = 0.0;
+/// Largest resistance to cutting of a soil, megapascals: frozen ground and soft rock.
+pub const SOIL_CUT_RESISTANCE_MAX_MPA: f64 = 200.0;
+/// Most samples the soil layer keeps (`crate::soil`, `docs/design/soil.md`): a 512 m square at
+/// 1 m cells. A change that would pass it is refused; nothing is dropped to make room, since
+/// ground that was moved must not come back.
+pub const SOIL_SAMPLES_MAX: usize = 262_144;
+/// Deepest a sample of the soil layer is cut into the firm ground, metres: a quarry's bench.
+pub const SOIL_CUT_MAX_M: f64 = 50.0;
+/// Highest loose soil lies on a sample, metres.
+pub const SOIL_FILL_MAX_M: f64 = 100.0;
+/// Most soil one command takes, sets down or a load holds, cubic metres.
+pub const SOIL_VOLUME_MAX_M3: f64 = 1.0e6;
+/// Least radius (`radius_m`, `spread_m`) or half of a box's side of a soil command, metres.
+pub const SOIL_RADIUS_MIN_M: f64 = SCULPT_RADIUS_MIN_M;
+/// Most passes the slump pass of the soil layer makes in one settle (`gamecraft-sim`'s
+/// `soil`): a heap spreads a cell a pass at most, so a heap 500 cells wide needs 500 and more
+/// to come to rest; past this the next settle goes on.
+pub const SOIL_SETTLE_PASSES_MAX: u32 = 2048;
+/// Most pairs of neighbouring samples the slump pass looks at in one settle: about a second
+/// of work.
+pub const SOIL_SETTLE_WORK_MAX: u64 = 1 << 27;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
 /// `-` and `_`).
 pub const MAX_MATERIAL_NAME_CHARS: usize = 64;

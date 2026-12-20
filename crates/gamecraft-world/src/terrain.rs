@@ -865,6 +865,18 @@ impl HeightField {
         }
     }
 
+    /// Writes one sample's layer weights; a sample outside the grid, or a field without
+    /// layers, changes nothing.
+    pub(crate) fn set_weight(&mut self, col: usize, row: usize, weight: [u8; WEIGHT_SLOTS]) {
+        if self.weights.len() != self.heights.len() {
+            return;
+        }
+        let index = row.checked_mul(self.cols).and_then(|i| i.checked_add(col));
+        if let Some(slot) = index.and_then(|i| self.weights.get_mut(i)) {
+            *slot = weight;
+        }
+    }
+
     /// Writes `values` (row-major over `rect`) into the weights.
     pub(crate) fn put_weights(&mut self, rect: Rect, values: &[[u8; WEIGHT_SLOTS]]) {
         let cols = self.cols;

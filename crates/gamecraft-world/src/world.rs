@@ -23,6 +23,7 @@ use crate::model::{
 use crate::network::Network;
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sides::{Relation, Sides};
+use crate::soil::{SoilEntry, SoilLayer};
 use crate::sound::Sound;
 use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
@@ -144,6 +145,14 @@ pub struct World {
     /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
     /// file writes none.
     pub surfaces: BTreeMap<String, Surface>,
+    /// The soils of the world, by name ([`crate::soil`]): what each changes of the engine's
+    /// soil of that name, and whole for a soil the engine does not know. Empty: the engine's
+    /// six, and the file writes none.
+    pub soils: BTreeMap<String, SoilEntry>,
+    /// The ground a tool moved ([`crate::soil`]): per height sample of the terrain, how deep
+    /// the firm ground was cut and how high loose soil lies on it. `None`: nothing was moved,
+    /// and the file writes none.
+    pub soil: Option<SoilLayer>,
     /// The ruts the wheels of a run left in soft ground ([`crate::deformation`]): state of
     /// the running world, which the document holds only where a session kept the result of a
     /// run. `None`: no rut is kept, and the file writes none.
@@ -290,6 +299,14 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, Surface>,
+    /// Absent when the world has none, so a world without soils writes the text it always
+    /// did (`docs/design/soil.md`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub soils: BTreeMap<String, SoilEntry>,
+    /// Absent when no ground was moved, so a world without a soil layer writes the text it
+    /// always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soil: Option<SoilLayer>,
     /// Absent when the document keeps no rut, so a world without a deformation layer writes
     /// the text it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,6 +566,8 @@ impl World {
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            soils: BTreeMap::new(),
+            soil: None,
             deformation: None,
             sheets: BTreeMap::new(),
             sides: Sides::default(),
@@ -2572,6 +2591,8 @@ impl World {
         }
         self.check_materials()?;
         self.check_surfaces()?;
+        self.check_soils()?;
+        self.check_soil()?;
         if let Some(deformation) = &self.deformation {
             deformation.validate("deformation")?;
         }
@@ -3428,6 +3449,8 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
+            soils: self.soils.clone(),
+            soil: self.soil.clone(),
             deformation: self.deformation.clone(),
             sheets: self.sheets.clone(),
             sides: self.sides.clone(),
@@ -3630,6 +3653,8 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             surfaces: document.surfaces,
+            soils: document.soils,
+            soil: document.soil,
             deformation: document.deformation,
             sheets: document.sheets,
             sides: document.sides,

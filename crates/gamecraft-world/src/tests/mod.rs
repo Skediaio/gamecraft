@@ -49,6 +49,7 @@ mod scale;
 mod scenario;
 mod sculpt;
 mod sides;
+mod soil;
 mod sound;
 mod sprites;
 mod stock;
