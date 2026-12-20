@@ -2257,7 +2257,10 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   the latter opening the screen of slice 5), `view.set`'s `hud_profiles` and `view.render`'s `hud`.
   The widgets are painted with egui (the layer in `gamecraft-render/src/ui.rs` the inventory
   screen reuses); the screen effects are renderer passes, `desaturate` and `blur` approximated.
-  Two generic example profiles in `examples/hud-demo`. **Open:** the window's text input.
+  Two generic example profiles in `examples/hud-demo`. The window's text input is a menu item
+  since 2026-12-20: a `field` of a data menu, typed into in the window and set by `ui.act` with
+  `type`, read by a `command` button (`{"bind": "field.<id>"}`); `design/ui.md`, *A text field*,
+  and `examples/hud-demo`'s score card (`menus/scorecard.json`) shows it.
 - ~~**Slice 5, the inventory screen**~~: done 2026-12-03 (`design/ui.md`). Two panes, the own
   container tree and the other (an opened container, else the ground within reach); `ui.open`,
   `ui.close`, `ui.state` (the oracle) and `ui.act` (the screen's operations as a command),

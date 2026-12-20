@@ -13,5 +13,12 @@
   ["view.render", {"width": 1280, "height": 720, "follow": {"entity": "Shooter", "view": "first_person"}}],
   ["message.show", {"text": "The far crates are targets.", "seconds": 4, "role": "warning"}],
   ["hud.state", {"for": "Shooter", "profile": "sparse"}],
-  ["view.render", {"width": 1280, "height": 720, "hud": "assisted", "follow": {"entity": "Shooter", "view": "first_person"}}]
+  ["view.render", {"width": 1280, "height": 720, "hud": "assisted", "follow": {"entity": "Shooter", "view": "first_person"}}],
+  ["ui.open", {"menu": "scorecard"}],
+  ["ui.act", {"op": "type", "field": "callsign", "value": "Raven"}],
+  ["ui.act", {"op": "command", "command": "var.set", "params": {"name": "callsign", "value": {"bind": "field.callsign"}}}],
+  ["ui.act", {"op": "type", "field": "hits", "value": "3"}],
+  ["ui.act", {"op": "focus", "field": "hits"}],
+  ["ui.act", {"op": "command", "command": "var.set", "params": {"name": "hits", "add": {"bind": "field.hits"}}}],
+  ["view.render", {"width": 1280, "height": 720, "ui": "scorecard"}]
 ]

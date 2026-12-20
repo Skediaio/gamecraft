@@ -26,11 +26,13 @@
 //! one's, to measure what it shows, then in one as tall as that (and a gap over its foot),
 //! centred on the picture (`docs/design/ui.md`, *A card*; 2026-12-19). A **score** is a row
 //! a side, its marks drawn with two images of the pack ([`images`]) or dots when a picture
-//! was not handed one; a **tint** colours the band of the title.
+//! was not handed one; a **tint** colours the band of the title; a **field** is a text field a
+//! person types into and an agent sets (2026-12-20).
 
 use crate::inventory::{
     Area, ListWindow, text_at, text_right, text_right_cut, text_sentence, text_wrapped, title_at,
 };
+use crate::panel::MIN_BESIDE;
 use crate::theme::Theme;
 use crate::ui::{Face, font_id};
 use egui::Color32;
@@ -171,6 +173,18 @@ const CARD_WIDTH: f32 = 0.8;
 /// The side of a score's mark over a row's height, and the gap between two marks in capitals.
 const SCORE_MARK: f32 = 0.82;
 const SCORE_MARK_GAP: f32 = 0.45;
+/// A text field's row (2026-12-20): the gap between its label and its box and the padding
+/// within the box, in capitals ([`crate::panel::GAP`], [`crate::panel::BOX_PAD`]), the box's
+/// height in capitals, its fill of black, and its strokes: a frame, the ring of a focused
+/// field and its caret ([`crate::panel::FRAME`], [`crate::panel::RING`],
+/// [`crate::panel::CARET`]), as the game master's panel draws one.
+const FIELD_GAP: f32 = 0.7;
+const FIELD_PAD: f32 = 0.5;
+const FIELD_OVER_CAPS: f32 = 1.8;
+const FIELD_BLACK: f32 = 0.35;
+const FIELD_FRAME: f32 = 1.0;
+const FIELD_RING: f32 = 1.5;
+const FIELD_CARET: f32 = 1.2;
 /// A colour of a tint brighter than this (its luminance) takes a dark ink for the title.
 const TINT_LIGHT: f64 = 0.3;
 const INK_DARK: [f64; 4] = [0.07, 0.07, 0.09, 1.0];
@@ -1915,6 +1929,116 @@ pub fn paint(
                     }
                 }
             }
+            ElementKind::Field => {
+                // A text field: its label at the left, cut with an ellipsis where it would
+                // leave its box less than [`MIN_BESIDE`] capitals, and the box of its value
+                // from there to the row's end: a fill of black, a frame in the dim (the
+                // text's, and thicker, while the field is focused: then its caret is after
+                // its value), its value from as far along as makes its end fit, or its
+                // placeholder, dim, while its value is empty. A click on the row focuses it.
+                let Some(placed_row) = placed_element.rows.first() else {
+                    continue;
+                };
+                let area = &placed_row.area;
+                let focused = view.focus.as_deref() == Some(element.id.as_str());
+                let value = element
+                    .rows
+                    .first()
+                    .map_or(String::new(), |r| r.text.clone());
+                let placeholder = element.placeholder.as_deref().unwrap_or("");
+                let left = area.x + caps * TEXT_PAD;
+                let right = area.x + area.w - caps * TEXT_PAD;
+                // The label keeps the box at least [`MIN_BESIDE`] capitals beside it.
+                let label_room = (right - left - (MIN_BESIDE + FIELD_GAP) * caps).max(0.0);
+                let label_w = painter.width(&element.text, caps).min(label_room);
+                text_at(
+                    painter,
+                    &element.text,
+                    (left, area.centre()[1]),
+                    caps,
+                    if focused { text } else { dim },
+                    label_room,
+                );
+                let f = Area {
+                    x: if element.text.is_empty() {
+                        left
+                    } else {
+                        left + label_w + FIELD_GAP * caps
+                    },
+                    y: area.y + (area.h - caps * FIELD_OVER_CAPS) * 0.5,
+                    w: 0.0,
+                    h: caps * FIELD_OVER_CAPS,
+                };
+                let f = Area {
+                    w: (right - f.x).max(0.0),
+                    ..f
+                };
+                painter.rect_filled(
+                    f.rect(),
+                    round,
+                    color32([0.0, 0.0, 0.0, f64::from(FIELD_BLACK)]),
+                );
+                let (stroke, ink) = if focused {
+                    (FIELD_RING, text)
+                } else if hovered(frame.pointer, area) {
+                    (FIELD_FRAME, text)
+                } else {
+                    (FIELD_FRAME, dim)
+                };
+                painter.rect_stroke(
+                    f.rect(),
+                    round,
+                    egui::Stroke::new(stroke, ink),
+                    egui::StrokeKind::Inside,
+                );
+                // The value from its start while it fits; else from as far along as makes its
+                // end fit, so the caret at the end stays in view. One pass over the characters.
+                let pad = FIELD_PAD * caps * 0.6;
+                let room = (f.w - pad * 2.0).max(0.0);
+                let chars: Vec<char> = value.chars().collect();
+                let widths: Vec<f32> = chars
+                    .iter()
+                    .map(|c| painter.width(&c.to_string(), caps))
+                    .collect();
+                let mut first = 0;
+                let mut rest: f32 = widths.iter().sum();
+                while first < chars.len() && rest > room {
+                    rest -= widths.get(first).copied().unwrap_or(0.0);
+                    first += 1;
+                }
+                let empty = value.is_empty() && !placeholder.is_empty();
+                let shown: String = if empty {
+                    placeholder.to_string()
+                } else {
+                    chars.iter().skip(first).collect()
+                };
+                let mid = f.centre()[1];
+                // Cut with an ellipsis at the box's edge (a placeholder wider than the box).
+                let shown_w = text_at(
+                    painter,
+                    &shown,
+                    (f.x + pad, mid),
+                    caps,
+                    if empty { dim } else { text },
+                    room,
+                );
+                if focused {
+                    // The caret after the value, or at the start over the placeholder.
+                    let caret_x = if empty {
+                        f.x + pad
+                    } else {
+                        f.x + pad + shown_w
+                    };
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::Pos2::new(caret_x, mid - caps * 0.8),
+                            egui::Vec2::new(FIELD_CARET, caps * 1.6),
+                        ),
+                        0.0,
+                        text,
+                    );
+                }
+            }
             ElementKind::Score => {
                 // A row a side: its name in its colour, and at the right of the row its
                 // marks, as many lit as the side has points (the pack's image of a lit mark,
@@ -2236,6 +2360,8 @@ mod tests {
             restart: false,
             vars: BTreeMap::new(),
             saves: Vec::new(),
+            fields: BTreeMap::new(),
+            focus: None,
         }
     }
 
@@ -3550,6 +3676,8 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            max_chars: None,
+            placeholder: None,
         };
         let button = |id: &str, act: serde_json::Value| Element {
             id: id.into(),
@@ -3571,6 +3699,8 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            max_chars: None,
+            placeholder: None,
         };
         let mut view = MenuView {
             menu: "x".into(),
@@ -3600,6 +3730,7 @@ mod tests {
             pause: false,
             texts: words("en"),
             mixer: Vec::new(),
+            focus: None,
             card: false,
             tint: None,
         };
@@ -3801,6 +3932,8 @@ mod tests {
             act: None,
             of: None,
             images: None,
+            max_chars: None,
+            placeholder: None,
         }
     }
 
@@ -3828,6 +3961,7 @@ mod tests {
             pause: false,
             texts: words("en"),
             mixer: Vec::new(),
+            focus: None,
             card: false,
             tint: None,
         }

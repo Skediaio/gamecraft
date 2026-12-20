@@ -102,9 +102,12 @@ impl Game {
         self.map_cursor(x, y, width, height);
     }
 
-    /// Nothing of the mode's: a marker's text typed on the map is the map's.
+    /// Nothing of the mode's: a marker's text typed on the map is the map's, and a text
+    /// field of the menu's the menu's.
     pub fn text(&mut self, text: &str) {
-        self.map_text(text);
+        if !self.menu_text(text) {
+            self.map_text(text);
+        }
     }
 
     /// The pointer is the map screen's while it is open, or nobody's to turn a view with: a

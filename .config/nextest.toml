@@ -113,6 +113,7 @@ binary_id(=gamecraft-cli::net_view) |
 binary_id(=gamecraft-cli::reimport) |
 binary_id(=gamecraft-cli::ridgeback_pictures) |
 binary_id(=gamecraft-cli::skyllop_pictures) |
+binary_id(=gamecraft-cli::scorecard_pictures) |
 binary_id(=gamecraft-cli::sights) |
 binary_id(=gamecraft-cli::stackfall_pictures) |
 binary_id(=gamecraft-cli::tumble_pictures) |

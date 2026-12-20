@@ -8,11 +8,13 @@
 //! screen: what was sent, each command with its result or error, and what the menu shows
 //! afterwards (`ui.state`'s answer, with the controls' rows).
 
+use crate::commands::find_host_spec;
 use crate::host::Host;
 use gamecraft_engine::controls::{Binding, unknown_action};
-use gamecraft_project::menu::{MenuOp, MenuView};
+use gamecraft_engine::spec::ParamType;
+use gamecraft_project::menu::{MenuOp, MenuView, is_field_binding};
 use gamecraft_world::EntityId;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 impl Host {
     /// What the open menu shows now, with this host's controls; `None` when no menu is open.
@@ -129,6 +131,14 @@ fn sent(host: &mut Host, command: &str, params: Value) -> (Value, Option<String>
 pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
     let map = params.as_object().cloned().unwrap_or_default();
     let op = MenuOp::from_params(&map)?;
+    // Every operation on the menu but a text field's own (its text, its focus, a scroll)
+    // leaves the field it was typing into: the window's keys go to the game again.
+    if !matches!(
+        op,
+        MenuOp::Type { .. } | MenuOp::Focus { .. } | MenuOp::Scroll { .. }
+    ) {
+        host.session_mut().menu_unfocus();
+    }
     let mut sent_out = Vec::new();
     match op {
         MenuOp::Resume => {
@@ -217,6 +227,9 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             params,
             makes_move,
         } => {
+            // A parameter bound to a text field of the screen (`{"bind": "field.<id>"}`)
+            // reads its value: the number the command takes when it takes one.
+            let params = field_binds(host, &command, &params)?;
             let (entry, error) = sent(host, &command, params);
             let went_through = error.is_none();
             sent_out.push(entry);
@@ -264,6 +277,11 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             host.session_mut().menu_refusal(error);
         }
         MenuOp::Back => host.session_mut().menu_back(),
+        // The text of a field, and the field the window's keys go to: the session's own,
+        // nothing is sent (the error names the item and the fields there are).
+        MenuOp::Type { field, value } => host.session_mut().menu_type(&field, &value)?,
+        MenuOp::Focus { field: Some(field) } => host.session_mut().menu_focus(&field)?,
+        MenuOp::Focus { field: None } => host.session_mut().menu_unfocus(),
     }
     // What the menu shows afterwards: the controls' rows and the saved games, as they are
     // now (a button may have saved or loaded).
@@ -278,4 +296,68 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         map.insert("sent".into(), Value::Array(sent_out));
     }
     Ok(out)
+}
+
+/// The parameters of a `command` button with every parameter bound to a text field of the
+/// open screen (`{"bind": "field.<id>"}`, checked when the menu was read) replaced by the
+/// field's value: its text, or the number the command's parameter takes when it takes one
+/// (the spec of the command, the engine's or the host's). The error names the parameter when
+/// the text is not the number it takes.
+fn field_binds(host: &Host, command: &str, params: &Value) -> Result<Value, String> {
+    let Value::Object(map) = params else {
+        return Ok(params.clone());
+    };
+    let ty_of = |name: &str| {
+        host.session()
+            .spec(command)
+            .cloned()
+            .or_else(|| find_host_spec(command))
+            .and_then(|spec| spec.params.into_iter().find(|p| p.name == name))
+            .map(|p| p.ty)
+    };
+    let mut out: Map<String, Value> = map.clone();
+    for (name, value) in map {
+        // A parameter that is a bind and nothing else (`{"bind": "..."}`).
+        let Some(bind) = value
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.get("bind"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(item) = is_field_binding(bind) else {
+            continue;
+        };
+        let text = host
+            .session()
+            .menu_field_value(item)
+            .ok_or_else(|| format!("`{name}`: the open screen has no text field {item:?}"))?;
+        let value = match ty_of(name) {
+            Some(ParamType::Integer) => match text.trim().parse::<i64>() {
+                Ok(n) => json!(n),
+                Err(_) => {
+                    return Err(format!(
+                        "`{name}`: {text:?} in the text field {item:?} is not a whole number, which \
+                         {command} takes for it"
+                    ));
+                }
+            },
+            Some(ParamType::Number) => {
+                match (text.trim().parse::<i64>(), text.trim().parse::<f64>()) {
+                    (Ok(n), _) => json!(n),
+                    (Err(_), Ok(n)) if n.is_finite() => json!(n),
+                    _ => {
+                        return Err(format!(
+                            "`{name}`: {text:?} in the text field {item:?} is not a number, which {command} takes \
+                         for it"
+                        ));
+                    }
+                }
+            }
+            _ => Value::String(text),
+        };
+        out.insert(name.clone(), value);
+    }
+    Ok(Value::Object(out))
 }

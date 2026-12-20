@@ -6,7 +6,10 @@
 //!
 //! **The keys.** Escape opens the pause menu and closes whatever menu is open; the key that
 //! opens the inventory screen closes the menu instead. While a rebind waits, the next key or
-//! button pressed is bound to its action. While a menu is open the pointer is free, the
+//! button pressed is bound to its action. While a text field of the menu is focused (a click
+//! on its row) the keys are the field's: what they type goes into it, Backspace erases, Enter
+//! and Escape leave it and keep the menu open, and the window's own actions wait; the mouse
+//! stays the menu's. While a menu is open the pointer is free, the
 //! character stands still and does not fire (the window sends no movement), and the simulation
 //! runs on: the session has no pause, so a menu over a running world is what there is (the
 //! window's own pause, `P`, is separate).
@@ -96,6 +99,110 @@ impl Game {
     /// The action whose key the menu waits for, when a rebind is under way.
     pub fn menu_rebinding(&self) -> Option<String> {
         self.session().menu_rebinding().map(|s| s.to_string())
+    }
+
+    /// The text field of the open menu the window's keys go to, while one is focused: its
+    /// item id; `None` when none is ([`Game::menu_field_key`], `ui.act` with `focus`).
+    pub fn menu_focus(&self) -> Option<&str> {
+        self.session().menu_focus_item()
+    }
+
+    /// Whether a text field of the menu is typed into: the keys are the field's, and the
+    /// window's other actions wait (as they do for the game master's search).
+    pub fn menu_typing(&self) -> bool {
+        self.menu_focus().is_some()
+    }
+
+    /// A key or button while a text field of the menu is focused: whether the field took it.
+    /// It takes every key and pad button, pressed or let go, but no mouse button (a click is
+    /// the menu's: another field, a button) and no modifier key (the controls keep those
+    /// held). On a press, Escape and Enter leave the field
+    /// (`ui.act` with `focus`, no item: the menu stays open) and Backspace erases its last
+    /// character (`ui.act` with `type`, the whole value); every other key types into it
+    /// through [`Game::text`].
+    pub(super) fn menu_field_key(&mut self, input: Input, pressed: bool) -> bool {
+        let Some(item) = self.menu_focus().map(str::to_string) else {
+            return false;
+        };
+        if input.name().starts_with("Mouse") {
+            return false;
+        }
+        // A modifier key is the controls' to keep held (Shift for a capital): it types nothing
+        // by itself, and a Shift still held once the field is left must be known held.
+        if matches!(
+            input,
+            Input::ShiftLeft
+                | Input::ShiftRight
+                | Input::ControlLeft
+                | Input::ControlRight
+                | Input::AltLeft
+                | Input::AltRight
+        ) {
+            return false;
+        }
+        if !pressed {
+            return true;
+        }
+        match input {
+            Input::Escape | Input::Enter | Input::NumpadEnter => {
+                self.menu_op(&MenuOp::Focus { field: None }).ok();
+            }
+            Input::Backspace | Input::NumpadBackspace => {
+                let value = self.session().menu_field_value(&item).unwrap_or_default();
+                let shorter: String = value
+                    .chars()
+                    .take(value.chars().count().saturating_sub(1))
+                    .collect();
+                self.menu_op(&MenuOp::Type {
+                    field: item,
+                    value: shorter,
+                })
+                .ok();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Characters typed while a text field of the menu is focused: appended to its value
+    /// within its `max_chars` (a control character is not text: a platform hands Enter and
+    /// Tab over as text too), as `ui.act` with `type`, the whole value; whether the field took
+    /// them. Nothing is sent and nothing is written to the world: the value is the session's.
+    pub(super) fn menu_text(&mut self, text: &str) -> bool {
+        let Some(item) = self.menu_focus().map(str::to_string) else {
+            return false;
+        };
+        let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+        if typed.is_empty() {
+            return true;
+        }
+        let session = self.session();
+        let (Some(value), Some(cap)) = (
+            session.menu_field_value(&item),
+            session.menu_fields().and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(id, _)| *id == item)
+                    .map(|(_, cap)| *cap)
+            }),
+        ) else {
+            return true;
+        };
+        let mut next = value.clone();
+        for c in typed.chars() {
+            if next.chars().count() >= cap {
+                break;
+            }
+            next.push(c);
+        }
+        if next != value {
+            self.menu_op(&MenuOp::Type {
+                field: item,
+                value: next,
+            })
+            .ok();
+        }
+        true
     }
 
     /// Whether the start menu is open over a game that does not play yet: the simulation

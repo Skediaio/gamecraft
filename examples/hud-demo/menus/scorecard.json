@@ -1,0 +1,32 @@
+{
+  "gamecraft_menu": 1,
+  "id": "scorecard",
+  "screens": [
+    {
+      "id": "main",
+      "title": {"key": "hud_demo.scorecard_title"},
+      "columns": [
+        {
+          "items": [
+            {"kind": "text", "id": "about", "text": {"key": "hud_demo.scorecard_about"}},
+            {"kind": "field", "id": "callsign", "label": {"key": "hud_demo.callsign"}, "value": "Shooter", "max_chars": 16, "placeholder": {"key": "hud_demo.callsign_hint"}},
+            {"kind": "button", "id": "remember", "text": {"key": "hud_demo.remember"},
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "callsign", "value": {"bind": "field.callsign"}}}},
+            {"kind": "field", "id": "hits", "label": {"key": "hud_demo.hits"}, "value": "1", "max_chars": 3, "space": 0.8},
+            {"kind": "button", "id": "add", "text": {"key": "hud_demo.add"},
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "hits", "add": {"bind": "field.hits"}}}}
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {"kind": "button", "id": "back", "text": {"key": "menu.back"}, "act": {"op": "back"}},
+          {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"}}
+        ]
+      }
+    }
+  ]
+}

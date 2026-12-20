@@ -9410,3 +9410,120 @@ fn a_pack_s_start_menu_plays_by_its_play_s_command() {
     assert!(game.take_quit(), "quit was asked");
     assert!(!game.session().is_playing(), "and nothing was started");
 }
+
+/// A text field of a data menu (`docs/design/ui.md`, *A text field*; 2026-12-20) in the
+/// window: a click on its row focuses it, what is typed goes into it as `ui.act` with `type`
+/// (the whole value, within its cap), Backspace erases, Enter and Escape leave the field and
+/// keep the menu open, the window's own keys wait meanwhile, `ui.state` shows the value and
+/// the focus, and a `command` button reads the field.
+#[test]
+fn a_text_field_of_a_data_menu_is_typed_into_in_the_window_and_read_by_a_button() {
+    use std::sync::Arc;
+    let (mut game, _, _, _) = looting_game();
+    let text = json!({"gamecraft_menu": 1, "id": "lobby", "screens": [{
+        "id": "main", "title": "Lobby", "columns": [{"items": [
+            {"kind": "field", "id": "name", "label": "Your name", "value": "Liese",
+             "max_chars": 10},
+            {"kind": "button", "id": "go", "text": "Go",
+             "act": {"op": "command", "command": "var.set",
+                     "params": {"name": "player", "value": {"bind": "field.name"}}}}
+        ]}], "foot": {"refusal": true, "items": []}
+    }]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "t",
+        &[Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "lobby.json").unwrap(),
+        )],
+    );
+    game.host_mut().session_mut().set_menus(catalog);
+    game.session_mut().ui_open_menu("lobby", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    assert_eq!(game.menu_focus(), None);
+    let field = |game: &mut Game| {
+        execute(game, "ui.state", json!({}))["columns"][0][0]["rows"][0]["text"].clone()
+    };
+    assert_eq!(field(&mut game), json!("Liese"), "the file's default");
+    // A click on the field's row focuses it; nothing is sent.
+    let placed = game.menu_placed().unwrap();
+    let row = placed.row("name").unwrap().area;
+    let answer = answered(game.menu_click(at(row.centre())));
+    assert_eq!(answer["focus"], json!("name"));
+    assert_eq!(answer["sent"], json!([]));
+    assert!(game.menu_typing());
+    // The keys are the field's: what is typed goes in (a control character, as a platform
+    // hands Enter and Tab over, is not text), and the key that would close the menu waits.
+    game.text(" and");
+    game.text("\t\r");
+    assert_eq!(field(&mut game), json!("Liese and"));
+    assert_eq!(
+        game.input(Input::KeyI, true),
+        None,
+        "the field takes the key"
+    );
+    game.input(Input::KeyI, false);
+    assert!(game.menu_open() && !game.inventory_open());
+    // Backspace erases; the cap (10) holds.
+    game.input(Input::Backspace, true);
+    game.input(Input::Backspace, false);
+    game.text(" S");
+    assert_eq!(field(&mut game), json!("Liese an S"));
+    game.text("enne");
+    let state = execute(&mut game, "ui.state", json!({}));
+    assert_eq!(
+        state["columns"][0][0]["rows"][0]["text"],
+        json!("Liese an S"),
+        "the cap holds"
+    );
+    assert_eq!(state["focus"], json!("name"));
+    // A mouse button is the menu's: the field stays focused, nothing is typed.
+    game.input(Input::MouseRight, true);
+    game.input(Input::MouseRight, false);
+    assert_eq!(game.menu_focus(), Some("name"));
+    // A modifier key is the controls' while the field types (a capital needs Shift).
+    game.input(Input::ShiftLeft, true);
+    assert!(game.controls().is_held(Input::ShiftLeft));
+    game.input(Input::ShiftLeft, false);
+    assert!(!game.controls().is_held(Input::ShiftLeft));
+    // Enter leaves the field; the menu stays open.
+    game.input(Input::Enter, true);
+    game.input(Input::Enter, false);
+    assert_eq!(game.menu_focus(), None);
+    assert!(game.menu_open());
+    // A button reads what the field holds.
+    let placed = game.menu_placed().unwrap();
+    let go = placed.row("go").unwrap().area;
+    let answer = answered(game.menu_click(at(go.centre())));
+    assert_eq!(answer["sent"][0]["command"], json!("var.set"));
+    assert_eq!(
+        answer["sent"][0]["params"],
+        json!({"name": "player", "value": "Liese an S"})
+    );
+    assert_eq!(answer["sent"][0]["ok"], json!(true), "{answer}");
+    assert!(answer["refusal"].is_null(), "{answer}");
+    assert!(game.menu_open(), "the menu stays open");
+    // Escape leaves the field and keeps the menu; the next Escape closes the menu.
+    game.menu_click(at(row.centre())).unwrap().unwrap();
+    assert_eq!(game.menu_focus(), Some("name"));
+    assert_eq!(game.key(Key::Release, true), None, "the field takes Escape");
+    game.key(Key::Release, false);
+    assert_eq!(game.menu_focus(), None);
+    assert!(game.menu_open(), "the first Escape leaves the field only");
+    escape(&mut game);
+    assert!(!game.menu_open());
+    // An agent sets the field the same way; the picture shows it.
+    game.session_mut().ui_open_menu("lobby", None).unwrap();
+    execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "type", "field": "name", "value": "Senne"}),
+    );
+    execute(&mut game, "ui.act", json!({"op": "focus", "field": "name"}));
+    let _ = game.menu_frame(1280, 720);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    let name = frame.view.element("name").unwrap();
+    assert_eq!(name.rows[0].text, "Senne");
+    assert_eq!(frame.view.focus.as_deref(), Some("name"));
+    assert_eq!(name.placeholder, None);
+}

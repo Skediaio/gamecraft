@@ -15,9 +15,10 @@
 
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
-use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, SaveRow, Values};
+use gamecraft_project::menu::{ActionRow, Catalog, Kind, MixRow, ProfileRow, SaveRow, Values};
 use gamecraft_world::{CameraLook, Condition, WorldCamera};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Most rows a menu's list is scrolled past: one less than the longest list a host may
 /// have; the list itself says how many it has.
@@ -47,6 +48,12 @@ pub(crate) struct OpenMenu {
     pub(crate) quit: bool,
     /// Restart was asked and not yet taken ([`Session::take_restart`]).
     pub(crate) restart: bool,
+    /// What was set or typed into the text fields of the screen shown, by item id
+    /// ([`Session::menu_type`]; 2026-12-20): the session's, never the world's, the state hash
+    /// or the journal, and gone when the menu closes or shows another screen.
+    pub(crate) fields: BTreeMap<String, String>,
+    /// The text field the window's keys go to, while one is focused ([`Session::menu_focus`]).
+    pub(crate) focus: Option<String>,
 }
 
 impl Session {
@@ -67,6 +74,11 @@ impl Session {
     /// Hands over the menus of the open project (`gamecraft_project::Project::menu_catalog`):
     /// the engine's own under the packs'. Until then the engine's own are open.
     pub fn set_menus(&mut self, catalog: Catalog) {
+        // Another file may have other fields: what was typed into theirs is not kept.
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.fields.clear();
+            menu.focus = None;
+        }
         self.menus = catalog;
     }
 
@@ -218,6 +230,135 @@ impl Session {
             .is_some_and(|m| std::mem::take(&mut m.restart))
     }
 
+    /// The text fields of the open menu's screen: each item's id with the most characters it
+    /// takes (`max_chars`), in a column or in the foot, as `ui.state` lists them; `None` when
+    /// no menu is open. A window caps what it types with it before it sends `type`.
+    pub fn menu_fields(&self) -> Option<Vec<(&str, usize)>> {
+        let (menu, screen) = self.open_menu()?;
+        let entry = self.menus.get(menu)?;
+        let screen = entry.menu.screen(Some(screen))?;
+        Some(
+            screen
+                .columns
+                .iter()
+                .flat_map(|c| c.items.iter())
+                .chain(screen.foot.items.iter())
+                .filter_map(|item| match &item.kind {
+                    Kind::Field { max_chars, .. } => Some((item.id.as_str(), *max_chars)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// The sentence that names the text fields of the open menu's screen, for an error.
+    fn fields_sentence(&self) -> String {
+        let fields: Vec<&str> = self
+            .menu_fields()
+            .unwrap_or_default()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        if fields.is_empty() {
+            "the screen has no text field".to_string()
+        } else {
+            format!("the text fields of the screen are {}", fields.join(", "))
+        }
+    }
+
+    /// Sets the text of the text field `field` of the open menu's screen to `value`, the whole
+    /// of it: what `ui.act` with `type` does, as the window sends it for each character typed
+    /// and an agent for a field ([`gamecraft_project::menu::MenuOp::Type`]). A control character
+    /// and a value past the field's `max_chars` are refused; the error names the parameter and
+    /// the field. Nothing is sent and nothing is written to the world: the value is the
+    /// session's, and a `command` button reads it (`{"bind": "field.<item>"}`).
+    pub fn menu_type(&mut self, item: &str, value: &str) -> Result<(), String> {
+        let fields = self
+            .menu_fields()
+            .ok_or_else(|| "`ui.act` with `type`: no menu is open".to_string())?;
+        let (_, max_chars) = *fields.iter().find(|(id, _)| *id == item).ok_or_else(|| {
+            format!(
+                "`field` is {}; {}",
+                crate::spec::excerpt(item),
+                self.fields_sentence()
+            )
+        })?;
+        if let Some(c) = value.chars().find(|c| c.is_control()) {
+            return Err(format!(
+                "`value` has a control character (U+{:04X}); a text field takes text in one line",
+                c as u32
+            ));
+        }
+        let chars = value.chars().count();
+        if chars > max_chars {
+            return Err(format!(
+                "`value` is {chars} characters; the text field {item:?} takes at most {max_chars}"
+            ));
+        }
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.fields.insert(item.to_string(), value.to_string());
+        }
+        Ok(())
+    }
+
+    /// Types into the text field `field` of the open menu's screen: the window's keys go to it
+    /// until [`Self::menu_unfocus`]. What `ui.act` with `focus` does, as a click on its row;
+    /// the error names the item and the fields there are.
+    pub fn menu_focus(&mut self, item: &str) -> Result<(), String> {
+        let known = self
+            .menu_fields()
+            .ok_or_else(|| "`ui.act` with `focus`: no menu is open".to_string())?
+            .iter()
+            .any(|(id, _)| *id == item);
+        if !known {
+            return Err(format!(
+                "`field` is {}; {}",
+                crate::spec::excerpt(item),
+                self.fields_sentence()
+            ));
+        }
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.focus = Some(item.to_string());
+        }
+        Ok(())
+    }
+
+    /// Leaves the text field: the window's keys go to the game again (`ui.act` with `focus`
+    /// and no item: Enter or Escape). Every other operation on the menu does the same.
+    pub fn menu_unfocus(&mut self) {
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.focus = None;
+        }
+    }
+
+    /// The text field the window's keys go to, while one is focused: its item id; `None`
+    /// when no menu is open or none is.
+    pub fn menu_focus_item(&self) -> Option<&str> {
+        self.ui.menu.as_ref()?.focus.as_deref()
+    }
+
+    /// The text of the text field `item` of the open menu's screen: what was set or typed
+    /// ([`Self::menu_type`]), else its default from the file; `None` when no menu is open or
+    /// the screen has no such field. What a `command` button's `{"bind": "field.<item>"}`
+    /// reads.
+    pub fn menu_field_value(&self, item: &str) -> Option<String> {
+        let open = self.ui.menu.as_ref()?;
+        if let Some(value) = open.fields.get(item) {
+            return Some(value.clone());
+        }
+        let entry = self.menus.get(&open.id)?;
+        let screen = entry.menu.screen(Some(&open.screen))?;
+        screen
+            .columns
+            .iter()
+            .flat_map(|c| c.items.iter())
+            .chain(screen.foot.items.iter())
+            .find_map(|item_of| match &item_of.kind {
+                Kind::Field { value, .. } if item_of.id == item => Some(value.clone()),
+                _ => None,
+            })
+    }
+
     /// Whether the open menu makes the game wait: its file says `pause`, and a window that
     /// steps the simulation itself holds its ticks until the menu closes. The session has no
     /// pause of its own: a host that is asked for a tick gets one.
@@ -339,6 +480,13 @@ impl Session {
                 .map(|(name, value)| (name.clone(), value.to_json()))
                 .collect(),
             saves: self.ui.menu_saves.clone(),
+            fields: self
+                .ui
+                .menu
+                .as_ref()
+                .map(|m| m.fields.clone())
+                .unwrap_or_default(),
+            focus: self.ui.menu.as_ref().and_then(|m| m.focus.clone()),
         }
     }
 
@@ -387,6 +535,8 @@ impl Session {
             values.refusal = None;
             values.scroll = 0;
             values.quit = false;
+            values.fields.clear();
+            values.focus = None;
         }
         let texts = self.texts();
         // An item's `when` reads the world as a menu's `opens` does; one that does not hold

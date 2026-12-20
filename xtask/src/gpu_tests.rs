@@ -270,6 +270,9 @@ const GPU: &[Gpu] = &[
     // first gate replaces it with what it reports.
     gpu("gamecraft-cli", "ridgeback_pictures", 400),
     gpu("gamecraft-cli", "skyllop_pictures", 120),
+    // Four stills of 1280x720 of the HUD demo's score card, the menu with the text fields: an
+    // estimate; its first gate replaces it with what it reports.
+    gpu("gamecraft-cli", "scorecard_pictures", 40),
     gpu("gamecraft-cli", "sights", 105),
     gpu("gamecraft-cli", "stackfall_pictures", 55),
     gpu("gamecraft-cli", "tumble_pictures", 75),
