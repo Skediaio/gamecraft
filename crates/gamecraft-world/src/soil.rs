@@ -441,8 +441,13 @@ impl SoilLayer {
         out
     }
 
-    /// The positions of the samples that differ between the two layers, each once, in order.
-    fn changed_samples<'a>(&'a self, before: &'a SoilLayer) -> impl Iterator<Item = [u32; 2]> + 'a {
+    /// The positions of the samples that differ between the two layers, each once, in order
+    /// ([`Self::changed_tiles`], [`Self::changed_area`]): what a host that keeps derived data
+    /// per chunk asks, as the renderer does.
+    pub fn changed_samples<'a>(
+        &'a self,
+        before: &'a SoilLayer,
+    ) -> impl Iterator<Item = [u32; 2]> + 'a {
         let mut i = 0;
         let mut j = 0;
         let a = &self.samples[..];
