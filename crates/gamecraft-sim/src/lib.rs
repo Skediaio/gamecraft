@@ -1336,6 +1336,13 @@ pub struct TickWork {
     /// The places those queries weighed in the tick ([`cover::CoverWork::weighs`]): a
     /// candidate each, and more for a low wall's or a trunk's places.
     pub cover_weighs: u64,
+    /// The cells of water on the ground the tick's step of the runoff layer went through
+    /// ([`runoff`]): nothing in the two ticks of every three without a step, and in a world
+    /// without water on the ground.
+    pub runoff_cells: u64,
+    /// The cells of the terrain the rain's sweep visited in the tick, at most
+    /// [`runoff::RAIN_VISITS_PER_STEP`] in a step.
+    pub runoff_visits: u64,
 }
 
 impl TickWork {
@@ -1347,6 +1354,8 @@ impl TickWork {
         task_looks: 0,
         cover_rays: 0,
         cover_weighs: 0,
+        runoff_cells: 0,
+        runoff_visits: 0,
     };
 }
 
@@ -1374,6 +1383,14 @@ pub struct Sim {
     /// The layer as a host draws it, shared ([`Sim::ruts_view`]): made again when the layer
     /// changed since.
     ruts_view: Option<(u64, Option<Arc<gamecraft_world::Deformation>>)>,
+    /// The water on the ground ([`runoff`]): state of the running world, stepped every
+    /// [`runoff::RUNOFF_STEP_TICKS`] ticks, hashed with it under its own mark and written into
+    /// the document only by [`Sim::into_world`]. Made from the document's cells when the
+    /// simulation starts, kept as it is by a take-over between ticks.
+    runoff: runoff::Runoff,
+    /// The layer as a host draws it, shared ([`Sim::runoff_view`]): made again when the layer
+    /// changed since.
+    runoff_view: Option<(u64, Option<Arc<runoff::RunoffView>>)>,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -1921,6 +1938,8 @@ impl Sim {
             feet_of: None,
             ruts: Ruts::EMPTY,
             ruts_view: None,
+            runoff: Runoff::empty(),
+            runoff_view: None,
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2053,6 +2072,9 @@ impl Sim {
             problems_dropped: 0,
             unnamed_ammo: BTreeSet::new(),
         };
+        // The layer of water on the ground before the take-over, which reads the ground under
+        // the document's cells.
+        sim.runoff = Runoff::of(&mut sim.world, sim.heights.as_deref());
         if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
             // build it again; set both first so it sees the ground as unchanged.
@@ -2079,6 +2101,7 @@ impl Sim {
     /// where the session says so).
     pub fn into_world(mut self) -> World {
         self.world.deformation = self.ruts.document(self.tick);
+        self.world.runoff = self.runoff.document();
         self.world
     }
 
@@ -2105,6 +2128,45 @@ impl Sim {
         }
         let view = self.ruts.document(self.tick).map(Arc::new);
         self.ruts_view = Some((revision, view.clone()));
+        view
+    }
+
+    /// The water on the ground of the running world, as it stands at the current tick
+    /// ([`Runoff::read`], [`Runoff::depth_at`], [`Runoff::wetness_at`]).
+    pub fn runoff(&self) -> &Runoff {
+        &self.runoff
+    }
+
+    /// Pours `volume_m3` of water on the ground at the point `at` of the ground plane
+    /// ([`Runoff::pour`], the `water.pour` command): into the cell the layer holds there, else
+    /// where the ground is and no water stands. An error names what is wrong and gives nothing.
+    pub fn pour_water(&mut self, at: [f64; 2], volume_m3: f64) -> Result<(), RunoffError> {
+        self.runoff.pour(
+            at,
+            volume_m3,
+            &self.world,
+            self.heights.as_deref(),
+            self.water.areas(),
+        )
+    }
+
+    /// How deep the water stands on the ground at the point `x`, `z` of the ground plane,
+    /// metres: 0 where no water runs.
+    pub fn runoff_depth_at(&self, x: f64, z: f64) -> f64 {
+        self.runoff.depth_at(x, z)
+    }
+
+    /// The layer of water on the ground to draw or to hand over, shared, as it stood when it
+    /// last changed: the same `Arc` until water is given, flows, soaks or dries.
+    pub fn runoff_view(&mut self) -> Option<Arc<RunoffView>> {
+        let revision = self.runoff.revision();
+        if let Some((seen, _)) = &self.runoff_view
+            && *seen == revision
+        {
+            return self.runoff_view.as_ref().and_then(|(_, view)| view.clone());
+        }
+        let view = self.runoff.view();
+        self.runoff_view = Some((revision, view.clone()));
         view
     }
 
@@ -6041,6 +6103,13 @@ impl Sim {
                 clock.write(&mut self.world.environment, self.tick);
             }
             wetness::step(&mut self.world.environment);
+            // The water on the ground runs, soaks and dries every third tick: between the
+            // ground's own wetting and drying, which it reads, and the wheels that read it.
+            let runoff_stepped = self.tick.is_multiple_of(RUNOFF_STEP_TICKS);
+            if runoff_stepped {
+                self.runoff
+                    .step(&self.world, self.heights.as_deref(), self.water.areas());
+            }
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -6118,6 +6187,16 @@ impl Sim {
                 task_looks: self.task_looks.saturating_sub(looks_before),
                 cover_rays: self.cover_rays.saturating_sub(rays_before),
                 cover_weighs: self.cover_weighs.saturating_sub(weighs_before),
+                runoff_cells: if runoff_stepped {
+                    self.runoff.work().cells as u64
+                } else {
+                    0
+                },
+                runoff_visits: if runoff_stepped {
+                    self.runoff.work().visits as u64
+                } else {
+                    0
+                },
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
@@ -7223,6 +7302,10 @@ impl Sim {
         }
         // The world before the take-over.
         let running = self.world.clone();
+        // Whether the water on the ground must read the ground under every cell again: a
+        // whole take-over, a deformation, or (set where the solids are renewed) a `water`
+        // that came, moved or left.
+        let mut runoff_refresh = true;
         // The doors: where each panel is on its swing is kept, and written where the panel
         // stands into the world taken over, before anything below reads it.
         self.sync_doors(
@@ -7333,6 +7416,7 @@ impl Sim {
             // The entities the change touched or drove out, in id order: what was kept of
             // each comes out and goes back in as what it is now.
             Some(changes) => {
+                runoff_refresh = rebuilt.is_some();
                 let touched = changes.touched();
                 // What else differs from the world the solids, the water and the index are
                 // as (the take-over before): the ticks move and hurt characters, and water
@@ -7400,6 +7484,13 @@ impl Sim {
                 }
                 self.solids.renew(&world, &derived);
                 self.water.renew(&world, &derived);
+                // Water that came, moved or left changes what the runoff holds under it; so
+                // does a respaved ground.
+                runoff_refresh |= world.surfaces != running.surfaces;
+                runoff_refresh |= derived.iter().any(|id| {
+                    running.entity(*id).and_then(Entity::water).is_some()
+                        || world.entity(*id).and_then(Entity::water).is_some()
+                });
                 touched.len().max(checked)
             }
         };
@@ -7588,6 +7679,15 @@ impl Sim {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
         }
+        // The water on the ground as the world now is: the cells the document names leave it,
+        // the layer reads the ground again where it was deformed, respaved or watered, and
+        // what left the terrain, came under a water or lost its ground is spilled.
+        self.runoff.take_over(
+            &mut self.world,
+            self.heights.as_deref(),
+            self.water.areas(),
+            runoff_refresh,
+        );
         self.index = index;
         self.sync_kits();
         // The collision layers of the world just taken over, by bit.
@@ -9123,6 +9223,12 @@ impl Sim {
                 hasher.write_u64(HASH_MARK_RUTS);
                 self.ruts.write_hash(&mut hasher);
             }
+        }
+        // The water on the ground, under a mark of its own, only while it holds any: a
+        // world without water on the ground hashes as before.
+        if !self.runoff.is_empty() {
+            hasher.write_u64(HASH_MARK_RUNOFF);
+            self.runoff.write_hash(&mut hasher);
         }
         // Written only while a vehicle was given an input, so a world without one hashes as
         // before: the bodies of the vehicles are in the bodies' mark.

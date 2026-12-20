@@ -164,6 +164,11 @@ pub(crate) struct Waters {
 }
 
 impl Waters {
+    /// The areas as they stand, for what else reads them (the runoff layer).
+    pub(crate) fn areas(&self) -> &[WaterArea] {
+        &self.areas
+    }
+
     /// The water areas of `world`.
     pub(crate) fn of(world: &World) -> Waters {
         Waters {

@@ -269,7 +269,11 @@ impl Runoff {
         let half = terrain_half(world);
         let mut layer = Runoff::with(settings.clone(), half);
         layer.settings = settings;
-        layer.take_the_document(world, heights, &[]);
+        // With the ground known the document's cells are the layer's at once; without it
+        // they wait for the take-over that knows it (the simulation's first).
+        if heights.is_some() {
+            layer.take_the_document(world, heights, &[]);
+        }
         layer.sources_of(world);
         layer
     }
@@ -581,19 +585,11 @@ impl Runoff {
             changed |= self.offer(world, heights, areas, [x, z], volume);
         }
 
-        // 2. The rain: on every cell the layer holds, as on a pond; and where the ground
-        //    cannot take it, on at most `RAIN_VISITS_PER_STEP` cells a step, in the order of
-        //    the sweep.
+        // 2. The rain: on at most `RAIN_VISITS_PER_STEP` cells a step, in the order of the
+        //    sweep, a visit giving the rain of one whole sweep: on a cell the layer holds it
+        //    falls as on a pond, on dry ground only where the ground cannot take it.
         if rain > 0.0 && heights.is_some() {
             let depth = rain * self.settings.rain_rate() * dt;
-            if !self.cells.is_empty() {
-                for live in self.cells.values_mut() {
-                    let volume = depth * area;
-                    live.volume_m3 += volume;
-                    self.ledger.given_m3 += volume;
-                }
-                changed = true;
-            }
             let ground_wetness = env.ground_wetness();
             let visits = RAIN_VISITS_PER_STEP;
             let cells = (self.terrain_cells as u64).max(1);
@@ -612,10 +608,13 @@ impl Runoff {
                 let Some(cell) = Kept::cell_of(cell_m, x, z) else {
                     continue;
                 };
-                if self.cells.contains_key(&cell) {
+                let [cx, cz] = Kept::centre_of(cell, cell_m);
+                if let Some(live) = self.cells.get_mut(&cell) {
+                    live.volume_m3 += per_visit;
+                    self.ledger.given_m3 += per_visit;
+                    changed = true;
                     continue;
                 }
-                let [cx, cz] = Kept::centre_of(cell, cell_m);
                 let Some(ground) = heights
                     .and_then(|h| h.height_at(cx, cz))
                     .filter(|_| self.on_square(cx, cz))
@@ -1281,6 +1280,13 @@ mod tests {
         let over_terrain = 0.5 * 2.0e-5 * RUNOFF_STEP_DT * 64.0 * 64.0;
         assert!(
             (layer.on_grid_m3() - over_terrain).abs() < 1e-12,
+            "{}",
+            layer.on_grid_m3()
+        );
+        // The next sweep rains on cells the layer holds: once, as much again, and no more.
+        run(&mut layer, &world, &heights, 1);
+        assert!(
+            (layer.on_grid_m3() - 2.0 * over_terrain).abs() < 1e-12,
             "{}",
             layer.on_grid_m3()
         );
