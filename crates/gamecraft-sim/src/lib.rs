@@ -6001,7 +6001,7 @@ impl Sim {
                 throws.push(kind);
             }
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
-            self.step_rigids();
+            let ran_out = self.step_rigids();
             self.contact_hits();
             // The loose items that came to rest in the step lie still from now on.
             let landed = self.settle_loose();
@@ -6050,6 +6050,10 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in held_events {
+                self.push_event(tick, kind);
+            }
+            // The tyres that ran out of air in the step, each once.
+            for kind in ran_out {
                 self.push_event(tick, kind);
             }
             for kind in landed {
@@ -7905,13 +7909,15 @@ impl Sim {
     }
 
     /// The rigid bodies move: one step of the physics, then every body's pose is written
-    /// into its entity ([`Sim::settle_rigids`]).
-    fn step_rigids(&mut self) {
+    /// into its entity ([`Sim::settle_rigids`]). What the step hands back: the tyres that ran
+    /// out of air in it ([`crate::physics::Physics::take_flat_tyres`]), to be said in the
+    /// tick as `vehicle_tyre_flat`.
+    fn step_rigids(&mut self) -> Vec<EventKind> {
         if !self.physics.has_dynamic() {
             // Nothing stepped: the tick's work of the physics is none, not what the last
             // step it ever made did.
             self.physics.stepped_nothing();
-            return;
+            return Vec::new();
         }
         let riders = self.place_character_colliders();
         self.carry_rigids();
@@ -7952,6 +7958,17 @@ impl Sim {
             &mut self.ruts,
             self.tick,
         );
+        // The tyres that ran out of air in the step: said once, in this tick.
+        let ran_out: Vec<EventKind> = self
+            .physics
+            .take_flat_tyres()
+            .into_iter()
+            .map(|flat| EventKind::VehicleTyreFlat {
+                target: flat.vehicle,
+                zone: flat.zone,
+                wheel: flat.wheel,
+            })
+            .collect();
         // The ruts that sprang back whole leave the layer.
         self.ruts.recover(self.tick);
         // The bodies in the hands go back in front of their holders, where they are written.
@@ -7959,6 +7976,7 @@ impl Sim {
         self.settle_rigids();
         self.carry_characters(&riders);
         self.seat_riders();
+        ran_out
     }
 
     /// The vehicle's own input with what its drivers ask added, each share clamped.

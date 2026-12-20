@@ -1080,3 +1080,221 @@ fn a_set_of_a_zone_s_kept_health_or_pressure_is_heard_while_the_run_goes_on() {
     );
     assert_at_pressure(&sim, car, 0, pumped);
 }
+
+/// The ticks a tyre has from `pressure` kilopascals when it loses `rate` a second: the
+/// closed form of the leak, rounded up to the tick it runs out on.
+fn ticks_of_air(pressure_kpa: f64, rate_kpa_per_s: f64) -> u64 {
+    (pressure_kpa / (rate_kpa_per_s * gamecraft_sim::DT)).ceil() as u64
+}
+
+/// Steps `ticks` ticks one by one, keeping every event of each.
+fn step_one_by_one(sim: &mut Sim, ticks: u64) -> Vec<Event> {
+    let mut all = Vec::new();
+    for _ in 0..ticks {
+        sim.step(1);
+        all.extend(sim.take_events());
+    }
+    all
+}
+
+/// The events that said a tyre ran out of air.
+fn flats(events: &[Event]) -> Vec<Event> {
+    events
+        .iter()
+        .filter(|e| e.kind.name() == "vehicle_tyre_flat")
+        .cloned()
+        .collect()
+}
+
+/// Fires one round from `gun` into the car's front-left tyre and steps tick by tick until
+/// the tyre ran out of air and `after` ticks more: the tick the round was booked, the tick
+/// the leak began, the tick the tyre first read flat with the pressure the tick before, and
+/// every event, with the names of those that are no `vehicle_hit`.
+#[allow(clippy::type_complexity)]
+fn until_flat(
+    sim: &mut Sim,
+    car: EntityId,
+    gun: EntityId,
+    after: u64,
+) -> (
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    f64,
+    Vec<Event>,
+    Vec<&'static str>,
+) {
+    sim.fire(gun, Some(180.0), Some(0.0)).unwrap();
+    let (mut hit, mut leak, mut flat) = (None, None, None);
+    let mut before = 0.0;
+    let (mut events, mut others) = (Vec::new(), Vec::new());
+    let pressure = |sim: &Sim| {
+        zone(sim, car, "front_left")
+            .tyre_pressure_kpa
+            .unwrap_or(0.0)
+    };
+    let mut last = pressure(sim);
+    for _ in 0..(ticks_of_air(last, LEAK_KPA_PER_S) + after) {
+        sim.step(1);
+        let tick = sim.tick();
+        for event in sim.take_events() {
+            let name = event.kind.name();
+            if name == "vehicle_hit" && hit.is_none() {
+                hit = Some(tick);
+            } else if name != "vehicle_hit" && name != "vehicle_tyre_flat" {
+                others.push(name);
+            }
+            events.push(event);
+        }
+        let now = pressure(sim);
+        if leak.is_none() && now < last {
+            leak = Some(tick);
+        }
+        let read = zone(sim, car, "front_left");
+        if flat.is_none() && read.flat {
+            flat = Some(tick);
+            before = last;
+        }
+        last = now;
+    }
+    (hit, leak, flat, before, events, others)
+}
+
+#[test]
+fn a_punctured_tyre_that_runs_out_of_air_is_said_once_on_the_tick_the_leak_predicts() {
+    let (mut sim, car, guns) = tyres_scene(tyre_zones(&[0], None), &[pistol(RADIUS_M, 1.0)]);
+    // The closed form: 220 kilopascals at 20 a second is eleven seconds, 660 ticks of leak.
+    let air = ticks_of_air(WHOLE_KPA, LEAK_KPA_PER_S);
+    assert_eq!(air, 660);
+    let (hit, leak, flat, before, events, others) = until_flat(&mut sim, car, guns[0], 180);
+    let hit = hit.expect("the round reached the tyre");
+    // The round is booked in its flight's tick, and the leak begins the tick after.
+    assert_eq!(
+        leak,
+        Some(hit + 1),
+        "the leak begins the tick after the hit"
+    );
+    // Said once, on the tick the closed form names: the last of the air goes `air` ticks
+    // after the leak began.
+    let said = flats(&events);
+    assert_eq!(
+        said.len(),
+        1,
+        "said once, and not again while flat: {said:?}"
+    );
+    assert_eq!(said[0].tick, hit + air, "{said:?}");
+    assert_eq!(flat, Some(said[0].tick), "flat from the tick it is said");
+    // The tick before, it still had the closed form's air; that tick, none.
+    let left = WHOLE_KPA - LEAK_KPA_PER_S * gamecraft_sim::DT * (air - 1) as f64;
+    assert!(
+        ((before - left) / WHOLE_KPA).abs() < 1e-12 && before > 0.0,
+        "{before}"
+    );
+    assert_eq!(
+        zone(&sim, car, "front_left").tyre_pressure_kpa,
+        Some(0.0),
+        "nothing more comes out"
+    );
+    // The event names the vehicle, the zone and the wheel, and nobody: the tyre keeps its
+    // health, so nothing was disabled.
+    assert!(matches!(
+        &said[0].kind,
+        EventKind::VehicleTyreFlat { target, zone, wheel }
+            if *target == car && zone == "front_left" && *wheel == 0
+    ));
+    assert!(!others.contains(&"vehicle_disabled"), "{others:?}");
+
+    // Mended, it holds its air and nothing is said; a new round opens it again, and it is
+    // said again on the tick the leak from its wheel's pressure names.
+    assert_eq!(
+        sim.repair_vehicle(car, Some(0)).unwrap(),
+        vec!["front_left"]
+    );
+    wait(&mut sim);
+    assert!(flats(&step_one_by_one(&mut sim, 120)).is_empty());
+    let (again, leak, _, _, events, _) = until_flat(&mut sim, car, guns[0], 60);
+    let again = again.expect("the second round reached the tyre");
+    assert_eq!(leak, Some(again + 1));
+    let said = flats(&events);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].tick, again + air, "{said:?}");
+
+    // A set that gives the flat tyre its air back while the world plays: it loses it again
+    // from where the set put it, and is said again on the tick the closed form names.
+    let mut document = sim.world().clone();
+    document
+        .entity_mut(car)
+        .unwrap()
+        .vehicle_mut()
+        .unwrap()
+        .zones[0]
+        .tyre_pressure_kpa = Some(300.5);
+    sim.replace_world(document).unwrap();
+    let now = sim.tick();
+    let again = ticks_of_air(300.5, LEAK_KPA_PER_S);
+    assert_eq!(again, 902, "300.5 kPa: not a whole number of ticks of air");
+    let said = flats(&step_one_by_one(&mut sim, again + 60));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].tick, now + again, "{said:?}");
+}
+
+#[test]
+fn a_tyre_that_cannot_puncture_is_never_said_flat_how_hurt_it_is() {
+    // A round that kills a zone without a leak: `vehicle_disabled` says it and its tyre is
+    // flat with the air it keeps; the tyre did not run out of anything.
+    let (mut sim, car, guns) = tyres_scene(tyre_zones(&[], None), &[pistol(RADIUS_M, 3.0)]);
+    sim.fire(guns[0], Some(180.0), Some(0.0)).unwrap();
+    let events = step_one_by_one(&mut sim, 780);
+    let disabled: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind.name() == "vehicle_disabled")
+        .collect();
+    assert_eq!(disabled.len(), 1, "{disabled:?}");
+    assert!(flats(&events).is_empty(), "a tyre that kept its air");
+    let read = zone(&sim, car, "front_left");
+    assert!(read.flat && read.health == 0.0 && read.tyre_pressure_kpa.is_none());
+    // A minute more: nothing more is said, it is flat and it was said by that alone.
+    let events = step_one_by_one(&mut sim, 60);
+    assert!(flats(&events).is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_kept_world_says_its_tyre_flat_when_the_air_it_keeps_is_gone_not_when_it_starts_flat() {
+    let (sim, car) = worn_to_rest();
+    let kept = zone(&sim, car, "front_left")
+        .tyre_pressure_kpa
+        .unwrap_or(0.0);
+    assert!(kept > 100.0, "{kept}: some seconds of air left");
+    let text = sim.into_world().to_json().unwrap();
+    // The leak of a kept world starts with its first tick: no air on the tick the closed
+    // form names from what the document kept.
+    let air = ticks_of_air(kept, LEAK_KPA_PER_S);
+    let mut again = Sim::new(World::from_json(&text).unwrap()).unwrap();
+    assert_eq!(
+        zone(&again, car, "front_left").tyre_pressure_kpa,
+        Some(kept)
+    );
+    let said = flats(&step_one_by_one(&mut again, air + 120));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].tick, air, "{said:?}");
+    assert!(matches!(
+        &said[0].kind,
+        EventKind::VehicleTyreFlat { target, zone, wheel }
+            if *target == car && zone == "front_left" && *wheel == 0
+    ));
+    assert_eq!(zone(&again, car, "front_left").tyre_pressure_kpa, Some(0.0));
+    // The same document with a tyre that had no air: flat from the first tick, and nothing
+    // is said: it did not run out in this run.
+    let mut flat_world = World::from_json(&text).unwrap();
+    flat_world
+        .entity_mut(car)
+        .unwrap()
+        .vehicle_mut()
+        .unwrap()
+        .zones[0]
+        .tyre_pressure_kpa = Some(0.0);
+    let mut flat = Sim::new(flat_world).unwrap();
+    assert!(zone(&flat, car, "front_left").flat);
+    let events = step_one_by_one(&mut flat, 240);
+    assert!(flats(&events).is_empty(), "{events:?}");
+}

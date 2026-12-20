@@ -1133,6 +1133,24 @@ pub enum EventKind {
         /// The zone, by its name.
         zone: String,
     },
+    /// The tyre of the zone `zone` of the vehicle `target`, the one of the wheel `wheel`, ran
+    /// out of air ([`crate::vehicle_damage`], *Partial damage*): from this tick it is flat as
+    /// a zone at no health is, until `vehicle.repair` inflates it. Said once, on the tick the
+    /// last of its air went: not again while it stays flat, and again after a repair and a
+    /// new puncture, or when a set gives it air it loses again. A tyre that starts a run with
+    /// no air (a kept world) is not said: it ran out in another run, and one that went flat
+    /// because its zone has no health is said by [`EventKind::VehicleDisabled`], with the air
+    /// it keeps. Nobody does it: there is no `who`, as the round that opened the tyre may have
+    /// landed long before, or in a run that was kept. A trigger waits for it with
+    /// `{"event": "vehicle_tyre_flat", "target"?}`.
+    VehicleTyreFlat {
+        /// The vehicle (`$target`).
+        target: EntityId,
+        /// The zone, by its name.
+        zone: String,
+        /// The wheel whose tyre it is, by its place in the vehicle's wheels.
+        wheel: usize,
+    },
 }
 
 /// What a round did at the armour of a zone of a vehicle.
@@ -1231,6 +1249,7 @@ impl EventKind {
             EventKind::Report { .. } => "report",
             EventKind::VehicleHit { .. } => "vehicle_hit",
             EventKind::VehicleDisabled { .. } => "vehicle_disabled",
+            EventKind::VehicleTyreFlat { .. } => "vehicle_tyre_flat",
         }
     }
 
@@ -1296,6 +1315,8 @@ impl EventKind {
             EventKind::Splash { who, .. } => Some(*who),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
             EventKind::Fracture { .. } | EventKind::LimbLost { .. } => None,
+            // A tyre that ran out of air: nobody's doing.
+            EventKind::VehicleTyreFlat { .. } => None,
         }
     }
 
@@ -1349,9 +1370,9 @@ impl EventKind {
             | EventKind::Surfaced { target, .. }
             | EventKind::Entered { target, .. }
             | EventKind::Exited { target, .. } => Some(*target),
-            EventKind::VehicleHit { target, .. } | EventKind::VehicleDisabled { target, .. } => {
-                Some(*target)
-            }
+            EventKind::VehicleHit { target, .. }
+            | EventKind::VehicleDisabled { target, .. }
+            | EventKind::VehicleTyreFlat { target, .. } => Some(*target),
             EventKind::NavHeld { target, .. } => *target,
             EventKind::Contact { enemy, .. }
             | EventKind::ContactLost { enemy, .. }

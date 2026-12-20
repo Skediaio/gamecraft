@@ -513,3 +513,118 @@ fn a_kept_run_writes_what_the_zones_lost_and_a_new_start_reads_it() {
     assert!(!text.contains("\"fuel_l\""), "{text}");
     assert!(text.contains("\"torque_at_health\"") && text.contains("\"leak_kpa_per_s\""));
 }
+
+#[test]
+fn a_trigger_waits_for_a_tyre_that_runs_out_of_air_and_the_journal_replays() {
+    let mut s = world();
+    // The event is about the vehicle and nobody acts: its trigger has no `who`, and `$who`
+    // has no value in what it does.
+    let refused = s
+        .run(
+            "trigger.add",
+            &json!({"id": "x", "when": {"event": "vehicle_tyre_flat", "who": "Gun"}, "do": []}),
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("unknown field `who`"),
+        "{refused}"
+    );
+    let refused = s
+        .run(
+            "trigger.add",
+            &json!({"id": "bad", "when": {"event": "vehicle_tyre_flat"},
+                     "do": [{"command": "vehicle.repair", "params": {"entity": "$who"}}]}),
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("$who"), "{refused}");
+    // A rule of the world counts them, once each time it happens, and a game master's
+    // trigger mends the tyre the tick it is said.
+    run(&mut s, "var.set", json!({"name": "flats", "value": 0}));
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "flat", "once": false, "when": {"event": "vehicle_tyre_flat", "target": "Truck"},
+                "do": [{"command": "var.set", "params": {"name": "flats", "add": 1}}]}),
+    );
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "mend", "once": false, "when": {"event": "vehicle_tyre_flat"},
+                "do": [{"command": "vehicle.repair", "params": {"entity": "$target",
+                                                                 "zone": "front_left"}}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    step(&mut s, 30);
+    run(
+        &mut s,
+        "sim.fire",
+        json!({"entity": "Pistol", "yaw_deg": 180, "pitch_deg": 0}),
+    );
+    // Tick by tick: the tick the round is booked, the tick the tyre is said, what the
+    // triggers did in it and what the tyre reads in it; then long after.
+    let (mut hit, mut said) = (None, None);
+    let (mut fired, mut mended) = (Vec::new(), Value::Null);
+    let mut all = Vec::new();
+    for _ in 0..760 {
+        let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        for event in &events {
+            match event["event"].as_str().unwrap_or("") {
+                "vehicle_hit" if hit.is_none() => hit = Some(event["tick"].as_u64().unwrap()),
+                "vehicle_tyre_flat" => {
+                    said = Some(event.clone());
+                    fired = answer["fired"].as_array().cloned().unwrap_or_default();
+                    let shown = inspect(&mut s, "Truck");
+                    mended = zone(&shown, "front_left").clone();
+                }
+                _ => {}
+            }
+        }
+        all.extend(events);
+    }
+    let hit = hit.expect("the round reached the tyre");
+    let said = said.expect("a vehicle_tyre_flat");
+    // The closed form: 220 kilopascals at 20 a second is 660 ticks after the leak began,
+    // which is the tick after the round was booked; said once in all that time.
+    assert_eq!(said["tick"], json!(hit + 660), "{said}");
+    assert_eq!(
+        said,
+        json!({"tick": hit + 660, "event": "vehicle_tyre_flat",
+                            "target": run(&mut s, "entity.get", json!({"id": "Truck"}))["id"],
+                            "zone": "front_left", "wheel": 0})
+    );
+    assert_eq!(of(&all, "vehicle_tyre_flat").len(), 1, "{all:?}");
+    // Both triggers ran in that tick, and the tyre reads whole and inflated in it.
+    let ran: Vec<&str> = fired
+        .iter()
+        .filter(|f| f["ok"] == true)
+        .map(|f| f["trigger"].as_str().unwrap())
+        .collect();
+    assert_eq!(ran, ["flat", "mend"], "{fired:?}");
+    assert_eq!(mended["health"], 1000.0);
+    assert_eq!(mended["tyre_pressure_kpa"], 220.0);
+    assert_eq!(mended["flat"], false);
+    let vars = |s: &Session, name: &str| s.current_world().vars[name].clone();
+    assert_eq!(vars(&s, "flats"), gamecraft_world::VarValue::Number(1.0));
+    // Mended, it holds: nothing more is said, and the tyre is whole long after.
+    let whole = inspect(&mut s, "Truck");
+    assert_eq!(zone(&whole, "front_left")["tyre_pressure_kpa"], 220.0);
+    assert_eq!(zone(&whole, "front_left")["flat"], false);
+    // Recorded and replayed to the same hash; the replay says it again: its rule ran
+    // and its game master mended.
+    let journal = s.journal().expect("a journal while playing");
+    let mut replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
+    assert_eq!(
+        vars(&replay.session, "flats"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    let replayed = run(
+        &mut replay.session,
+        "vehicle.inspect",
+        json!({"entity": "Truck"}),
+    );
+    assert_eq!(zone(&replayed, "front_left")["health"], 1000.0);
+    assert_eq!(zone(&replayed, "front_left")["tyre_pressure_kpa"], 220.0);
+}

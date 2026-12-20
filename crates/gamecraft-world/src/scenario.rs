@@ -327,6 +327,15 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// The tyre of a hit zone of a vehicle ran out of air (`docs/design/physics.md`, *Partial
+    /// damage*): from that tick it is flat, until `vehicle.repair` inflates it. Said once, the
+    /// tick the last of its air went: not again while it stays flat. `target` the vehicle; the
+    /// event has no `who`, whoever opened the tyre and however long before.
+    VehicleTyreFlat {
+        /// Only this vehicle, or vehicles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A door finished opening: its panel stands open. `target` is the door (any door when
     /// left out), `who` the character whose `interact` or `door.open` opened it, when a
     /// character did (`docs/design/navigation.md`, *Doors*).
@@ -850,6 +859,7 @@ impl When {
             When::Exited { .. } => "exited",
             When::VehicleHit { .. } => "vehicle_hit",
             When::VehicleDisabled { .. } => "vehicle_disabled",
+            When::VehicleTyreFlat { .. } => "vehicle_tyre_flat",
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
@@ -961,9 +971,9 @@ impl When {
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
     /// An `action`, a `weapon`, a `clip_ended` or a `fall` event is about its character alone.
     pub fn has_target(&self) -> bool {
-        // `limb_lost` is about a character and has nobody acting: the one with a `$target`
-        // and no `$who`.
-        matches!(self, When::LimbLost { .. })
+        // `limb_lost` is about a character and `vehicle_tyre_flat` about a vehicle, and nobody
+        // acts in either: the two with a `$target` and no `$who`.
+        matches!(self, When::LimbLost { .. } | When::VehicleTyreFlat { .. })
             || (self.has_who()
                 && !matches!(
                     self,
@@ -1031,7 +1041,7 @@ impl When {
                     who.validate(ctx, &field("who"))?;
                 }
             }
-            When::LimbLost { target } => {
+            When::LimbLost { target } | When::VehicleTyreFlat { target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

@@ -2568,6 +2568,20 @@ impl Work {
     }
 }
 
+/// A tyre that ran out of air in a step of the vehicles ([`Physics::step_vehicles`]): the
+/// simulation says it once, as a `vehicle_tyre_flat` event, in the tick it happened. Which
+/// tyres had air before the tick and none after it is all it keeps: a tyre that stays flat
+/// is not in it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TyreFlat {
+    /// The vehicle.
+    pub vehicle: EntityId,
+    /// The zone, by its name.
+    pub zone: String,
+    /// The wheel whose tyre it is, by its place in the vehicle's wheels.
+    pub wheel: usize,
+}
+
 /// A rigid-body world: the library's sets behind entity ids.
 pub struct Physics {
     world: PhysicsWorld,
@@ -2601,6 +2615,10 @@ pub struct Physics {
     /// the entity's vehicle, not to its body: it outlives a body made again and goes when the
     /// component does.
     damage: BTreeMap<EntityId, VehicleDamage>,
+    /// The tyres that ran out of air in the last step of the vehicles, in the order the
+    /// vehicles were stepped and their zones come ([`Physics::take_flat_tyres`]): handed out
+    /// with the step, so each is said once.
+    flat_tyres: Vec<TyreFlat>,
     /// The vehicles that stood on all their wheels before this tick's step and were still
     /// when it ended: where each body was, to be put back exactly by the wheel step of the
     /// tick ([`REST_SPEED_MPS`]).
@@ -2718,6 +2736,7 @@ impl Clone for Physics {
             vehicles: self.vehicles.clone(),
             parked: self.parked.clone(),
             damage: self.damage.clone(),
+            flat_tyres: Vec::new(),
             held: Vec::new(),
             dynamic: self.dynamic,
             work: self.work,
@@ -2747,6 +2766,7 @@ impl Physics {
             vehicles: BTreeMap::new(),
             parked: BTreeMap::new(),
             damage: BTreeMap::new(),
+            flat_tyres: Vec::new(),
             held: Vec::new(),
             dynamic: 0,
             work: Work::ZERO,
@@ -3822,6 +3842,8 @@ impl Physics {
         let gravity_xyz = [gravity.x, gravity.y, gravity.z];
         let ids: Vec<EntityId> = self.vehicles.keys().copied().collect();
         let mut gone: Vec<EntityId> = Vec::new();
+        // The tyres that ran out of air over this tick ([`Physics::take_flat_tyres`]).
+        let mut ran_out: Vec<TyreFlat> = Vec::new();
         for id in ids {
             // A chassis that is not there gets nothing this tick and goes; the simulation
             // takes such a body out, and the next take-over the vehicle. One that is not
@@ -3849,7 +3871,8 @@ impl Physics {
             // What hurt zones do ([`crate::vehicle_damage`]): the tanks that leak lose their
             // litres over the tick and a punctured tyre its air, an engine at no health or an
             // empty one gives no torque and a hurt one the share of it its curve leaves it,
-            // and a wheel at no health or with no air is flat. Nothing of it where the vehicle
+            // and a wheel at no health or with no air is flat. A tyre that had air before the
+            // tick and none after it ran out in it: said once. Nothing of it where the vehicle
             // has no zones.
             let (runs, power, flats, pressures) = {
                 let Some(vehicle) = self.vehicles.get(&id) else {
@@ -3858,7 +3881,22 @@ impl Physics {
                 let count = vehicle.spec.wheels.len();
                 match self.damage.get_mut(&id) {
                     Some(damage) if !vehicle.spec.zones.is_empty() => {
+                        let with_air: Vec<usize> = (0..vehicle.spec.zones.len())
+                            .filter(|&zone| damage.has_air(zone) == Some(true))
+                            .collect();
                         damage.step(&vehicle.spec.zones, dt);
+                        for zone in with_air {
+                            if damage.has_air(zone) == Some(false)
+                                && let Some(card) = vehicle.spec.zones.get(zone)
+                                && let Some(wheel) = card.wheel
+                            {
+                                ran_out.push(TyreFlat {
+                                    vehicle: id,
+                                    zone: card.name.clone(),
+                                    wheel,
+                                });
+                            }
+                        }
                         let flats: Vec<bool> = (0..count)
                             .map(|wheel| damage.flat(&vehicle.spec.zones, wheel))
                             .collect();
@@ -4203,6 +4241,16 @@ impl Physics {
         for id in gone {
             self.vehicles.remove(&id);
         }
+        self.flat_tyres.extend(ran_out);
+    }
+
+    /// The tyres that ran out of air in the last step of the vehicles, in the order the
+    /// vehicles were stepped and their zones come, and hands them over: the simulation says
+    /// each once, as a `vehicle_tyre_flat` event ([`Physics::step_vehicles`]). A step of no
+    /// vehicles says none, and a copy of the physics says none of what its original had not
+    /// handed out.
+    pub fn take_flat_tyres(&mut self) -> Vec<TyreFlat> {
+        std::mem::take(&mut self.flat_tyres)
     }
 
     /// The dynamic body of entity `id`: its pose (the entity's), its velocity and whether it

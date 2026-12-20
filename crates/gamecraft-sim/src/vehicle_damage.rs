@@ -28,7 +28,9 @@
 //!   weakest of its engine zones sets it), and the tyre of a zone below its `puncture_below`
 //!   share of health loses `leak_kpa_per_s` of air a second, its spring following, until at no
 //!   air it is flat as a zone at no health is ([`VehicleDamage::step`],
-//!   [`VehicleDamage::engine_power`]).
+//!   [`VehicleDamage::engine_power`]). The tick the last of its air goes is said once, as a
+//!   `vehicle_tyre_flat` event ([`crate::physics::Physics::step_vehicles`], which sees the
+//!   tyre go from air to none over a tick; [`VehicleDamage::has_air`]).
 //!   What a run leaves of the zones is written into the document when a session keeps it, and
 //!   read back from it ([`VehicleDamage::document`]).
 //!
@@ -276,10 +278,17 @@ impl VehicleDamage {
         self.health.get(zone).is_some_and(|health| *health <= 0.0)
     }
 
+    /// Whether the tyre of the zone `zone` has air left: `Some(true)` or `Some(false)` for a
+    /// tyre that can puncture, `None` where it cannot or there is no such zone. A tyre that
+    /// had air before a tick and none after it ran out in that tick ([`Self::step`]): said
+    /// once, as `vehicle_tyre_flat`.
+    pub fn has_air(&self, zone: usize) -> Option<bool> {
+        self.pressure_kpa(zone).map(|pressure| pressure > 0.0)
+    }
+
     /// Whether the tyre of the zone `zone` has no air left: a punctured tyre at 0 kilopascals.
     fn out_of_air(&self, zone: usize) -> bool {
-        self.pressure_kpa(zone)
-            .is_some_and(|pressure| pressure <= 0.0)
+        self.has_air(zone) == Some(false)
     }
 
     /// Whether the wheel `wheel` has a flat tyre: a zone of that wheel at no health, or a
