@@ -3,6 +3,7 @@
 //! from it.
 
 use crate::soil::{Amount, Footprint, Soil, SoilEntry, SoilLayer, SoilSample};
+use crate::{Component, EntityDraft, EntityId, MassNotes, SoilLoad};
 use crate::{Terrain, TerrainLayer, TerrainSource, World, WorldError, limits};
 
 fn layer(name: &str, color: [f64; 3]) -> TerrainLayer {
@@ -546,4 +547,68 @@ fn a_change_past_the_cap_is_refused_and_names_it() {
         "{}",
         taken.samples
     );
+}
+
+fn loaded(world: &mut World, name: &str, load: SoilLoad) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            components: vec![Component::Load(load)],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_load_is_a_component_that_weighs_what_it_says_or_what_its_soil_makes_it() {
+    let mut world = field_world();
+    let id = loaded(&mut world, "wagon", SoilLoad::new(2.5, "sand", None));
+    assert_eq!(
+        world.carried_mass_kg(id, &mut MassNotes::default()),
+        2.5 * 1600.0
+    );
+    let heavy = loaded(
+        &mut world,
+        "barrow",
+        SoilLoad::new(0.5, "earth", Some(900.0)),
+    );
+    assert_eq!(
+        world.carried_mass_kg(heavy, &mut MassNotes::default()),
+        900.0
+    );
+    let text = world.to_json().unwrap();
+    assert!(text.contains("\"type\": \"load\""), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(
+        back.entity(id).unwrap().load(),
+        Some(&SoilLoad::new(2.5, "sand", None))
+    );
+    // The fields are checked, and the soil must be known.
+    let mut bad = field_world();
+    loaded(&mut bad, "a", SoilLoad::new(0.0, "sand", None));
+    let error = bad.validate().unwrap_err();
+    assert!(invalid(&error, "load.volume_m3"), "{error}");
+    let mut bad = field_world();
+    loaded(&mut bad, "a", SoilLoad::new(1.0, "snad", None));
+    let error = bad.validate().unwrap_err();
+    assert!(invalid(&error, "components.load.soil"), "{error}");
+    assert!(error.to_string().contains("sand"), "{error}");
+    let mut bad = field_world();
+    loaded(&mut bad, "a", SoilLoad::new(1.0, "wet sand!", None));
+    let error = bad.validate().unwrap_err();
+    assert!(invalid(&error, "load.soil"), "{error}");
+    // A world's soil is known.
+    let mut own = field_world();
+    own.soils.insert(
+        "ballast".to_owned(),
+        SoilEntry {
+            density_kg_m3: Some(1800.0),
+            repose_deg: Some(30.0),
+            cut_resistance_mpa: Some(6.0),
+            ..SoilEntry::default()
+        },
+    );
+    let id = loaded(&mut own, "hopper", SoilLoad::new(1.0, "ballast", None));
+    assert!(own.validate().is_ok());
+    assert_eq!(own.carried_mass_kg(id, &mut MassNotes::default()), 1800.0);
 }

@@ -8,8 +8,8 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
     Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink,
-    Plant, Plates, Road, Scale, Shape, ShapeCollider, Sprite, Task, Team, TileMap, Vehicle, Water,
-    Weapons, Worker, WorldError, Zone,
+    Plant, Plates, Road, Scale, Shape, ShapeCollider, SoilLoad, Sprite, Task, Team, TileMap,
+    Vehicle, Water, Weapons, Worker, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -756,6 +756,22 @@ impl Entity {
     pub fn tile_map_mut(&mut self) -> Option<&mut TileMap> {
         self.components.iter_mut().find_map(|c| match c {
             Component::TileMap(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The load of soil the entity carries, if any ([`crate::load`]).
+    pub fn load(&self) -> Option<&SoilLoad> {
+        self.components.iter().find_map(|c| match c {
+            Component::Load(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The load of soil the entity carries, if any, to change.
+    pub fn load_mut(&mut self) -> Option<&mut SoilLoad> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Load(l) => Some(l),
             _ => None,
         })
     }

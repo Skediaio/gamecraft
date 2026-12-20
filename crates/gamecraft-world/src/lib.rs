@@ -148,6 +148,7 @@ pub mod jump;
 pub mod junction;
 pub mod layers;
 pub mod limits;
+mod load;
 pub mod marking;
 mod material;
 pub mod mixer;
@@ -300,6 +301,7 @@ pub use layers::{
     MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
+pub use load::SoilLoad;
 pub use marking::{
     DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,

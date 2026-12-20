@@ -2735,6 +2735,16 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1, 1], "tiles": [-1, -1]}),
         example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest", "visible": false}),
     },
+    Kind {
+        kind: "load",
+        summary: "A load of soil the entity carries (`design/soil.md`): how much, of which soil, \
+                  and what it weighs. soil.take with `into` fills it and soil.put with `from` \
+                  empties it; a load that holds nothing is removed. A rigid body weighs its load, \
+                  and what a character carries counts it. On any entity.",
+        fields: LOAD_FIELDS,
+        minimal: || json!({"type": "load", "volume_m3": 1, "soil": "earth"}),
+        example: || json!({"type": "load", "volume_m3": 2.5, "soil": "sand", "mass_kg": 4000.0}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -3250,6 +3260,30 @@ const SPRITE_FIELDS: &[Field] = &[
         None,
         "Whether the sprite is drawn. Default true; false draws nothing (what entity.set with \
          `visible` changes). Written only when it is false.",
+    ),
+];
+
+const LOAD_FIELDS: &[Field] = &[
+    field(
+        "volume_m3",
+        "number",
+        Some("m3"),
+        "Required. How much loose soil the entity holds, above 0 and at most 1e6. A load that \
+         holds nothing has no component.",
+    ),
+    field(
+        "soil",
+        "string",
+        None,
+        "Required. The soil, by name: one of earth, topsoil, sand, gravel, clay, snow, or a name \
+         the world's `soils` table adds (soil.define).",
+    ),
+    field(
+        "mass_kg",
+        "number",
+        Some("kg"),
+        "What it weighs, above 0. Left out: the soil's density_kg_m3 times volume_m3. A load \
+         soil.take filled keeps the mass of what it took, a mix.",
     ),
 ];
 

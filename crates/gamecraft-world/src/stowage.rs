@@ -279,6 +279,12 @@ impl World {
                 total += mounted;
             }
         }
+        // A load of soil weighs what it says, or what its soil's density makes it
+        // (`crate::load`); added only when there is one.
+        if let Some(load) = e.load() {
+            let density = self.soil(&load.soil).map_or(0.0, |soil| soil.density_kg_m3);
+            total += load.weighs_kg(density);
+        }
         if depth < WALK_CAP
             && let Some(container) = e.container()
         {

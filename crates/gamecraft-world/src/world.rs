@@ -2947,6 +2947,20 @@ impl World {
         if let Some(effect) = entity.effect() {
             self.check_effect_as(ectx, "effect", crate::effect::Place::Component, effect)?;
         }
+        if let Some(load) = entity.load()
+            && !self.knows_soil(&load.soil)
+        {
+            return Err(ectx.invalid(
+                "components.load.soil",
+                &load.soil,
+                format!(
+                    "it must name a soil the world knows: one of {} or an entry of the \
+                     world's soils{}",
+                    crate::soil::Soil::NAMES.join(", "),
+                    crate::soil::known_list(&self.soils)
+                ),
+            ));
+        }
         if let Some(sprite) = entity.sprite() {
             let sheet = self.sheet_of(ectx, "sprite.sheet", &sprite.sheet)?;
             if sprite.frame >= sheet.frames() {

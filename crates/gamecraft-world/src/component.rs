@@ -20,6 +20,7 @@ use crate::limits::{
     MAX_DROP_MAX_M, MAX_DROP_MIN_M, MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS,
     MAX_TEXT_CHARS, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
 };
+use crate::load::SoilLoad;
 use crate::material::MadeOf;
 use crate::model::Model;
 use crate::nav_link::NavLink;
@@ -133,11 +134,14 @@ pub enum Component {
     /// are named.
     #[serde(rename = "tilemap")]
     TileMap(TileMap),
+    /// A load of soil the entity carries: how much, of which soil, and what it weighs
+    /// (`load.rs`, `docs/design/soil.md`). Filled by `soil.take` and emptied by `soil.put`.
+    Load(SoilLoad),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 38] = [
+    pub const KINDS: [&'static str; 39] = [
         "shape",
         "plant",
         "character",
@@ -176,14 +180,15 @@ impl Component {
         "worker",
         "sprite",
         "tilemap",
+        "load",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite` or
-    /// `tilemap`),
+    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
+    /// `tilemap` or `load`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -225,6 +230,7 @@ impl Component {
             Component::Worker(_) => "worker",
             Component::Sprite(_) => "sprite",
             Component::TileMap(_) => "tilemap",
+            Component::Load(_) => "load",
         }
     }
 
@@ -269,6 +275,7 @@ impl Component {
             Component::Worker(w) => w.validate(ctx),
             Component::Sprite(s) => s.validate(ctx),
             Component::TileMap(t) => t.validate(ctx),
+            Component::Load(l) => l.validate(ctx),
         }
     }
 }

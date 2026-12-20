@@ -864,7 +864,7 @@ fn nodes_in(
 }
 
 /// The names in `known` the world's table adds to the engine's, as a sentence.
-fn known_list(known: &BTreeMap<String, SoilEntry>) -> String {
+pub(crate) fn known_list(known: &BTreeMap<String, SoilEntry>) -> String {
     let own: Vec<&str> = known
         .iter()
         .filter(|(name, _)| Soil::named(name).is_none())
