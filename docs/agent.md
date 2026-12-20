@@ -891,12 +891,19 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a light), `weapon` (a character switched the slot in its hands; `from` and `to` filter by
   the slots' names), `fall` (a landing after a fall cost a character health, on the ground or
   in water deep enough to swim in: `$who` is the character, and the event says the speed and
-  the damage; `design/falls.md`) and `splash` (something met the surface of water:
+  the damage; `design/falls.md`), `splash` (something met the surface of water:
   `max_speed_mps` 50 waits for a body that falls in and not for a round; the splash is a sound
-  too in a world with `sound` settings: `design/sound.md`, *The splash*); `who` and `target`
-  filter by entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
+  too in a world with `sound` settings: `design/sound.md`, *The splash*), and `plant_felled`,
+  `trunk_landed` and `entity_broken` (a plant was cut down and its trunk is going to fall, the
+  trunk came to rest, an entity broke into pieces: `design/physics.md`, *Felling and breaking*);
+  `who` and `target`
+  filter by entity or `"tag:<tag>"` (never a tag for what broke: it is gone when the event
+  comes). "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
-  that sets the objective done.
+  that sets the objective done. "When the three oaks on the plot are down": the same two
+  triggers on `{"event": "plant_felled", "target": "tag:oak"}`; a trigger on `{"event":
+  "trunk_landed", "target": "tag:oak"}` that sets a variable waits for a trunk to lie still
+  before a machine is sent in.
 
 ## A running window: the bridge
 

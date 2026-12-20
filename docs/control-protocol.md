@@ -430,8 +430,14 @@ declares turned on or off for a character; `on` true or false picks the turn;
 `{"event": "weapon_switched", "who", "from_slot", "to_slot", "item"}` (a character's weapon switch by `weapon_slot`, `weapon_switch` or `weapon_previous` ended: the slots by name, `from_slot` null from empty hands, `item` the weapon now in its hands), `{"event": "reloaded", "who", "weapon", "magazine", "from": {"container", "slot"}}` (a reload ended: the magazine now in the weapon's well and the slot it came from), `{"event": "emptied", "who", "weapon"}` (the last round of the held weapon, chamber included, was fired; the reload that takes the next magazine begins), or
 `{"event": "weapon", "who"?, "from"?, "to"?}` (a character switched the `weapons` it carries:
 `who` is the character, and `from` and `to` keep only the switches out of and into the slots
-of those names; `design/held-weapon.md`, *Carried in slots*)}` (`zone`,
-`target` and `who` are entity ids or names, or `"tag:<tag>"`); `if`
+of those names; `design/held-weapon.md`, *Carried in slots*)}`, `{"event": "plant_felled",
+"target"?, "who"?}` (a plant was cut down: `target` the plant, `who` the character that cut it),
+`{"event": "trunk_landed", "target"?}` (the trunk of the felled plant `target` came to rest:
+nobody acts in it, and there is no `$who`) and `{"event": "entity_broken", "target"?, "who"?}`
+(an entity broke: `target` what broke, by its id or by the name the event keeps, since the
+entity is gone when the event comes; `who` the character that broke it; since 2026-12-20:
+`design/physics.md`, *Felling and breaking*)}` (`zone`,
+`target` and `who` are entity ids or names, or `"tag:<tag>"`, but never a tag for what broke); `if`
 is `{"var", "op": "==" | "!=" | "<" | "<=" | ">" | ">=", "value"}`, `{"objective", "status"}`,
 `{"all": [...]}`, `{"any": [...]}` or `{"expr": "..."}`, the text of an expression that gives
 `true` or `false`; `do` is `[{"command", "params"?}]`, and where a parameter of a command
