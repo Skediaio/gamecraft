@@ -296,34 +296,45 @@ fn the_state_of_a_cell_follows_its_wetness_its_water_and_its_ground() {
 #[test]
 fn a_wet_cell_costs_a_tyre_grip_and_weakens_the_ground() {
     let mud = Surface::named("mud").unwrap();
-    // No water standing: the surface under rain, to the bit.
-    assert_eq!(mud.in_runoff(0.4, 0.0, 0.0), mud.wet(0.4));
+    // No water standing: the wet surface's grip and rolling resistance, to the bit, and a
+    // cell's soak weakens its soft ground (a fifth at 0.4); nothing at all: the surface itself.
+    let damp = mud.in_runoff(0.4, 0.0, 0.0);
+    assert_eq!(damp.friction, mud.wet(0.4).friction);
+    assert_eq!(damp.rolling_resistance, mud.wet(0.4).rolling_resistance);
+    assert!((damp.soft.unwrap().k_phi_pa - SoftGround::MUD.k_phi_pa * 0.8).abs() < 1e-9);
     assert_eq!(mud.in_runoff(0.0, 0.0, 0.0), mud);
     // Soaked mud under 5 cm of water: the rain's loss, a quarter more for the water, and
-    // the rolling resistance of a rut plus what the water adds.
+    // the rolling resistance of a rut plus what the water adds beyond the film a cell holds
+    // (4.8 cm of the 5 cm: the film is the ground being wet, not a puddle).
     let soaked = mud.in_runoff(1.0, 0.0, 0.05);
     assert!(
         (soaked.friction - 0.6 * 0.7 * 0.75).abs() < 1e-12,
         "{}",
         soaked.friction
     );
-    assert_eq!(soaked.rolling_resistance, Some(0.02 + 0.01));
+    assert!((soaked.rolling_resistance.unwrap() - (0.02 + 0.02 * 0.48)).abs() < 1e-12);
+    // The film itself, and less: the wet ground's surface, to the bit, whatever soaks it.
+    let asphalt = Surface::named("asphalt").unwrap();
+    assert_eq!(
+        asphalt.in_runoff(0.0, 0.6, crate::limits::RUNOFF_FILM_M),
+        asphalt.wet(0.6)
+    );
+    assert_eq!(asphalt.in_runoff(0.3, 0.0, 0.001), asphalt.wet(0.3));
+    assert_eq!(asphalt.in_runoff(0.0, 0.0, 0.002), asphalt);
     let soft = soaked.soft.unwrap();
     assert!((soft.k_phi_pa - SoftGround::MUD.k_phi_pa * 0.5).abs() < 1e-9);
     assert!((soft.k_c_pa - SoftGround::MUD.k_c_pa * 0.5).abs() < 1e-9);
     assert!((soft.cohesion_pa - SoftGround::MUD.cohesion_pa * 0.5).abs() < 1e-9);
     assert_eq!(soft.n, SoftGround::MUD.n);
     assert_eq!(soft.friction_angle_deg, SoftGround::MUD.friction_angle_deg);
-    // Half a centimetre: a quarter of the standing loss.
-    let damp = Surface::named("asphalt")
-        .unwrap()
-        .in_runoff(0.0, 0.0, 0.005);
+    // Half a centimetre: 3 mm beyond the film, three twentieths of the standing loss.
+    let damp = asphalt.in_runoff(0.0, 0.0, 0.005);
     assert!(
-        (damp.friction - (1.0 - 0.25 * 0.25)).abs() < 1e-12,
+        (damp.friction - (1.0 - 0.25 * 0.15)).abs() < 1e-12,
         "{}",
         damp.friction
     );
-    assert_eq!(damp.rolling_resistance, Some(0.012 + 0.02 * 0.05));
+    assert!((damp.rolling_resistance.unwrap() - (0.012 + 0.02 * 0.03)).abs() < 1e-12);
     // A surface that names no rolling resistance keeps the vehicle's own; firm ground stays
     // firm; a wetness out of range is clamped.
     let bare = Surface::grip(1.0).in_runoff(7.0, 0.0, 0.3);

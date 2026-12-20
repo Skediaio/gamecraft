@@ -505,6 +505,14 @@ fn world_of(material: &str) -> gamecraft_world::World {
 fn locked_stop(material: &str, rain: f64, speed_mps: f64) -> (f64, Option<String>, f64, f64) {
     let mut world = world_of(material);
     world.environment.rain = rain;
+    // The rain wets the ground here; it does not pond: the water layer's own rain is all but
+    // turned off, so a stop reads the wetness's share of the grip alone, whatever a long
+    // stop's standing water would cost (since 2026-12-20 the rain also ponds where the ground
+    // cannot take it: `runoff.rs` has the standing water's share).
+    world.runoff = Some(gamecraft_world::Runoff {
+        rain_m_per_s: Some(1.0e-12),
+        ..gamecraft_world::Runoff::default()
+    });
     let car = car(&mut world, [0.0, REST_M + RADIUS_M, 100.0], 0.0, 40_000.0);
     let mut sim = Sim::new(world).unwrap();
     sim.step(1);

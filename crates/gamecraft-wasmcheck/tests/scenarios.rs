@@ -3893,39 +3893,43 @@ const SURFACE_DRIES_HASHES: usize = 32;
 /// roll or to pitch where it did not, and the two struts of an axle shared their load
 /// wrongly: `gamecraft-sim`'s `tests/it/limit_circle.rs`); only the pin of tick 0 is that of
 /// before.
+/// Re-pinned 2026-12-20 with the water layer (`design/run-water.md`): the shower's water
+/// stands in the layer's cells from the tick the rain comes on and is in the hash while it
+/// does, so the pins move from the fourth on; the tyre's grip is the wetness's alone within
+/// the film a cell holds, so the stops are as before.
 const SURFACE_DRIES_PINS: [&str; SURFACE_DRIES_HASHES] = [
     "a0d23bc2e3d98126",
     "a142627327c0acb8",
     "08abaff13ed73563",
     "00cce3d3ec9c5429",
-    "9eee56881610110c",
-    "d43ed96842db5dc6",
-    "af8e408114667b0d",
-    "e844253bb0191acd",
-    "cb6d83a24fb36207",
-    "bb9872fee2d8a9f5",
-    "ab06d5d441892edb",
-    "693b546e2b9c55f5",
-    "a05231c2f27d9ef7",
-    "02f6ea93016cff94",
-    "33192d4440fb25f0",
-    "54d373acf266b510",
-    "39ca5a1d8879700c",
-    "62ca1262ec89e063",
-    "0814e02a7d1bc989",
-    "6e6da8558ab9c88a",
-    "d3d1767f436c41b3",
-    "f35a3474f92014c7",
-    "eaba44d4e7a4a6cb",
-    "b50ef3ebecc24862",
-    "01c5ef7958c43af3",
-    "d1e13f7998d3062e",
-    "07122b377c0069be",
-    "d0451066ebfe7ba7",
-    "29146963843c4457",
-    "fdc0abf1f216c55a",
-    "5720de790f2ee400",
-    "130c923725fb5955",
+    "5b2976efa8f2759a",
+    "69a138f6776123a4",
+    "0f958bc7f473d417",
+    "5388beb63fcd3571",
+    "d5e38d3708706db7",
+    "3a1ea2a598136356",
+    "a0f2f640cae1c343",
+    "0aeef225d06dde97",
+    "eb5ef102005de24c",
+    "f6ca7c23fbc663cd",
+    "7a2a4d4591dfbd41",
+    "370973fb87d112a1",
+    "93388f98161249b5",
+    "d1f5a65899309fda",
+    "5b0eede239ccbcf8",
+    "622eedadf838e8e3",
+    "d33c9e3488f66d76",
+    "704e881446775396",
+    "8d0b9907381a7964",
+    "4cd4e4b6ae929bdb",
+    "98d2ce23d997e4b5",
+    "184fdb32ac92f44c",
+    "c7663144aa27219c",
+    "c44e6c969be8233d",
+    "5a87ec62649f83cf",
+    "a23cfa1f42f9b853",
+    "260edb4fa3f35166",
+    "95150470e4959a24",
 ];
 
 /// The surface-dries scene (`surface-dries`, `docs/design/vehicle-dynamics.md`, *Step 2*): the
@@ -4002,20 +4006,19 @@ fn the_surface_dries_scene_hashes_are_pinned_and_a_tyre_reads_the_wetness() {
     // Re-pinned 2026-12-10 with the hashes, the struts now stepped after the grip: 1.639 m,
     // 1.932 m, 1.529 m and 1.387 m, each three or four millimetres shorter; the soaked stop
     // is 1.393 times the dry one (1.391 before), still furthest, the dry one still least.
-    // Re-pinned 2026-12-20 with the water layer (design/run-water.md): the shower ponds on
-    // the asphalt from the tick the rain comes on, so the hash moves from tick 120 on, the
-    // grip while it wets is 0.850 and soaked 0.699 (a tenth of a millimetre of water costs
-    // a thousandth), and the stops are 1.640 m, 1.935 m, 1.529 m and 1.387 m: the soaked
-    // stop 1.394 times the dry one, still furthest, the dry one still least.
+    // Re-pinned 2026-12-20 with the water layer (design/run-water.md): its hashes, the
+    // shower's water standing in the layer's cells and in the hash from the tick the rain
+    // comes on; the readings are those of 2026-12-10 again, to the digit: within the film a
+    // cell holds the tyre's grip is the wetness's alone, so the car stops as it did.
     assert_eq!(
         &got[SURFACE_DRIES_HASHES..],
         [
             "200",
             "200 | absent | 500 | absent",
-            "850",
-            "1640",
-            "699",
-            "1935",
+            "851",
+            "1639",
+            "700",
+            "1932",
             "895",
             "1529",
             "1000",

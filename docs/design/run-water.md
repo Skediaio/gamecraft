@@ -235,10 +235,14 @@ soft ground. `query.water_depth` says which.
 A **tyre** on the terrain reads the cell under its wheel (`gamecraft-sim`, `physics.rs`):
 
 - **Friction** is the surface's own, times `1 - 0.3 * wetness` as under rain
-  ([`Surface::wet`]), and water standing on the cell takes more: times
-  `1 - STANDING_GRIP_LOSS * min(1, depth / STANDING_GRIP_DEPTH_M)`, a quarter of the grip under
-  2 cm of water. Rolling resistance grows by `STANDING_ROLLING * min(1, depth /
-  STANDING_ROLLING_DEPTH_M)`: 0.02 through 10 cm of water.
+  ([`Surface::wet`]), and water standing on the cell over the film a cell holds
+  ([`RUNOFF_FILM_M`], 2 mm) takes more: times `1 - STANDING_GRIP_LOSS * min(1, standing /
+  STANDING_GRIP_DEPTH_M)`, a quarter of the grip under 2 cm beyond the film. Rolling resistance
+  grows by `STANDING_ROLLING * min(1, standing / STANDING_ROLLING_DEPTH_M)`: 0.02 through 10 cm
+  beyond it. In no more than the film the tyre keeps the wet ground's grip to the bit: the film
+  is the ground being wet under a shower (a hundred seconds of the default rain on asphalt),
+  not a puddle, and the oracles of the wetness (`tyre_grip`, `surface-dries`) stay exact under
+  a shower shorter than that.
 - **Soft ground** (`soft`, Bekker's and Mohr-Coulomb's numbers of `vehicle-dynamics.md`, *Step
   4*) is weakened by the cell's wetness: `k_c`, `k_phi` and the cohesion times
   `1 - SOIL_SOFTENING * wetness`, half as strong soaked. A wet clay lets a wheel in deeper and

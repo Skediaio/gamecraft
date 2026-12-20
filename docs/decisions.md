@@ -54,18 +54,20 @@ the scene `run-water`.
   2 cm store and a loam at 0.00001 the ground dried faster than a puddle soaked it, and no
   soil ever read wet.
 - **Only a cell's soak softens the ground.** The rain's own wetting costs a tyre its quarter
-  (as since 2026-12-09) and changes how nothing sinks, to the bit; standing water costs a
-  quarter of the grip from 2 cm and adds 0.02 of rolling resistance from 10 cm; a cell's soak
-  weakens Bekker's and Mohr-Coulomb's numbers by half at soaked. So a world without a source
-  or a pour drives as before *until its rain ponds*: on loam only a heavy rain on soaked
-  ground, on mud most rains, on asphalt any.
-- **The `surface-dries` scene re-pinned.** The shower of that scene ponds on its asphalt from
-  the tick the rain comes on: its hashes move from tick 120 on, its soaked grip is 0.699
-  (a tenth of a millimetre of standing water) and its stops move a few millimetres; the
-  scene's promise takes the thousandth the rain costs. The other 101 scenarios and the
-  example playthroughs hash as before. Chosen over keeping the pins by a threshold below which
-  water costs no grip: a tyre in a tenth of a millimetre of water does lose a thousandth, and
-  a pin that hides the feature would prove nothing.
+  (as since 2026-12-09) and changes how nothing sinks, to the bit; a cell's soak weakens
+  Bekker's and Mohr-Coulomb's numbers by half at soaked. So a world without a source or a
+  pour drives as before, to the bit, until its rain ponds.
+- **The film a cell holds is the ground being wet, not a puddle.** The layer keeps up to 2 mm
+  in a cell without flowing it (`RUNOFF_FILM_M`); water costs a tyre grip (a quarter from 2 cm
+  beyond the film) and rolling resistance only beyond that. A first build took grip from the
+  first tenth of a millimetre: a shower of five seconds made `tyre_grip`'s closed form
+  (0.7, to `1e-12`) read 0.69958. Chosen over isolating those tests from the layer: the film
+  is the layer's own residual, a tyre in it is on wet ground, and a shower shorter than a
+  hundred seconds on asphalt (the default rain) leaves a wet road, as it did before.
+- **The `surface-dries` scene re-pinned.** The shower of that scene is rain on its asphalt:
+  from the tick the rain comes on the layer holds it, so its hashes move from tick 120 on
+  (the cells' volumes are in the hash); its grip and its stops are as before, within the
+  film. The other 101 scenarios and the example playthroughs hash as before.
 
 ### 2026-12-20: A text field of a menu keeps its value in the session, and a button reads it as a bind
 

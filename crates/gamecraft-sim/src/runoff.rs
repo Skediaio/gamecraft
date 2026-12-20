@@ -69,8 +69,9 @@ pub const RUNOFF_STEP_DT: f64 = DT * RUNOFF_STEP_TICKS as f64;
 /// size of the terrain.
 pub const RAIN_VISITS_PER_STEP: usize = 256;
 /// A cell less deep than this, metres, does not flow: a film is held by the ground, and only
-/// soaks or dries.
-pub const FILM_M: f64 = 0.002;
+/// soaks or dries ([`gamecraft_world::limits::RUNOFF_FILM_M`], the depth from which water
+/// costs a tyre grip).
+pub const FILM_M: f64 = gamecraft_world::limits::RUNOFF_FILM_M;
 /// How much faster a dry soil takes water than a soaked one: the rate is
 /// `soak_mps * (1 + SUCTION_GAIN * (1 - wetness))`.
 pub const SUCTION_GAIN: f64 = 1.0;

@@ -378,6 +378,12 @@ pub const RUNOFF_SOIL_STORE_MAX_M: f64 = 1.0;
 pub const RUNOFF_SOURCE_RATE_MAX_M3_PER_S: f64 = 100.0;
 /// Most water one `water.pour` puts on the ground, cubic metres.
 pub const RUNOFF_POUR_MAX_M3: f64 = 1.0e6;
+
+/// The film of water a cell of the water layer holds, metres: below it water does not flow,
+/// it only soaks or dries. It is the ground being wet rather than a puddle: a tyre in no more
+/// of it keeps the wet ground's grip, to the bit, and gains no rolling resistance
+/// (`Surface::in_runoff`; `docs/design/run-water.md`, *Grip and footing*).
+pub const RUNOFF_FILM_M: f64 = 0.002;
 /// Fastest a surface takes water once soaked (`soak_mps`), metres a second: clean gravel.
 pub const SURFACE_SOAK_MAX_MPS: f64 = 1.0e-2;
 /// Smallest Manning's roughness a surface names (`manning_n`): smoother than glass.
