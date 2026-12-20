@@ -4066,6 +4066,13 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert_eq!(got[10], "", "{got:?}");
 }
 
+/// The felling and breaking scene's events, each `tick event`, in order (since 2026-12-20):
+/// the cut on the tick of `plant.fell`, the trunk at rest on the tick the physics puts it to
+/// sleep, the breaking on the tick of `entity.break`. The landing moves only when the Rapier
+/// version moves (the root `Cargo.toml`) or when the trunk's fall or settling changes on
+/// purpose: re-pin it then, natively and in CI's `wasm-hash` job, with its reason.
+const FELLING_EVENTS: &str = "0 plant_felled | 185 trunk_landed | 720 entity_broken";
+
 /// The felling and breaking scene's checkpoints: tick 0, every 60 ticks to the break at tick
 /// 720, the tick after `entity.break`, then every 60 ticks to tick 1500. They move only when
 /// the Rapier version moves (the root `Cargo.toml`) or when felling, breaking, the tick or the
@@ -4115,7 +4122,8 @@ fn the_felling_scene_hashes_are_pinned_the_trunk_fell_and_the_boulder_broke() {
             "pieces",
             "their volume added up, thousandths of a cubic metre",
             "pieces lying still at the end",
-            "problems"
+            "problems",
+            "the felling events, each `tick event`, in order"
         ],
         "{labels:?}"
     );
@@ -4144,4 +4152,18 @@ fn the_felling_scene_hashes_are_pinned_the_trunk_fell_and_the_boulder_broke() {
     assert_eq!(o.hashes[33].1, "1200", "{:?}", o.hashes[33]);
     assert_eq!(o.hashes[34].1, "8", "{:?}", o.hashes[34]);
     assert_eq!(o.hashes[35].1, "", "{:?}", o.hashes[35]);
+    // The cut, the landing and the breaking, each once, in order; the trunk at rest after the
+    // ticks it hung and before the break at tick 720.
+    assert_eq!(o.hashes[36].1, FELLING_EVENTS, "the felling events moved");
+    let landed: i64 = o.hashes[36]
+        .1
+        .split(" | ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap();
+    assert!(
+        landed > hung && landed < 720,
+        "landed at {landed}, hung {hung}"
+    );
 }

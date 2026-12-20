@@ -15854,8 +15854,10 @@ struct Fall {
 /// played to [`FELLING_TICKS`], the hash every 60 ticks and after the break. At the end, in
 /// thousandths: the ticks the trunk hung, its widest lean, how far its top lies from its stump
 /// and above the ground, the pieces (how many, their volume added up, how many lie still) and
-/// the problems. So the fall about the stump's edge, the release and the settling, and the
-/// pieces' layout from the seed and their fall are the same bits on every target.
+/// the problems; then the events the scene says (`plant_felled`, `trunk_landed` and
+/// `entity_broken`, each with its tick, in order), so the tick the trunk comes to rest is the
+/// same on every target. So the fall about the stump's edge, the release and the settling, and
+/// the pieces' layout from the seed and their fall are the same bits on every target.
 pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
     let mut world = World::new("felling", FELLING_SEED);
     world.terrain = Some(Terrain {
@@ -15909,6 +15911,22 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
         .validate()
         .map_err(|e| format!("the felling scene is not a valid world: {e}"))?;
     let mut play = Play::start(world, hashes)?;
+    // The events of the felling and the breaking, each as `tick event`, in order.
+    let mut said: Vec<String> = Vec::new();
+    let mut keep = |answer: &Value| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = event.get("event").and_then(Value::as_str).unwrap_or("");
+            if matches!(name, "plant_felled" | "trunk_landed" | "entity_broken") {
+                let tick = event.get("tick").and_then(Value::as_u64).unwrap_or(0);
+                said.push(format!("{tick} {name}"));
+            }
+        }
+    };
     let felled = run(
         &mut play.session,
         "plant.fell",
@@ -15925,7 +15943,7 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
     // Tick by tick while the trunk hangs: the tick its hinge is gone and its widest lean.
     let mut fall = Fall::default();
     for _ in 0..FELLING_BREAK_TICK {
-        play.step(1)?;
+        play.step_with(1, |answer| keep(answer))?;
         if fall.released_at.is_some() {
             continue;
         }
@@ -15949,7 +15967,7 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
         "the pieces entity.break made, with the velocity and the spin each was given",
         &broken.to_string(),
     );
-    play.play_to(FELLING_TICKS)?;
+    play.step_with(FELLING_TICKS - FELLING_BREAK_TICK, |answer| keep(answer))?;
     let sim = play
         .session
         .live()
@@ -16015,6 +16033,10 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
         resting.to_string(),
     ));
     hashes.push(("problems".to_owned(), problems.join(" | ")));
+    hashes.push((
+        "the felling events, each `tick event`, in order".to_owned(),
+        said.join(" | "),
+    ));
     // What the scene promises, or the hashes say nothing.
     let Some(released_at) = fall.released_at else {
         return Err("the trunk still hung on its stump after twelve seconds".to_owned());
@@ -16049,6 +16071,17 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the felling scene has problems: {problems:?}"));
+    }
+    // The cut, the landing and the breaking: each said once, in that order, the cut on tick 0
+    // and the breaking on the tick of the command.
+    if said.len() != 3
+        || said.first().map(String::as_str) != Some("0 plant_felled")
+        || !said
+            .get(1)
+            .is_some_and(|said| said.ends_with(" trunk_landed"))
+        || said.get(2) != Some(&format!("{FELLING_BREAK_TICK} entity_broken"))
+    {
+        return Err(format!("the felling events are {said:?}"));
     }
     Ok(())
 }
