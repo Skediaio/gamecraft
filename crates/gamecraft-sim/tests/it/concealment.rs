@@ -46,6 +46,7 @@ fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
                     PlantSpecies {
                         size_m: *size_m,
                         crown_base_m: *crown_base_m,
+                        trunk_radius_m: None,
                         density_per_m: *density_per_m,
                         deciduous: *deciduous,
                         hedge: false,
@@ -109,6 +110,7 @@ fn plant(world: &mut World, name: &str, position: [f64; 3], species: &str) -> En
             seed: 0,
             growth: 1.0,
             leaf_density_per_m: None,
+            felled: None,
         })],
     )
 }
@@ -245,6 +247,7 @@ fn a_sparse_bush_and_a_bare_bush_hide_less() {
             seed: 0,
             growth: 1.0,
             leaf_density_per_m: Some(1.0),
+            felled: None,
         })],
     );
     let hider = character_at(&mut world, "Hider", [1.0, 0.0, 0.0], -90.0);

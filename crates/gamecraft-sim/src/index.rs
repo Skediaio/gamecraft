@@ -801,6 +801,7 @@ mod tests {
                     seed: 0,
                     growth: 0.5,
                     leaf_density_per_m: None,
+                    felled: None,
                 })],
                 ..EntityDraft::default()
             })
@@ -815,6 +816,7 @@ mod tests {
             PlantSpecies {
                 size_m: [8.0, 10.0],
                 crown_base_m: 0.0,
+                trunk_radius_m: None,
                 density_per_m: 0.0,
                 deciduous: false,
                 hedge: false,
@@ -841,6 +843,7 @@ mod tests {
                     seed: 0,
                     growth: 1.0,
                     leaf_density_per_m: None,
+                    felled: None,
                 })],
                 ..EntityDraft::default()
             })

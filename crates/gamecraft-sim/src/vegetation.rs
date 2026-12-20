@@ -54,8 +54,12 @@ pub struct PlantSpecies {
     pub size_m: [f64; 2],
     /// How far above the plant's base the leaves begin, metres, for a mature plant: 0 for a
     /// bush, a tuft of grass or ground cover; the top of the trunk for a tree, a conifer or a
-    /// palm.
+    /// palm: the length of the trunk a felling makes a body of ([`crate::felling`]).
     pub crown_base_m: f64,
+    /// The radius of the trunk at the base, metres, for a mature plant; `None` for a plant
+    /// without a trunk of its own (a shrub of several stems, grass, a hedge, a climber, a
+    /// perennial), which cannot be felled.
+    pub trunk_radius_m: Option<f64>,
     /// How thick the leaves are: the extinction of a line of sight per metre inside the crown
     /// (the share left after `d` metres is `exp(-density * d)`). 0 hides nothing.
     pub density_per_m: f64,
@@ -130,10 +134,14 @@ pub struct Leaf {
 }
 
 /// The crown of a plant entity of a species the table knows: the centre and the semi-axes
-/// (`x`, `y`, `z`) of its ellipsoid, world metres. `None` for an entity without a plant or of
-/// a species the table does not list, and for a crown that is not a positive finite size.
+/// (`x`, `y`, `z`) of its ellipsoid, world metres. `None` for an entity without a plant, for a
+/// felled one (its trunk lies or falls: what stands is a stump, which hides nobody), for one
+/// of a species the table does not list, and for a crown that is not a positive finite size.
 pub fn crown(e: &Entity, species: &PlantSpecies) -> Option<([f64; 3], [f64; 3])> {
     let plant = e.plant()?;
+    if plant.felled.is_some() {
+        return None;
+    }
     let [width, height] = species.size_m;
     let size = plant.growth * e.scale.middle();
     let radius = width / 2.0 * size;
@@ -653,6 +661,7 @@ mod tests {
             seed: 0,
             growth,
             leaf_density_per_m: None,
+            felled: None,
         }
     }
 
@@ -660,6 +669,7 @@ mod tests {
     fn bush_of(species: &str, density: f64) -> Plant {
         Plant {
             leaf_density_per_m: Some(density),
+            felled: None,
             ..bush(species, 1.0)
         }
     }
@@ -704,6 +714,7 @@ mod tests {
                     PlantSpecies {
                         size_m: *size,
                         crown_base_m: *base,
+                        trunk_radius_m: None,
                         density_per_m: *density,
                         deciduous,
                         hedge: false,
@@ -929,6 +940,7 @@ mod tests {
             PlantSpecies {
                 size_m: [4.0, 3.0],
                 crown_base_m: 0.0,
+                trunk_radius_m: None,
                 density_per_m: 1.5,
                 deciduous: false,
                 hedge: false,

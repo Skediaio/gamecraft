@@ -350,6 +350,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         loose_items: Some(LooseItems {
             pass_over_kg: pass_over,
         }),
+        felling: None,
     });
     Ok(json!({
         "physics": {

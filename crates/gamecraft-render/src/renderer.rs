@@ -15459,6 +15459,7 @@ mod tests {
                 seed,
                 growth: 1.0,
                 leaf_density_per_m: None,
+                felled: None,
             })
         };
         let add = |world: &mut World, name: &str, at: [f64; 3], components: Vec<Component>| {

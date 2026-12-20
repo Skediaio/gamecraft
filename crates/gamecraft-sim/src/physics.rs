@@ -108,7 +108,7 @@ use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
-    RigidBodyBuilder, RigidBodyHandle,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle,
 };
 use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
@@ -5240,6 +5240,26 @@ impl Physics {
         self.joints
             .get(&id)
             .is_some_and(|handle| self.world.impulse_joints.contains(*handle))
+    }
+
+    /// Whether the dynamic body of `id` may fall asleep. It may by default; kept awake, it
+    /// never sleeps until it may again, however still it lies: for a trunk the simulation
+    /// hinges to its stump while it falls ([`crate::felling`]), which starts slower than the
+    /// library's sleep threshold and would else lie asleep on its lean forever. The setting
+    /// is the body's, so a body made again may sleep until this is asked again. Wakes the
+    /// body. An entity without a dynamic body is [`SimError::NoBody`].
+    pub fn set_may_sleep(&mut self, id: EntityId, may_sleep: bool) -> Result<(), SimError> {
+        let handle = moved_handle(self, id, "a sleep setting")?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        *body.activation_mut() = if may_sleep {
+            RigidBodyActivation::default()
+        } else {
+            RigidBodyActivation::cannot_sleep()
+        };
+        body.wake_up(true);
+        Ok(())
     }
 
     /// The joint of entity `id` as the last substep left it: what it measures and what it

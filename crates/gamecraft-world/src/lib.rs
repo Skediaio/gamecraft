@@ -112,6 +112,8 @@ mod bake;
 mod barrel;
 pub mod bed;
 pub mod body;
+/// The `breakable` component: what an entity breaks into.
+pub mod breaking;
 pub mod cable;
 pub mod camera;
 mod combat;
@@ -129,6 +131,8 @@ mod effect;
 mod entity;
 mod environment;
 mod error;
+/// The felling of a plant: the record its component keeps, and the world's felling settings.
+pub mod felling;
 pub mod flatten;
 pub mod format;
 pub mod gear;
@@ -226,6 +230,7 @@ pub use body::{
     DEFAULT_RESTITUTION, EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Ischaemia, Limb,
     PLATE_SIDE_EPSILON, Plate, PlateBand, PlateFacing, PlateSides, Plates, Reperfusion,
 };
+pub use breaking::Breakable;
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
@@ -260,6 +265,7 @@ pub use environment::{
     STANDARD_TEMPERATURE_C, SunPosition,
 };
 pub use error::WorldError;
+pub use felling::{Felled, Felling};
 pub use flatten::{FlattenStats, Flattener, ProfileStation, RetainingWall, RoadProfileRead};
 pub use format::ENGINE_VERSION;
 pub use glow::{Glow, Interior};
@@ -298,6 +304,7 @@ pub use layers::{
     LayerMasks, LayerTable, Layers, LooseItems, MAX_COLLIDES_WITH, MAX_LAYER_NAME_CHARS,
     MAX_LAYERS, is_collision_layer,
 };
+pub use limits::WOOD_DENSITY_DEFAULT_KG_M3;
 pub use limits::is_action_name;
 pub use marking::{
     DEFAULT_MARKING_EDGE_IN_M, DEFAULT_MARKING_WIDTH_M, MarkingFrom, MarkingKind, MarkingPaint,

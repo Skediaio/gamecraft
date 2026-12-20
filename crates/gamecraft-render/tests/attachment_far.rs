@@ -476,6 +476,7 @@ fn a_plant_and_the_mounts_of_one_cell_are_both_in_its_far_level() {
                 seed: 7,
                 growth: 1.0,
                 leaf_density_per_m: None,
+                felled: None,
             })],
             ..EntityDraft::default()
         })

@@ -11,6 +11,7 @@ pub(crate) fn sparse(density: f64) -> Plant {
         seed: 3,
         growth: 0.8,
         leaf_density_per_m: Some(density),
+        felled: None,
     }
 }
 
@@ -22,6 +23,7 @@ fn a_leaf_density_and_a_leaf_fraction_are_written_only_when_set_and_round_trip()
             name: "Dogwood".into(),
             components: vec![Component::Plant(Plant {
                 leaf_density_per_m: None,
+                felled: None,
                 ..sparse(1.5)
             })],
             ..EntityDraft::default()

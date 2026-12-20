@@ -39,6 +39,7 @@ fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
                     PlantSpecies {
                         size_m: *size_m,
                         crown_base_m: 0.0,
+                        trunk_radius_m: None,
                         density_per_m: *density_per_m,
                         deciduous: false,
                         hedge: false,
@@ -92,6 +93,7 @@ fn plant(world: &mut World, name: &str, position: [f64; 3], species: &str) -> En
             seed: 0,
             growth: 1.0,
             leaf_density_per_m: None,
+            felled: None,
         })],
     )
 }
