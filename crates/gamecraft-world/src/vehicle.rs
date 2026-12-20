@@ -15,6 +15,7 @@
 
 use crate::WorldError;
 use crate::drivetrain::{Brakes, Drivetrain};
+use crate::entity::EntityId;
 use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, FUEL_CAPACITY_MAX_L, FUEL_LEAK_DEFAULT_L_PER_S, FUEL_LEAK_MAX_L_PER_S,
@@ -1506,6 +1507,21 @@ impl SeatPosture {
     pub fn is_sit(&self) -> bool {
         *self == SeatPosture::Sit
     }
+}
+
+/// Where a character sits as a kept world holds it (`docs/design/physics.md`, *Seats*, since
+/// 2026-12-20): the vehicle and its seat, by id. A run kept with `sim.stop {keep: true}`
+/// writes it into the `seated` of every character it left in a seat
+/// ([`crate::Character::seated`]), and a start seats the character there again. While the
+/// world plays who sits where is the run's state; the document has none of it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatTaken {
+    /// The vehicle.
+    pub vehicle: EntityId,
+    /// The id of the seat in the vehicle's `seats` ([`Seat::id`]): it stays the seat's while
+    /// the list changes around it.
+    pub seat: String,
 }
 
 /// The highest a seat's `cushion` stands over its floor, metres: a bar stool's.

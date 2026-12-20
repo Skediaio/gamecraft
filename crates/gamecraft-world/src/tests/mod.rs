@@ -48,6 +48,7 @@ mod road_junctions;
 mod scale;
 mod scenario;
 mod sculpt;
+mod seat_keep;
 mod sides;
 mod sound;
 mod sprites;
