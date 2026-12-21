@@ -1682,26 +1682,35 @@ what broke had, and a trigger's `target` matches the id or that name, never a ta
 document's validation refuses one, saying why). The events are not state: they are found the
 same way on every target and no pinned hash moved.
 
-**A round meets the trunk of a plant with `health` (2026-12-20).** The trunk a felling makes a
-body of is also what a round stops at, for as long as the tree stands: the projectile's cast
-(`gamecraft-sim/src/combat.rs`, `impact`) gives a standing plant that has a `health` component
-its trunk column, the one `query.raycast` reports with `plants: true` (`trunk_of`: the
-species' trunk radius and crown base, by growth and scale), and nothing of any other plant. So
-a tree is shot down by sustained fire. Each round the trunk stops is a `hit` against the
-plant, by the rule of every hit (its energy times `damage_per_joule`, less `armor`, off the
-`health`), with no material and no depth, as in the ground; the round that brings the health to
-0 fells the tree on its own tick, the way the round was going, and says `plant_felled` with the
-shooter as `who`, after that round's `hit` and the `down` any entity brought to no health
-says.
+**A round meets the trunk of every standing tree (2026-12-20 for a plant with `health`; every
+tree since 2026-12-21).** The trunk a felling makes a body of is also what a round stops at,
+for as long as the tree stands: the projectile's cast (`gamecraft-sim/src/combat.rs`, `impact`)
+gives every standing plant that has a trunk of its own its trunk column, the one
+`query.raycast` reports with `plants: true` (`trunk_of`: the species' trunk radius and crown
+base, by growth and scale), health or no health, and nothing of any other plant. *Why:* a
+trunk is cover. Most engines and every realistic shooter stop a round at a tree's trunk, and
+Salvo's rule is realism first (`decisions.md`, 2026-12-21). Each round the trunk stops is a
+`hit` against the plant, with no material and no depth, as in the ground. A plant with a
+`health` takes the hit by the rule of every hit (its energy times `damage_per_joule`, less
+`armor`, off the `health`), and the round that brings the health to 0 fells the tree on its own
+tick, the way the round was going, and says `plant_felled` with the shooter as `who`, after
+that round's `hit` and the `down` any entity brought to no health says: so a tree is shot down
+by sustained fire where a pack gives it a health. A plant without `health` (every tree of every
+example) takes the hit and is not damaged: the `hit` is all that is said, the tree stands, and
+nothing is queued for it (`Sim::at_stake` notes only what has a `health`). What a round still
+passes through: the crown above the trunk's top, a shrub, grass and a hedge (no trunk of their
+own), a plant of a species the simulation was not handed, and a felled tree, whose stump is hit
+as its `shape` and whose trunk as the body it became. The rays of sight and hearing are not
+part of it: they pass through every plant as before, and what a crown takes from a line of
+sight is the vegetation's (`design/ballistics.md`, *Perception*).
 *Why a `hit` against the plant and no new kind of event:* while the tree stands its trunk is
 not an entity but a column derived from the plant's species and growth, and the trunk entity
 exists only once the felling made it; the engine does the same for a breakable (a round on the
 crate is a `hit` against the crate, then `entity_broken`), and one queue finds both
-(`Sim::at_stake`). *Why only a plant with `health`:* a plant opts in by its health. A round
-passes through every other plant as it always did (`decisions.md`, 2026-11-27), so no world
-without such a plant changes and no pinned hash moved: no example and no wasmcheck scene gives
-a plant a `health`. A tree is felled by sustained fire only where a pack gives it a health a
-round can use up: that is data, and needs no engine default.
+(`Sim::at_stake`). *The pins:* none moved and none was re-pinned: no scene of an example or of
+`gamecraft-wasmcheck` has a round that meets a trunk (the Skirmish playthrough's rounds cross
+no trunk, and Lantern fires none), which the run of 2026-12-21 checked by counting each
+scene's `hit` events on a plant (`decisions.md`, 2026-12-21).
 
 **Breaking.** A `breakable` component (`count` 1 to 64, default 8; `seed`, default 0;
 `material`, optional) on an entity with a `shape` that is a box, a sphere or a cylinder, never
@@ -1742,12 +1751,9 @@ damped is the bodies' velocities.
 
 **Open.** A trunk is a smooth cylinder between its release and its rest, without a crown's
 drag or a real trunk's taper; a breaking's pieces are cubes; the damage a tree takes before it
-falls is the `health` component a pack puts on it (no species gives one), which is also what
-makes its trunk stop a round (2026-12-20); and whether *every* trunk should stop a round,
-health or no health (cover behind trees, a realism a military sandbox wants), is for the
-developer: it reverses the decision of 2026-11-27 for projectiles and moves the Lantern and
-Skirmish golden hashes and the directed Skirmish journal, as 679db0e did. A trunk a round
-stops in names no material, so no round goes through it or bounces off it.
+falls is the `health` component a pack puts on it (no species gives one), while its trunk stops
+a round whatever its health (2026-12-21). A trunk a round stops in names no material, so no
+round goes through it or bounces off it.
 
 ### Performance and limits (2026-12-06)
 

@@ -454,10 +454,11 @@ plate it stopped in: `design/ballistics.md`, *Bodies*; `plate_wear` (0 to 1, how
 plate is after the hit) and `plate_failed` only for a plate whose material declares `wear`;
 `medium` is `"water"` only for a hit under the surface of a water area: `design/ballistics.md`,
 *In water*; since 2026-12-20 a round stops in the trunk of a standing plant that has a
-`health` component, with `target` the plant and neither a `material` nor a `depth_m`: the hit
-takes its health down as any other, and the round that brings it to 0 fells the tree, saying
-`plant_felled` with the shooter as `who`; a plant without `health` is passed through by rounds:
-`design/physics.md`, *Felling and breaking*),
+`health` component, and since 2026-12-21 in the trunk of every standing tree, health or no
+health, with `target` the plant and neither a `material` nor a `depth_m`: the hit takes its
+health down as any other when it has one, and the round that brings it to 0 fells the tree,
+saying `plant_felled` with the shooter as `who`; a tree without `health` takes the hit and
+nothing else: `design/physics.md`, *Felling and breaking*; `decisions.md`, 2026-12-21),
 `{tick, event: "plate_failed", projectile, shooter, target, zone, plate, absorbed_j,
 fails_after_j}` (a hit made the plate over `zone` of `target` take the last of the energy its
 material names: from now on a round meets the zone under it, or the plate behind it, as if it

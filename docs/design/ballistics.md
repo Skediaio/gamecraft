@@ -41,8 +41,11 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
     in, is slowed by the water and spent (*In water*).
   Rain and mist do not move a projectile; they shorten what characters see (below).
 - **Hits**: the segment flown in a substep is tested against the terrain, every shape, every
-  model's collider box and every character (a capsule from feet to head; the ones near the
-  segment are found through the cells of the tick, see *As built*). The first hit ends the
+  model's collider box, the trunk of every standing tree (a column as wide and as long as the
+  trunk, health or no health, since 2026-12-21; a tree without `health` takes the hit and
+  nothing else, its crown lets a round through: `physics.md`, *Felling and breaking*) and every
+  character (a capsule from feet to head; the ones near the segment are found through the cells
+  of the tick, see *As built*). The first hit ends the
   flight and produces a `hit` event `{projectile, shooter, target?, point, normal, speed_mps,
   energy_j, material?, depth_m?, zone?, plate?, medium?}` (`medium` is `water` for a hit under
   the surface of a water area, left out in the air); a projectile that falls below the ground, leaves

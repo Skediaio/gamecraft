@@ -402,8 +402,9 @@ tier, length_m}`:
   and projectiles hit the surface too.
 - `query.raycast` and `query.line_of_sight` take `plants: true` to hit plants, for cover and
   lines of sight: a tree's, a conifer's or a palm's trunk (up to its crown), any other plant as
-  the cylinder around it, and the answer's `plant` says which. Without the flag rays pass
-  through plants.
+  the cylinder around it, and the answer's `plant` says which. Without the flag those query rays
+  pass through plants. A round in flight needs no flag: it stops at the trunk of every standing
+  tree (*Hits*).
 - Leaves are not a wall but they hide: `query.line_of_sight` also answers `visibility`, 0 to 1,
   the share of a character's sight range the plants along the line leave (exp(-leaf density x
   length inside their crowns); `species.list` gives each species' `leaf_density_per_m`, and a
@@ -778,8 +779,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.
 - **Hits.** A projectile hits the terrain, any shape (solid or not), the collider of a model
-  (its box, its parts or the hulls of a `convex` collider) and characters (a capsule from
-  feet to head): a `hit` event `{projectile, shooter,
+  (its box, its parts or the hulls of a `convex` collider), the trunk of every standing tree (a
+  column as wide and as long as its trunk, health or no health: cover, since 2026-12-21; the
+  `hit` is against the tree and takes its `health` down only when it has one, and the crown
+  above the trunk, a shrub, grass and a felled tree are passed through) and characters (a
+  capsule from feet to head): a `hit` event `{projectile, shooter,
   target, point, normal, speed_mps, energy_j, material?, depth_m?, zone?, plate?}`; `target` is
   null for the terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
   `energy_j` and how many surfaces have `turns` it.
@@ -905,8 +909,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   "trunk_landed", "target": "tag:oak"}` that sets a variable waits for a trunk to lie still
   before a machine is sent in. A tree that has a `health` component can be shot down instead of
   cut: a round stops at its trunk and the one that uses up its health says `plant_felled` with
-  the shooter as `who`, so the same triggers fire; a tree without `health` is passed through by
-  rounds (`decisions.md`, 2026-12-20).
+  the shooter as `who`, so the same triggers fire; a tree without `health` stops the round all
+  the same and takes nothing (`decisions.md`, 2026-12-21).
 
 ## A running window: the bridge
 
