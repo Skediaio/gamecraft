@@ -110,7 +110,7 @@ use gamecraft_world::{Component, Entity, EntityId, Footprint, Ground, Soil, Soil
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::physics::{Pose, Velocity};
-use crate::{DT, GRAVITY_MPS2, Sim, settle_soil};
+use crate::{DT, GRAVITY_MPS2, Sim, settle_soil_keeping_off};
 
 /// Marks what the tools keep in the state hash, written only while there is one.
 pub const HASH_MARK_TOOLS: u64 = 0x7001_7001_70D1_0001;
@@ -134,6 +134,26 @@ pub const TOOL_EDGE_SAMPLES_MAX: usize = 64;
 /// axis along the way, for a joint to take part in the motion: below it the joint does not
 /// move the edge along its way and neither limits nor drives it.
 pub const TOOL_ARM_MIN: f64 = 1e-3;
+
+/// The least moment arm the capacity reads a hinge's limit over, metres: an edge passing
+/// near a hinge's axis does not turn its torque into an unbounded force. Below a fifth of a
+/// metre, a bucket curling on 2 m cells read its capacity swing from 0.3 to 180 MN from tick
+/// to tick, and was almost never held (2026-12-21). A slider's share of its axis is floored
+/// by the same number, as a share.
+pub const TOOL_ARM_FLOOR_M: f64 = 0.2;
+
+/// What a full bucket may push before it as a ridge in a tick, as a share of what it holds:
+/// a tenth, six times its own volume a second. A full bucket whose way would take more is
+/// held instead: it cannot carry the ridge (on 2 m cells a full bucket that curled on pushed
+/// 9 to 25 m³ in ten ticks, 2026-12-21).
+pub const TOOL_FULL_PUSH_SHARE: f64 = 0.1;
+
+/// How fast the ground under a body that stands on its own (a chassis, an undercarriage, a
+/// vehicle on its wheels) may rise in a tick through what a tool sets down, metres a second:
+/// a ridge or a dump that would raise it faster is set down elsewhere or not at all, and the
+/// slump pass sends nothing under it. Ground that rose by metres under a machine's tracks
+/// in a tick threw the machine (Spoilbank, 2026-12-21).
+pub const TOOL_GROUND_RISE_MPS: f64 = 0.05;
 
 /// The share of an edge's speed the body the chain ends at (the head: a machine driving, a
 /// falling body) may account for at most, for the tool to be held to its chain's capacity:
@@ -826,14 +846,29 @@ impl Sim {
                     .unwrap_or(0.0)
                     / load_now;
                 let rest = out - into;
+                let before_dump = (rest > 0.0).then(|| self.world.soil.clone());
                 let set_down = if rest > 0.0 {
                     self.world
                         .soil_pour_heap(centre, reach, rest, &soil)
                         .map(|_| ())
+                        .map_err(Some)
                 } else {
                     Ok(())
                 };
+                // A heap that would raise the ground under a body that stands on its own (a
+                // chassis, a truck beside the one it aims for) is not let go: the load stays
+                // in the bucket until the ground under the opening is clear.
+                let set_down = match (set_down, before_dump) {
+                    (Ok(()), Some(before))
+                        if self.rises_under(layer_before.as_ref(), &self.kept_off(&[id])) =>
+                    {
+                        self.world.soil = before;
+                        Err(None)
+                    }
+                    (set_down, _) => set_down,
+                };
                 match set_down {
+                    Err(None) => {}
                     Ok(()) => {
                         dumped = out;
                         kept.dumping = Some(rate);
@@ -849,7 +884,7 @@ impl Sim {
                             self.receive(body, into, &soil, per_m3 * into, &mut weigh);
                         }
                     }
-                    Err(why) => {
+                    Err(Some(why)) => {
                         kept.dumping = None;
                         self.problem(format!(
                             "the load of entity {id}, tilted past {} degrees, could not be set \
@@ -981,7 +1016,32 @@ impl Sim {
             // under them: the mesh rises from a sample to its neighbour, and a tool whose
             // sides stand where the rise begins is wedged into its trench); without a shape,
             // as wide as its edge and as deep as the body behind it.
-            let spread = cell + 1.0e-6;
+            // A sample stands for the cell round it: a tool narrower than a cell cuts only
+            // its share of the sample's column in a tick, the area of the tool's largest face
+            // over the cell's (on 2 m cells a 1 m bucket took a 2 by 2 m column whole, and
+            // its way 9 to 57 m³ a chunk, 2026-12-21). Where the tool is as wide as a cell or
+            // wider, the sample is cut down to its way, as before.
+            let own_area =
+                self.world
+                    .entity(id)
+                    .and_then(Entity::shape)
+                    .map_or(length * length, |shape| {
+                        let [x, y, z] = shape.size;
+                        (x * y).max(y * z).max(x * z)
+                    });
+            let sample_share = if own_area.is_finite() && own_area > 0.0 && cell > 0.0 {
+                (own_area / (cell * cell)).min(1.0)
+            } else {
+                1.0
+            };
+            // A tool narrower than a cell has no ring: no hole the mesh can make fits it, and
+            // a ring a cell wide cut the ground beside a machine's tracks on 2 m cells (its
+            // undercarriage slid toward the trench, 2026-12-21).
+            let spread = if sample_share < 1.0 {
+                0.0
+            } else {
+                cell + 1.0e-6
+            };
             let footprint = self
                 .world
                 .entity(id)
@@ -1183,6 +1243,11 @@ impl Sim {
                     nodes.insert([col as u32, row as u32]);
                 }
             }
+            let own_box = self
+                .world
+                .entity(id)
+                .and_then(Entity::shape)
+                .map(|shape| box_corners(&pose, turn, shape.size, 0.0));
             for at in nodes {
                 let p = [
                     min_x + f64::from(at[0]) * cell,
@@ -1194,6 +1259,15 @@ impl Sim {
                 };
                 let Some(height) = height_of(p, f64::from(ground)) else {
                     continue;
+                };
+                // Under the box itself the sample is cut whole, to the box's floor: else the
+                // box stays in the ground's mesh and its collider levers the machine (the
+                // boom lifting a full bucket raised its undercarriage 10 cm, 2026-12-21).
+                let under_box = own_box.is_some_and(|[q0, q1, q2, q3]| in_patch(p, q0, q1, q2, q3));
+                let height = if sample_share < 1.0 && !under_box && height < f64::from(ground) {
+                    f64::from(ground) - (f64::from(ground) - height) * sample_share
+                } else {
+                    height
                 };
                 if f64::from(ground) - height > TOOL_CUT_MIN_M {
                     ways.entry(at).or_insert(height);
@@ -1238,9 +1312,56 @@ impl Sim {
                 } else if !ways.is_empty() {
                     let layer_was = self.world.soil.clone();
                     let moved_before = ground_moved;
-                    let taken = self.world.soil_lower(&firm, &ways);
-                    match taken {
-                        Ok(taken) if taken.volume_m3 > 0.0 => {
+                    let mut taken = self.world.soil_lower(&firm, &ways);
+                    // On cells coarser than the tool (a sample is a column wider than it),
+                    // what a bucket can take in a tick: what it has room for (at most its fill
+                    // rate), and a tenth of
+                    // what it holds pushed before it as a ridge. A way that would take more
+                    // is cut by that share of its depth; a full bucket whose way goes on into
+                    // the ground and would push more than the tenth is held: it cannot carry
+                    // the ridge. One that rises out of the ground is cut to the tenth: what
+                    // it scrapes off falls aside (never under a body), and it is never held
+                    // in its trench.
+                    let room_now = (tool.capacity_m3() - load_now).max(0.0);
+                    // It fills no faster than it lets go: its capacity over
+                    // [`TOOL_DUMP_TICKS`] a tick (a whole sample's share filled a bucket on
+                    // 2 m cells in one tick, and the stick that held it sagged 7 degrees
+                    // under the sudden load, 2026-12-21).
+                    let most = room_now.min(tool.capacity_m3() / TOOL_DUMP_TICKS)
+                        + tool.capacity_m3() * TOOL_FULL_PUSH_SHARE;
+                    let mut full_held = false;
+                    let rising_full = room_now <= 1e-9 && u[1] > 0.0;
+                    if tool.holds()
+                        && sample_share < 1.0
+                        && most.is_finite()
+                        && let Ok(took) = &taken
+                        && took.volume_m3 > most
+                    {
+                        self.world.soil = layer_was.clone();
+                        if room_now <= 1e-9 && !rising_full {
+                            full_held = true;
+                        } else {
+                            let share = most / took.volume_m3;
+                            let scaled: BTreeMap<[u32; 2], f64> = ways
+                                .iter()
+                                .filter_map(|(at, way)| {
+                                    let ground =
+                                        f64::from(heights.sample(at[0] as usize, at[1] as usize)?);
+                                    Some((*at, ground - (ground - way) * share))
+                                })
+                                .collect();
+                            taken = self.world.soil_lower(&firm, &scaled);
+                        }
+                    }
+                    if full_held {
+                        held = true;
+                        for link in &links {
+                            hold_link(self, link, middle, u);
+                        }
+                    }
+                    match (!full_held).then_some(taken) {
+                        None => {}
+                        Some(Ok(taken)) if taken.volume_m3 > 0.0 => {
                             ground_moved = true;
                             cut = taken.volume_m3;
                             let room = if tool.holds() {
@@ -1251,6 +1372,9 @@ impl Sim {
                             carried = taken.volume_m3.min(room);
                             pushed = taken.volume_m3 - carried;
                             let mut set_down = true;
+                            // What the bucket held before the cut: given back to it when
+                            // nothing can be set down and nothing is cut.
+                            let load_was = self.world.entity(id).and_then(Entity::load).cloned();
                             if carried > 0.0 {
                                 let mass = taken.mass_kg * (carried / taken.volume_m3);
                                 let was = self
@@ -1311,6 +1435,15 @@ impl Sim {
                                     }
                                     ok
                                 };
+                                // Never under a body that stands on its own: a ridge that
+                                // would raise the ground under one (a curling bucket's lies
+                                // toward its own machine) goes beside the edge instead, as a
+                                // heap at the soil's angle, either side, clear of the edge
+                                // by the dump's gap and skirt; with no room there either,
+                                // nothing is cut and the tool is held.
+                                let off = self.kept_off(&[id]);
+                                let before_put = self.world.soil.clone();
+                                let rounds = settle_round.len();
                                 set_down = match ahead {
                                     Some((centre, heading)) => put(
                                         self,
@@ -1322,10 +1455,50 @@ impl Sim {
                                     ),
                                     None => false,
                                 };
+                                if set_down && self.rises_under(layer_before.as_ref(), &off) {
+                                    self.world.soil = before_put.clone();
+                                    settle_round.truncate(rounds);
+                                    set_down = false;
+                                }
+                                if !set_down && let Some(across) = across_unit {
+                                    let tan = tan_repose_of(self, &taken.soil);
+                                    // At least a cell: a disc of half a cell may hold no
+                                    // sample of a coarse grid.
+                                    let reach = heap_reach_m(pushed, tan).max(cell);
+                                    let at =
+                                        half_width + TOOL_DUMP_GAP_M + reach + TOOL_HEAP_SKIRT_M;
+                                    for sign in [1.0, -1.0] {
+                                        let centre = [
+                                            middle[0] + across[0] * sign * at,
+                                            middle[2] + across[2] * sign * at,
+                                        ];
+                                        let poured = taken.by_soil.iter().all(|(soil, volume)| {
+                                            self.world
+                                                .soil_pour_heap(centre, reach, volume * share, soil)
+                                                .is_ok()
+                                        });
+                                        if poured && !self.rises_under(layer_before.as_ref(), &off)
+                                        {
+                                            settle_round.push(pour_round(centre, reach, cell));
+                                            set_down = true;
+                                            break;
+                                        }
+                                        self.world.soil = before_put.clone();
+                                    }
+                                }
                             }
                             if !set_down {
-                                // The ground ahead takes nothing: nothing is cut either.
+                                // The ground ahead takes nothing: nothing is cut either, and
+                                // the bucket keeps what it held.
                                 self.world.soil = layer_was;
+                                if let Some(entity) = self.world.entity_mut(id) {
+                                    match load_was {
+                                        Some(load) => entity.set_component(Component::Load(load)),
+                                        None => {
+                                            entity.remove_component("load");
+                                        }
+                                    }
+                                }
                                 ground_moved = moved_before;
                                 cut = 0.0;
                                 carried = 0.0;
@@ -1357,8 +1530,8 @@ impl Sim {
                                 self.push(id, scale(u, -back), middle);
                             }
                         }
-                        Ok(_) => {}
-                        Err(why) => {
+                        Some(Ok(_)) => {}
+                        Some(Err(why)) => {
                             self.problem(format!("entity {id}'s tool cannot cut the ground: {why}"))
                         }
                     }
@@ -1402,9 +1575,15 @@ impl Sim {
             });
             self.tools.insert(id, kept);
         }
-        // What was set down stands at its angle; the ground follows the layer.
+        // What was set down stands at its angle, nothing of it slumping under a body that
+        // stands on its own; the ground follows the layer.
+        let off = if settle_round.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.kept_off(&[])
+        };
         for (centre, radius_m) in settle_round {
-            self.settle_round(centre, radius_m, &firm);
+            self.settle_round(centre, radius_m, &firm, &off);
         }
         if ground_moved {
             self.reground(layer_before.as_ref());
@@ -1569,7 +1748,7 @@ impl Sim {
             capacity = Some(
                 capacity.unwrap_or(0.0)
                     + if asked == 0.0 || arm * asked > 0.0 {
-                        limit / arm.abs()
+                        limit / arm.abs().max(TOOL_ARM_FLOOR_M)
                     } else {
                         0.0
                     },
@@ -1694,13 +1873,67 @@ impl Sim {
         Some([middle[0] + facing[0] * at, middle[2] + facing[2] * at])
     }
 
+    /// The samples of the ground a tool keeps what it sets down off: those within a cell of
+    /// the footprint of every body that stands on its own (a dynamic body with a shape that
+    /// no joint holds: a chassis, an undercarriage, a vehicle on its wheels, a crate), but
+    /// those of `except`. Within a cell, because the ground's mesh rises from a sample to its
+    /// neighbours: a sample a cell from a body's side lifts the ground under that side.
+    fn kept_off(&self, except: &[EntityId]) -> BTreeSet<[u32; 2]> {
+        let mut off = BTreeSet::new();
+        let Some(heights) = &self.heights else {
+            return off;
+        };
+        let cell = heights.cell_m();
+        let [min_x, min_z] = heights.min();
+        let (cols, rows) = (heights.cols(), heights.rows());
+        for entity in self.world.entities() {
+            if except.contains(&entity.id)
+                || entity.joint().is_some()
+                || self.physics.is_dynamic(entity.id) != Some(true)
+            {
+                continue;
+            }
+            let (Some(shape), Ok(pose)) = (entity.shape(), self.physics.pose(entity.id)) else {
+                continue;
+            };
+            let corners = box_corners(&pose, turn_of(&pose), shape.size, cell);
+            for (col, row) in samples_under(corners, min_x, min_z, cell, cols, rows) {
+                let p = [min_x + col as f64 * cell, 0.0, min_z + row as f64 * cell];
+                if in_patch(p, corners[0], corners[1], corners[2], corners[3]) {
+                    off.insert([col as u32, row as u32]);
+                }
+            }
+        }
+        off
+    }
+
+    /// Whether the layer as it stands raises a sample of `off` by more than
+    /// [`TOOL_GROUND_RISE_MPS`] allows in a tick over `before`, the layer as the tick began.
+    fn rises_under(
+        &self,
+        before: Option<&gamecraft_world::SoilLayer>,
+        off: &BTreeSet<[u32; 2]>,
+    ) -> bool {
+        let surface = |layer: Option<&gamecraft_world::SoilLayer>, at: [u32; 2]| {
+            layer
+                .and_then(|layer| layer.get(at))
+                .map_or(0.0, |sample| sample.fill_m - sample.cut_m)
+        };
+        let budget = TOOL_GROUND_RISE_MPS * DT;
+        off.iter().any(|at| {
+            let rise = surface(self.world.soil.as_ref(), *at) - surface(before, *at);
+            !rise.is_finite() || rise > budget
+        })
+    }
+
     /// The slump pass over the disc of `radius_m` round `centre`: what a tick set down
-    /// stands at its angle of repose.
+    /// stands at its angle of repose, nothing of it flowing onto the samples `off`.
     fn settle_round(
         &mut self,
         centre: [f64; 2],
         radius_m: f64,
         firm: &gamecraft_world::HeightField,
+        off: &BTreeSet<[u32; 2]>,
     ) {
         let Some(mut layer) = self.world.soil.take() else {
             return;
@@ -1714,7 +1947,7 @@ impl Sim {
                 (name, soil)
             })
             .collect();
-        let settled = settle_soil(
+        let settled = settle_soil_keeping_off(
             &mut layer,
             firm,
             |name| {
@@ -1724,6 +1957,7 @@ impl Sim {
                     .map_or(Soil::EARTH, |(_, soil)| *soil)
             },
             Some((centre, radius_m)),
+            &|at| off.contains(&at),
         );
         if let Err(why) = settled {
             self.problem(format!(
