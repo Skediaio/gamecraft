@@ -395,14 +395,18 @@ pub fn streaming_json(report: &StreamingReport) -> Value {
 }
 
 /// What `view.streaming` answers of the camera's frustum
-/// ([`gamecraft_project::streaming::FrustumReport`]): how far its cells are wanted, where
-/// the camera looks on the ground (`null` while the host said no look, or one straight down
-/// or up) and how many resident cells it meets, and how many of those beyond the round.
+/// ([`gamecraft_project::streaming::FrustumReport`]): how far its cells are wanted, which
+/// form it takes on the ground (`form`: a wedge or a footprint, `null` while none is taken),
+/// where the camera looks on the ground (`null` while the host said no look, or one straight
+/// down or up), the footprint's corners (`footprint`, `[x, z]` in metres; `null` for a wedge),
+/// how many resident cells it meets, and how many of those beyond the round.
 pub fn frustum_json(frustum: &gamecraft_project::streaming::FrustumReport) -> Value {
     serde_json::json!({
         "far_m": frustum.far_m,
+        "form": frustum.form,
         "heading": frustum.heading,
         "half_deg": frustum.half_deg,
+        "footprint": frustum.footprint,
         "resident_met": frustum.resident_met,
         "resident_beyond": frustum.resident_beyond,
     })
