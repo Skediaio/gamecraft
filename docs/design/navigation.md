@@ -561,6 +561,25 @@ is not held, so every other report reads as it did. The hold is over after as ma
 good progress as it took to begin; while the character's order is blocked it stays, so that
 `gm.overview` keeps saying what an order failed on.
 
+**A character that does not walk the mesh says so too** (2026-12-21; `docs/decisions.md` of
+that day): one that walks straight (a behaviour with `path: "straight"`: a patrol's route, an
+order given without `path: "nav"`, a guard going back to its post) and one driven by an input
+that is not its behaviour's (a player's character, a character an agent took over with
+`sim.input`). It is found the same way, every tick it set out to move on its feet: it made
+less than a quarter of the progress its input asked for, along it. For a straight walk that is
+the line to its goal, since its input points there; for input it is the speed the stick asks
+for, as the posture it reached, its load and the water it stands in leave it, times the tick.
+Its rule is its behaviour's `held` block; a character without a behaviour goes by the
+engine's second. What holds it is named as above, by the collision and the avoidance; deep
+water it cannot swim in, a slope too steep and the edge of the terrain name nothing
+(`unknown`). **Only said so**: `nav.held` is raised, the three reports say it with `tries` 0,
+and the engine does nothing else. Nothing is sidestepped or replanned and no order fails: a
+straight order promises no way and has no plan to plan again, a straight walker often gets
+round by sliding along what it touches for longer than a second, and a player decides for a
+player's character. A script or the game master decides, on the `nav.held` trigger: order
+again with `path: "nav"`, or somewhere else. Walking freely is never held, and neither is
+standing by choice: without an input, or with the stick at 0, a character does not set out.
+
 **Waiting is no progress.** A character that waits for another with the right of way (*Local
 avoidance*) makes no headway towards where it goes, whatever its course: the tick counts, by
 the one it waits for. Whether that one is on its way is said with the hold
@@ -572,11 +591,14 @@ nothing.
 
 **The rule is data**: a `held` block on a behaviour, taken by `ai.set` as `held_after_s` (0.1
 to 60 s, 1 by default) and `held_tries` (a whole number, 0 to 10, 2 by default), written only
-when it is not the default. A behaviour without one gets the engine's numbers. `tries: 0` only
-says so: a script or the game master decides, on the `nav.held` trigger.
+when it is not the default. A behaviour without one gets the engine's numbers, and so does a
+character without a behaviour. `tries: 0` only says so: a script or the game master decides,
+on the `nav.held` trigger. `tries` counts for a character that walks the mesh; one that walks
+straight, or by input, is only said to be held at any number.
 
-**Got round by the engine** (`gamecraft-engine/src/held.rs`), between the ticks, after the ways
-towards what moves and after every World command on the running world:
+**Got round by the engine** (`gamecraft-engine/src/held.rs`), for a character that walks the
+mesh, between the ticks, after the ways towards what moves and after every World command on
+the running world:
 
 1. Nothing while the blocker is a character still on its way.
 2. The first try is a **sidestep**: a detour over the mesh from where the character stands,
@@ -610,7 +632,9 @@ engine's `it` suite: a crate dropped on a patrol's way after the mesh was built 
 that crate and gets round it; a guard or a crate in the only gate holds it and the order fails
 naming the guard; a standing character where there is room is walked round and nobody is held;
 a queue is held by the one in front and nothing is tried against it. Their state hashes are
-pinned.
+pinned, and so are (2026-12-21) a straight order and a player's character held by a wall, with
+nothing tried; the finding of each way of walking is in `held_back.rs` of the simulation's
+`it` suite.
 
 ## What is not here yet
 
@@ -651,10 +675,12 @@ pinned.
   count of organic boundaries; a mesh kept in a project.
 - A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
   there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).
-- Held back is found in a character that avoidance gives its course: a character a player or
-  an agent drives, and one that walks straight, stands against what the mesh does not know as
-  before. A hold ends by progress only: a character that turns away and stands is held until
-  it moves.
+- A character that walks straight, or is driven by input, is only said to be held
+  (2026-12-21): it is not got round over the mesh and its order does not fail. One that
+  scrapes along what it touches, going on with less than a quarter of its way, is said to be
+  held although it gets round by itself: the finding cannot tell that from standing for good.
+  Its hold ends the tick it stops setting out (the stick let go, the goal reached), so a report
+  reads it while the input lasts; the `nav.held` event is the record.
 - One that stands in a corridor too narrow to pass it is got round by the corridor's end: the
   second try's new way is as long as that (found 2026-12-06: one sent the other out by the end
   near it and back along the outside). Waiting until it moves is not a try; a sidestep's

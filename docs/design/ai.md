@@ -90,8 +90,8 @@ file only when it is not the default:
 | `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
 | `wary_pause_s` | s | 0 to 3600 | 2 | How long a wary patrol stands at each corner of its route, and on hearing a shot |
 | `wary_s` | s | 0 to 3600 | 15 | How long a patrol remembers a shot it heard |
-| `held.after_s` | s | 0.1 to 60 | 1 | How long a character that walks the mesh makes less than a quarter of its way before it says it is held back by something the mesh does not know ([`navigation.md`](navigation.md), *Held back by what the mesh does not know*) |
-| `held.tries` | – | 0 to 10 | 2 | How many times it is got round what holds it (a sidestep, then a new way) before its order fails; 0: it only says so |
+| `held.after_s` | s | 0.1 to 60 | 1 | How long a character makes less than a quarter of its way, walking the mesh, straight or by input, before it says it is held back by something the mesh does not know ([`navigation.md`](navigation.md), *Held back by what the mesh does not know*) |
+| `held.tries` | – | 0 to 10 | 2 | How many times a character that walks the mesh is got round what holds it (a sidestep, then a new way) before its order fails; 0: it only says so. One that walks straight, or by input, is only said to be held |
 
 Two numbers of the behaviour that were already there take part, and `ai.set` sets them too:
 `reaction_s` (seconds between seeing an enemy and firing, 0.6 by default) and `aim_error_mrad`
