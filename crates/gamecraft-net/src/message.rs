@@ -8,10 +8,12 @@
 //!   control protocol for the server's session, answered by a **reply**,
 //!   `{"reply": {"id", "ok", "result" | "error"}}`;
 //! - an **edit of the document**, `{"doc": {"journal", "command", "next_entity_id",
-//!   "entities", "environment", "scenario"}}`: what one journaled command, or the ticks since
-//!   the last edit, changed of what every client holds (the entities that do not move, the
-//!   environment, and the scenario's variables and objectives, whole when one changed), as
-//!   records (`[id, entity]`, or `[id, null]` for one that is gone);
+//!   "entities", "environment", "scenario", "soils", "soil"}}`: what one journaled
+//!   command, or the ticks since the last edit, changed of what every client holds (the
+//!   entities that do not move, the environment, the scenario's variables and objectives,
+//!   whole when one changed, the soils the world knows, and the soil layer's samples that
+//!   moved: a dig, a dump, a rut), as records (`[id, entity]`, or `[id, null]` for one that
+//!   is gone) and as samples ([`SoilEdit`]);
 //! - the **records** of moving entities, `{"records": [[id, entity | null], ...]}`: the
 //!   document record of an entity that moves travels to a client with its first replica and
 //!   leaves with it, without its pose, which the replicas carry;
@@ -26,12 +28,15 @@
 //!   whose records it keeps, all of them each time they change, and, at its join and when it
 //!   first says where it looks, whether it makes its whole document a view of them first
 //!   ([`ResidentCells`]).
+//!
+//! What a tool or a body holds travels in its record, as its `load` component: a digging
+//! bucket's record goes again each time what it holds changed.
 
 use std::collections::BTreeMap;
 
 use gamecraft_engine::{Keyed, Recipient};
 use gamecraft_project::cells::{CELL_SIZE_MAX_M, CELL_SIZE_MIN_M, Cell, MAX_AREA_CELLS};
-use gamecraft_world::{Entity, EntityId, Environment, Objective, VarValue};
+use gamecraft_world::{Entity, EntityId, Environment, Objective, SoilEntry, SoilSample, VarValue};
 use serde_json::{Map, Value, json};
 
 use crate::NetError;
@@ -73,6 +78,122 @@ pub struct DocEdit {
     /// The scenario's variables and objectives, whole, when one of them changed: what a
     /// player's interface reads (a score, a round's end).
     pub scenario: Option<ScenarioState>,
+    /// The soils the world knows, whole, when the table changed (`soil.define`,
+    /// `soil.forget`): a sample names its soil by a name the client must know.
+    pub soils: Option<BTreeMap<String, SoilEntry>>,
+    /// The soil layer's change ([`SoilEdit`]): `None` when no sample moved since the edit
+    /// before. A seat with resident cells gets the samples that stand in them.
+    pub soil: Option<SoilEdit>,
+}
+
+/// The most samples one edit names: the layer's own cap (`SOIL_SAMPLES_MAX`).
+pub const MAX_SOIL_SAMPLES: usize = gamecraft_world::limits::SOIL_SAMPLES_MAX;
+
+/// What moved in the soil layer since the edit before (`docs/design/soil.md`, *Where the
+/// moved soil lives*): a difference, never the layer, for the ground moves a sample at a
+/// time (a bucket's cut, a heap let go, a wheel's rut written). Each sample travels as the
+/// document writes it, so the client's ground is the server's to the bit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SoilEdit {
+    /// The samples as they are now, in the order of the layer: new ones, and those whose cut,
+    /// fill or compacted part changed.
+    pub set: Vec<SoilSample>,
+    /// The samples that went out of the layer, `[col, row]`: the ground there is as the
+    /// document opened (an undo, a load).
+    pub gone: Vec<[u32; 2]>,
+}
+
+impl SoilEdit {
+    /// Whether nothing moved.
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.gone.is_empty()
+    }
+
+    /// The samples it names, set and gone.
+    pub fn len(&self) -> usize {
+        self.set.len().saturating_add(self.gone.len())
+    }
+
+    /// The samples that stand in one of `cells`, cells of `cell_m` metres on a side:
+    /// `place` says where a sample stands on the ground (`World::soil_sample_at`).
+    pub fn in_cells(
+        self,
+        cells: &std::collections::BTreeSet<Cell>,
+        cell_m: f64,
+        place: &impl Fn([u32; 2]) -> Option<[f64; 2]>,
+    ) -> SoilEdit {
+        let keeps =
+            |at: [u32; 2]| place(at).is_some_and(|[x, z]| cells.contains(&Cell::of(x, z, cell_m)));
+        SoilEdit {
+            set: self.set.into_iter().filter(|s| keeps(s.at)).collect(),
+            gone: self.gone.into_iter().filter(|at| keeps(*at)).collect(),
+        }
+    }
+
+    /// The edit as it travels: `{"set": [sample, ...], "gone": [[col, row], ...]}`.
+    pub(crate) fn to_json(&self) -> Result<Value, NetError> {
+        let set = serde_json::to_value(&self.set)
+            .map_err(|e| malformed(format!("the soil layer cannot be written: {e}")))?;
+        let gone: Vec<Value> = self.gone.iter().map(|at| json!([at[0], at[1]])).collect();
+        Ok(json!({ "set": set, "gone": gone }))
+    }
+
+    /// Reads an edit's soil; any value whatever gives one or an error.
+    fn from_json(value: Value) -> Result<SoilEdit, NetError> {
+        let Value::Object(mut body) = value else {
+            return Err(malformed("an edit's `soil` is not an object"));
+        };
+        let set = match take(&mut body, "set") {
+            Value::Null => Vec::new(),
+            Value::Array(list) => {
+                if list.len() > MAX_SOIL_SAMPLES {
+                    return Err(NetError::TooLarge {
+                        what: "the samples an edit sets,",
+                        size: list.len(),
+                        max: MAX_SOIL_SAMPLES,
+                    });
+                }
+                let list = Value::Array(list);
+                serde_json::from_value(list)
+                    .map_err(|e| malformed(format!("an edit's soil samples cannot be read: {e}")))?
+            }
+            _ => return Err(malformed("an edit's `soil.set` is not a list")),
+        };
+        let gone =
+            match take(&mut body, "gone") {
+                Value::Null => Vec::new(),
+                Value::Array(list) => {
+                    if list.len() > MAX_SOIL_SAMPLES {
+                        return Err(NetError::TooLarge {
+                            what: "the samples an edit says are gone,",
+                            size: list.len(),
+                            max: MAX_SOIL_SAMPLES,
+                        });
+                    }
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list {
+                        let Value::Array(pair) = item else {
+                            return Err(malformed("a gone soil sample is not a pair [col, row]"));
+                        };
+                        let mut pair = pair.into_iter();
+                        let index =
+                            |v: Value| {
+                                v.as_u64().and_then(|i| u32::try_from(i).ok()).ok_or_else(|| {
+                            malformed("a gone soil sample's `at` is not a pair of whole numbers")
+                        })
+                            };
+                        let (Some(c), Some(r), None) = (pair.next(), pair.next(), pair.next())
+                        else {
+                            return Err(malformed("a gone soil sample is not a pair [col, row]"));
+                        };
+                        out.push([index(c)?, index(r)?]);
+                    }
+                    out
+                }
+                _ => return Err(malformed("an edit's `soil.gone` is not a list")),
+            };
+        Ok(SoilEdit { set, gone })
+    }
 }
 
 /// The state of a scenario every client holds: its variables and its objectives
@@ -725,6 +846,16 @@ impl Message {
                 if let Some(scenario) = &edit.scenario {
                     doc.insert("scenario".into(), scenario.to_json()?);
                 }
+                if let Some(soils) = &edit.soils {
+                    doc.insert(
+                        "soils".into(),
+                        serde_json::to_value(soils)
+                            .map_err(|e| malformed(format!("the soils cannot be written: {e}")))?,
+                    );
+                }
+                if let Some(soil) = &edit.soil {
+                    doc.insert("soil".into(), soil.to_json()?);
+                }
                 json!({ "doc": Value::Object(doc) })
             }
             Message::Records(records) => json!({ "records": records_json(records)? }),
@@ -803,6 +934,17 @@ impl Message {
                     Value::Null => None,
                     value => Some(ScenarioState::from_json(value)?),
                 };
+                let soils = match take(&mut body, "soils") {
+                    Value::Null => None,
+                    value => Some(
+                        serde_json::from_value(value)
+                            .map_err(|e| malformed(format!("the soils cannot be read: {e}")))?,
+                    ),
+                };
+                let soil = match take(&mut body, "soil") {
+                    Value::Null => None,
+                    value => Some(SoilEdit::from_json(value)?),
+                };
                 Ok(Message::Document(Box::new(DocEdit {
                     journal,
                     command,
@@ -810,6 +952,8 @@ impl Message {
                     entities,
                     environment,
                     scenario,
+                    soils,
+                    soil,
                 })))
             }
             "notice" => Ok(Message::Notice(Box::new(Notice::from_json(body)?))),
@@ -905,6 +1049,8 @@ mod tests {
                     ]))
                     .unwrap(),
                 }),
+                soils: None,
+                soil: None,
             })),
             Message::Records(vec![(EntityId(1), Some(entity()))]),
             Message::Notice(Box::new(notice())),

@@ -35,7 +35,7 @@ use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_RADIUS_M, Residency, StreamingSettings,
 };
 use gamecraft_sim::Sim;
-use gamecraft_world::{Entity, EntityId, World};
+use gamecraft_world::{Entity, EntityId, SoilLayer, SoilSample, World};
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
@@ -47,7 +47,9 @@ use crate::echo::Echo;
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
-use crate::message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange};
+use crate::message::{
+    DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange, SoilEdit,
+};
 use crate::packet::{
     TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
     packet_type,
@@ -104,6 +106,10 @@ pub struct SessionConfig {
     /// What the ticks change of the environment (a clock that runs) goes out at most this
     /// often, ticks; a command's change goes out at once. 1 to 36,000; default 60.
     pub environment_every_ticks: u64,
+    /// What the ticks change of the soil layer (a dig, a dump, a rut that is written) goes
+    /// out at most this often, ticks; a command's change goes out at once. 1 to 36,000;
+    /// default 15, four times a second.
+    pub soil_every_ticks: u64,
     /// The most bytes of a session packet. 64 to the packet cap; default 1200.
     pub session_budget_bytes: usize,
     /// The most seats connected at once. 1 to 1024; default 128.
@@ -242,6 +248,7 @@ impl Default for SessionConfig {
             max_input_ahead_ticks: 120,
             resend_ticks: 12,
             environment_every_ticks: 60,
+            soil_every_ticks: 15,
             session_budget_bytes: 1200,
             max_seats: 128,
             open_game_master: false,
@@ -262,7 +269,7 @@ fn config_error(field: &'static str, detail: String) -> NetError {
 impl SessionConfig {
     /// Whether every field is within what it may be; the error names the field.
     pub fn validate(&self) -> Result<(), NetError> {
-        let ranges: [(&'static str, u64, u64, u64); 9] = [
+        let ranges: [(&'static str, u64, u64, u64); 10] = [
             (
                 "max_rewind_ticks",
                 self.max_rewind_ticks,
@@ -282,6 +289,7 @@ impl SessionConfig {
                 1,
                 36_000,
             ),
+            ("soil_every_ticks", self.soil_every_ticks, 1, 36_000),
         ];
         for (field, value, least, most) in ranges {
             if !(least..=most).contains(&value) {
@@ -402,6 +410,13 @@ pub struct SeatStats {
     pub static_records_sent: u64,
     /// Records of entities that do not move, dropped as their cell left.
     pub static_records_dropped: u64,
+    /// Edits of the document that carried a change of the soil layer, and the soils table
+    /// when it changed: a dig, a dump, a rut written, what a cell that came in holds.
+    pub soil_edits: u64,
+    /// Soil samples they named, set and gone.
+    pub soil_samples_sent: u64,
+    /// Their bytes, as the soil and the soils of those edits were written.
+    pub soil_bytes: u64,
 }
 
 /// What the server counted besides its seats.
@@ -433,6 +448,10 @@ pub struct SessionStats {
     pub notices_dropped: u64,
     /// Roles the host gave ([`NetServer::set_role`]).
     pub role_changes: u64,
+    /// Changes of the soil layer and of the soils table sent, to a seat ([`SeatStats`]).
+    pub soil_edits: u64,
+    /// Soil samples they named, over every seat.
+    pub soil_samples_sent: u64,
 }
 
 /// One seat of the server.
@@ -588,6 +607,64 @@ fn count(slot: &mut u64, n: u64) {
     *slot = slot.saturating_add(n);
 }
 
+/// What moved in the soil layer from `before` to `now`, in one walk of both in the order of
+/// their samples: a sample of both that differs, or only of `now`, is set as it is now; one
+/// only of `before` is gone ([`SoilEdit`]). A layer that appeared or left is every sample.
+fn soil_diff(before: Option<&SoilLayer>, now: Option<&SoilLayer>) -> SoilEdit {
+    let empty = SoilLayer::default();
+    let before = before.unwrap_or(&empty);
+    let now = now.unwrap_or(&empty);
+    let mut edit = SoilEdit::default();
+    let mut now = now.iter();
+    let mut before = before.iter();
+    let (mut x, mut y) = (now.next(), before.next());
+    while x.is_some() || y.is_some() {
+        match (x, y) {
+            (Some(a), Some(b)) => match a.at.cmp(&b.at) {
+                std::cmp::Ordering::Less => {
+                    edit.set.push(a.clone());
+                    x = now.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    edit.gone.push(b.at);
+                    y = before.next();
+                }
+                std::cmp::Ordering::Equal => {
+                    if a != b {
+                        edit.set.push(a.clone());
+                    }
+                    x = now.next();
+                    y = before.next();
+                }
+            },
+            (Some(a), None) => {
+                edit.set.push(a.clone());
+                x = now.next();
+            }
+            (None, Some(b)) => {
+                edit.gone.push(b.at);
+                y = before.next();
+            }
+            (None, None) => break,
+        }
+    }
+    edit
+}
+
+/// How many bytes an edit's soil takes as it travels; 0 when it carries none.
+fn soil_bytes(soil: Option<&SoilEdit>) -> Result<u64, NetError> {
+    let Some(edit) = soil else {
+        return Ok(0);
+    };
+    let json = edit.to_json()?;
+    serde_json::to_string(&json)
+        .map(|text| text.len() as u64)
+        .map_err(|e| NetError::Malformed {
+            what: "soil",
+            detail: format!("the soil layer cannot be written: {e}"),
+        })
+}
+
 /// The server's side of a session.
 #[derive(Clone, Debug)]
 pub struct NetServer {
@@ -608,6 +685,8 @@ pub struct NetServer {
     /// How many entries the journal had at the last edit.
     journal: u64,
     last_environment_check: u64,
+    /// The tick the soil layer was last looked at ([`SessionConfig::soil_every_ticks`]).
+    last_soil_flush: u64,
     /// The next tick whose inputs are taken: an input for an earlier one is too late.
     next_input_tick: u64,
     events: Vec<Event>,
@@ -690,6 +769,7 @@ impl NetServer {
             shown: world.clone(),
             journal: 0,
             last_environment_check: 0,
+            last_soil_flush: 0,
             owner_states: BTreeMap::new(),
             pending_events: Vec::new(),
             message_seq: 0,
@@ -1101,7 +1181,7 @@ impl NetServer {
                     .collect()
             })
             .unwrap_or_default();
-        let join = self.join_edit(residency.as_ref(), &statics)?;
+        let (join, join_soil) = self.join_edit(residency.as_ref(), &statics)?;
         // The cells come first, so the client makes its document a view of them before the
         // edit tells it what differs within them.
         let cells = residency
@@ -1151,6 +1231,17 @@ impl NetServer {
         }
         seat.outbox.push(&join)?;
         count(&mut seat.stats.doc_edits, 1);
+        // The soil it starts with is what moved since the document was opened, within its
+        // cells: counted as the stream's soil is.
+        if !join_soil.is_empty() {
+            let samples = join_soil.len() as u64;
+            let bytes = soil_bytes(Some(&join_soil))?;
+            count(&mut seat.stats.soil_edits, 1);
+            count(&mut seat.stats.soil_samples_sent, samples);
+            count(&mut seat.stats.soil_bytes, bytes);
+            count(&mut self.stats.soil_edits, 1);
+            count(&mut self.stats.soil_samples_sent, samples);
+        }
         for (bytes, notice) in &still {
             if notice_is_for(seat, notice) {
                 seat.outbox.push(bytes)?;
@@ -1185,9 +1276,11 @@ impl NetServer {
     }
 
     /// The first edit a joining client gets: what the document the stream shows differs by
-    /// from the one both opened, for the entities that do not move, and the moving entities
-    /// of the opened document to drop (they come with their replicas, when relevant). Nothing
-    /// is replayed: the cost is the difference, not the hours played.
+    /// from the one both opened, for the entities that do not move, the moving entities of
+    /// the opened document to drop (they come with their replicas, when relevant), the soils
+    /// the world knows and the soil layer's samples that moved since. Nothing is replayed:
+    /// the cost is the difference, not the hours played. The edit's bytes, and the soil it
+    /// told.
     ///
     /// For a seat with resident cells (`placed`, and `statics`, what it will hold) the edit
     /// is cut to them: the client keeps of the document it opened what stands in those cells
@@ -1198,7 +1291,7 @@ impl NetServer {
         &self,
         placed: Option<&Residency>,
         statics: &BTreeMap<EntityId, Cell>,
-    ) -> Result<Vec<u8>, NetError> {
+    ) -> Result<(Vec<u8>, SoilEdit), NetError> {
         // What moves now comes with its replicas; what stopped moving since the document was
         // opened is a record of its cell, and differs from the client's own copy.
         let movers = moving(&self.shown);
@@ -1264,15 +1357,30 @@ impl NetServer {
             .then(|| self.shown.environment.clone());
         let scenario = (!ScenarioState::of(&self.shown).held_by(&self.base))
             .then(|| ScenarioState::of(&self.shown));
-        Message::Document(Box::new(DocEdit {
+        // The soil: what moved since the document was opened, the samples that stand in the
+        // seat's cells where it has some.
+        let soils = (self.shown.soils != self.base.soils).then(|| self.shown.soils.clone());
+        let moved = soil_diff(self.base.soil.as_ref(), self.shown.soil.as_ref());
+        let soil = match placed {
+            None => moved,
+            Some(placed) => moved.in_cells(placed.resident(), placed.settings().cell_m, &|at| {
+                self.shown.soil_sample_at(at)
+            }),
+        };
+        let soil = (!soil.is_empty()).then_some(soil);
+        let told = soil.clone().unwrap_or_default();
+        let bytes = Message::Document(Box::new(DocEdit {
             journal: self.journal,
             command: None,
             next_entity_id: self.shown.next_entity_id().0,
             entities,
             environment,
             scenario,
+            soils,
+            soil,
         }))
-        .encode()
+        .encode()?;
+        Ok((bytes, told))
     }
 
     fn input(
@@ -1480,6 +1588,17 @@ impl NetServer {
         let check_environment = command.is_some()
             || now.saturating_sub(self.last_environment_check)
                 >= self.config.environment_every_ticks;
+        // The soil goes out at a command's edit at once (a game master's `soil.take`, an
+        // undo), and otherwise at most every `soil_every_ticks`: a dig moves some twenty
+        // samples a tick, and a watcher's ground keeps up at four times a second.
+        let check_soil = command.is_some()
+            || now.saturating_sub(self.last_soil_flush) >= self.config.soil_every_ticks;
+        let soils = check_soil
+            .then(|| (world.soils != self.shown.soils).then(|| world.soils.clone()))
+            .flatten();
+        let soil = check_soil
+            .then(|| soil_diff(self.shown.soil.as_ref(), world.soil.as_ref()))
+            .filter(|edit| !edit.is_empty());
         let now_movers = moving(world);
         let candidates: Vec<EntityId> = match world.changes_since(&self.shown) {
             Some(changes) => changes.touched(),
@@ -1526,22 +1645,44 @@ impl NetServer {
         // a score is what a player waits for.
         let scenario =
             (!ScenarioState::of(&self.shown).held_by(world)).then(|| ScenarioState::of(world));
-        // The shown world is the server's now, but for an environment that was not looked at.
+        // The shown world is the server's now, but for an environment and a soil layer that
+        // were not looked at.
         let kept_environment = self.shown.environment.clone();
+        let kept_soil = self.shown.soil.clone();
+        let kept_soils = self.shown.soils.clone();
         self.shown = world.clone();
         if !check_environment {
             self.shown.environment = kept_environment;
         }
-        if entities.is_empty() && environment.is_none() && scenario.is_none() && !next_changed {
+        if check_soil {
+            self.last_soil_flush = now;
+        } else {
+            // Not looked at: the stream still describes the soil it described.
+            self.shown.soil = kept_soil;
+            self.shown.soils = kept_soils;
+        }
+        if entities.is_empty()
+            && environment.is_none()
+            && scenario.is_none()
+            && !next_changed
+            && soils.is_none()
+            && soil.is_none()
+        {
             return Ok(());
         }
         count(&mut self.stats.doc_edits, 1);
+        let soil_samples = soil.as_ref().map_or(0, |edit| edit.len() as u64);
+        let has_soils = soils.is_some();
+        if soils.is_some() || soil.is_some() {
+            count(&mut self.stats.soil_edits, 1);
+            count(&mut self.stats.soil_samples_sent, soil_samples);
+        }
         let (journal, command, next_entity_id) = (
             self.journal,
             command.map(str::to_string),
             world.next_entity_id().0,
         );
-        let edit = move |entities: Vec<(EntityId, Option<Entity>)>| {
+        let edit = move |entities: Vec<(EntityId, Option<Entity>)>, soil: Option<SoilEdit>| {
             Message::Document(Box::new(DocEdit {
                 journal,
                 command: command.clone(),
@@ -1549,6 +1690,8 @@ impl NetServer {
                 entities,
                 environment: environment.clone(),
                 scenario: scenario.clone(),
+                soils: soils.clone(),
+                soil,
             }))
             .encode()
         };
@@ -1558,8 +1701,9 @@ impl NetServer {
             .seats
             .values()
             .any(|seat| seat.state == SeatState::Connected && seat.residency.is_none());
+        let whole_soil_bytes = soil_bytes(soil.as_ref())?;
         let common = if whole {
-            Some(edit(entities.clone())?)
+            Some(edit(entities.clone(), soil.clone())?)
         } else {
             None
         };
@@ -1570,10 +1714,21 @@ impl NetServer {
             }
             let pushed = match &seat.residency {
                 None => match &common {
-                    Some(bytes) => seat.outbox.push(bytes),
+                    Some(bytes) => {
+                        let pushed = seat.outbox.push(bytes);
+                        if pushed.is_ok() {
+                            count(
+                                &mut seat.stats.soil_edits,
+                                u64::from(has_soils || soil.is_some()),
+                            );
+                            count(&mut seat.stats.soil_samples_sent, soil_samples);
+                            count(&mut seat.stats.soil_bytes, whole_soil_bytes);
+                        }
+                        pushed
+                    }
                     None => continue,
                 },
-                Some(_) => {
+                Some(placed) => {
                     let mut list = Vec::new();
                     for (id, entity) in &entities {
                         match entity {
@@ -1596,7 +1751,33 @@ impl NetServer {
                             }
                         }
                     }
-                    seat.outbox.push(&edit(list)?)
+                    // The soil that stands in its cells: a sample outside them is not
+                    // its ground.
+                    let cut = soil
+                        .as_ref()
+                        .map(|edit| {
+                            edit.clone().in_cells(
+                                placed.resident(),
+                                placed.settings().cell_m,
+                                &|at| world.soil_sample_at(at),
+                            )
+                        })
+                        .filter(|edit| !edit.is_empty());
+                    let cut_bytes = soil_bytes(cut.as_ref())?;
+                    let bytes = edit(list, cut.clone())?;
+                    let pushed = seat.outbox.push(&bytes);
+                    if pushed.is_ok() {
+                        count(
+                            &mut seat.stats.soil_edits,
+                            u64::from(has_soils || cut.is_some()),
+                        );
+                        count(
+                            &mut seat.stats.soil_samples_sent,
+                            cut.as_ref().map_or(0, |edit| edit.len() as u64),
+                        );
+                        count(&mut seat.stats.soil_bytes, cut_bytes);
+                    }
+                    pushed
                 }
             };
             match pushed {
@@ -1644,6 +1825,8 @@ impl NetServer {
             // (1) The resident cells, by the views the replication just used. A seat that
             //     looked at nothing held everything: its first views make its document a view.
             let mut cells: Option<ResidentCells> = None;
+            // The cells that came in: their soil follows the records.
+            let mut entered: Vec<Cell> = Vec::new();
             if !views.is_empty() {
                 if seat.residency.is_none() {
                     let mut placed = self.unplaced.clone();
@@ -1663,12 +1846,14 @@ impl NetServer {
                         &mut seat.stats.cells_entered,
                         placed.resident().len() as u64,
                     );
+                    entered = placed.resident().iter().copied().collect();
                     seat.residency = Some(placed);
                 } else if let Some(placed) = seat.residency.as_mut()
                     && placed.update(&views)
                 {
                     count(&mut seat.stats.cells_entered, placed.entered().len() as u64);
                     count(&mut seat.stats.cells_left, placed.left().len() as u64);
+                    entered = placed.entered().to_vec();
                     cells = Some(resident_cells(placed, false));
                 }
             }
@@ -1754,6 +1939,55 @@ impl NetServer {
                 pushed = Message::Resident(cells)
                     .encode()
                     .and_then(|bytes| seat.outbox.push(&bytes));
+            }
+            // The soil of the cells that came in, as the layer is now: the client keeps of
+            // the layer what stands in its cells, and these it did not hold.
+            if pushed.is_ok()
+                && !entered.is_empty()
+                && let Some(layer) = world.soil.as_ref()
+            {
+                let edit = SoilEdit {
+                    set: layer
+                        .iter()
+                        .filter(|sample| {
+                            world
+                                .soil_sample_at(sample.at)
+                                .is_some_and(|[x, z]| entered.contains(&Cell::of(x, z, cell_m)))
+                        })
+                        .cloned()
+                        .collect(),
+                    gone: Vec::new(),
+                };
+                if !edit.is_empty() {
+                    let samples = edit.len() as u64;
+                    let message = soil_bytes(Some(&edit)).and_then(|soil_bytes| {
+                        Message::Document(Box::new(DocEdit {
+                            journal: self.journal,
+                            command: None,
+                            next_entity_id: self.shown.next_entity_id().0,
+                            entities: Vec::new(),
+                            environment: None,
+                            scenario: None,
+                            soils: None,
+                            soil: Some(edit),
+                        }))
+                        .encode()
+                        .map(|bytes| (bytes, soil_bytes))
+                    });
+                    match message {
+                        Ok((bytes, soil_bytes)) => {
+                            pushed = seat.outbox.push(&bytes);
+                            if pushed.is_ok() {
+                                count(&mut seat.stats.soil_edits, 1);
+                                count(&mut seat.stats.soil_samples_sent, samples);
+                                count(&mut seat.stats.soil_bytes, soil_bytes);
+                                count(&mut self.stats.soil_edits, 1);
+                                count(&mut self.stats.soil_samples_sent, samples);
+                            }
+                        }
+                        Err(error) => pushed = Err(error),
+                    }
+                }
             }
             let list: Vec<(EntityId, Option<Entity>)> = changes.into_iter().collect();
             for chunk in list.chunks(RECORDS_PER_MESSAGE) {
@@ -2535,6 +2769,9 @@ impl NetServer {
                         "records_held": seat.records.len(),
                         "static_records_sent": s.static_records_sent,
                         "static_records_dropped": s.static_records_dropped,
+                        "soil_edits": s.soil_edits,
+                        "soil_samples_sent": s.soil_samples_sent,
+                        "soil_bytes": s.soil_bytes,
                     },
                     "residency": match &seat.residency {
                         Some(placed) => json!({
@@ -2583,6 +2820,8 @@ impl NetServer {
             "connections": self.conns.len(),
             "journal": self.journal,
             "document_edits": self.stats.doc_edits,
+            "soil_edits": self.stats.soil_edits,
+            "soil_samples_sent": self.stats.soil_samples_sent,
             "absent_rule": self.absent.0.name(),
             "absent_keep_ticks": self.absent.1,
             "residency": {
@@ -2677,6 +2916,10 @@ pub struct NetClientStats {
     /// Times the client made its whole document a view of the cells the server said
     /// resident: at its join, and when a seat that looked at nothing first was given a view.
     pub views_made: u64,
+    /// Changes of the soil layer applied, and the samples they named.
+    pub soil_edits: u64,
+    /// Soil samples they named, set and gone.
+    pub soil_samples: u64,
 }
 
 /// A client's side of a session.
@@ -3151,6 +3394,12 @@ impl NetClient {
                     self.world.vars = scenario.vars;
                     self.world.objectives = scenario.objectives;
                 }
+                if let Some(soils) = edit.soils {
+                    self.world.soils = soils;
+                }
+                if let Some(soil) = edit.soil {
+                    self.apply_soil(soil);
+                }
                 self.world_version = self.world_version.wrapping_add(1);
                 count(&mut self.stats.doc_edits, 1);
                 self.edits.push_back((edit.journal, edit.command));
@@ -3215,8 +3464,86 @@ impl NetClient {
             count(&mut self.stats.views_made, 1);
             self.world_version = self.world_version.wrapping_add(1);
         }
+        if self.cut_soil(&cells.cells.iter().copied().collect(), cells.cell_m) > 0 {
+            self.world_version = self.world_version.wrapping_add(1);
+        }
         self.resident = Some(cells);
         Ok(())
+    }
+
+    /// Keeps of the soil layer the client holds only the samples that stand in `cells` (cells
+    /// of `cell_m` metres), and says how many went. The server sends a client the layer's
+    /// samples that stand in its resident cells, and those of a cell when it comes in, so
+    /// after this its layer is the server's as far as its cells go.
+    fn cut_soil(&mut self, cells: &BTreeSet<Cell>, cell_m: f64) -> usize {
+        let keep: BTreeSet<[u32; 2]> = self
+            .world
+            .soil
+            .iter()
+            .flat_map(|layer| layer.iter())
+            .filter(|sample| {
+                self.world
+                    .soil_sample_at(sample.at)
+                    .is_some_and(|[x, z]| cells.contains(&Cell::of(x, z, cell_m)))
+            })
+            .map(|sample| sample.at)
+            .collect();
+        let Some(layer) = self.world.soil.as_mut() else {
+            return 0;
+        };
+        let before = layer.len();
+        layer.samples.retain(|sample| keep.contains(&sample.at));
+        let gone = before.saturating_sub(layer.len());
+        if layer.is_empty() {
+            self.world.soil = None;
+        }
+        gone
+    }
+
+    /// Puts a change of the soil layer into the document held: the samples that went out of
+    /// it (a sample with nothing left takes one out, [`SoilLayer::put`]), then those as they
+    /// are now. The samples travel as the document writes them, so the ground is the
+    /// server's to the bit.
+    fn apply_soil(&mut self, soil: SoilEdit) {
+        let named = (soil.set.len() as u64).saturating_add(soil.gone.len() as u64);
+        let mut moved = 0u64;
+        for at in soil.gone {
+            if self
+                .world
+                .soil
+                .as_ref()
+                .is_some_and(|layer| layer.get(at).is_some())
+            {
+                moved = moved.saturating_add(1);
+            }
+            self.world
+                .soil
+                .get_or_insert_with(SoilLayer::default)
+                .put(SoilSample::new(at, 0.0, 0.0, None));
+        }
+        for sample in soil.set {
+            if self
+                .world
+                .soil
+                .as_ref()
+                .and_then(|layer| layer.get(sample.at))
+                != Some(&sample)
+            {
+                moved = moved.saturating_add(1);
+            }
+            self.world
+                .soil
+                .get_or_insert_with(SoilLayer::default)
+                .put(sample);
+        }
+        if self.world.soil.as_ref().is_some_and(SoilLayer::is_empty) {
+            self.world.soil = None;
+        }
+        if moved > 0 {
+            self.world_version = self.world_version.wrapping_add(1);
+        }
+        count(&mut self.stats.soil_edits, 1);
+        count(&mut self.stats.soil_samples, named);
     }
 
     /// Keeps a notice that arrived: among those showing while the server's clock says it
@@ -3398,6 +3725,9 @@ impl NetClient {
                 "journal": self.edits.back().map(|(journal, _)| *journal),
                 "records_applied": self.stats.records_applied,
                 "records_failed": self.stats.records_failed,
+                "soil_edits": self.stats.soil_edits,
+                "soil_samples": self.stats.soil_samples,
+                "soil_samples_held": self.world.soil.as_ref().map_or(0, |layer| layer.len()),
             },
             "channel": {
                 "pending_units": self.outbox.pending(),
