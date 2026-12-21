@@ -15188,8 +15188,11 @@ const OVER_THE_TRUCK_DEG: f64 = 90.0;
 const DRIVE_M: f64 = 20.0;
 const DRIVE_WITHIN_M: f64 = 3.0;
 const DRIVE_THROTTLE_TICKS: u64 = 255;
-/// The body's tip, degrees: past the body's 35 the load leaves through the tail.
+/// The body's tip, degrees: past the sand's repose of 32 the load leaves through the tail,
+/// before the body's own 35.
 const TIP_DEG: f64 = 50.0;
+/// Within which the body's tilt stands when it first lets go, degrees: the sand's repose.
+const LET_GO_DEG: [f64; 2] = [32.0, 34.0];
 
 /// The truck of the dump-body scene: a chassis of 6 t on four wheels, and a body that
 /// carries soil (`design/soil.md`, *Bodies that carry*), a plate hinged at its tail to the
@@ -15265,8 +15268,10 @@ fn truck(world: &mut World, at: [f64; 3]) -> Result<(EntityId, EntityId), String
 ///   truck's assembly weighs both loads.
 /// - The ring returns home, the truck drives off at full throttle for four and a quarter
 ///   seconds and brakes: 19.6 m, with its load.
-/// - The body's hinge tips the body to 50 degrees: past 35 the load leaves through the tail
-///   over a second, and the ground gains what the body held: the heap's volume is what was
+/// - The body's hinge tips the body to 50 degrees: past the sand's repose of 32, before the
+///   body's tip angle of 35 (the tail is a side without a wall, `design/soil.md`, *Pressing
+///   and spilling*), the load leaves through the tail over a second and lands as a heap
+///   behind the tail, and the ground gains what the body held: the heap's volume is what was
 ///   loaded. The layer's cut and fill balance: nothing is held anywhere.
 ///
 /// The hash at every second, after each order and at each end; the laden truck, the stop
@@ -15596,7 +15601,8 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
     }
     play.note("the truck stopped", &format!("{drove}{stopped}"));
 
-    // The body tips to 50 degrees: past 35 the load leaves through the tail, over a second.
+    // The body tips to 50 degrees: past the sand's repose of 32 the load leaves through the
+    // tail, over a second.
     run(
         &mut play.session,
         "sim.input",
@@ -15620,14 +15626,18 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
         }
     }
     // (The bed comes to rest a degree and a half short of its order: for the actuators'
-    // owner, as the stick's 7 is.)
+    // owner, as the stick's 7 is.) It is read once it has had its second to get there.
+    play.step(60)?;
     let tilted = actuator(&mut play, bed)?;
     close(number(&tilted, "position_deg")?, TIP_DEG, 2.5, "the body")?;
     let Some(at_deg) = let_go else {
         return Err("the body never let its load go".to_owned());
     };
     let left = load_of(&mut play, bed)?;
-    if (tipped - loaded).abs() > 1e-9 || left != 0.0 || !(35.0..=37.0).contains(&at_deg) {
+    if (tipped - loaded).abs() > 1e-9
+        || left != 0.0
+        || !(LET_GO_DEG[0]..=LET_GO_DEG[1]).contains(&at_deg)
+    {
         return Err(format!(
             "the body tipped {tipped} of {loaded} at {at_deg} degrees over {ticks_letting} ticks, and holds {left}"
         ));
@@ -15640,12 +15650,13 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
             "the heap is {fill_after} less {fill_before} set down for {loaded} tipped; {cut_after} cut"
         ));
     }
-    // The heap: a strip from half a metre beyond the tail, which hung 3.4 m behind the
-    // chassis where it stopped.
+    // The heap: a cone of the load at the sand's repose, its foot, the gap and the skirt
+    // beyond the tail, which hung 3.4 m behind the chassis where it stopped.
+    let reach = (3.0 * tipped / (std::f64::consts::PI * deg_to_rad(32.0).ptan())).pcbrt();
     let heap = run(
         &mut play.session,
         "query.soil",
-        &json!({"x": TRUCK_AT[0], "z": z1 + 3.4 + 1.0}),
+        &json!({"x": TRUCK_AT[0], "z": z1 + 3.4 + gamecraft_sim::TOOL_DUMP_GAP_M + reach + gamecraft_sim::TOOL_HEAP_SKIRT_M}),
     )?;
     if number(&heap, "fill_m")? < 0.1 {
         return Err(format!("no heap behind the truck: {heap}"));

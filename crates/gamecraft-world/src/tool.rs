@@ -7,12 +7,14 @@
 //! bucket keeps what it cuts as its `load` ([`crate::SoilLoad`]) up to its capacity and dumps
 //! it when it tilts past its dump angle, a blade sets what it cuts down ahead of itself, and a
 //! body cuts nothing: it holds what is set down over it, up to its capacity, and tips it out
-//! through its tail past its tip angle. Nothing else reads a tool in this step.
+//! through its tail past its tip angle. A bucket's or a body's walls stand `wall_m` above its
+//! floor: what the load carries above the walls is a heap, and a heap spills (*Bodies that
+//! carry*). Nothing else reads a tool in this step.
 
 use crate::error::{Ctx, WorldError};
 use crate::limits::{
     MAX_COORDINATE_M, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3, TOOL_CAPACITY_MAX_M3,
-    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M,
+    TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M, TOOL_EDGE_MIN_M, TOOL_WALL_MAX_M,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -28,7 +30,8 @@ pub enum ToolKind {
     Blade,
     /// Cuts nothing: a truck body, a bed or a wagon. It holds what a bucket dumps over it, up
     /// to `capacity_m3`, and tips it out through its `edge` (its tail) once it tilts past
-    /// `dump_deg` with the tail down.
+    /// `dump_deg` with the tail down, or once the soil it carries slopes toward its tail past
+    /// its angle of repose.
     Body,
 }
 
@@ -94,6 +97,12 @@ pub struct Tool {
     /// 0 and at most [`TOOL_DUMP_DEG_MAX`]. Left out, the kind's default ([`ToolKind::default_dump_deg`]).
     /// A blade sets down without tilting: give it none.
     pub dump_deg: f64,
+    /// How high the walls of a bucket or a body stand above its floor, metres: above 0 and at
+    /// most [`TOOL_WALL_MAX_M`]. Left out, the height at which they hold exactly
+    /// [`Self::capacity_m3`] when the load lies level: the capacity over the area of the
+    /// entity's footprint ([`Self::wall_height_m`]). What the load carries above the walls is
+    /// a heap, and a heap spills. A blade holds nothing: give it none.
+    pub wall_m: Option<f64>,
 }
 
 fn is_bucket(kind: &ToolKind) -> bool {
@@ -112,6 +121,8 @@ struct ToolDoc {
     capacity_m3: Option<f64>,
     #[serde(default)]
     dump_deg: Option<f64>,
+    #[serde(default)]
+    wall_m: Option<f64>,
 }
 
 impl Serialize for Tool {
@@ -128,6 +139,9 @@ impl Serialize for Tool {
         if self.dump_deg != self.kind.default_dump_deg() {
             map.serialize_entry("dump_deg", &self.dump_deg)?;
         }
+        if let Some(wall) = &self.wall_m {
+            map.serialize_entry("wall_m", wall)?;
+        }
         map.end()
     }
 }
@@ -140,6 +154,7 @@ impl<'de> Deserialize<'de> for Tool {
             edge: doc.edge,
             capacity_m3: doc.capacity_m3,
             dump_deg: doc.dump_deg.unwrap_or_else(|| doc.kind.default_dump_deg()),
+            wall_m: doc.wall_m,
         })
     }
 }
@@ -152,6 +167,7 @@ impl Tool {
             edge,
             capacity_m3: None,
             dump_deg: TOOL_DUMP_DEG_DEFAULT,
+            wall_m: None,
         }
     }
 
@@ -162,6 +178,7 @@ impl Tool {
             edge,
             capacity_m3: None,
             dump_deg: TOOL_DUMP_DEG_DEFAULT,
+            wall_m: None,
         }
     }
 
@@ -173,6 +190,7 @@ impl Tool {
             edge,
             capacity_m3: None,
             dump_deg: TOOL_BODY_TIP_DEG_DEFAULT,
+            wall_m: None,
         }
     }
 
@@ -199,6 +217,37 @@ impl Tool {
     /// Whether the tool keeps a load.
     pub fn holds(&self) -> bool {
         self.kind.holds()
+    }
+
+    /// How high the walls of a bucket or a body stand above its floor, metres; `None` for a
+    /// blade or without a footprint to strike the level from. `footprint_m2` is the area of
+    /// the entity's footprint (its shape's box); where [`Self::wall_m`] is not set, the height
+    /// at which the walls hold the capacity when the load lies level.
+    pub fn wall_height_m(&self, footprint_m2: Option<f64>) -> Option<f64> {
+        if !self.kind.holds() {
+            return None;
+        }
+        if let Some(wall) = self.wall_m {
+            return Some(wall);
+        }
+        let area = footprint_m2.filter(|area| area.is_finite() && *area > 0.0)?;
+        Some(self.capacity_m3() / area)
+    }
+
+    /// What the walls hold when the load lies level, cubic metres: the walls' height over the
+    /// footprint ([`Self::wall_height_m`]); what a tool without walls holds at most, its
+    /// capacity, where there is no footprint to strike the level from (nothing of it can
+    /// spill, for there is no brim); 0 for a blade.
+    pub fn struck_m3(&self, footprint_m2: Option<f64>) -> f64 {
+        let Some(area) = footprint_m2.filter(|area| area.is_finite() && *area > 0.0) else {
+            return if self.kind.holds() {
+                self.capacity_m3()
+            } else {
+                0.0
+            };
+        };
+        self.wall_height_m(Some(area))
+            .map_or(0.0, |wall| wall * area)
     }
 
     /// Whether the tool cuts the ground under its edge.
@@ -274,6 +323,28 @@ impl Tool {
                      {TOOL_BODY_TIP_DEG_DEFAULT}"
                 ),
             ));
+        }
+        if let Some(wall) = self.wall_m {
+            if !self.kind.holds() {
+                return Err(ctx.invalid(
+                    "tool.wall_m",
+                    wall,
+                    "a blade holds nothing: it sets down what it cuts ahead of it; leave \
+                     `wall_m` out, or make the tool a bucket or a body (kind \"bucket\" or \
+                     \"body\")",
+                ));
+            }
+            if !(wall.is_finite() && wall > 0.0 && wall <= TOOL_WALL_MAX_M) {
+                return Err(ctx.invalid(
+                    "tool.wall_m",
+                    wall,
+                    format!(
+                        "it must be a finite number above 0 and at most {TOOL_WALL_MAX_M} metres; \
+                         left out, the walls stand as high as they hold {TOOL_CAPACITY_DEFAULT_M3} \
+                         cubic metres level, over the entity's footprint"
+                    ),
+                ));
+            }
         }
         Ok(())
     }

@@ -6,7 +6,7 @@
 use crate::limits::{
     MAX_TOOLS, SOIL_CUT_MAX_M, TOOL_BODY_TIP_DEG_DEFAULT, TOOL_CAPACITY_DEFAULT_M3,
     TOOL_CAPACITY_MAX_M3, TOOL_DUMP_DEG_DEFAULT, TOOL_DUMP_DEG_MAX, TOOL_EDGE_MAX_M,
-    TOOL_EDGE_MIN_M,
+    TOOL_EDGE_MIN_M, TOOL_WALL_MAX_M,
 };
 use crate::sculpt::TerrainLayer;
 use crate::{
@@ -78,6 +78,7 @@ fn a_tool_is_read_and_written_like_every_component() {
         edge: EDGE,
         capacity_m3: Some(2.5),
         dump_deg: 95.0,
+        wall_m: None,
     };
     assert_eq!(
         serde_json::to_string(&Component::Tool(given.clone())).unwrap(),
@@ -304,6 +305,94 @@ fn a_tool_is_checked_field_by_field() {
     check(Tool {
         dump_deg: TOOL_DUMP_DEG_MAX,
         ..Tool::bucket(EDGE)
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_tools_walls_have_a_height_struck_from_its_capacity_and_footprint() {
+    // Left out, the walls are not written, and they stand as high as they hold the capacity
+    // when the load lies level: the capacity over the footprint. A 4 m³ body on 2.4 by 5.6 m
+    // has walls of 0.3 m; without a footprint to strike the level from, nothing can be above
+    // the walls, and the tool holds its capacity as before.
+    let bed = Tool {
+        capacity_m3: Some(4.0),
+        ..Tool::body(EDGE)
+    };
+    let footprint = Some(2.4 * 5.6);
+    assert_eq!(bed.wall_height_m(footprint), Some(4.0 / (2.4 * 5.6)));
+    assert!((bed.struck_m3(footprint) - 4.0).abs() < 1e-12);
+    assert_eq!(bed.wall_height_m(None), None);
+    assert_eq!(bed.struck_m3(None), 4.0);
+    assert_eq!(bed.struck_m3(Some(0.0)), 4.0);
+    assert_eq!(Tool::blade(EDGE).wall_height_m(footprint), None);
+    assert_eq!(Tool::blade(EDGE).struck_m3(footprint), 0.0);
+    // A bucket's walls are its box's: the same rule.
+    assert_eq!(
+        Tool::bucket(EDGE).wall_height_m(Some(1.0)),
+        Some(TOOL_CAPACITY_DEFAULT_M3)
+    );
+    // Set, the walls are written after the dump angle, and read back as given: a bed of
+    // 4 m³ with walls of 0.1 m holds 1.344 m³ level, and the rest of its load is a heap.
+    let low = Tool {
+        wall_m: Some(0.1),
+        capacity_m3: Some(4.0),
+        dump_deg: 40.0,
+        ..Tool::body(EDGE)
+    };
+    assert_eq!(
+        serde_json::to_string(&Component::Tool(low.clone())).unwrap(),
+        r#"{"type":"tool","kind":"body","edge":[[-0.6,0.0,0.6],[0.6,0.0,0.6]],"capacity_m3":4.0,"dump_deg":40.0,"wall_m":0.1}"#
+    );
+    let read: Component = serde_json::from_str(
+        r#"{"type": "tool", "kind": "body", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "wall_m": 0.1}"#,
+    )
+    .unwrap();
+    let Component::Tool(read) = read else {
+        panic!("a tool reads back as a tool");
+    };
+    assert_eq!(read.wall_m, Some(0.1));
+    assert_eq!(read.dump_deg, TOOL_BODY_TIP_DEG_DEFAULT);
+    assert!((low.struck_m3(footprint) - 0.1 * 2.4 * 5.6).abs() < 1e-12);
+    // The walls' height is checked by name: above 0, at most the largest, and none for a
+    // blade.
+    let check = |tool: Tool| {
+        let mut w = World::new("w", 1);
+        w.add_entity(EntityDraft {
+            name: "Bed".into(),
+            position: [0.0; 3],
+            components: vec![shape(), body(), Component::Tool(tool)],
+            ..EntityDraft::default()
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    for wall_m in [0.0, -1.0, TOOL_WALL_MAX_M + 1.0, f64::INFINITY, f64::NAN] {
+        let e = check(Tool {
+            wall_m: Some(wall_m),
+            ..Tool::body(EDGE)
+        })
+        .unwrap_err();
+        assert!(e.contains("tool.wall_m"), "{wall_m}: {e}");
+    }
+    let e = check(Tool {
+        wall_m: Some(TOOL_WALL_MAX_M + 1.0),
+        ..Tool::body(EDGE)
+    })
+    .unwrap_err();
+    assert!(
+        e.contains(&format!("{TOOL_WALL_MAX_M}")),
+        "the nearest way out names the largest wall: {e}"
+    );
+    let e = check(Tool {
+        wall_m: Some(0.1),
+        ..Tool::blade(EDGE)
+    })
+    .unwrap_err();
+    assert!(e.contains("tool.wall_m") && e.contains("blade"), "{e}");
+    check(Tool {
+        wall_m: Some(TOOL_WALL_MAX_M),
+        ..Tool::body(EDGE)
     })
     .unwrap();
 }
