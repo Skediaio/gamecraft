@@ -189,9 +189,8 @@ fn add_spec() -> CommandSpec {
                 &format!(
                     "What a bucket holds, cubic metres, above 0 and at most \
                      {TOOL_CAPACITY_MAX_M3}; left out, what the component had, else \
-                     {TOOL_CAPACITY_DEFAULT_M3}. A full bucket digs no more: what its edge \
-                     and body still make room for is set down beside its way. A blade holds \
-                     nothing: give it none."
+                     {TOOL_CAPACITY_DEFAULT_M3}. Past it the edge pushes what it meets \
+                     ahead, as a blade does. A blade holds nothing: give it none."
                 ),
             )
             .unit("m3"),

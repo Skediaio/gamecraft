@@ -586,7 +586,8 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
 
     // A bucket under the boom that digs fills to a small capacity on its first tick (its
     // face and the floor before it) and, full, goes on making room for itself: what its
-    // edge and body then take is pushed on beside its way. The assembly is heavier by
+    // edge and body then take is pushed on before it, as a blade's ridge. The assembly is
+    // heavier by
     // what it holds, and the boom, at rest, carries the bucket and its load at the same
     // arm. Both buckets are sent 0.6 m along their sliders: the digging one fills at
     // once, the clear one goes empty, and both end at rest, the same arm out. (A hinge

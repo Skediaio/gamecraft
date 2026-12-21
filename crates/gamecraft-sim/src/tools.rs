@@ -56,11 +56,10 @@
 //!   chain's momentum: its push back is the resistance, or what stops the chain in a tick,
 //!   whichever is less.
 //! - **What becomes of the ground.** A bucket keeps what it cuts as its `load`, up to its
-//!   capacity. The cut of the tick that fills it is set down one cell ahead of the face, and
-//!   a blade's always is, as a ridge the tool pushes. A full bucket digs no more: the face
-//!   before it is left, and while its edge and its body still make room for themselves (a
-//!   curl that goes on, a lift out of the trench) what they take is set down beside its
-//!   way, two cells out, a bank either side. A bucket tilted past its dump angle lets its load go over
+//!   capacity; past it, and for a blade, the soil is set down one cell ahead of the face, as
+//!   a ridge the tool pushes. A full bucket digs no more: the face before it is left, and
+//!   while its edge and its body still make room for themselves (a curl that goes on, a
+//!   lift out of the trench) what they take is a ridge before it, as a blade's. A bucket tilted past its dump angle lets its load go over
 //!   [`TOOL_DUMP_TICKS`], under its opening. A body weighs its load
 //!   ([`crate::physics::Physics::weigh`]): a full bucket raises the boom's torque.
 //! - **The ground follows.** What was set down is settled over the cells round it, so a
@@ -513,7 +512,7 @@ impl Sim {
                 .and_then(Entity::load)
                 .map_or(0.0, |load| load.volume_m3);
             // Whether the tool has room for more: a full one digs no more (the face before
-            // it is left, and what its edge and body make room for is pushed on).
+            // it is left; what its edge and body make room for is pushed on before it).
             let room = tool.capacity_m3.unwrap_or(f64::INFINITY) - load_now > 1e-9;
             let mut dumped = 0.0;
             let mut cut = 0.0;
@@ -816,7 +815,7 @@ impl Sim {
                 // A full tool digs no more: the face before it is not cut (that swath is
                 // what fills it). Its edge's way and the floor under its body are still
                 // cut, so that it is never wedged in the ground: what they take is pushed
-                // on, beside its way.
+                // on before it, as a blade's ridge.
                 if let Some([q0, q1, q2, q3]) = band
                     && in_patch(p, q0, q1, q2, q3)
                 {
@@ -963,9 +962,9 @@ impl Sim {
                             if pushed > 0.0 {
                                 // Where what is pushed goes: ahead of the edge, half a cell
                                 // beyond the farthest the way reaches before it, as wide as
-                                // the way; for a tool that was full when the tick began,
-                                // beside its way, a cell out either side: a full bucket makes
-                                // room for itself and digs no wave before its edge.
+                                // the way: a blade's ridge, and a full bucket's too (it digs
+                                // no more, and what its edge and body make room for is a
+                                // ridge before it, taken and set down again as it goes).
                                 let share = pushed / taken.volume_m3;
                                 let put = |sim: &mut Self,
                                            at: [f64; 2],
@@ -999,10 +998,8 @@ impl Sim {
                                     }
                                     ok
                                 };
-                                // (A blade holds nothing: its room is not a fullness.)
-                                let was_full = tool.holds() && room <= 0.0;
                                 set_down = match ahead {
-                                    Some((centre, heading)) if !was_full => put(
+                                    Some((centre, heading)) => put(
                                         self,
                                         centre,
                                         [(half_width + cell * 0.5) * 2.0, cell],
@@ -1010,32 +1007,6 @@ impl Sim {
                                         share,
                                         &mut settle_round,
                                     ),
-                                    Some((_, heading)) => match across_unit {
-                                        Some(across) => {
-                                            let mut ok = true;
-                                            // Two cells and a quarter out, clear of
-                                            // the cell round the body the cut still
-                                            // reaches, two cells wide and as long as the
-                                            // tool's reach along the way.
-                                            for side in [-1.0, 1.0] {
-                                                let out = half_width + cell * 2.25;
-                                                let at = [
-                                                    middle[0] + across[0] * side * out,
-                                                    middle[2] + across[2] * side * out,
-                                                ];
-                                                ok &= put(
-                                                    self,
-                                                    at,
-                                                    [cell * 2.0, (reach + cell * 0.5) * 2.0],
-                                                    heading,
-                                                    share * 0.5,
-                                                    &mut settle_round,
-                                                );
-                                            }
-                                            ok
-                                        }
-                                        None => false,
-                                    },
                                     None => false,
                                 };
                             }

@@ -311,7 +311,8 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
   reaches, as a ridge as wide as the way; the next settle stands it at the soil's angle of
   repose, and the volume is conserved. A full bucket digs no more: the face before it is
   left, and what its edge and body still make room for (a curl that goes on, a lift out of
-  the trench) is set down beside its way, two cells out, a bank either side.
+  the trench) is a ridge before it, as a blade's: taken and set down again as the edge
+  advances, so the counters run past the layer's own sums by what was taken back.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
   tick for half a second, with `soil_put` under its opening; the volume set down is the volume
   carried, to the rounding of the layer (exact, in the tests).
@@ -332,8 +333,8 @@ bodies*). Each tick, before the physics steps, for every tool in id order:
 1 m tray on a slider at 0.2 m/s): sand passes (a 5 cm cut, 125 kN met, under a 500 kN slider)
 and rock stalls (15 times its capacity: nothing cut, the tray 9 nm from where it stood after
 five seconds); a drive of half the resistance's strength is held too, from its first tick; a
-bucket of 0.06 m³ fills in its first tick, keeps exactly that and, full, makes room for
-itself beside its way while it digs 0.25 m³ more; a tray on teeth of 5 cm moving over sand
+bucket of 0.06 m³ fills in its first tick, keeps exactly that and, full, pushes a ridge
+before it while it digs 0.25 m³ more; a tray on teeth of 5 cm moving over sand
 cuts a trench 7 cm deep and one at rest 5; a blade pushes a ridge whose samples stand at the sand's angle (no two
 neighbours further apart than their distance times the tangent, plus half a percent) with an
 apex under half a metre; the ground a blade moved over 240 ticks is what a whole rebuild makes,
@@ -345,7 +346,7 @@ volume at each of 200 ticks; the hash follows the tools and only them. An actuat
 with `sim.input`'s `targets` digs as one with an axis does. The excavator of
 `gamecraft-wasmcheck`'s `tool-dig` (loose sand of 0.3 MPa, a 1 m bucket of 0.6 m³ on a
 boom, a stick and a bucket hinge of 120 kN·m) digs a bucketful in a curl to -90 (the bucket
-full at -60, 0.8 m³ of banks beside the trench), lifts it with the boom alone, swings 90°
+full at -60, 0.8 m³ of ridge before it), lifts it with the boom alone, swings 90°
 and dumps it where it lets go: the layer's cut is its fill and what was carried, the heap
 0.2 m and more, and 50 hashes are pinned and compared with wasm.
 
