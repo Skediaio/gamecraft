@@ -307,19 +307,41 @@ no inertia. It does not splash in runoff, and a round does not fly through it (*
 ## The picture
 
 Two things over the ground, as the ruts are drawn (`WorldRenderer::set_runoff`), made again
-when the layer's revision moves and after a rebuild (`crates/gamecraft-render/src/runoff.rs`):
+when the layer's revision moves and after a rebuild (`crates/gamecraft-render/src/runoff.rs`).
+Both end where what they draw meets the ground or crosses a bound, so a pond has a shoreline
+and a soaked rim a curved edge, not the squares of the layer's cells:
 
-- **Water:** every cell with 5 mm or more standing is a quad whose corners are the water's
-  surface at the cell's corners: the mean of the levels of the cells that hold water around
-  the corner, never under the ground there. A pond's cells share one level, so its quads are
-  one surface without a seam; the corners of a thin sheet running down a slope are the mean
-  of the grounds around them, so the sheet follows the ground as a film does, without a step
-  at a cell's edge; where the ground rises over the level (a bank) the water lies on the
-  ground. The pond's water material: translucent, smooth, the sky in it, the ground seen
-  through it. One mesh.
+- **Water:** every cell with 5 mm or more standing is covered by a sheet whose surface is the
+  water's level, read over the cell as the ruts' corners are not: at the cell's corners the
+  mean of the levels of the cells that hold water around them, under its centre the cell's own
+  level, and in between the surface through both (a cell's own datum weighed in by a tent that
+  is all at the centre and nothing along the sides, so neighbouring cells meet without a
+  step). A pond's cells share one level, so the pond is one surface without a seam. A cell
+  that lies wholly under that surface (read at its corners, its centre and the terrain's
+  samples inside it) is one quad, as before. Where the ground rises over the surface inside a
+  cell, the cell is cut into sub-cells [`SHORE_SAMPLE_M`] wide (at most
+  [`SHORE_MAX_DIVISIONS`] to a side, however wide the cell) and the sheet is the part under
+  the surface, found by marching squares on the ground at the samples: the waterline is the
+  straight crossing inside each sub-cell, and a crossing on an edge is found from that edge's
+  two samples alone, so sub-cells and cells meet without a gap. **The shore:** a dry cell
+  beside a wet one gets the part of the wet cell's surface that crosses it and joins its water
+  through the side they share, when the dry cell is a bank (its centre is over the surface
+  beside it); a pond's waterline runs through those cells. A cell that holds a film too thin
+  to draw by itself is the edge of the open water beside it: its water is read like any cell's.
+  A dry cell whose centre is under the surface beside it has not received the water that would
+  stand there (a pond still filling, a film kept to its course), and gets none: the picture
+  does not invent water. The sheet lies [`LIFT_M`] over whichever is higher, the surface or
+  the ground, so it clears the terrain's triangles; where the ground pokes through a quad the
+  terrain hides the sheet. The pond's water material: translucent, smooth, the sky in it, the
+  ground seen through it. One mesh.
 - **Damp ground:** every cell whose ground is soaked from a tenth (a cell with water included)
-  is a quad on the ground darkening it, in two bands: a fifth opaque to half soaked, two
-  fifths beyond. One mesh per band.
+  darkens the ground, in two bands: from a tenth light, from half dark. The soak is read over
+  a cell as the water's level is (the mean of the soak of the cells the layer holds around
+  each corner, the cell's own under its centre) and a band ends where it crosses the band's
+  bound; the bands are read over every held cell, so a band runs a little into the cells
+  beside the soaked ones. The bands lie one over the other, so the ground under both is as
+  dark as [`DAMP_ALPHAS`] says and each band is drawn with the share that the stack lacks
+  ([`damp_material`]). One mesh per band, on the ground's surface at the cell's corners.
 
 A cell under 5 mm of water is damp ground in the picture and water to a tyre. A cell whose
 centre lies off the terrain is not drawn; one at the edge is drawn whole, its corners off the
@@ -328,6 +350,17 @@ a metre: not a bridge) the water lies on the road's surface, as a puddle on a ta
 hosts hand the layer to the renderer as they hand the ruts: the window each frame,
 `view.render` and the CLI with the picture's request; where the host hands none the document's
 `runoff.cells` are drawn, so a kept run's puddles are in the picture of its file.
+
+**Why the crossing is found, not faded** (2026-12-20). The other way considered was to run
+the sheet one cell further out at the water's level and fade each vertex by its depth. It
+moves the staircase out by a cell and hides it behind a fade whose outer edge is still the
+cell's border; the fade needs a per-vertex alpha, which VisionCraft's water material does not
+have (and a renderer feature is built there, not here); and the extended quads of neighbouring
+cells overlap, so the translucent water is blended twice along every seam. A flat sheet left
+to the depth buffer to clip would need no crossing, but a film on a slope has to follow the
+ground (a flat sheet over convex ground is hidden in patches) and a low corner of a dry cell
+would fill although no water joins it. Finding the crossing costs work only where the shore
+runs: a cell wholly under the surface is still one quad.
 
 ## Tests
 
@@ -357,6 +390,16 @@ hosts hand the layer to the renderer as they hand the ruts: the window each fram
 - **The picture** (`gamecraft-render`, GPU): a puddle with a soaked rim and a film is drawn,
   stays through a rebuild, is made again on another revision and goes when the layer is
   emptied; the document's cells are drawn where no running world is handed.
+- **The shoreline** (`gamecraft-render`, unit and GPU): a pond in a bowl filled to a known
+  level is one disc: its sheet covers everything a metre inside the waterline, nothing beyond
+  it, every vertex at the level, and the same reach in every direction; drawn from above, the
+  pixels its water changed lie within the waterline (before the crossing was found: 552 of
+  them beyond it and 335 dry ones inside). A cell half on a bank draws its wet half and ends
+  where the ground rises over the level; a film's cell ends inside it, and the dry cells
+  beside it, whose centres are under its level, get no water; a film beside open water is the
+  pond's edge, a film on its own draws no water. The bands of the soaked rim nest and end
+  where the soak crosses their bounds; the stack of bands is as dark as `DAMP_ALPHAS` says.
+  A cell is at most 8 x 8 sub-cells of four triangles, a dry cell beside a wet one the same.
 - **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 2` edges and
   `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
 

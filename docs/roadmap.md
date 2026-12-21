@@ -2917,9 +2917,13 @@ Later examples, each for what the first five do not test (the order follows the 
        (`water.source`), a pour (`water.pour`) or the rain runs downhill, gathers in puddles,
        soaks in, dries, and a tyre's grip, the rolling resistance and the soft ground's
        strength follow it (`vehicle.inspect`, `query.water_depth`, `query.ground_height`);
-       the `run-water` scene is bit-equal natively and in wasm. Not yet: the picture of it
-       where a host draws no water layer, a current in a puddle, water in a moved terrain's
-       new hollows following a deformation at once (it reads the ground again on a change).
+       the `run-water` scene is bit-equal natively and in wasm. The shoreline 2026-12-20
+       (`design/run-water.md`, *The picture*): a pond's sheet ends where its level crosses the
+       ground and runs into the dry bank beside it, so its outline is the ground's and not the
+       cells'; the soaked rim's bands end where the soak crosses their bounds. Not yet: the
+       picture of it where a host draws no water layer, a current in a puddle, water in a moved
+       terrain's new hollows following a deformation at once (it reads the ground again on a
+       change).
     4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
        pieces.
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.

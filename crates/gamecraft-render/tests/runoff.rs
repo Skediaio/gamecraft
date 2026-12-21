@@ -1,7 +1,7 @@
 //! Water on the ground on a real GPU (`docs/design/run-water.md`): a puddle with a soaked
-//! rim and a film too thin to draw is drawn on flat ground as a translucent sheet at the
-//! water's surface over a darkened rim, two items (the water, and the band of the soaked
-//! ground); they stay through a rebuild of the scene; they go when the layer is emptied; a
+//! rim, and beside it a film too thin to draw by itself that lies under the puddle's surface
+//! and is covered by it, are drawn on flat ground as a translucent sheet at the water's
+//! surface over a darkened rim; they stay through a rebuild of the scene; they go when the layer is emptied; a
 //! layer of the same revision is not made again. The GPU tests skip without an adapter (and
 //! fail with `GAMECRAFT_REQUIRE_GPU=1`). The test writes `out/render-runoff.png` for a person
 //! to look at.
@@ -67,8 +67,9 @@ fn cell(ix: i64, iz: i64, depth_m: f64, wetness: f64) -> RunoffViewCell {
 }
 
 /// The layer, cells of 4 m: a puddle of twelve cells (8 and 12 cm deep), the ring of ground
-/// around it soaked (0.6, and 0.3 farther out), one cell with a film of 2 mm (drawn only as
-/// damp), and one cell off the 64 m field, which runs from -32 to 32 (not drawn).
+/// around it soaked (0.6, and 0.3 farther out), one cell with a film of 2 mm (damp, and the
+/// puddle's edge: its ground lies under the puddle's surface), and one cell off the 64 m
+/// field, which runs from -32 to 32 (not drawn).
 fn layer(revision: u64) -> Arc<RunoffView> {
     let mut cells = Vec::new();
     for ix in -2..1 {
