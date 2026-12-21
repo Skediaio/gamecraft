@@ -70,6 +70,7 @@ mod prism_body;
 mod prisms;
 mod projectile_cells;
 mod queries;
+mod ramp_climb;
 mod recoil;
 mod relief_bound;
 mod reperfusion;

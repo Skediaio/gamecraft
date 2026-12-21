@@ -2323,6 +2323,15 @@ fn compact(body: &mut RigidBody, stands: &[Option<SoftStand>], tick: &mut Vehicl
     }
 }
 
+/// How far the face a resting tyre's centre hangs over may lie from the normal its cast
+/// gave for the cast to be reading a seam of the ground instead of an edge: 30 degrees.
+const RESTING_TYRE_FACE_MIN_COS: f64 = 0.866_025_4;
+/// ... and how close, for the cast to be reading that same face already: half a degree. The
+/// library's own normal of a face is up to a few parts in a hundred million off, and a tyre
+/// whose cast is right keeps its plane to the bit, so a world where no tyre squashes deep
+/// keeps its hashes.
+const RESTING_TYRE_FACE_SAME_COS: f64 = 0.999_962;
+
 /// The wheels' casts, as the step left the world: for each wheel its frame in the world,
 /// the plane its cast met and the collider of it (`None` in the air), and where its cast
 /// ended. A wheel without a tyre is a ray from its mount, as long as its spring at rest and
@@ -2405,12 +2414,32 @@ fn cast_wheels(
                 queries
                     .cast_shape(&at, axis * sweep, &*shape, options)
                     .map(|(collider, hit)| {
-                        let witness = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
-                        let witness = witness
+                        let touched = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
+                        let mut normal = hit.normal1;
+                        let mut witness = touched
                             .iter()
                             .all(|c| c.is_finite())
                             .then_some(hit.witness1);
-                        (collider, hit.time_of_impact * sweep, hit.normal1, witness)
+                        // A tyre that already rests on the ground meets it with the whole of its
+                        // tread near its rim, over several triangles at once, and the cast
+                        // answers with the normal of an edge or a vertex between two of them: on
+                        // flat ground a tilt of degrees, to one side at one tick and to the
+                        // other at the next, and a wheel that loses and regains its load each
+                        // time (`tests/it/ramp_climb.rs`). A ray down the strut, through the
+                        // wheel's centre, meets a triangle inside it and reads its face.
+                        if hit.time_of_impact == 0.0
+                            && let Some((point, face)) = face_under(
+                                queries.colliders.get(collider),
+                                frame.mount,
+                                axis,
+                                sweep + wheel.radius_m,
+                                normal,
+                            )
+                        {
+                            normal = face;
+                            witness = Some(point);
+                        }
+                        (collider, hit.time_of_impact * sweep, normal, witness)
                     })
             }
         };
@@ -2447,6 +2476,38 @@ fn cast_wheels(
         });
         planes.push(met);
     }
+}
+
+/// The face of the ground a resting tyre's centre hangs over: a ray from the mount down the
+/// strut, as far as the cylinder's sweep and its radius, into the collider the cylinder met;
+/// where it lands and the normal of the face it lands on. `None` when the ray meets nothing
+/// (the mount is under the ground, or the ground the cylinder met is not under the strut),
+/// or when that face lies further from the normal the cast gave than
+/// [`RESTING_TYRE_FACE_MIN_COS`]: an edge or a wall the centre is not over, which the ray
+/// does not see, and the cast's answer stands for. Also `None` when the two lie within
+/// [`RESTING_TYRE_FACE_SAME_COS`] of each other: the cast read that face, and keeps it.
+fn face_under(
+    collider: Option<&Collider>,
+    mount: [f64; 3],
+    axis: Vector,
+    length: f64,
+    cast_normal: Vector,
+) -> Option<(Vector, Vector)> {
+    let collider = collider?;
+    let ray = Ray::new(vector(mount), axis);
+    let hit = collider
+        .shape()
+        .cast_ray_and_get_normal(collider.position(), &ray, length, false)?;
+    let normal = hit.normal;
+    let same = normal.dot(cast_normal);
+    if !(normal.x.is_finite() && normal.y.is_finite() && normal.z.is_finite())
+        || !(hit.time_of_impact.is_finite() && hit.time_of_impact >= 0.0)
+        || same < RESTING_TYRE_FACE_MIN_COS
+        || same > RESTING_TYRE_FACE_SAME_COS
+    {
+        return None;
+    }
+    Some((vector(mount) + axis * hit.time_of_impact, normal))
 }
 
 /// A library vector as an array.
