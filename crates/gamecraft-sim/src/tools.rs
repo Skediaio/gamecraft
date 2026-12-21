@@ -1353,11 +1353,12 @@ impl Sim {
                             taken = self.world.soil_lower(&firm, &scaled);
                         }
                     }
+                    // Held: nothing is cut. Its drives are not told to hold, as for rock: the
+                    // ground is not what stops a full bucket, and an actuator told to hold
+                    // against what it carries sprang back 11 degrees in ten ticks
+                    // (2026-12-21).
                     if full_held {
                         held = true;
-                        for link in &links {
-                            hold_link(self, link, middle, u);
-                        }
                     }
                     match (!full_held).then_some(taken) {
                         None => {}
