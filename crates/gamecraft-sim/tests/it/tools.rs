@@ -584,12 +584,14 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
         "{mb} - {ma} is not {load_kg}"
     );
 
-    // A bucket under the boom that digs fills to a small capacity on its way and pushes
-    // the rest on: the assembly is heavier by what it holds, and the boom, at rest,
-    // carries the bucket and its load at the same arm. Both buckets are sent 0.6 m along their sliders: the digging one fills on the way, the clear one goes
-    // empty, and both end at rest, the same arm out. (A hinge reads its load exactly at
-    // rest up to some way under its actuator's limit; a third over it, here, the boom
-    // sinks a few degrees, sleeps, and says little.)
+    // A bucket under the boom that digs fills to a small capacity on its first tick (its
+    // face and the floor before it) and, full, goes on making room for itself: what its
+    // edge and body then take is pushed on beside its way. The assembly is heavier by
+    // what it holds, and the boom, at rest, carries the bucket and its load at the same
+    // arm. Both buckets are sent 0.6 m along their sliders: the digging one fills at
+    // once, the clear one goes empty, and both end at rest, the same arm out. (A hinge
+    // reads its load exactly at rest up to some way under its actuator's limit; a third
+    // over it, here, the boom sinks a few degrees, sleeps, and says little.)
     let capacity = 0.06;
     let held_kg = capacity * Soil::SAND.density_kg_m3;
     let (clear, bare_boom, clear_bucket) = boom_world(CLEAR_AT, None, None);
@@ -612,9 +614,8 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
         }
     }
     assert!(
-        filled_at.is_some_and(|tick| (5..=200).contains(&tick)) && pushed > 0.02,
-        "the bucket fills on the way and pushes the rest on: filled at {filled_at:?}, \
-         {pushed} pushed"
+        filled_at.is_some_and(|tick| (1..=200).contains(&tick)) && pushed > 0.0,
+        "the bucket fills and makes room for itself: filled at {filled_at:?}, {pushed} pushed"
     );
     let t_bare = bare.actuator(bare_boom).unwrap().load;
     let t_laden = sim.actuator(boom).unwrap().load;

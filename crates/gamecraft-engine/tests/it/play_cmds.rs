@@ -557,7 +557,7 @@ fn every_world_command_acts_on_the_running_world() {
                 &serde_json::json!({"entity": "Crate", "kind": "fixed"}),
             )
             .unwrap();
-        } else if name.starts_with("vehicle.") {
+        } else if name.starts_with("vehicle.") || name == "tool.add" {
             // Their examples drive the example world's crate, which has no body and no
             // vehicle: it gets both first.
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
@@ -580,6 +580,16 @@ fn every_world_command_acts_on_the_running_world() {
             }
         } else if name == "camera.clear" {
             s.run("camera.set", &json!({"mode": "fixed"})).unwrap();
+        } else if name.starts_with("tool.") && name != "tool.add" {
+            // Their examples move the example world's crate, which has no body and no
+            // tool: it gets both first (`tool.add` gives it the tool itself, on the body
+            // every tool needs first, as `vehicle.add` does).
+            s.run("body.add", &json!({"entity": "Crate"})).unwrap();
+            s.run(
+                "tool.add",
+                &json!({"entity": "Crate", "edge": [[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5]]}),
+            )
+            .unwrap();
         }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();

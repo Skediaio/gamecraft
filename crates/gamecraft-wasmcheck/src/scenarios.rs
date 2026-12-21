@@ -8,13 +8,14 @@ use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
 use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute, RotaryActuator};
+use gamecraft_world::sculpt::TerrainLayer;
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Attachment, AttachmentCollider, Body, Character, Collision, Component, ConvexHull,
     DEFAULT_LAYER, EntityDraft, EntityId, GridHeights, Health, Joint, JointKind, Launcher, Layers,
     MadeOf, Model, ModelBounds, ModelCollider, ModelHull, ModelHulls, ModelMesh, ModelMeshes,
-    RingMount, Seat, Shape, ShapeKind, Socket, Tags, Team, Terrain, TerrainSource, TriMesh,
-    VarValue, Vehicle, VehicleZone, Wheel, World,
+    RingMount, Seat, Shape, ShapeKind, Socket, SoilEntry, Tags, Team, Terrain, TerrainSource, Tool,
+    TriMesh, VarValue, Vehicle, VehicleZone, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -14142,6 +14143,446 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
     }
     play.mark("crane stalled")?;
     play.step(60)?;
+    Ok(())
+}
+
+/// The seed of the tool-dig scene.
+const TOOL_DIG_SEED: u64 = 0x7001_7001_70D1_0002;
+
+/// The loose sand of the tool-dig scene, megapascals: a penetrometer's reading for sand that
+/// lies loose (the engine's `sand` is 2.5), so that an excavator's bucket goes through it
+/// within its actuators' limits: the limits bound the cut, not the ground.
+const LOOSE_SAND_MPA: f64 = 0.3;
+
+/// What the digging excavator's bucket holds, cubic metres.
+const DIG_BUCKET_CAPACITY_M3: f64 = 0.6;
+
+/// The digging excavator of the tool-dig scene: the hydraulics scene's, with a stick that
+/// curls further in, a quicker ring and a bucket of 1 m whose cutting edge runs along its
+/// front bottom. Every pin meets: the stick's 5 cm inside the boom's end and the bucket's 5 cm
+/// inside the stick's, each on the axis of the part it hangs from (the stick is where the
+/// pins meet, 4.10; the bucket hangs from its top rear corner, so its top is level with the
+/// stick's axis). `[slew, upper, boom, stick, bucket]`: `slew` is the body the four are
+/// driven by.
+fn digger(world: &mut World) -> Result<[EntityId; 5], String> {
+    let slew = machine_part(
+        world,
+        "Undercarriage",
+        [2.6, 0.8, 2.0],
+        [0.0, 0.0, 0.0],
+        4000.0,
+        Vec::new(),
+    )?;
+    let upper = machine_part(
+        world,
+        "Upper",
+        [1.8, 1.0, 1.6],
+        [0.0, 0.8, 0.0],
+        1200.0,
+        vec![hydraulic_ring(
+            slew,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.8, 0.0],
+            [-180.0, 180.0],
+            15.0,
+            20_000.0,
+        )],
+    )?;
+    let boom = machine_part(
+        world,
+        "Boom",
+        [3.0, 0.3, 0.3],
+        [1.9, 1.8, 0.0],
+        300.0,
+        vec![hydraulic_hinge(
+            upper,
+            [-1.5, 0.15, 0.0],
+            [0.4, 1.15, 0.0],
+            [-80.0, 60.0],
+            30.0,
+            300_000.0,
+        )],
+    )?;
+    let stick = machine_part(
+        world,
+        "Stick",
+        [1.5, 0.3, 0.3],
+        [4.1, 1.8, 0.0],
+        150.0,
+        vec![hydraulic_hinge(
+            boom,
+            [-0.75, 0.15, 0.0],
+            [1.45, 0.15, 0.0],
+            [-150.0, 120.0],
+            30.0,
+            150_000.0,
+        )],
+    )?;
+    let mut tool = Tool::bucket([[0.5, 0.0, -0.5], [0.5, 0.0, 0.5]]);
+    tool.capacity_m3 = Some(DIG_BUCKET_CAPACITY_M3);
+    let bucket = world
+        .add_entity(EntityDraft {
+            name: "Bucket".into(),
+            position: [5.3, 0.95, 0.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.0; 3],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(150.0)),
+                Component::Collision(Collision {
+                    layer: Some(MACHINE_LAYER.to_owned()),
+                    collides_with: Some(vec![DEFAULT_LAYER.to_owned()]),
+                }),
+                Component::Joint(hydraulic_hinge(
+                    stick,
+                    [-0.5, 1.0, 0.0],
+                    [0.7, 0.15, 0.0],
+                    [-150.0, 90.0],
+                    30.0,
+                    120_000.0,
+                )),
+                Component::Tool(tool),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the bucket is not a valid entity: {e}"))?;
+    Ok([slew, upper, boom, stick, bucket])
+}
+
+/// The tool dig (`tool-dig`, 2026-12-21; `docs/design/soil.md`, *Tools*): the excavator
+/// digs one bucket of sand, swings and dumps it, on ground of loose sand at cells of 25 cm.
+///
+/// - The stick curls in to 60 and the boom comes down to -30: the bucket's edge ends 0.8 m
+///   over the ground, and nothing is cut on the way.
+/// - The bucket curls to -90: its edge sweeps a crescent some 35 cm under the ground, and
+///   what it cuts stays in the bucket, tick by tick (each tick's cut is its carry, to a
+///   nanocubic metre), without a stall, until it is full (0.6 m³, at about -60). A full
+///   tool digs no more: the face before it is left, and what its edge and its body still
+///   make room for is set down beside its way (0.8 m³, a bank either side of the trench)
+///   while the curl goes on to -90. The bucket's assembly weighs the load: more than 850 kg
+///   over empty. The layer lost what the bucket holds and what it pushed, and a trench lies
+///   under the bucket's way.
+/// - The boom lifts the arm (the bucket ends level: its tilt is the sum of the angles), the
+///   ring swings 90 degrees with the load, and the bucket opens to 80: tilted past 100 it
+///   lets its load go under itself, and the volume set down is the volume carried, to a
+///   nanocubic metre; the layer's cut and fill balance, and a heap stands where it let go.
+///
+/// The hash at every second, after each order and at each end; the tool's readings, the
+/// layer's volumes and the heap's are hashed under names of their own. This is the oracle
+/// that a dig gives the same bits on every target: the cut, the load and the layer are in
+/// the state hash, and so is what each actuator keeps.
+pub fn tool_dig(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("tool-dig", TOOL_DIG_SEED);
+    world.physics = Some(Layers {
+        layers: vec![MACHINE_LAYER.to_owned()],
+        ..Layers::default()
+    });
+    world.terrain = Some(Terrain {
+        size_m: 32.0,
+        cell_m: 0.25,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        layers: vec![TerrainLayer {
+            name: "sand".into(),
+            color: [0.76, 0.68, 0.5],
+            roughness: 0.9,
+            material: None,
+            made_of: None,
+        }]
+        .into(),
+        paint_rules: Vec::new().into(),
+        edits: Vec::new().into(),
+        material: None,
+    });
+    world.soils.insert(
+        "sand".into(),
+        SoilEntry {
+            density_kg_m3: Some(1600.0),
+            repose_deg: Some(32.0),
+            cut_resistance_mpa: Some(LOOSE_SAND_MPA),
+            layer: Some("sand".into()),
+        },
+    );
+    let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
+    world
+        .validate()
+        .map_err(|e| format!("the tool-dig scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let actuator = |play: &mut Play<'_>, part: EntityId| -> Result<Value, String> {
+        let answer = run(&mut play.session, "joint.inspect", &json!({"entity": part}))?;
+        answer
+            .get("actuator")
+            .cloned()
+            .ok_or_else(|| format!("`joint.inspect` shows no actuator: {answer}"))
+    };
+    let close = |got: f64, want: f64, within: f64, what: &str| {
+        if (got - want).abs() > within {
+            return Err(format!("{what}: {got}, not {want} within {within}"));
+        }
+        Ok(())
+    };
+    let ordered = |play: &mut Play<'_>, targets: Value| -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": slew, "targets": targets}),
+        )
+        .map(|_| ())
+    };
+    let tool = |play: &mut Play<'_>| -> Result<Value, String> {
+        run(
+            &mut play.session,
+            "tool.inspect",
+            &json!({"entity": bucket}),
+        )
+    };
+    let volumes = |play: &mut Play<'_>| -> Result<(f64, f64), String> {
+        let answer = run(&mut play.session, "soil.inspect", &json!({}))?;
+        Ok((number(&answer, "cut_m3")?, number(&answer, "fill_m3")?))
+    };
+    let load_of = |play: &mut Play<'_>| -> Result<f64, String> {
+        let read = tool(play)?;
+        number(&read, "load_m3")
+    };
+    // What a body hangs together with weighs, load and all.
+    let mass_of = |play: &mut Play<'_>, entity: EntityId| -> Result<f64, String> {
+        let read = run(
+            &mut play.session,
+            "body.assembly",
+            &json!({"entity": entity.to_string()}),
+        )?;
+        let assembly = read
+            .get("assembly")
+            .ok_or_else(|| format!("no `assembly` in {read}"))?;
+        number(assembly, "mass_kg")
+    };
+    let stalled = |actuator: &Value| -> Result<bool, String> {
+        actuator
+            .get("stalled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("no `stalled` in {actuator}"))
+    };
+
+    // The arm comes down over the ground: the stick in first (the bucket would else be
+    // dragged through it), then the boom. The bucket's edge ends 0.8 m up, 1.4 m from the
+    // ground's point under the stick's end.
+    ordered(&mut play, json!({stick.to_string(): 60}))?;
+    play.mark("stick in")?;
+    play.step(240)?;
+    ordered(&mut play, json!({boom.to_string(): -30}))?;
+    play.mark("boom down")?;
+    play.step(180)?;
+    for (part, want, what) in [(stick, 60.0, "the stick"), (boom, -30.0, "the boom")] {
+        let a = actuator(&mut play, part)?;
+        close(number(&a, "position_deg")?, want, 0.5, what)?;
+        if stalled(&a)? {
+            return Err(format!("{what} stalled on the way down: {a}"));
+        }
+    }
+    let (cut, fill) = volumes(&mut play)?;
+    if cut != 0.0 || fill != 0.0 {
+        return Err(format!(
+            "the arm's way down moved ground: {cut} cut, {fill} set down"
+        ));
+    }
+    let over = tool(&mut play)?;
+    if number(&over, "depth_m")? != 0.0 || number(&over, "load_m3")? != 0.0 {
+        return Err(format!(
+            "the bucket is in the ground before the dig: {over}"
+        ));
+    }
+    play.hashes.push((
+        "the bucket over the ground".to_owned(),
+        hash_text(&over.to_string()),
+    ));
+    play.step(30)?;
+    let empty = mass_of(&mut play, bucket)?;
+
+    // The dig: the bucket curls 90 degrees in four and a half seconds. Every tick's cut
+    // goes into the bucket: nothing is pushed on, nothing is stalled.
+    ordered(&mut play, json!({bucket.to_string(): -90}))?;
+    play.mark("bucket curling")?;
+    let mut cut = 0.0;
+    let mut carried = 0.0;
+    let mut pushed = 0.0;
+    let mut deepest = 0.0_f64;
+    let mut stalled_ticks = 0;
+    for _ in 0..360 {
+        play.step(1)?;
+        let read = tool(&mut play)?;
+        let tick_cut = number(&read, "cut_m3")?;
+        let tick_carried = number(&read, "carried_m3")?;
+        let tick_pushed = number(&read, "pushed_m3")?;
+        if (tick_cut - tick_carried - tick_pushed).abs() > 1e-9 {
+            return Err(format!("a tick's cut is not kept: {read}"));
+        }
+        cut += tick_cut;
+        carried += tick_carried;
+        pushed += tick_pushed;
+        deepest = deepest.max(number(&read, "depth_m")?);
+        match read.get("stalled").and_then(Value::as_bool) {
+            Some(true) => stalled_ticks += 1,
+            Some(false) => {}
+            None => return Err(format!("no `stalled` in {read}")),
+        }
+    }
+    let curled = actuator(&mut play, bucket)?;
+    close(number(&curled, "position_deg")?, -90.0, 1.0, "the bucket")?;
+    if stalled_ticks != 0 {
+        return Err(format!("the bucket was stalled on {stalled_ticks} ticks"));
+    }
+    let full = tool(&mut play)?;
+    let load = number(&full, "load_m3")?;
+    if (load - DIG_BUCKET_CAPACITY_M3).abs() > 1e-9 {
+        return Err(format!("the bucket holds {load} m³ after the dig: {full}"));
+    }
+    // What the full bucket went on making room for, set down beside its way.
+    if pushed > 1.0 || (carried + pushed - cut).abs() > 1e-9 {
+        return Err(format!(
+            "the dig cut {cut}, carried {carried} and pushed {pushed}"
+        ));
+    }
+    if (load - carried).abs() > 1e-9 || !(0.1..=0.45).contains(&deepest) {
+        return Err(format!(
+            "the bucket holds {load} of {carried} carried, {deepest} m deep: {full}"
+        ));
+    }
+    let (cut_layer, fill_layer) = volumes(&mut play)?;
+    if (cut_layer - cut).abs() > 1e-9 || (fill_layer - pushed).abs() > 1e-9 {
+        return Err(format!(
+            "the layer lost {cut_layer} and gained {fill_layer} where {cut} was cut and \
+             {pushed} pushed"
+        ));
+    }
+    let under = run(
+        &mut play.session,
+        "query.soil",
+        &json!({"x": 4.6, "z": 0.0}),
+    )?;
+    if number(&under, "cut_m")? < 0.2 {
+        return Err(format!("no trench under the bucket's way: {under}"));
+    }
+    let laden = mass_of(&mut play, bucket)?;
+    // The load's mass, less a tenth for what the assembly's reading rounds.
+    if laden < empty + 0.9 * DIG_BUCKET_CAPACITY_M3 * 1_600.0 {
+        return Err(format!(
+            "the bucket's assembly does not feel the load: {laden} kg laden, {empty} empty"
+        ));
+    }
+    play.hashes.push((
+        "the bucket full, the boom laden".to_owned(),
+        hash_text(&format!("{full}{under}{laden}{empty}")),
+    ));
+    play.mark("bucket full")?;
+
+    // The boom alone lifts the arm, and the bucket, as it curled with the stick where it
+    // is, ends level: its tilt is the boom's rise from -30 to 30, from -60 to 0. Where
+    // the stick then stands is said, not looked for: under a loaded bucket (726 kg at
+    // 1.45 m, 10 kN·m of its 150 000) it rests a few degrees below its target and gives
+    // further while the boom lifts (2026-12-21; for the actuators' owner).
+    let dug = load_of(&mut play)?;
+    ordered(&mut play, json!({boom.to_string(): 30}))?;
+    play.mark("boom lifting")?;
+    play.step(210)?;
+    let raised = actuator(&mut play, boom)?;
+    close(number(&raised, "position_deg")?, 30.0, 0.5, "the boom")?;
+    if stalled(&raised)? {
+        return Err(format!("the boom stalled lifting the load: {raised}"));
+    }
+    let sagged = actuator(&mut play, stick)?;
+    let sag = number(&sagged, "position_deg")?;
+    // (Under the load the stick first swings some degrees past its target and settles
+    // back: 5 here, 25 with the stick ordered in under a laden bucket.)
+    if !(20.0..=70.0).contains(&sag) {
+        return Err(format!("the stick is at {sag} under the load: {sagged}"));
+    }
+    let lifted = load_of(&mut play)?;
+    if lifted < dug - 1e-12 || lifted > DIG_BUCKET_CAPACITY_M3 {
+        return Err(format!(
+            "the lift lost or found soil: {dug} dug, {lifted} lifted"
+        ));
+    }
+    play.mark("arm raised")?;
+
+    // The ring swings 90 degrees with the load.
+    ordered(&mut play, json!({upper.to_string(): 90}))?;
+    play.mark("ring swinging")?;
+    play.step(480)?;
+    let ring = actuator(&mut play, upper)?;
+    close(number(&ring, "position_deg")?, 90.0, 0.5, "the ring")?;
+    if stalled(&ring)? {
+        return Err(format!("the ring stalled swinging the load: {ring}"));
+    }
+    let swung = load_of(&mut play)?;
+    if (swung - lifted).abs() > 1e-12 {
+        return Err(format!(
+            "the swing spilled soil: {lifted} lifted, {swung} swung"
+        ));
+    }
+    play.mark("ring swung")?;
+
+    // The bucket opens to 80 (a full 180 from -90 is either way round to the drive: the
+    // tie is not asked of it): tilted past 100 degrees it lets its load go under itself.
+    ordered(&mut play, json!({bucket.to_string(): 80}))?;
+    play.mark("bucket opening")?;
+    let mut dumped = 0.0;
+    let mut tilt_max = 0.0_f64;
+    let mut let_go: Option<(u64, Option<f64>, Option<f64>)> = None;
+    for tick in 0..480 {
+        play.step(1)?;
+        let read = tool(&mut play)?;
+        let tick_dumped = number(&read, "dumped_m3")?;
+        if tick_dumped > 0.0 && let_go.is_none() {
+            // Where the bucket is when it lets go: the heap is under that, and the
+            // bucket goes on opening.
+            let opened_at = run(&mut play.session, "entity.get", &json!({"id": bucket}))?;
+            let at = opened_at.get("position").and_then(Value::as_array);
+            let_go = Some((
+                tick,
+                at.and_then(|at| at.first()).and_then(Value::as_f64),
+                at.and_then(|at| at.get(2)).and_then(Value::as_f64),
+            ));
+        }
+        dumped += tick_dumped;
+        tilt_max = tilt_max.max(number(&read, "tilt_deg")?);
+    }
+    let opened = actuator(&mut play, bucket)?;
+    close(number(&opened, "position_deg")?, 80.0, 0.5, "the bucket")?;
+    let Some((let_go, Some(x), Some(z))) = let_go else {
+        return Err("the bucket never let its load go".to_owned());
+    };
+    if !(180..360).contains(&let_go) {
+        return Err(format!(
+            "the bucket let go at tick {let_go}: not where it tilts past 100"
+        ));
+    }
+    let left = load_of(&mut play)?;
+    if (dumped - swung).abs() > 1e-12 || left != 0.0 {
+        return Err(format!(
+            "the bucket let {dumped} go of {swung} it held, and holds {left}"
+        ));
+    }
+    let (cut_layer, fill_layer) = volumes(&mut play)?;
+    if (cut_layer - fill_layer).abs() > 1e-9 || (cut_layer - pushed - swung).abs() > 1e-9 {
+        return Err(format!(
+            "the ground does not balance: {cut_layer} cut, {fill_layer} set down, {pushed} \
+             pushed and {swung} carried"
+        ));
+    }
+    let heap = run(&mut play.session, "query.soil", &json!({"x": x, "z": z}))?;
+    if number(&heap, "fill_m")? < 0.2 {
+        return Err(format!(
+            "no heap where the bucket let go, at [{x}, {z}]: {heap}"
+        ));
+    }
+    play.hashes.push((
+        "the heap where the bucket let go".to_owned(),
+        hash_text(&format!("{heap}{tilt_max}")),
+    ));
+    play.mark("load dumped")?;
+    play.step(120)?;
+    play.mark("heap settled")?;
     Ok(())
 }
 

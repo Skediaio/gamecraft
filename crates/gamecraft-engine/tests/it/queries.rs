@@ -1160,7 +1160,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "worker",
             "sprite",
             "tilemap",
-            "load"
+            "load",
+            "tool"
         ]
     );
     for c in list {
@@ -1231,11 +1232,11 @@ fn component_list_describes_every_component_and_its_examples_parse() {
         let mut components = Vec::new();
         if matches!(
             c["type"].as_str(),
-            Some("body" | "joint" | "vehicle" | "door")
+            Some("body" | "joint" | "vehicle" | "door" | "tool")
         ) {
             components.push(json!({"type": "shape", "kind": "box"}));
-            if matches!(c["type"].as_str(), Some("joint" | "vehicle")) {
-                // A joint or a vehicle needs the entity's body.
+            if matches!(c["type"].as_str(), Some("joint" | "vehicle" | "tool")) {
+                // A joint, a vehicle or a tool needs the entity's body.
                 components.push(json!({"type": "body"}));
             }
         }
