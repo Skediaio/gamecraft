@@ -1770,12 +1770,14 @@ impl World {
 
     /// Takes the `joint` component off every entity that stays and is jointed to one of
     /// `gone`: a joint joins two bodies, and one of them is leaving. The entity's own joint
-    /// goes with the entity.
+    /// goes with the entity, and with a joint goes the sound of its actuator
+    /// (`actuator_sound`).
     fn unjoint(&mut self, gone: &BTreeSet<EntityId>) {
         let gone: Vec<EntityId> = gone.iter().copied().collect();
         for id in self.jointed_to(&gone) {
             if let Some(entity) = self.entities.get_mut(id) {
                 entity.remove_component("joint");
+                entity.remove_component("actuator_sound");
             }
         }
     }
