@@ -96,6 +96,7 @@ fn dig_world(layer: &str) -> World {
                 cut_resistance_mpa: Some(150.0),
                 layer: Some("rock".into()),
                 soft: Default::default(),
+                packed_volume_share: None,
             },
         );
     }

@@ -398,7 +398,8 @@ fn soils_are_defined_and_forgotten_and_say_what_the_ground_digs_up() {
         .unwrap();
     assert_eq!(
         defined["soil"],
-        json!({"density_kg_m3": 1200.0, "repose_deg": 40.0, "cut_resistance_mpa": 1.0, "layer": "grass"})
+        json!({"density_kg_m3": 1200.0, "repose_deg": 40.0, "cut_resistance_mpa": 1.0, "layer": "grass",
+               "packed_volume_share": 0.8})
     );
     assert_eq!(defined["soils"]["sand"]["repose_deg"], 34.0);
     assert_eq!(defined["soils"]["earth"]["layer"], Value::Null);
@@ -565,7 +566,8 @@ fn a_soil_says_how_soft_it_is_loose_and_a_world_may_change_it_field_by_field() {
         .unwrap();
     assert_eq!(
         defined["soil"],
-        json!({"density_kg_m3": 1600.0, "repose_deg": 34.0, "cut_resistance_mpa": 2.5, "layer": "sand"})
+        json!({"density_kg_m3": 1600.0, "repose_deg": 34.0, "cut_resistance_mpa": 2.5, "layer": "sand",
+               "packed_volume_share": 0.8})
     );
     let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
     assert_eq!(
@@ -635,4 +637,106 @@ fn a_soil_says_how_soft_it_is_loose_and_a_world_may_change_it_field_by_field() {
 fn run_ok(s: &mut Session, command: &str, params: Value) {
     s.run(command, &params)
         .unwrap_or_else(|e| panic!("{command} {params}: {e}"));
+}
+
+/// A soil says how much of its volume it keeps where a wheel packed it (`packed_volume_share`,
+/// `docs/design/soil.md`, *Compaction by wheels*): every soil the engine knows keeps 0.8, a
+/// world's soil says its own, the file keeps what was said and only that, a hostile share is
+/// refused naming the parameter and what to use, and it works on a running world.
+#[test]
+fn a_soil_says_how_much_of_its_volume_it_keeps_where_a_wheel_packed_it() {
+    let mut s = flat();
+    let keeps = gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE;
+    let plain = s.run("soil.inspect", &json!({})).unwrap();
+    for name in gamecraft_world::Soil::NAMES {
+        assert_eq!(
+            plain["soils"][name]["packed_volume_share"],
+            json!(keeps),
+            "{name}"
+        );
+    }
+    // A world's soil says its own; the command's answer and the query say it.
+    let defined = s
+        .run(
+            "soil.define",
+            &json!({"name": "sand", "packed_volume_share": 0.6}),
+        )
+        .unwrap();
+    assert_eq!(defined["soil"]["packed_volume_share"], json!(0.6));
+    assert_eq!(defined["soils"]["sand"]["packed_volume_share"], json!(0.6));
+    assert_eq!(
+        defined["soils"]["clay"]["packed_volume_share"],
+        json!(keeps)
+    );
+    let soft = s.run("soil.inspect", &json!({"soft": true})).unwrap();
+    assert_eq!(soft["soils"]["sand"]["packed_volume_share"], json!(0.6));
+    // A soil the engine does not know keeps earth's share unless it says its own.
+    s.run(
+        "soil.define",
+        &json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
+    )
+    .unwrap();
+    s.run(
+        "soil.define",
+        &json!({"name": "spoil", "density_kg_m3": 1600, "repose_deg": 35, "cut_resistance_mpa": 2,
+                 "packed_volume_share": 1.0}),
+    )
+    .unwrap();
+    let soft = s.run("soil.inspect", &json!({})).unwrap();
+    assert_eq!(
+        soft["soils"]["ballast"]["packed_volume_share"],
+        json!(keeps)
+    );
+    assert_eq!(soft["soils"]["spoil"]["packed_volume_share"], json!(1.0));
+    assert!(s.document().validate().is_ok());
+    // The file keeps what was said and only that, and reads the same again.
+    let text = s.document().to_json().unwrap();
+    let read: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(read["soils"]["sand"]["packed_volume_share"], json!(0.6));
+    assert_eq!(read["soils"]["spoil"]["packed_volume_share"], json!(1.0));
+    assert_eq!(read["soils"]["ballast"]["packed_volume_share"], Value::Null);
+    assert_eq!(text.matches("packed_volume_share").count(), 2, "{text}");
+    let again = Session::new(World::from_json(&text).unwrap());
+    assert_eq!(again.document().soil("sand"), s.document().soil("sand"));
+    // An undo step takes the last one out again: the soil it made is gone, and the others
+    // keep what they said.
+    assert_eq!(common::undo_depth(&s), 3);
+    s.undo().unwrap();
+    assert!(s.document().soil("spoil").is_none());
+    assert!(!s.document().knows_soil("spoil"));
+    assert_eq!(
+        s.document().soil("ballast").unwrap().packed_volume_share,
+        keeps
+    );
+    assert_eq!(s.document().soil("sand").unwrap().packed_volume_share, 0.6);
+    // Hostile shares: refused naming the parameter and what to use, and nothing changed.
+    for (share, needles) in [
+        (json!(0.5), &["packed_volume_share", "above 0.5", "0.8"][..]),
+        (json!(0.3), &["packed_volume_share", "above 0.5"][..]),
+        (json!(-1.0), &["packed_volume_share"][..]),
+        (json!(1.5), &["packed_volume_share", "use 1"][..]),
+        (json!("most"), &["packed_volume_share"][..]),
+        (json!(true), &["packed_volume_share"][..]),
+    ] {
+        refuse(
+            &mut s,
+            "soil.define",
+            json!({"name": "sand", "packed_volume_share": share}),
+            needles,
+        );
+    }
+    assert_eq!(s.document().soil("sand").unwrap().packed_volume_share, 0.6);
+    // And on a running world.
+    run_ok(&mut s, "sim.start", json!({}));
+    let defined = s
+        .run(
+            "soil.define",
+            &json!({"name": "sand", "packed_volume_share": 0.7, "repose_deg": 33}),
+        )
+        .unwrap();
+    assert_eq!(defined["soil"]["packed_volume_share"], json!(0.7));
+    assert_eq!(defined["soil"]["repose_deg"], json!(33.0));
+    let soft = s.run("soil.inspect", &json!({})).unwrap();
+    assert_eq!(soft["soils"]["sand"]["packed_volume_share"], json!(0.7));
+    run_ok(&mut s, "sim.stop", json!({"keep": false}));
 }
