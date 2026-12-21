@@ -1113,10 +1113,14 @@ pub const TOOL_CAPACITY_MAX_M3: f64 = 1.0e4;
 /// The tilt a bucket dumps past when its `dump_deg` is left out: degrees from upright
 /// between the bucket's own up and the world's.
 pub const TOOL_DUMP_DEG_DEFAULT: f64 = 100.0;
+/// The tilt a body (`tool` of kind `body`) tips past when its `dump_deg` is left out: the
+/// angle of repose of `earth`, the soil of ground no other soil names, for a bed tipped past
+/// a heap's own slope lets its load go.
+pub const TOOL_BODY_TIP_DEG_DEFAULT: f64 = 35.0;
 /// Largest tilt a bucket dumps past, degrees: a half turn, upside down.
 pub const TOOL_DUMP_DEG_MAX: f64 = 180.0;
 /// Most tools in one world: entities with a `tool` component. Each reads its chain of joints
-/// and the ground under its edge every tick it moves.
+/// and the ground under its edge every tick it moves; a body reads where it stands.
 pub const MAX_TOOLS: usize = 1_024;
 /// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
 pub const SEAT_CONTROLS_MAX: usize = 16;
