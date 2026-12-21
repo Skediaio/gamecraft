@@ -1052,6 +1052,9 @@ pub const TOOL_DUMP_DEG_DEFAULT: f64 = 100.0;
 pub const TOOL_BODY_TIP_DEG_DEFAULT: f64 = 35.0;
 /// Largest tilt a bucket dumps past, degrees: a half turn, upside down.
 pub const TOOL_DUMP_DEG_MAX: f64 = 180.0;
+/// How high the walls of a bucket or a body stand at most when `wall_m` is set, metres: the
+/// walls of the largest hopper; a truck bed's stand a twentieth of it.
+pub const TOOL_WALL_MAX_M: f64 = 20.0;
 /// Most tools in one world: entities with a `tool` component. Each reads its chain of joints
 /// and the ground under its edge every tick it moves; a body reads where it stands.
 pub const MAX_TOOLS: usize = 1_024;
