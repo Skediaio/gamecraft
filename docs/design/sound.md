@@ -11,7 +11,9 @@ distance, switch by environment and first person, the HDR window, audio zones), 
 2026-12-01; step 4, music and a mixer (buses, ducks and tracks as data of the world, fades,
 crossfades), built 2026-12-04 (roadmap M8); step 5, the flyby of a passing round, surfaces for
 steps, ambience by weather and place and arrival times in `sound.audible`, built 2026-12-05
-(roadmap M8). Decisions in `decisions.md` (*Sound travels by
+(roadmap M8); the engines and tyres of vehicles (*Engines*), built 2026-12-08; step 6, the
+tools and the actuators of a machine (*Tools and actuators*), built 2026-12-21 (roadmap M8,
+for Spoilbank). Decisions in `decisions.md` (*Sound travels by
 level, and only a world that says so hears it*; *A sound reaches an ear when it does, and a shot
 is a blast and a crack*; *Sound output: Web Audio in the browser, cpal behind a feature
 natively*; *A launcher names its sound event; the crack keeps the shock wave's law; the HDR
@@ -834,8 +836,10 @@ mixer's decision of 2026-12-04: nothing of it is in any state hash.
   their licence records; one no pack has is in the export's `missing`, with the vehicle that
   names it.
 - **Not simulation state.** The crossfades and the one-shots fired are the session's
-  mixer's: no state hash moves (a world with `sound` blocks plays to the hash of one without),
-  no journal holds them, and a query changes nothing.
+  mixer's: nothing of it is hashed, no journal holds it, and a query changes nothing. A
+  world with `sound` blocks steps as one without: everything the simulation steps is the
+  same. (The state hash is taken of the running world's whole text, so two documents differ
+  in it by a `sound` block as by any other field.)
 - **Proven without a device**: the oracles are the state's (the two loops at 0.7071, pitched
   1.33 and 0.8, at 2000 rpm between recordings of 1500 and 2500; the off-load takeover within
   the fade time; the cabin's filter from a seat; the hash), and the window's mixer renders
@@ -845,6 +849,124 @@ mixer's decision of 2026-12-04: nothing of it is in any state hash.
 - Out: a blend of more than one recording per speed by the load (a loop set per gear), a
   transmission whine, a turbo, brakes, damage to the engine heard, the Doppler of a passing
   vehicle, and reverb.
+
+## Tools and actuators
+
+A machine with a working tool sounds like it. A bucket that cuts is a loop by the soil it
+meets and the volume it cuts a second; a dump and a spill are one-shots by the volume that
+leaves; an empty bucket or a blade coming to rock it does not cut scrapes. An actuator is the
+flow of oil through it by how fast it moves over its rated speed, a strain layer that rises
+from a share of its limit toward the stall, and a clunk as it comes to a limit of its joint at
+speed. The tool's `sound` block and the `actuator_sound` component name the files
+(`tool.add`, `tool.set`, `joint.add` and `joint.set` give them, as a document writes them); the
+simulation says what the tool cut, carried, dumped and spilled (`tool.inspect`) and how the
+actuator moved and what it carried (`joint.inspect`); the session says which loop sounds for
+the listener (`audio.tool.state`, `audio.actuator.state`); the window follows them as it does
+a vehicle's. Built 2026-12-21 for Spoilbank, on the engines' model and the mixer's decision
+of 2026-12-04: nothing of it is in any state hash.
+
+```json
+{"type": "tool", "edge": [[-0.5, 0, -0.5], [0.5, 0, -0.5]], "capacity_m3": 0.6, "sound": {
+  "cut": [
+    {"file": "assets/sounds/excavator/cut_sand.wav", "soil": "sand"},
+    {"file": "assets/sounds/excavator/cut.wav"}
+  ],
+  "dump": {"file": "assets/sounds/excavator/dump.wav"},
+  "spill": {"file": "assets/sounds/excavator/spill.ogg"},
+  "scrape": {"file": "assets/sounds/excavator/scrape.wav"}
+}}
+{"type": "actuator_sound", "loop": {"file": "assets/sounds/excavator/hydraulics.wav"},
+ "strain": {"file": "assets/sounds/excavator/relief.wav", "from": 0.5},
+ "end_stop": {"file": "assets/sounds/excavator/clunk.wav"}, "fade_s": 0.2}
+```
+
+- **The tool's block** (`tool.sound`): `cut`, `dump`, `spill` and `scrape`, each left out as
+  it is not used; `{}` is a tool that does not sound. A field that is not the block's is
+  refused with the nearest, a number out of its range by the document's check, naming the
+  field all the way down (`tool.sound.cut[1].file`, `tool.sound.dump.level_db`). Every file is
+  a path under `assets/` to a `.wav` or an `.ogg`. A blade sounds too: its cut and its scrape.
+- **The cut** (`cut`, up to 16 loops): each `{file, soil?, full_m3s?, level_db?, bus?}` is
+  heard on the soil its `soil` names, as a tyre loop names a surface: the soil under the
+  middle of the edge (`tool.inspect` meets: the loose soil lying there, else the firm
+  ground's), each soil one loop. One loop may name none and is heard on every soil no other
+  loop names. Its share is the volume the edge cuts a second over `full_m3s` (above 0, at
+  most 100 m³/s; 0.5: a bucket that fills in two seconds), nothing at a sliver, whole from
+  there. Its pitch is the square root of the soil's `cut_resistance_mpa` over 1 MPa (the
+  loop's recording's): loose sand of 0.3 MPa plays at 0.55, clay of 4 MPa at 2, held within
+  0.5 and 2. `level_db` (85) at 1 m and `bus` as an engine's.
+- **The dump, the spill, the scrape**: `dump` sounds once as a load leaves a tool, at the
+  first tick a bucket tilted past its dump angle or a body tipped lets go, however long it
+  lets go over (half a second, a body's a second); `spill` once as the heap above the walls
+  lets go over half a second. Their level is the block's for one cubic metre (`level_db` 95
+  and 90 at 1 m) and 10 dB more per tenfold volume, counted from 0.01 to 10 m³: the volume
+  the tool held before it let go, and the heap over what its walls hold level. `scrape`
+  (`level_db` 80) sounds once as a tool that holds nothing comes to lie in ground that holds
+  it and cuts nothing that tick (a bucket on rock, a blade on hard pan), and not again until
+  it has left that ground.
+- **The actuator's sound** is the `actuator_sound` component of the entity whose `joint` has
+  the `actuator`: a joint is a small `Copy` record of numbers, so its sound stands beside it,
+  not in it (2026-12-21, while the actuators are being changed). `joint.add` and `joint.set`
+  give it as the joint's `sound` and hand it back; `joint.remove` takes it with the joint, an
+  actuator taken off takes it with it, and the other body of the joint going does too. `{loop?,
+  strain?, end_stop?, fade_s?}`, at least one sound; a joint without an `actuator` cannot
+  sound. `loop` (`level_db` 85 at 1 m) is heard by the flow: how fast the joint moves over
+  the actuator's rated speed, measured tick by tick, 0 at rest and whole at rated speed (and
+  pitched by it); nothing under a twentieth of it, as a joint's motor creeps the last
+  fraction of a degree to its target. Over the last half second of its stroke at its rated
+  speed the valve closes: the flow tapers to nothing as the drive comes within that of its
+  target, and at its target it flows nothing, however its load makes it hunt about it. A
+  stalled drive's oil still flows, so its flow is whole; a drive that came upon its stop
+  with the order into it standing has made its stroke, and flows nothing, whatever the
+  stop's spring does to it. `strain`
+  (`level_db` 80 at 1 m at the stall) is heard by what the drive carries of its limit (the
+  torque or force of the last step over `max_torque_nm` or `max_force_n`): nothing under
+  `from` (0 to 1, 0.5), rising straight from there to whole at the stall. `fade_s` (0 to 60,
+  0.2) is how long the flow and the strain take to follow what the drive does: each tick they
+  close the tick's share of what is left, and are there within half a percent. `end_stop`
+  (`level_db` 95) is a one-shot as the drive comes upon a limit of its joint (within two
+  ticks' travel at its rated speed) at a tenth of that speed or more, this tick or the one
+  before: once an arrival. The arrival is kept while the drive is at the limit or ordered
+  into it (its target at the limit or beyond), so a stop that throws the drive back and
+  sees it return is no second arrival; ordered off the stop, and off it, it arrives again.
+  Every `bus` is `effects` or a world's own.
+- **Where it sounds from, and how it reaches the ear**: a tool from the middle of its edge, an
+  actuator from its joint's anchor, both at the entity's pose, as every sound does (*When it
+  reaches the ear*): the level at the ear by the distance, the air and the solids in the way,
+  the machine's own parts aside (every body its chain of joints hangs from), from its side by
+  where the listener looks, above the world's `threshold_db` or not at all. What is heard left
+  the tool or the actuator `distance / 343` seconds ago: the session keeps four seconds of
+  each one's readings.
+- **The session reports**: `audio.tool.state {entity?, at?, facing_deg?, seated_in?}` is
+  `{time_s, listener, tools: [{entity, name, kind, point, distance_m, delay_s, solids,
+  cut_m3s, resistance_mpa, soil, load_m3, loops: [{kind, file, gain, pitch, level_db, pan,
+  bus}], cues: [{id, kind, file, at_s, level_db, pan, bus}], why}], why?}`: every tool of the
+  running world whose component has a `sound` block, or `entity` alone. `cut_m3s`,
+  `resistance_mpa` and `soil` are what the edge cuts and meets as they reach the ear,
+  `load_m3` what it holds now; `loops` is the one cut loop heard (nothing while it cuts
+  nothing); `cues` the one-shots on their way (`dump`, `spill`, `scrape`). `audio.actuator.state`
+  takes the same parameters and is `{time_s, listener, actuators: [{entity, name, point,
+  distance_m, delay_s, solids, flow, strain, stalled, position, target, loops: [{kind:
+  `loop` or `strain`, ...}], cues: [{id, kind: `end_stop`, ...}]}], why?}`. `gain`, `pitch`,
+  `level_db`, `pan`, `at_s`, the listener's parameters and `why` are as the vehicles'
+  (*Engines*).
+- **Not simulation state.** Which loop sounds, the one-shots fired and the fades are the
+  session's mixer's: nothing of it is hashed, no journal holds it, and a query changes
+  nothing. A machine with `sound` blocks steps as one without: everything the simulation
+  steps is the same. (The state hash is taken of the running world's whole text, so two
+  documents differ in it by a `sound` block as by any other field.)
+- **Proven without a device**: the oracles are the state's (a digging bucket sounds its
+  sand loop at the sand's pitch while it cuts and nothing before; its dump is one cue for
+  one dump; a drive's flow is whole while it moves at its rated speed and nothing at rest; a
+  laden arm's strain layer is heard, an empty one's is not; one clunk for one arrival at a
+  limit; the hash) and closed forms (the share by the rate, the pitch by the resistance, the
+  level by the volume, the strain from `from`). The tests name files no pack has: no CC0
+  excavator recordings are in the repository yet, and a pack's are its own to record, with
+  each file's licence, author and source recorded; until then a pack may synthesize its
+  loops as the tests of *Engines* do.
+- Out: a blend of more than one recording per soil, the engine's note changing under the
+  load a tool puts on it (the vehicle's `sound` block does not hear the tool), the track's
+  and the hydraulic pump's own loops (a pack gives a pump as a loop on the head's own
+  actuator), the rattle of an empty bucket on hard ground, soil landing as its own sound.
 
 ## How it travels
 
@@ -930,10 +1052,10 @@ raised are too, under their own mark: which round, which listeners, and only whi
 flies on after it passed them, so a world where no round passes near a listener hashes as it
 did (the host's ear's flyby is nobody's). What is audible (what `sound.audible` keeps) is not
 hashed: it follows from what was started, which a journal replays. `sound.set` on a running
-world is a recorded world command, like any other. A vehicle's `sound` block is the document's
-and hashed with it; which of its loops sound, at what share and pitch, is the listener's
-ears' and the session's mixer's, like the ambience: no hash moves and no journal holds it
-(*Engines*).
+world is a recorded world command, like any other. A vehicle's `sound` block, a tool's and an
+`actuator_sound` component are the document's and hashed with it; which of their loops sound,
+at what share and pitch, is the listener's ears' and the session's mixer's, like the
+ambience: no hash moves and no journal holds it (*Engines*, *Tools and actuators*).
 
 ## What is left out
 
