@@ -97,6 +97,29 @@ fn export(dir: &Path, args: &[&str]) -> Output {
     export_in(dir, &target(), args)
 }
 
+/// `cargo xtask export --list` in the workspace, with the target directory of this build. When
+/// that holds a `gamecraft-cli` older than this tree (a build folder shared between checkouts
+/// holds the CLI of whichever tree built there last) the command refuses it, as a release
+/// must; the test then prints the reason and asks once more with a folder that holds no CLI:
+/// the games are checked without the engine, as with none built.
+fn the_list() -> Output {
+    let out = export(workspace().as_path(), &["--list"]);
+    if out.status.success() {
+        return out;
+    }
+    let stderr = said(&out);
+    if !stderr.contains("before the newest file it is built from") {
+        return out;
+    }
+    eprintln!(
+        "the command refused the CLI of `{}` as older than this tree; the games are checked \
+         without the engine, as with none built:\n{stderr}",
+        target().display()
+    );
+    let temp = Temp::new("no-cli");
+    export_in(workspace().as_path(), temp.path(), &["--list"])
+}
+
 fn said(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -175,7 +198,7 @@ fn the_list_is_given_alone_and_the_zip_is_for_the_web_target() {
 
 #[test]
 fn the_list_prints_the_games_of_the_repository_one_line_each() {
-    let out = export(workspace().as_path(), &["--list"]);
+    let out = the_list();
     let stderr = said(&out);
     // Both streams: a failure in a full run of the workspace's tests was read from its
     // stderr alone, and what was printed before it told which game it was.

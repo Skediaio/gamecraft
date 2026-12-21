@@ -394,22 +394,40 @@ mod tests {
     /// The `gamecraft-cli` of a build of this workspace in the target directory, when one is
     /// built there. The tests do not ask cargo for the target directory (`cargo test` holds
     /// cargo's locks while they run): it is `CARGO_TARGET_DIR`, else the workspace's `target/`.
-    /// `None` when no CLI is built there (the engine's part of the check is skipped); an error
-    /// when the one there is older than this tree: it is refused, saying so.
-    fn engine() -> Result<Option<Engine>, String> {
+    /// `None` when no CLI this tree can use is built there, saying why: the engine's part of
+    /// the check is skipped then, and the rest of the check runs all the same.
+    fn engine() -> Option<Engine> {
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace().join("target"));
-        match Engine::latest(&target, &workspace()) {
-            Ok(Some(engine)) => Ok(Some(engine)),
+        engine_of(&target, &workspace())
+    }
+
+    /// [`engine`] of the target directory `target` for the tree at `tree`: the CLI of a build
+    /// of it there ([`Engine::latest`]), else `None`, the reason printed. That is with no CLI
+    /// at all, and with one older than the tree (a build folder shared between checkouts holds
+    /// the CLI of whichever tree built there last): a test never fails on a CLI that is not
+    /// this tree's, and never opens a game with it.
+    fn engine_of(target: &Path, tree: &Path) -> Option<Engine> {
+        match Engine::latest(target, tree) {
+            Ok(Some(engine)) => {
+                eprintln!(
+                    "the engine's part of the check runs with `{}`",
+                    engine.cli().display()
+                );
+                Some(engine)
+            }
             Ok(None) => {
                 eprintln!(
                     "no `gamecraft-cli` is built in `{}`: the engine's part of the check is skipped",
                     target.display()
                 );
-                Ok(None)
+                None
             }
-            Err(missing) => Err(missing.to_string()),
+            Err(missing) => {
+                eprintln!("{missing} The engine's part of the check is skipped.");
+                None
+            }
         }
     }
 
@@ -449,6 +467,35 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_that_is_not_built_or_older_than_the_tree_is_skipped_saying_so() {
+        // A build folder shared between checkouts holds the CLI of whichever tree built there
+        // last: with none at all, or with one older than this tree, the engine's part of a
+        // check is skipped, the reason printed, and never failed on; a CLI of this tree is used.
+        let temp = Temp::new("engine");
+        let target = temp.path();
+        assert!(
+            engine_of(target, &workspace()).is_none(),
+            "no CLI is built there"
+        );
+        put(target, "debug/gamecraft-cli", "#!/bin/sh\nexit 1\n");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(target.join("debug/gamecraft-cli"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(
+            engine_of(target, &workspace()).is_none(),
+            "a CLI older than the tree"
+        );
+        put(target, "debug/gamecraft-cli", "#!/bin/sh\nexit 1\n");
+        assert!(
+            engine_of(target, &workspace()).is_some(),
+            "a CLI of this tree is used"
+        );
+    }
+
+    #[test]
     fn the_list_of_the_repository_opens_every_game() {
         let entries = read(&workspace().join(LIST)).unwrap();
         assert!(
@@ -465,7 +512,7 @@ mod tests {
             first.line()
         );
         let temp = Temp::new("repository");
-        let engine = engine().unwrap();
+        let engine = engine();
         let lines = checked(&entries, &workspace(), engine.as_ref(), temp.path()).unwrap();
         assert_eq!(lines.len(), entries.len());
         for (entry, line) in entries.iter().zip(&lines) {
