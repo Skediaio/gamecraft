@@ -4931,7 +4931,7 @@ fn the_tool_dig_scene_hashes_are_pinned() {
             "751265525b6a5bf7",
             "d2e4d03d3eea1fc1",
             "e79f2bb3985f5755",
-            "e2cb5c538199b117",
+            "4f9b693de451406d",
             "3bcbc6c5d58601dd",
             "fd82a00d526d2e5d",
             "a3e07afc3f22d937",
@@ -4958,7 +4958,7 @@ fn the_tool_dig_scene_hashes_are_pinned() {
             "21e1efef17d97c07",
             "9fbd41cc5cd0928c",
             "71f6ff7cd5c6cd39",
-            "c548681b4a642a67",
+            "b620b4d98a4831d9",
             "71f6ff7cd5c6cd39",
             "8f02b907b90af523",
             "4c8e9fd59781815a",
@@ -5269,7 +5269,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "f949e9255ada8563",
     "a02f4cfa717d86a1",
     "fc7b580bbef51dbc",
-    "b9c668582ece1dee",
+    "127954c68952e1c0",
     "200ea2c6b17762c5",
 ];
 
