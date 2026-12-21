@@ -637,6 +637,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "limb-reperfusion",
         run: scenarios::limb_reperfusion,
     },
+    Scenario {
+        name: "dump-body",
+        run: scenarios::dump_body,
+    },
 ];
 
 /// Plays one scenario.
