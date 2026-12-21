@@ -248,6 +248,12 @@ between two ticks, as `terrain.sculpt` does.
   uploads nothing. The dug picture is a whole rebuild's within two levels a channel
   (`tests/soil_chunks.rs`).
 
+A save keeps it (2026-12-21). A checkpoint (`sim.save`, `sim.load`) is the run at its tick and
+loses nothing of a dig, a load or a spill under way; a kept document (`sim.stop` with `keep`)
+holds the layer, the loads and the ruts as the run left them, and a run started from it reads
+the same ground and loses no sand: `design/save.md`, *A site that is saved mid-job*, with the
+site that proves it.
+
 ## Tools
 
 *Decided 2026-12-21, step 2b.* A **tool** is a component of an entity with a rigid body
