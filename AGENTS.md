@@ -102,9 +102,10 @@ malformed file, a bad command or MCP parameter, a NaN in a position, an entity r
 something refers to it or a full disk must produce an error the user or agent can act on, never
 a panic. Don't ship a feature by adding a panic path; fix a crash before building on top of it.
 
-- **Non-test code never panics.** No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`
-  or `unimplemented!`. Return the crate's error type and propagate with `?`; use `ok_or(..)?`,
-  `let .. else { return Err(..) }`, `if let`, or `unwrap_or*` where a fallback is truly correct.
+- **Non-test code never panics.** No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`,
+  `unimplemented!` or `debug_assert!`. Return the crate's error type and propagate with `?`; use
+  `ok_or(..)?`, `let .. else { return Err(..) }`, `if let`, or `unwrap_or*` where a fallback is
+  truly correct.
   Unfinished features return an "unsupported" error. The only exception is a provably infallible
   literal: `#[allow(clippy::expect_used)]` plus `.expect("why it can't fail")`.
 - **No `unsafe`.** The workspace sets `unsafe_code = "forbid"`.
@@ -122,8 +123,9 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
 - **Prove it.** Every crash fix comes with a small regression test that panicked before the fix.
 - **Enforced by clippy.** The workspace denies `unwrap_used`, `expect_used`, `panic`,
   `unimplemented`, `todo`, `unreachable` and `indexing_slicing`; `clippy.toml` allows them in
-  tests only. Every crate opts in with `[lints] workspace = true`; `cargo xtask layers` fails for
-  a crate that does not.
+  tests only. `disallowed_macros` refuses `debug_assert!` and its `_eq`/`_ne` forms everywhere,
+  tests included (a test uses `assert!`, which `--release` keeps). Every crate opts in with
+  `[lints] workspace = true`; `cargo xtask layers` fails for a crate that does not.
 
 ### The rules
 
