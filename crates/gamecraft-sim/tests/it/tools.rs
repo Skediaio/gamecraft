@@ -552,6 +552,79 @@ fn a_body_weighs_its_load_and_the_boom_feels_the_bucket_fill() {
 }
 
 #[test]
+fn a_dig_and_dump_cycle_conserves_volume_at_every_tick() {
+    // A bucket hinged to the world at its back top, its edge 5 cm under the sand, with a
+    // curl actuator that can lift its edge through it. It fills in its first tick; curled
+    // up past its dump angle (100 degrees by default) it lets its load go. What was taken
+    // from the ground is in the bucket and on the ground together, at every tick.
+    let mut world = dig_world("sand");
+    let mut components = tray_body();
+    components.push(Component::Joint(Joint {
+        anchor: [0.0, TRAY_SIZE[1], TRAY_SIZE[2] * 0.5],
+        ..Joint::to_world(JointKind::Revolute(Revolute {
+            axis: [1.0, 0.0, 0.0],
+            limits_deg: None,
+            motor: None,
+            actuator: Some(RotaryActuator {
+                speed_dps: 60.0,
+                max_torque_nm: 150_000.0,
+                accel_dps2: None,
+            }),
+        }))
+    }));
+    components.push(Component::Tool(Tool::bucket(EDGE)));
+    let bucket = world
+        .add_entity(EntityDraft {
+            name: "Bucket".into(),
+            position: TRAY_AT,
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.validate().unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    let (mut cut, mut fill, mut dumped) = (0.0, 0.0, 0.0);
+    let mut filled_at = None;
+    let mut dumping_at = None;
+    for tick in 1..=200 {
+        if tick == 30 {
+            sim.set_actuator_axes(bucket, BTreeMap::from([(bucket, 1.0)]))
+                .unwrap();
+        }
+        sim.step(1);
+        let read = sim.tool(bucket).unwrap();
+        (cut, fill) = ground(&sim);
+        dumped += read.dumped_m3;
+        if filled_at.is_none() && read.load_m3 > 0.0 {
+            filled_at = Some(tick);
+        }
+        if dumping_at.is_none() && read.dumped_m3 > 0.0 {
+            dumping_at = Some(tick);
+        }
+        assert!(
+            (cut - read.load_m3 - fill).abs() < 1e-9,
+            "tick {tick}: cut {cut}, in the bucket {}, set down {fill}",
+            read.load_m3
+        );
+    }
+    assert_eq!(filled_at, Some(1), "the bucket fills in its first tick");
+    let started = dumping_at.expect("the bucket dumps");
+    // Curling at 60 degrees a second, from a standing start on its ramp, brings it past
+    // 100 degrees in about two seconds: the dump starts then and is over half a second
+    // later.
+    assert!(
+        started > 30 + 100 && started < 30 + 135,
+        "dumps at tick {started}"
+    );
+    assert!(
+        (dumped - 41.0 * NODE_M3).abs() < 2.0 * NODE_M3 && dumped > 0.0,
+        "what it let go is what it held: {dumped}"
+    );
+    assert!(sim.world().entity(bucket).unwrap().load().is_none());
+    assert!((cut - fill).abs() < 1e-9, "{cut} cut, {fill} set down");
+}
+
+#[test]
 fn a_tilted_bucket_lets_its_load_go_over_half_a_second() {
     let held = SoilLoad::new(0.3, "sand", None);
     let bucket_in = |world: &mut World, pitch_deg: f64| {
