@@ -208,7 +208,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "skinned_lod", 285),
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
-    gpu("gamecraft-render", "streaming", 165),
+    // A renderer and four stills more since the footprint of a camera that looks steeply
+    // down (2026-12-21), counted as the rule above says.
+    gpu("gamecraft-render", "streaming", 190),
     // Two stills of 640x360 (the pond and the same bodies without the water) and three of
     // 320x240 from the side, each after a sync of the scene: an estimate at the others'.
     gpu("gamecraft-render", "swim_pose", 180),
