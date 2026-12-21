@@ -19112,18 +19112,20 @@ const DIG_COARSE_SEED: u64 = 0x4449_4743_4F41_5253;
 const DIG_COARSE_SIZE_M: f64 = 48.0;
 const DIG_COARSE_CELL_M: f64 = 2.0;
 /// How many buckets the coarse dig digs, and how much deeper the boom goes each time,
-/// degrees: from -30, so every bucket bites into ground the last one left. One for now:
-/// the brief's five wait on the second, where the tool dig's light machine sags and tips
-/// under a full bucket at the deeper reach (its stick drops 14 degrees in ten ticks; the
-/// actuators' and the machine's, not the ground's; 2026-12-21).
-const DIG_COARSE_BUCKETS: u32 = 1;
+/// degrees: from -30, so every bucket bites into ground the last one left.
+const DIG_COARSE_BUCKETS: u32 = 5;
 const DIG_COARSE_BOOM_STEP_DEG: f64 = 4.0;
+/// What the coarse dig's undercarriage weighs, kilograms: a machine of 14 t carries a
+/// bucket of 0.6 m³ at its reach without tipping.
+const DIG_COARSE_UNDERCARRIAGE_KG: f64 = 14_000.0;
 /// Ticks the machines rest before the first order: the truck settles on its springs.
 const DIG_COARSE_REST_TICKS: u64 = 120;
 /// The most a parked body (the undercarriage, the truck's chassis) may move from where it
 /// rested, metres: across the ground, and up or down (the truck sits lower on its springs
-/// as it is loaded).
-const PARKED_DRIFT_M: f64 = 0.05;
+/// as it is loaded). Across: a few centimetres over the five buckets, for the ring's swing
+/// with a load creeps the undercarriage about a centimetre a bucket (the ground does not:
+/// a machine the ground threw moved metres, Spoilbank, 2026-12-21).
+const PARKED_DRIFT_M: f64 = 0.08;
 const PARKED_SINK_M: f64 = 0.10;
 /// Over how many ticks a joint's travel is measured against its drive's speed, and the
 /// margin: twice the speed and a degree. A held actuator gives under a bucket that fills
@@ -19282,7 +19284,8 @@ impl CoarseWatch {
 /// dig's excavator digs [`DIG_COARSE_BUCKETS`] buckets on Spoilbank's 2 m cells and loads
 /// them into the dump body's truck, parked beside it, by scripted joint orders alone. Its
 /// bucket meets nothing: a box half a cell wide fits no hole the ground's mesh can make,
-/// and its cut is its contact with the ground.
+/// and its cut is its contact with the ground. Its undercarriage weighs
+/// [`DIG_COARSE_UNDERCARRIAGE_KG`]: the tool dig's tips under a full bucket at this reach.
 ///
 /// - Each bucket: the stick comes in to 60, the boom down to -30 and four degrees deeper for
 ///   each bucket before, the bucket curls to -90 through the ground, the boom lifts to 30,
@@ -19340,6 +19343,13 @@ pub fn dig_coarse(hashes: &mut Hashes) -> Result<(), String> {
             layer: Some(MACHINE_LAYER.to_owned()),
             collides_with: Some(Vec::new()),
         }));
+    // A full bucket of sand at its reach tips the tool dig's 4 t undercarriage over its
+    // front (some 60 kN·m against 55): this one weighs what a machine with a bucket of
+    // 0.6 m³ does.
+    world
+        .entity_mut(slew)
+        .ok_or_else(|| "the undercarriage is not in the world".to_owned())?
+        .set_component(Component::Body(Body::of_mass(DIG_COARSE_UNDERCARRIAGE_KG)));
     let (truck, bed) = truck(&mut world, TRUCK_AT)?;
     world
         .validate()
