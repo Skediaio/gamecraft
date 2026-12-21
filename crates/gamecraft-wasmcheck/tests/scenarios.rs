@@ -166,6 +166,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "limb-ischaemia",
             "limb-reperfusion",
             "dump-body",
+            "save-site",
         ]
     );
 }
@@ -4730,4 +4731,48 @@ fn the_dump_body_scene_hashes_are_pinned() {
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(labels(&o), DUMP_BODY_LABELS, "labels: {:#?}", labels(&o));
     assert_eq!(got, DUMP_BODY_PINS, "golden hash changed: {got:#?}");
+}
+
+/// The labels of the save-site scene's hashes (`save-site`, `docs/design/save.md`, *A site
+/// that is saved mid-job*), in order: the tick it is saved at, the loaded copy at that tick,
+/// and every second of the play on to its end, with the reads of the end.
+const SAVE_SITE_LABELS: &[&str] = &[
+    "tick 80",
+    "loaded at tick 80",
+    "tick 140",
+    "tick 200",
+    "tick 260",
+    "tick 320",
+    "tick 380",
+    "tick 440",
+    "tick 500",
+    "the reads at the end",
+];
+
+/// The native hashes of the save-site scene, pinned 2026-12-21 with the scene: a site with a
+/// soil layer, a bucket in motion, a laden dumper in its ruts, rain and a spill in progress,
+/// saved by `sim.save` at tick 80, loaded into a fresh session, both played on to 500. The
+/// first two are one: the loaded copy is the run at the tick it was saved at.
+const SAVE_SITE_PINS: &[&str] = &[
+    "1ba18563d6058131",
+    "1ba18563d6058131",
+    "74d334df7b86a5fe",
+    "bed9f5cae1068c3a",
+    "3001beeca309de03",
+    "c49ca5b34bb811fc",
+    "f6222a0952615028",
+    "f5f0401331428c53",
+    "bf6b550582da518d",
+    "78cebca4dcd11d7b",
+];
+
+/// A site saved mid-job (`save-site`). The scenario itself checks that no tick of the play on
+/// differs, that a save of the loaded copy is the save byte for byte, and that the reads at
+/// the end are the same (a failure there is `outcome`'s); here the bits are pinned.
+#[test]
+fn the_save_site_scene_hashes_are_pinned() {
+    let o = outcome("save-site");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(labels(&o), SAVE_SITE_LABELS, "labels: {:#?}", labels(&o));
+    assert_eq!(got, SAVE_SITE_PINS, "golden hash changed: {got:#?}");
 }

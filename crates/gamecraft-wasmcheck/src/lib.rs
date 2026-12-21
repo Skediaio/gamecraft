@@ -200,6 +200,7 @@
 mod physics_scene;
 mod rollback_scene;
 mod save_resume;
+mod save_site;
 mod scenarios;
 
 pub use scenarios::{Hashes, slope_limit_deg};
@@ -640,6 +641,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "dump-body",
         run: scenarios::dump_body,
+    },
+    Scenario {
+        name: "save-site",
+        run: save_site::scenario,
     },
 ];
 

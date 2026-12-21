@@ -15,6 +15,11 @@ pub mod mounts;
 #[path = "../../../gamecraft-engine/tests/common/vehicle_hud.rs"]
 pub mod vehicle_hud;
 
+/// A worked site for the saves of a running world (`docs/design/save.md`), the engine's own:
+/// the engine's tests and the `save-site` wasm scene prove the same site.
+#[path = "../../../gamecraft-engine/tests/common/save_site.rs"]
+pub mod save_site;
+
 use gamecraft_automation::{
     Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
 };
