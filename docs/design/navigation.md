@@ -116,7 +116,20 @@ Per voxel column, in the order of height:
   around the corners of each hull; with the `trimesh` collider (2026-12-08) one per triangle:
   a wall (a triangle seen edge-on from above) is a panel 4 cm wide (`WALL_PANEL_M`) over its
   line, from its foot to its top, a flat triangle is a surface to stand on at its height (a
-  span 2 cm thick, `FLAT_SPAN_M`), and a slope is a block over its shadow, as a tipped box is.
+  span 2 cm thick, `FLAT_SPAN_M`), and a slope is what the next paragraph says.
+- **A sloped triangle of a mesh** (the `trimesh` collider; 2026-12-21): a surface for an
+  agent whose `max_slope_deg` takes its steepness, and a block for every other. Within the
+  agent's slope each column of the triangle's shadow has the triangle's height at the column's
+  centre as its top, with a span 2 cm thick under it, as a flat triangle's: nothing walks
+  under a ramp that leaves less than the agent's height, and the ground under a higher one is
+  walked on, as the simulation lets a character pass under a deck. So a ramp, an incline or a
+  sloped deck in a model's collision mesh is a way up, at the height of its own triangles.
+  Steeper than the agent walks, it is a block over its shadow, from its lowest to its highest
+  corner, as a tipped box is. The test is the terrain's (the square of the triangle's tangent
+  against the agent's cosine, computed once per build), so the tiles of an agent of 25 degrees
+  plan round a ramp of 30 and the default agent's go over it. A triangle without area or with
+  a corner that is no number is no solid (the world refuses a mesh that holds one); one that
+  stands nearly upright is a slope no agent walks, so the block it always was.
 - **A tipped box** (a shape's or a model's, with a `pitch_deg` or a `roll_deg`): the upright span
   around its eight corners, turned as the simulation turns them. It contains the box everywhere,
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
@@ -344,9 +357,12 @@ Built 2026-12-04 (M7). A link is a directed way from one polygon to another that
 a **jump down** a ledge, a **ladder**, a **vault**. Each has a kind (`gamecraft_world::LinkKind`).
 
 **Found or declared.** A jump down is found by the raster of every tile (`raster::find_drops`,
-step 6 above): from a walkable column on the ledge, out over the first column that is not a
-step (the edge), the first walkable column beyond it within 1.5 m (`DROP_REACH_VOXELS`) whose
-surface lies more than `max_climb_m` and at most `max_drop_m` below the ledge is the landing;
+step 6 above): from a walkable column on the ledge, out over the columns to the first that is
+not a step from the one before it (the edge: each column on the way is a step from the last,
+as a walk to it is, so a slope is no ledge however far it has risen; until 2026-12-21 each was
+measured from the column the search started at, and a ramp's own continuation was a ledge),
+the first walkable column beyond it within 1.5 m (`DROP_REACH_VOXELS`) whose surface lies
+more than `max_climb_m` and at most `max_drop_m` below the surface at the edge is the landing;
 the link goes from the column to it, one way, with no entity. Ladders and vaults are data: a
 `nav_link` component on an entity, with `kind` (`ladder` or `vault`; `drop` is refused: the
 mesh finds jumps itself), two points `from` and `to` (world positions, at most 64 m apart,
@@ -646,7 +662,8 @@ pinned.
 - Avoidance moves only characters that walk the mesh: a guard at its post and a character an
   agent or a player drives walk through others as before (they are avoided, never moved).
 - A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
-  ramp is planned round, not over; a slope drawn in a `trimesh` collider likewise.
+  ramp is planned round, not over. (A slope drawn in a `trimesh` collider is walked on since
+  2026-12-21: *What is an obstacle*.)
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; a mesh kept in a project.
 - A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped

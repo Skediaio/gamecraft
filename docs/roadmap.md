@@ -892,9 +892,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     across targets is `decomposed-crate` of `gamecraft-wasmcheck`). Open: the parts reach half
     a voxel past the mesh (a body floats that far above the ground) and a cut face about two
     voxels past it, and a shape that needs more parts than its cap is merged, which may fill
-    a hollow; vaulting over a mesh wall; and
-    a slope of a mesh as a walkable way to the navigation mesh (today it is a block, as a
-    tipped box is).
+    a hollow; and vaulting over a mesh wall. ~~A slope of a mesh as a walkable way to the
+    navigation mesh (a block, as a tipped box is).~~ Done 2026-12-21: within the agent's
+    `max_slope_deg` a sloped triangle of the collider is a surface at the height of its own
+    triangles, column by column, and a steeper one the block it was (`design/navigation.md`,
+    *What is an obstacle*).
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
