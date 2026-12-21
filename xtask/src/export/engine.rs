@@ -122,6 +122,13 @@ impl Engine {
         Self::check(cli, workspace)
     }
 
+    /// The CLI this is: the `gamecraft-cli` of the build it was found in. For the tests of
+    /// the export, which say which CLI opened the games.
+    #[cfg(test)]
+    pub(super) fn cli(&self) -> &Path {
+        &self.cli
+    }
+
     /// The engine at `cli`, when it is there and no older than the newest file of the
     /// workspace it is built from.
     fn check(cli: PathBuf, workspace: &Path) -> Result<Engine, Missing> {

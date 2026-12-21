@@ -8,7 +8,7 @@
 //! three packages' `tests/` directories that is in neither list (or in both), so a new test is
 //! never silently skipped: every test binary runs in exactly one place.
 
-use crate::{cargo, run_cargo};
+use crate::{cargo, run_cargo, run_tests};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -790,14 +790,15 @@ fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
 pub fn run_without_gpu() -> Result<(), String> {
     // The debug CLI first: the tests of xtask open the example games with the engine, as an
     // export does before it copies anything (`export::list`), and the packages' tests below
-    // build the same binary for their integration tests anyway.
+    // build the same binary for their integration tests anyway. The tests run with
+    // `GAMECRAFT_REQUIRE_CLI=1` (`run_tests`): a CLI missing or older than the tree fails them.
     run_cargo(&["build", "--locked", "-p", "gamecraft-cli"])?;
     let mut workspace = vec!["test", "--workspace"];
     for package in &PACKAGES {
         workspace.push("--exclude");
         workspace.push(package.name);
     }
-    run_cargo(&workspace)?;
+    run_tests(&workspace)?;
     for package in &PACKAGES {
         let mut cargo = vec!["test", "-p", package.name];
         if package.has_lib {
@@ -810,7 +811,7 @@ pub fn run_without_gpu() -> Result<(), String> {
             cargo.push("--test");
             cargo.push(file);
         }
-        run_cargo(&cargo)?;
+        run_tests(&cargo)?;
         if package.has_lib {
             run_cargo(&["test", "-p", package.name, "--doc"])?;
         }

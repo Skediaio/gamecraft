@@ -394,22 +394,56 @@ mod tests {
     /// The `gamecraft-cli` of a build of this workspace in the target directory, when one is
     /// built there. The tests do not ask cargo for the target directory (`cargo test` holds
     /// cargo's locks while they run): it is `CARGO_TARGET_DIR`, else the workspace's `target/`.
-    /// `None` when no CLI is built there (the engine's part of the check is skipped); an error
-    /// when the one there is older than this tree: it is refused, saying so.
+    /// `Ok(None)` when no CLI this tree can use is built there, saying why: the engine's part of
+    /// the check is skipped then, and the rest of the check runs all the same. `Err` when
+    /// `GAMECRAFT_REQUIRE_CLI=1` says that a CLI missing or older than the tree is a failure.
     fn engine() -> Result<Option<Engine>, String> {
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace().join("target"));
-        match Engine::latest(&target, &workspace()) {
-            Ok(Some(engine)) => Ok(Some(engine)),
-            Ok(None) => {
-                eprintln!(
-                    "no `gamecraft-cli` is built in `{}`: the engine's part of the check is skipped",
-                    target.display()
-                );
+        engine_of(
+            &target,
+            &workspace(),
+            requires_cli(std::env::var("GAMECRAFT_REQUIRE_CLI").ok().as_deref()),
+        )
+    }
+
+    /// Whether the environment requires the CLI: `GAMECRAFT_REQUIRE_CLI=1`, as the gate sets it
+    /// (`cargo xtask ci` builds the CLI first), the way `GAMECRAFT_REQUIRE_GPU=1` requires an
+    /// adapter. Anything else, or nothing, skips.
+    fn requires_cli(value: Option<&str>) -> bool {
+        value == Some("1")
+    }
+
+    /// [`engine`] of the target directory `target` for the tree at `tree`, `required` as
+    /// [`requires_cli`] says: the CLI of a build of it there ([`Engine::latest`]), else
+    /// `Ok(None)` with the reason printed, or `Err` with it when required. That is with no CLI
+    /// at all, and with one older than the tree (a build folder shared between checkouts holds
+    /// the CLI of whichever tree built there last): a test never opens a game with a CLI that
+    /// is not this tree's; it skips, or fails saying what to build first.
+    fn engine_of(target: &Path, tree: &Path, required: bool) -> Result<Option<Engine>, String> {
+        let refused = |what: String| {
+            if required {
+                Err(format!("GAMECRAFT_REQUIRE_CLI=1 but {what}"))
+            } else {
+                eprintln!("{what} The engine's part of the check is skipped.");
                 Ok(None)
             }
-            Err(missing) => Err(missing.to_string()),
+        };
+        match Engine::latest(target, tree) {
+            Ok(Some(engine)) => {
+                eprintln!(
+                    "the engine's part of the check runs with `{}`",
+                    engine.cli().display()
+                );
+                Ok(Some(engine))
+            }
+            Ok(None) => refused(format!(
+                "no `gamecraft-cli` is built in `{}`. Build it first, with `cargo build -p \
+                 gamecraft-cli`.",
+                target.display()
+            )),
+            Err(missing) => refused(missing.to_string()),
         }
     }
 
@@ -449,6 +483,60 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_that_is_not_built_or_older_than_the_tree_is_skipped_unless_required() {
+        // A build folder shared between checkouts holds the CLI of whichever tree built there
+        // last: with none at all, or with one older than this tree, the engine's part of a
+        // check is skipped, the reason printed, and never failed on; a CLI of this tree is used.
+        let temp = Temp::new("engine");
+        let target = temp.path();
+        let tree = workspace();
+        assert!(
+            engine_of(target, &tree, false).unwrap().is_none(),
+            "no CLI is built there"
+        );
+        put(target, "debug/gamecraft-cli", "#!/bin/sh\nexit 1\n");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(target.join("debug/gamecraft-cli"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(
+            engine_of(target, &tree, false).unwrap().is_none(),
+            "a CLI older than the tree"
+        );
+        // `GAMECRAFT_REQUIRE_CLI=1` (the gate sets it, as it does `GAMECRAFT_REQUIRE_GPU`):
+        // a failure that names the CLI, says why it was refused and what to build first.
+        let e = engine_of(target, &tree, true).unwrap_err();
+        assert!(e.starts_with("GAMECRAFT_REQUIRE_CLI=1 but `"), "{e}");
+        assert!(
+            e.contains(&target.join("debug/gamecraft-cli").display().to_string()),
+            "{e}"
+        );
+        assert!(e.contains("before the newest file it is built from"), "{e}");
+        assert!(e.contains("p gamecraft-cli"), "{e}");
+        assert!(!e.contains("skipped"), "a failure, not a skip: {e}");
+        let empty = Temp::new("no-engine");
+        let e = engine_of(empty.path(), &tree, true).unwrap_err();
+        assert!(
+            e.starts_with("GAMECRAFT_REQUIRE_CLI=1 but no `gamecraft-cli` is built in")
+                && e.contains(&empty.path().display().to_string())
+                && e.contains("cargo build -p gamecraft-cli"),
+            "{e}"
+        );
+        put(target, "debug/gamecraft-cli", "#!/bin/sh\nexit 1\n");
+        assert!(
+            engine_of(target, &tree, true).unwrap().is_some(),
+            "a CLI of this tree is used, required or not"
+        );
+        // What the environment says: only `1` requires.
+        assert!(requires_cli(Some("1")));
+        for other in [None, Some(""), Some("0"), Some("true")] {
+            assert!(!requires_cli(other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn the_list_of_the_repository_opens_every_game() {
         let entries = read(&workspace().join(LIST)).unwrap();
         assert!(
@@ -465,7 +553,7 @@ mod tests {
             first.line()
         );
         let temp = Temp::new("repository");
-        let engine = engine().unwrap();
+        let engine = engine().unwrap_or_else(|e| panic!("{e}"));
         let lines = checked(&entries, &workspace(), engine.as_ref(), temp.path()).unwrap();
         assert_eq!(lines.len(), entries.len());
         for (entry, line) in entries.iter().zip(&lines) {
