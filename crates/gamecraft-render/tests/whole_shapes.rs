@@ -7,9 +7,12 @@
 //! streamed scene as in a whole one. With every cell resident the streamed picture is the whole
 //! build's, bit for bit, and the streamed scene holds as many items and draws as many draws in
 //! each pass: a body drawn by a cell's part and by the view both would be one item more. The
-//! body is where the car stands after the view moved to other cells and after the car moved,
-//! and a lamp of a character that walks is drawn and follows the character without a rebuild,
-//! in a streamed scene as in a whole one.
+//! body is where the car stands after the view moved to other cells and after the car moved;
+//! and a lamp of a character that walks is in the streamed scene with cells left out, is the
+//! whole build's bit for bit with every cell resident, and follows the character without a
+//! rebuild. A prism that is whole over the view (a post that has
+//! a cable) has its walls made again where the ground under them was dug, without building the
+//! parts whole, as a cell's prism has: the picture is a whole build of the dug document's.
 //!
 //! Regression test (2026-12-21): until then what was whole over the view drew cables, wheels,
 //! models, characters, sheets, roads and far levels, and never a shape, a decal or a glow, so a
@@ -28,8 +31,8 @@
 use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Glow, HeightField, Shape, ShapeKind, Terrain,
-    TerrainSource, World,
+    Amount, Cable, Character, Component, EntityDraft, EntityId, Footprint, Glow, Ground,
+    HeightField, Shape, ShapeKind, Terrain, TerrainSource, World, prism::Base,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -644,8 +647,67 @@ fn the_body_is_where_the_car_stands_after_the_view_and_the_car_moved() {
     the_body_is_drawn_once(&shown, "streamed, after the car moved");
 }
 
-/// A lamp of a character that walks is drawn in a streamed picture, as in a whole one, and
-/// follows the character without a rebuild.
+/// Where two pictures differ by more than `threshold` in a channel: the box of the pixels
+/// `[x0, y0, x1, y1]` (inclusive) and how many there are, by how much at most; `None` when none
+/// do.
+fn difference(a: &Picture, b: &Picture, threshold: u8) -> Option<([usize; 4], usize, u8)> {
+    let mut box_: Option<[usize; 4]> = None;
+    let (mut n, mut most) = (0, 0);
+    for (i, (pa, pb)) in a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let by = (0..3).map(|k| pa[k].abs_diff(pb[k])).max().unwrap_or(0);
+        if by <= threshold {
+            continue;
+        }
+        let (x, y) = (i % a.width as usize, i / a.width as usize);
+        n += 1;
+        most = most.max(by);
+        box_ = Some(match box_ {
+            None => [x, y, x, y],
+            Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+        });
+    }
+    box_.map(|box_| (box_, n, most))
+}
+
+/// A pixel of a picture, `[r, g, b, a]`, or black outside it.
+fn pixel(p: &Picture, x: i64, y: i64) -> [u8; 4] {
+    let i = ((y * i64::from(p.width) + x) * 4) as usize;
+    p.rgba
+        .get(i..i + 4)
+        .map_or([0; 4], |px| px.try_into().unwrap())
+}
+
+/// What the test asks of two pictures of one scene from two renderers: the same, bit for bit.
+/// Before the assertion it says where they differ, and the corners' pixels.
+fn assert_same(a: &Picture, b: &Picture, what: &str) {
+    if a.rgba != b.rgba {
+        let corners = [(0, 0), (639, 0), (0, 359), (639, 359), (320, 180)];
+        println!(
+            "{what}: {:?} pixels differ by more than 2 levels; by more than 16: {:?}; the \
+             corners and the middle (streamed, whole): {:?}",
+            difference(a, b, 2),
+            difference(a, b, 16),
+            corners
+                .iter()
+                .map(|(x, y)| (pixel(a, *x, *y), pixel(b, *x, *y)))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(a.rgba, b.rgba, "{what}");
+}
+
+/// A lamp of a character that walks is drawn in a streamed scene, as in a whole one, and
+/// follows the character without a rebuild. With cells left out (16 m within 24 m: three of
+/// the four terrain chunks and the far cubes are beyond) the lamp is in the scene; with every
+/// cell resident (64 m within 300 m) the picture is a whole build's, bit for bit, and is so
+/// again after the character walked, which builds nothing.
 #[test]
 fn a_lamp_of_a_walking_character_is_drawn_while_cells_stream_and_follows_it() {
     let Some(gpu) = adapter() else {
@@ -671,23 +733,45 @@ fn a_lamp_of_a_walking_character_is_drawn_while_cells_stream_and_follows_it() {
         fov_y_deg: 50.0,
     };
     let mut streamed = gpu.renderer();
-    streamed.set_streaming(settings(24.0, 16.0)).unwrap();
-    streamed.set_view_point(camera.position);
     let mut whole = gpu.renderer();
 
+    // Cells left out: the scene is in parts, and the lamp is in it.
+    streamed.set_streaming(settings(24.0, 16.0)).unwrap();
+    streamed.set_view_point(camera.position);
+    let problems = streamed.sync(&world, Some(&ground));
+    assert!(problems.is_empty(), "{problems:?}");
+    let far = picture(&mut streamed, &camera);
+    assert!(
+        far.stats.streaming.on
+            && far.stats.streaming.chunks_left_out > 0
+            && far.stats.streaming.entities_left_out > 0,
+        "cells are left out: {:?}",
+        far.stats.streaming
+    );
+    assert_eq!(streamed.glow_instances(), 1, "the lamp is in the scene");
+    save("streamshapes-walker.png", &far);
+
+    // Every cell resident: the same picture as a whole build's, bit for bit.
+    streamed.set_streaming(settings(300.0, 64.0)).unwrap();
+    streamed.set_view_point(camera.position);
     let problems = streamed.sync(&world, Some(&ground));
     assert!(problems.is_empty(), "{problems:?}");
     let first = picture(&mut streamed, &camera);
-    assert!(first.stats.streaming.on && first.stats.streaming.chunks_left_out > 0);
+    assert_eq!(
+        (
+            first.stats.streaming.entities_left_out,
+            first.stats.streaming.chunks_left_out
+        ),
+        (0, 0),
+        "every cell is resident"
+    );
     assert_eq!(streamed.glow_instances(), 1, "the lamp is in the scene");
-    save("streamshapes-walker.png", &first);
     let problems = whole.sync(&world, Some(&ground));
     assert!(problems.is_empty(), "{problems:?}");
     let whole_first = picture(&mut whole, &camera);
-    assert_eq!(
-        first.rgba, whole_first.rgba,
-        "the lamp as a whole build draws it"
-    );
+    assert_eq!(whole.glow_instances(), 1, "the whole scene shows the lamp");
+    save("streamshapes-walker-whole.png", &whole_first);
+    assert_same(&first, &whole_first, "the lamp as a whole build draws it");
 
     // Three metres to the east: within the view and within its cell; nothing is built.
     let builds = streamed.rebuild_count();
@@ -704,10 +788,7 @@ fn a_lamp_of_a_walking_character_is_drawn_while_cells_stream_and_follows_it() {
     let problems = whole.sync(&world, Some(&ground));
     assert!(problems.is_empty(), "{problems:?}");
     let whole_after = picture(&mut whole, &camera);
-    assert_eq!(
-        after.rgba, whole_after.rgba,
-        "the lamp followed the character"
-    );
+    assert_same(&after, &whole_after, "the lamp followed the character");
     save("streamshapes-walker-moved.png", &after);
 
     // The lamp is what differs where the character stands now: the same scene without it.
@@ -745,5 +826,180 @@ fn a_lamp_of_a_walking_character_is_drawn_while_cells_stream_and_follows_it() {
     assert!(
         bare_moved >= 20,
         "{bare_moved} pixels: the lamp is not where the character stands now"
+    );
+}
+
+/// The triangles of one terrain chunk of the yard: 64 by 64 cells of 2 m.
+const CHUNK_TRIANGLES: u64 = 64 * 64 * 2;
+
+/// A dig: `depth_m` over a disc of `radius_m` at `at`, as `soil.take` makes it, then the
+/// ground rebuilt in the tiles it touched from the ground `before`. The world and its ground.
+fn dig(
+    mut world: World,
+    before: &World,
+    ground_before: &Ground,
+    at: [f64; 2],
+    radius_m: f64,
+    depth_m: f64,
+) -> (World, Ground) {
+    let firm = ground_before
+        .firm
+        .clone()
+        .unwrap_or_else(|| ground_before.field.clone());
+    let taken = world
+        .soil_take(
+            &Footprint::Disc {
+                center: at,
+                radius_m,
+                falloff: 0.0,
+            },
+            Amount::Depth(depth_m),
+            Some(&firm),
+        )
+        .unwrap();
+    assert!(taken.samples > 0, "the dig met the ground");
+    let ground = world
+        .rebuild_ground(before, ground_before)
+        .unwrap()
+        .unwrap();
+    (world, ground)
+}
+
+/// How many triangles the walls and the roof of the prism of entity `id` hold over `ground`.
+fn prism_triangles(world: &World, id: EntityId, ground: &Ground) -> u64 {
+    let e = world.entity(id).unwrap();
+    e.visible_shape()
+        .unwrap()
+        .surface(e, Some(&ground.field), false)
+        .unwrap()
+        .triangle_count() as u64
+}
+
+/// How many pixels of two pictures differ by more than `threshold` in a channel.
+fn changed_pixels(a: &Picture, b: &Picture, threshold: u8) -> usize {
+    a.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .filter(|(pa, pb)| (0..3).any(|k| pa[k].abs_diff(pb[k]) > threshold))
+        .count()
+}
+
+/// A prism that is whole over the view: a post with walls down to the ground (`shape.base`
+/// `terrain`) that has a cable to another post. A bite beside it cuts the sample under its
+/// west wall: the chunk over the bite is replaced where it stands, the post's item is made
+/// again over the dug ground, as a cell's prism would be, and the parts are not built whole.
+/// The picture is a whole build of the parts' for the dug document, pixel for pixel.
+#[test]
+fn a_prism_whole_over_the_view_is_made_again_where_the_ground_under_it_was_dug() {
+    let Some(gpu) = adapter() else {
+        return;
+    };
+    let (mut world, _heights, _the_car) = yard();
+    let prism = |at: [f64; 3], cable_to: Option<EntityId>| -> EntityDraft {
+        let mut components = vec![Component::Shape(Shape {
+            visible: true,
+            kind: ShapeKind::Prism,
+            outline: vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
+            height_m: Some(3.0),
+            base: Base::Terrain,
+            color: [0.8, 0.78, 0.7],
+            ..Shape::default()
+        })];
+        if let Some(to) = cable_to {
+            components.push(Component::Cable(Cable {
+                from_entity: None,
+                from: [0.0, 3.0, 0.0],
+                to_entity: Some(to),
+                to: [0.0, 3.0, 0.0],
+                sag_m: 0.5,
+                radius_m: 0.04,
+                color: [0.05, 0.05, 0.05],
+            }));
+        }
+        EntityDraft {
+            name: "Post".into(),
+            position: at,
+            components,
+            ..EntityDraft::default()
+        }
+    };
+    // The far post first: the near one's cable ends at it.
+    let far = world.add_entity(prism([42.0, 0.0, 54.0], None)).unwrap();
+    let post = world
+        .add_entity(prism([42.0, 0.0, 34.0], Some(far)))
+        .unwrap();
+    let ground0 = world.build_ground().unwrap().unwrap();
+    assert_eq!(ground0.field.height_at(40.0, 34.0), Some(0.0));
+
+    // Cells of 16 m within 60 m: both posts' cells are resident, the far cubes' are not.
+    let camera = Camera {
+        position: [28.0, 9.0, 20.0],
+        target: [42.0, 1.0, 36.0],
+        fov_y_deg: 60.0,
+    };
+    let mut r = gpu.renderer();
+    r.set_streaming(settings(60.0, 16.0)).unwrap();
+    r.set_view_point(camera.position);
+    let problems = r.sync(&world, Some(&ground0.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    let before = picture(&mut r, &camera);
+    assert!(
+        before.stats.streaming.on && before.stats.streaming.entities_left_out > 0,
+        "the scene is in parts: {:?}",
+        before.stats.streaming
+    );
+    save("streamshapes-post-before.png", &before);
+    let (chunks, triangles, builds) = (
+        r.terrain_chunk_uploads(),
+        r.scene_triangles_uploaded(),
+        r.rebuild_count(),
+    );
+
+    // A bite 2 m west of the post's west wall, two metres deep: the sample under the wall is
+    // cut, so the wall's foot goes down with it.
+    let (after, ground1) = dig(world.clone(), &world, &ground0, [38.0, 34.0], 2.0, 2.0);
+    assert_eq!(ground1.field.height_at(40.0, 34.0), Some(-2.0));
+    let post_after = prism_triangles(&after, post, &ground1);
+    assert!(post_after > 0);
+    let problems = r.sync(&after, Some(&ground1.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(r.ground_rebuild_count(), 1, "the dig was a partial rebuild");
+    assert_eq!(r.rebuild_count(), builds, "the parts were not built whole");
+    let replaced = r.terrain_chunk_uploads() - chunks;
+    let uploaded = r.scene_triangles_uploaded() - triangles;
+    println!(
+        "a bite beside a post that is whole over the view, cells streamed: {replaced} terrain \
+         chunks replaced, {uploaded} triangles (the chunk's {CHUNK_TRIANGLES} and the post's \
+         {post_after})"
+    );
+    assert_eq!(replaced, 1, "the chunk over the bite, and no other");
+    assert_eq!(
+        uploaded,
+        CHUNK_TRIANGLES + post_after,
+        "the chunk, and the post's item made again: the far post's and nothing else"
+    );
+    let dug = picture(&mut r, &camera);
+    assert!(dug.problems.is_empty(), "{:?}", dug.problems);
+    save("streamshapes-post-dug.png", &dug);
+    let moved = changed_pixels(&before, &dug, 16);
+    println!("{moved} pixels changed by more than 16 levels");
+    assert!(moved > 500, "the pit is not in the picture");
+
+    // A renderer of its own, streaming, building the parts whole for the dug document: the
+    // same picture, pixel for pixel.
+    let mut whole = gpu.renderer();
+    whole.set_streaming(settings(60.0, 16.0)).unwrap();
+    whole.set_view_point(camera.position);
+    let problems = whole.sync(&after, Some(&ground1.field));
+    assert!(problems.is_empty(), "{problems:?}");
+    let reference = picture(&mut whole, &camera);
+    save("streamshapes-post-whole.png", &reference);
+    let seams = changed_pixels(&dug, &reference, 2);
+    assert_eq!(
+        seams, 0,
+        "{seams} pixels differ from a whole build of the parts: the post's walls stayed in \
+         the ground before"
     );
 }

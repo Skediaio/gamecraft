@@ -209,9 +209,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "slots", 345),
     gpu("gamecraft-render", "stowed_items", 55),
     gpu("gamecraft-render", "streaming", 165),
-    // Counted until its first gate reports (2026-12-21): seven renderers made for stills (140 s),
-    // eighteen pictures of 640x360 (18 s), the syncs of a 256 m yard built in parts, and 30 s
-    // for the rest.
+    // Five tests of a 256 m yard built in parts, 239 s with two test threads on a software
+    // adapter of the build server (2026-12-21), where `streaming` takes 354 against its 165
+    // and `soil_chunks` 139 against its 120: counted at 200 until its first gate reports.
     gpu("gamecraft-render", "whole_shapes", 200),
     // Two stills of 640x360 (the pond and the same bodies without the water) and three of
     // 320x240 from the side, each after a sync of the scene: an estimate at the others'.
