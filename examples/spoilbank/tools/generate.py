@@ -41,9 +41,10 @@ def controls():
     """The keys of the game. The driving keys are the engine's own, installed while the
     player sits in a driver's seat (`design/controls.md`, *Driving*): the pack repeats them
     to add the arrow keys, and unbinds what of a walker's, a shooter's and a map's the game
-    does not use. Getting in and out is E (the engine also binds F, the bucket's key here).
-    The pack's own actions are the bucket (`bucket`), the job board (`jobs`) and the shop
-    (`shop`)."""
+    does not use. Getting in and out is E (the engine also binds F, a tool's key here).
+    The pack's own actions are the four axes that drive the machines' tools from the
+    driver's seat, two keys each (`machines.ACTIONS`: the seats' `controls` name them), the
+    job board (`jobs`) and the shop (`shop`)."""
     off = {name: [] for name in (
         "move_forward", "move_right", "run", "jump", "vault", "crouch", "prone", "stance_cycle",
         "stance_up", "stance_down", "stance_adjust", "pace_adjust", "lean_left", "lean_right",
@@ -61,15 +62,21 @@ def controls():
                   {"input": "KeyD", "scale": -1}, {"input": "ArrowRight", "scale": -1},
                   {"input": "PadLeftStickX", "scale": -1}],
         "brake": [{"input": "Space", "scale": 1}, {"input": "PadSouth", "scale": 1}],
-        "handbrake": [{"input": "KeyH", "scale": 1}, {"input": "ShiftLeft", "scale": 1},
-                      {"input": "PadRightThumb", "scale": 1}],
+        # H is the bucket's now: the handbrake keeps Left Shift and the pad.
+        "handbrake": [{"input": "ShiftLeft", "scale": 1}, {"input": "PadRightThumb", "scale": 1}],
         "interact": [{"input": "KeyE"}, {"input": "PadWest"}],
     })
+    pads = {"tool_lift": "PadRightStickY", "swing": "PadRightStickX"}
+    tools = []
+    for name, label, up, down in machines.ACTIONS:
+        keys = [{"input": up, "scale": 1}, {"input": down, "scale": -1}]
+        if name in pads:
+            keys.append({"input": pads[name], "scale": -1 if name == "swing" else 1})
+        tools.append({"name": name, "kind": "axis", "label": label, "group": "vehicles",
+                      "bindings": keys})
     return {
         "gamecraft_controls": 1,
-        "actions": [
-            {"name": "bucket", "kind": "button", "label": "Scoop, dump or level",
-             "group": "vehicles", "bindings": [{"input": "KeyF"}, {"input": "PadNorth"}]},
+        "actions": tools + [
             {"name": "jobs", "kind": "button", "label": "The job board",
              "group": "interface", "bindings": [{"input": "KeyJ"}, {"input": "PadEast"}]},
             {"name": "shop", "kind": "button", "label": "The shop",
@@ -81,8 +88,9 @@ def controls():
 
 def hud():
     """The HUD of the working site: the money, the job on hand and how far it is, the
-    machine's readings and what the bucket key does here. Everything is drawn from world
-    variables, so the same numbers are in `world.inspect` and in the state hash."""
+    machine's readings, what its tool holds and the keys of its tool. Everything is drawn
+    from world variables, so the same numbers are in `world.inspect` and in the state
+    hash."""
     white = [1, 1, 1, 1]
     soft = [0.93, 0.95, 0.98, 0.85]
     orange = [1.0, 0.62, 0.18, 1]
@@ -146,18 +154,26 @@ def hud():
             {"kind": "bar", "anchor": "bottom_right", "offset": [-0.03, -0.16], "size": 0.012,
              "bind": "vehicle.engine_rpm", "when": when(driving), "range": [0, 2300],
              "length": 0.2, "color": [0.95, 0.45, 0.12, 0.95], "back_color": [0.08, 0.09, 0.14, 0.6]},
+            # What the machine's tool holds and how it stands (the rules read it from the
+            # world six times a second): the bucket's fill, the body's load and tip, the
+            # blade's height over the ground.
+            text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_bucket",
+                 {"pct": bound("fill_pct"), "m3": bound("load_m3")},
+                 conditions=(v("kind", "==", 1),), backing=ink),
             text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_load",
-                 {"m3": bound("load_m3")}, conditions=(driving,), backing=ink),
-            # What the bucket key does here (the rules' `hint`, ten times a second).
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
+                 {"m3": bound("load_m3")}, conditions=(v("kind", "==", 2),), backing=ink),
+            text("bottom_left", [0.03, -0.085], 0.034, soft, "sb.hud_tip",
+                 {"deg": bound("tip_deg")}, conditions=(v("kind", "==", 2),), backing=ink),
+            text("bottom_left", [0.03, -0.04], 0.034, soft, "sb.hud_blade",
+                 {"cm": bound("blade_cm")}, conditions=(v("kind", "==", 3),), backing=ink),
+            # The keys of this machine's tool (the rules' `hint`).
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint1", conditions=(v("hint", "==", 1),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint2", conditions=(v("hint", "==", 2),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
+            text("bottom", [0.0, -0.11], 0.03, orange, "sb.hint3", conditions=(v("hint", "==", 3),),
                  backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint4", conditions=(v("hint", "==", 4),),
-                 backing=hint),
-            text("bottom", [0.0, -0.11], 0.034, orange, "sb.hint5", conditions=(v("hint", "==", 5),),
+            text("bottom", [0.0, -0.11], 0.034, soft, "sb.hint5", conditions=(v("hint", "==", 5),),
                  backing=hint),
             # The notices of the rules, under the job block (its second line ends at 0.13 of
             # the height): a hint over it hid the job's progress in the first stills.
@@ -232,7 +248,6 @@ def menu(menu_id, opens=None, screens=()):
 JOB_LINES = ("sb.job1", "sb.job2", "sb.job3")
 JOB_STATE = ("sb.job_state1", "sb.job_state2", "sb.job_state3")
 JOB_PROGRESS = ({"n": var("hauled_m3")}, {"n": var("level_ok")}, {"n": var("filled_m3")})
-MACHINE_KEYS = ("loader", "dumper", "hd")
 
 
 def jobs_menu():
@@ -364,6 +379,7 @@ def menus():
 LANG = {
     "en": {
         "sb.back": "Back to the machines",
+        "sb.back_to_work": "Back to work",
         "sb.buy": "Buy the Dumper HD",
         "sb.cash": "Cash: €{cash}",
         "sb.done_cash": "Earned on this site: €{cash}",
@@ -371,52 +387,48 @@ LANG = {
         "sb.done_title": "The site is done",
         "sb.hd_name": "Dumper HD: a 16 m³ bed, a stronger engine. It stands at the dealer's yellow plate.",
         "sb.hd_price": "Price: €{price}",
-        "sb.hint1": "F: scoop a bucket of gravel",
-        "sb.hint2": "F: dump the load here",
-        "sb.hint3": "F: level the ground towards the pad's height",
-        "sb.hint4": "This machine's tool waits for the hydraulics (engine step 2): it only drives",
+        "sb.hint1": "R / F boom  ·  T / G stick  ·  Y / H bucket  ·  Z / X swing",
+        "sb.hint2": "R / F tip the body  ·  Shift handbrake",
+        "sb.hint3": "R / F raise or lower the blade",
         "sb.hint5": "E: get into a machine",
+        "sb.hud_blade": "Blade: {cm} cm over the ground",
+        "sb.hud_bucket": "Bucket: {pct}% full ({m3} m³)",
         "sb.hud_cash": "€{cash}",
         "sb.hud_gear": "Gear {value}",
         "sb.hud_job1": "Job: haul gravel to the crusher",
         "sb.hud_job2": "Job: level the building pad",
         "sb.hud_job3": "Job: fill the hollow",
-        "sb.hud_load": "On board: {m3} m³",
+        "sb.hud_load": "In the body: {m3} m³",
         "sb.hud_nojob": "No job on hand: J opens the job board",
         "sb.hud_prog1": "{n} of 6 m³ at the crusher",
         "sb.hud_prog2": "{n} of 9 stakes level",
         "sb.hud_prog3": "{n} of 20 m³ in the hollow",
-        "sb.back_to_work": "Back to work",
+        "sb.hud_tip": "Body tipped: {deg}°",
         "sb.job1": "1. Haul 6 m³ of gravel to the crusher. Pays €1200.",
         "sb.job2": "2. Level the building pad round the nine stakes, within 12 cm of its height. Pays €900.",
         "sb.job3": "3. Fill the hollow at the building site with 20 m³. Pays €1800.",
         "sb.job_is_done": "Done.",
-        "sb.job_state1": "On hand: {n} of 6 m³ hauled.",
+        "sb.job_state1": "On hand: {n} of 6 m³ at the crusher.",
         "sb.job_state2": "On hand: {n} of 9 stakes level.",
-        "sb.job_state3": "On hand: {n} of 20 m³ filled.",
-        "sb.jobs_intro": "Take a job. What you haul, level or fill counts while the job is on hand.",
+        "sb.job_state3": "On hand: {n} of 20 m³ in the hollow.",
+        "sb.jobs_intro": "Take a job. The ground says how far it is: what lies at the crusher or in the hollow, and how level the pad is by its stakes.",
         "sb.jobs_title": "Job board",
         "sb.keep_working": "Keep working on the site",
-        "sb.keys": "W / S or Up / Down: drive and reverse.  A / D or Left / Right: steer.  Space: brake.  H: handbrake.  F: bucket (scoop, dump, level).  E: get in or out.  J: job board.  K: shop.  Esc: pause.",
+        "sb.keys": "W / S or Up / Down: drive and reverse.  A / D or Left / Right: steer.  Space: brake.  Left Shift: handbrake.  R / F: boom, body or blade up and down.  T / G: the excavator's stick out and in.  Y / H: its bucket open and curled.  Z / X: swing it left and right.  E: get in or out.  J: job board.  K: shop.  Esc: pause.",
         "sb.msg_bought": "The Dumper HD is yours. It stands at the dealer's plate.",
-        "sb.msg_dumped": "{m3} m³ set down here.",
-        "sb.msg_dumped_crusher": "{m3} m³ into the crusher.",
-        "sb.msg_dumped_hollow": "{m3} m³ into the hollow.",
-        "sb.msg_driving": "You drive the {machine}. F is its bucket.",
-        "sb.msg_job_1": "Job on hand: haul 6 m³ of gravel to the crusher. Scoop at the stockpile in the pit.",
-        "sb.msg_job_2": "Job on hand: level the building pad. Press F with an empty bucket on the pad, by each stake.",
-        "sb.msg_job_3": "Job on hand: fill the hollow at the building site with 20 m³.",
+        "sb.msg_in_1": "The excavator: dig with the bucket, then swing over a dumper's body and open the bucket.",
+        "sb.msg_in_2": "The dumper: drive the load where it goes and tip the body with R. F lowers it again.",
+        "sb.msg_in_3": "The dozer: lower the blade to the ground with F and push the heaps flat.",
+        "sb.msg_job_1": "Job on hand: haul 6 m³ of gravel to the crusher. Dig it from the stockpile in the pit, load a dumper and tip it by the crusher.",
+        "sb.msg_job_2": "Job on hand: level the building pad. Push the heaps into the low spots by the stakes with the dozer.",
+        "sb.msg_job_3": "Job on hand: fill the hollow at the building site with 20 m³. Tip what a dumper brings into it.",
         "sb.msg_job_done_already": "That job is done already.",
-        "sb.msg_job_quit": "The job is back on the board. What was hauled for it is kept.",
-        "sb.msg_levelled": "The ground is levelled a little.",
+        "sb.msg_job_quit": "The job is back on the board. What you tipped stays where it lies.",
         "sb.msg_locked": "Locked. Buy the Dumper HD in the shop (K) for €{price} first.",
-        "sb.msg_no_tool": "This machine's tool waits for the hydraulics (engine step 2). It drives; the boom and the blade do not work yet.",
-        "sb.msg_nothing": "Nothing to do here: scoop at the gravel stockpile in the pit, or level on the building pad.",
         "sb.msg_paid_fill": "The hollow is filled. Paid: €{pay}.",
         "sb.msg_paid_haul": "The gravel is at the crusher. Paid: €{pay}.",
         "sb.msg_paid_level": "The pad is level. Paid: €{pay}.",
-        "sb.msg_scooped": "{m3} m³ in the bucket. Take it to the crusher or the hollow and press F there.",
-        "sb.msg_welcome": "The loader is yours. J is the job board, K the shop, F the bucket.",
+        "sb.msg_welcome": "You sit in the excavator. J is the job board, K the shop, E gets you out.",
         "sb.new_site": "A new site (from the start)",
         "sb.owned": "You own the Dumper HD.",
         "sb.paid_cash": "Cash: €{cash}",
@@ -427,7 +439,7 @@ LANG = {
         "sb.play": "Start work",
         "sb.quit_job": "Put this job back on the board",
         "sb.rules1": "A small quarry and a building site are yours. Take jobs from the board: haul {haul} m³ of gravel to the crusher, level the building pad round nine stakes, fill a hollow with {fill} m³. Every job done pays.",
-        "sb.rules2": "The bucket key does the work where you stand: scoop at the stockpile in the pit, dump at the crusher or in the hollow, level on the pad. The ground stays as you leave it.",
+        "sb.rules2": "Every machine works for real: the excavator digs with its bucket and loads a dumper, a dumper carries the load and tips it, the dozer pushes the ground flat. What you tip stays where it falls.",
         "sb.save_heading": "Save the site by slot",
         "sb.save_slot": "Save in slot {n}",
         "sb.saves_heading": "Saved sites (click to load)",
@@ -440,6 +452,7 @@ LANG = {
     },
     "nl-BE": {
         "sb.back": "Terug naar de machines",
+        "sb.back_to_work": "Aan het werk",
         "sb.buy": "Koop de Dumper HD",
         "sb.cash": "Kas: €{cash}",
         "sb.done_cash": "Verdiend op deze site: €{cash}",
@@ -447,52 +460,48 @@ LANG = {
         "sb.done_title": "De site is klaar",
         "sb.hd_name": "Dumper HD: een bak van 16 m³ en een sterkere motor. Hij staat bij het gele bord van de dealer.",
         "sb.hd_price": "Prijs: €{price}",
-        "sb.hint1": "F: schep een bak grind",
-        "sb.hint2": "F: stort de lading hier",
-        "sb.hint3": "F: maak de grond gelijk met de hoogte van het terrein",
-        "sb.hint4": "Het gereedschap van deze machine wacht op de hydraulica (enginestap 2): hij rijdt alleen",
+        "sb.hint1": "R / F giek  ·  T / G arm  ·  Y / H bak  ·  Z / X zwenken",
+        "sb.hint2": "R / F kiep de bak  ·  Shift handrem",
+        "sb.hint3": "R / F schild omhoog of omlaag",
         "sb.hint5": "E: stap in een machine",
+        "sb.hud_blade": "Schild: {cm} cm boven de grond",
+        "sb.hud_bucket": "Graafbak: {pct}% vol ({m3} m³)",
         "sb.hud_cash": "€{cash}",
         "sb.hud_gear": "Versnelling {value}",
         "sb.hud_job1": "Klus: grind naar de breker rijden",
         "sb.hud_job2": "Klus: het bouwterrein effenen",
         "sb.hud_job3": "Klus: de kuil vullen",
-        "sb.hud_load": "Aan boord: {m3} m³",
+        "sb.hud_load": "In de laadbak: {m3} m³",
         "sb.hud_nojob": "Geen klus op handen: J opent het klussenbord",
         "sb.hud_prog1": "{n} van 6 m³ bij de breker",
         "sb.hud_prog2": "{n} van 9 paaltjes egaal",
         "sb.hud_prog3": "{n} van 20 m³ in de kuil",
-        "sb.back_to_work": "Aan het werk",
+        "sb.hud_tip": "Laadbak gekiept: {deg}°",
         "sb.job1": "1. Rijd 6 m³ grind naar de breker. Betaalt €1200.",
         "sb.job2": "2. Effen het bouwterrein rond de negen paaltjes, binnen 12 cm van zijn hoogte. Betaalt €900.",
         "sb.job3": "3. Vul de kuil op het bouwterrein met 20 m³. Betaalt €1800.",
         "sb.job_is_done": "Klaar.",
-        "sb.job_state1": "Op handen: {n} van 6 m³ gereden.",
+        "sb.job_state1": "Op handen: {n} van 6 m³ bij de breker.",
         "sb.job_state2": "Op handen: {n} van 9 paaltjes egaal.",
-        "sb.job_state3": "Op handen: {n} van 20 m³ gestort.",
-        "sb.jobs_intro": "Neem een klus. Wat je rijdt, effent of stort telt zolang de klus op handen is.",
+        "sb.job_state3": "Op handen: {n} van 20 m³ in de kuil.",
+        "sb.jobs_intro": "Neem een klus. De grond zegt hoe ver ze staat: wat er bij de breker of in de kuil ligt, en hoe egaal het terrein bij zijn paaltjes is.",
         "sb.jobs_title": "Klussenbord",
         "sb.keep_working": "Verder werken op de site",
-        "sb.keys": "W / S of Omhoog / Omlaag: rijden en achteruit.  A / D of Links / Rechts: sturen.  Spatie: rem.  H: handrem.  F: bak (schepen, storten, effenen).  E: in- en uitstappen.  J: klussenbord.  K: winkel.  Esc: pauze.",
+        "sb.keys": "W / S of Omhoog / Omlaag: rijden en achteruit.  A / D of Links / Rechts: sturen.  Spatie: rem.  Linker Shift: handrem.  R / F: giek, laadbak of schild op en neer.  T / G: de arm van de graafmachine uit en in.  Y / H: zijn bak open en dicht.  Z / X: hem naar links en rechts zwenken.  E: in- en uitstappen.  J: klussenbord.  K: winkel.  Esc: pauze.",
         "sb.msg_bought": "De Dumper HD is van jou. Hij staat bij het gele bord van de dealer.",
-        "sb.msg_dumped": "{m3} m³ hier gestort.",
-        "sb.msg_dumped_crusher": "{m3} m³ in de breker.",
-        "sb.msg_dumped_hollow": "{m3} m³ in de kuil.",
-        "sb.msg_driving": "Je rijdt de {machine}. F is zijn bak.",
-        "sb.msg_job_1": "Klus op handen: rijd 6 m³ grind naar de breker. Schep bij de grind hoop in de groeve.",
-        "sb.msg_job_2": "Klus op handen: effen het bouwterrein. Druk F met een lege bak op het terrein, bij elk paaltje.",
-        "sb.msg_job_3": "Klus op handen: vul de kuil op het bouwterrein met 20 m³.",
+        "sb.msg_in_1": "De graafmachine: graaf met de bak, zwenk dan boven de laadbak van een dumper en open de bak.",
+        "sb.msg_in_2": "De dumper: rij de lading waar ze moet zijn en kiep de bak met R. F laat hem weer zakken.",
+        "sb.msg_in_3": "De bulldozer: laat het schild met F tot op de grond zakken en duw de hopen plat.",
+        "sb.msg_job_1": "Klus op handen: rijd 6 m³ grind naar de breker. Graaf het uit de hoop in de groeve, laad een dumper en kiep hem bij de breker.",
+        "sb.msg_job_2": "Klus op handen: effen het bouwterrein. Duw de hopen met de bulldozer in de lage plekken bij de paaltjes.",
+        "sb.msg_job_3": "Klus op handen: vul de kuil op het bouwterrein met 20 m³. Kiep er wat een dumper brengt in.",
         "sb.msg_job_done_already": "Die klus is al geklaard.",
-        "sb.msg_job_quit": "De klus ligt terug op het bord. Wat je er al voor reed blijft staan.",
-        "sb.msg_levelled": "De grond is wat egaler.",
+        "sb.msg_job_quit": "De klus ligt terug op het bord. Wat je kiepte blijft liggen waar het ligt.",
         "sb.msg_locked": "Op slot. Koop de Dumper HD eerst in de winkel (K) voor €{price}.",
-        "sb.msg_no_tool": "Het gereedschap van deze machine wacht op de hydraulica (enginestap 2). Hij rijdt; de giek en het schild werken nog niet.",
-        "sb.msg_nothing": "Hier valt niets te doen: schep bij de grind hoop in de groeve, of effen op het bouwterrein.",
         "sb.msg_paid_fill": "De kuil is gevuld. Betaald: €{pay}.",
         "sb.msg_paid_haul": "Het grind ligt bij de breker. Betaald: €{pay}.",
         "sb.msg_paid_level": "Het terrein is egaal. Betaald: €{pay}.",
-        "sb.msg_scooped": "{m3} m³ in de bak. Rijd ermee naar de breker of de kuil en druk daar F.",
-        "sb.msg_welcome": "De loader is van jou. J is het klussenbord, K de winkel, F de bak.",
+        "sb.msg_welcome": "Je zit in de graafmachine. J is het klussenbord, K de winkel, E om uit te stappen.",
         "sb.new_site": "Een nieuwe site (vanaf het begin)",
         "sb.owned": "De Dumper HD is van jou.",
         "sb.paid_cash": "Kas: €{cash}",
@@ -503,7 +512,7 @@ LANG = {
         "sb.play": "Aan het werk",
         "sb.quit_job": "Leg deze klus terug op het bord",
         "sb.rules1": "Een kleine groeve en een bouwterrein zijn van jou. Neem klussen van het bord: rijd {haul} m³ grind naar de breker, effen het bouwterrein rond negen paaltjes, vul een kuil met {fill} m³. Elke geklaarde klus betaalt.",
-        "sb.rules2": "De bakknoop doet het werk waar je staat: schepen bij de hoop in de groeve, storten bij de breker of in de kuil, effenen op het terrein. De grond blijft liggen zoals je hem achterlaat.",
+        "sb.rules2": "Elke machine werkt echt: de graafmachine graaft met haar bak en laadt een dumper, een dumper rijdt de lading en kiept ze, de bulldozer duwt de grond plat. Wat je kiept blijft liggen waar het valt.",
         "sb.save_heading": "Sla de site op per sleuf",
         "sb.save_slot": "Sla op in sleuf {n}",
         "sb.saves_heading": "Opgeslagen sites (klik om te laden)",
@@ -515,7 +524,6 @@ LANG = {
         "sb.to_shop": "Winkel",
     },
 }
-
 
 def pack():
     sounds = {}
