@@ -421,7 +421,7 @@ pub use throw::{
     HOLD_LOWEST_M, Held, LET_GO_AHEAD_M, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after,
     charge_ticks, direction, hand_point,
 };
-pub use tools::{TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS, ToolRead};
+pub use tools::{TOOL_BODY_DUMP_TICKS, TOOL_CUT_CLEARANCE_M, TOOL_DUMP_TICKS, ToolRead};
 pub use treat::{
     DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
 };
