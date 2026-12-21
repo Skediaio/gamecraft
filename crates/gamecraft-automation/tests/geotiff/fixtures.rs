@@ -472,7 +472,8 @@ pub fn write(raster: &Raster, values: &[f32]) -> Vec<u8> {
             out.extend_from_slice(&tag.2);
         }
     }
-    debug_assert_eq!(out.len(), 8 + ifd_bytes + outside);
+    // An assertion of test code, so one that `cargo test --release` keeps too.
+    assert_eq!(out.len(), 8 + ifd_bytes + outside);
     for chunk in &chunks {
         out.extend_from_slice(chunk);
     }

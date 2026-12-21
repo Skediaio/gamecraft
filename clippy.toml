@@ -63,3 +63,14 @@ disallowed-methods = [
     { path = "f32::hypot", reason = "platform-dependent bits: use gamecraft_math::Portable::phypot" },
     { path = "f32::mul_add", reason = "platform-dependent bits: use gamecraft_math::Portable::pmul_add" },
 ]
+
+# Never crash (AGENTS.md): `debug_assert!` and its `eq`/`ne` variants panic in every debug build
+# (tests, `cargo run`, the window in development), so a condition that can be false is an error to
+# return and one that cannot is a comment, a type or a test. clippy has no "in tests" switch for
+# disallowed macros, and none is wanted: a test asserts with `assert!`, because `cargo test
+# --release` compiles a debug assertion out.
+disallowed-macros = [
+    { path = "std::debug_assert", reason = "panics in every debug build: return the crate's error, or prove the invariant (AGENTS.md, Never crash)" },
+    { path = "std::debug_assert_eq", reason = "panics in every debug build: return the crate's error, or prove the invariant (AGENTS.md, Never crash)" },
+    { path = "std::debug_assert_ne", reason = "panics in every debug build: return the crate's error, or prove the invariant (AGENTS.md, Never crash)" },
+]

@@ -105,6 +105,9 @@ unimplemented = "deny"
 todo = "deny"
 unreachable = "deny"
 indexing_slicing = "deny"
+# `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` (clippy.toml), nowhere: they
+# panic in every debug build, and a test asserts with `assert!`.
+disallowed_macros = "deny"
 
 # The same dev profile as VisionCraft: terrain, plant generation and rasterising are unusable
 # unoptimised.
