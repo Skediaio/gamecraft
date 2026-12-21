@@ -602,3 +602,282 @@ fn the_catalog_documents_the_breakable_and_the_felled_plant() {
     let names: Vec<&str> = s.specs().iter().map(|spec| spec.name.as_str()).collect();
     assert!(names.contains(&"plant.fell") && names.contains(&"entity.break"));
 }
+
+/// The events of the kind `name` in a step's answer, in order.
+fn events_of(step: &Value, name: &str) -> Vec<Value> {
+    step["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == name)
+        .cloned()
+        .collect()
+}
+
+/// The value of the variable `name` of the running world.
+fn var(s: &Session, name: &str) -> gamecraft_world::VarValue {
+    s.current_world().vars[name].clone()
+}
+
+/// A session of the example world, playing, with three triggers: one on `plant_felled` for
+/// the oak, one on `trunk_landed` for the oak, one on `entity_broken` for the crate by name,
+/// each counting into a variable.
+fn counting() -> Session {
+    let mut s = with_breakable(8, 0);
+    for name in ["oaks_down", "oaks_lying", "crates_broken"] {
+        s.run("var.set", &json!({"name": name, "value": 0}))
+            .unwrap();
+    }
+    for (id, event, target, var_name) in [
+        ("cut", "plant_felled", OAK, "oaks_down"),
+        ("lying", "trunk_landed", OAK, "oaks_lying"),
+        ("broke", "entity_broken", CRATE, "crates_broken"),
+    ] {
+        s.run(
+            "trigger.add",
+            &json!({"id": id, "once": false, "when": {"event": event, "target": target},
+                    "do": [{"command": "var.set", "params": {"name": var_name, "add": 1}}]}),
+        )
+        .unwrap();
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    s
+}
+
+#[test]
+fn plant_fell_and_entity_break_are_said_once_and_triggers_match_them_by_name() {
+    let mut s = counting();
+    // The cut is said on the tick of the command, with the next events: once.
+    let answer = s
+        .run("plant.fell", &json!({"plant": OAK, "direction_deg": 90}))
+        .unwrap();
+    let trunk = answer["trunk"].as_u64().unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let felled = events_of(&step, "plant_felled");
+    assert_eq!(felled.len(), 1, "{}", step["events"]);
+    assert_eq!(
+        felled[0]["tick"], 0,
+        "said on the tick of the cut: {felled:?}"
+    );
+    assert_eq!(felled[0]["target"], 2, "{felled:?}");
+    assert_eq!(felled[0]["trunk"], trunk, "{felled:?}");
+    assert_eq!(felled[0]["direction_deg"], 90.0, "{felled:?}");
+    assert!(felled[0].get("who").is_none(), "{felled:?}");
+    assert_eq!(var(&s, "oaks_down"), gamecraft_world::VarValue::Number(1.0));
+    // The trunk lands: said once, on the tick it first sleeps, and the trigger counts it.
+    let mut landings = Vec::new();
+    let mut awake_before = true;
+    let mut ticks = 0;
+    while ticks < 900 && landings.is_empty() {
+        awake_before = body_of(&mut s, trunk)["sleeping"] == false;
+        let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        landings.extend(events_of(&step, "trunk_landed"));
+        ticks += 1;
+    }
+    assert_eq!(
+        landings.len(),
+        1,
+        "the trunk never landed once: {landings:?}"
+    );
+    assert_eq!(landings[0]["target"], 2, "{landings:?}");
+    assert_eq!(landings[0]["trunk"], trunk, "{landings:?}");
+    // Events of a step carry the tick it stepped to: one more than the steps before it.
+    let landed_on = ticks + 1;
+    assert_eq!(landings[0]["tick"], landed_on, "{landings:?}");
+    assert_eq!(body_of(&mut s, trunk)["sleeping"], true);
+    assert!(awake_before, "the trunk slept before it was said to land");
+    assert_eq!(
+        var(&s, "oaks_lying"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    assert_eq!(
+        events_of(
+            &s.run("sim.step", &json!({"ticks": 60})).unwrap(),
+            "trunk_landed"
+        )
+        .len(),
+        0,
+        "said again while it lies"
+    );
+    assert_eq!(
+        var(&s, "oaks_lying"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    // The crate breaks: said on the tick of the command, with the next events, naming the
+    // crate, its name and its pieces; the trigger matches it by name although the crate is
+    // gone.
+    let tick_before = s.live().map(|sim| sim.tick()).unwrap();
+    let answer = s.run("entity.break", &json!({"entity": CRATE})).unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let broken = events_of(&step, "entity_broken");
+    assert_eq!(broken.len(), 1, "{}", step["events"]);
+    assert_eq!(broken[0]["target"], answer["entity"], "{broken:?}");
+    assert_eq!(broken[0]["target"], 1, "{broken:?}");
+    assert_eq!(broken[0]["name"], CRATE, "{broken:?}");
+    assert_eq!(
+        broken[0]["pieces"],
+        answer["pieces"].as_array().unwrap().len()
+    );
+    assert_eq!(broken[0]["pieces"], 8, "{broken:?}");
+    assert!(broken[0].get("who").is_none(), "{broken:?}");
+    assert_eq!(broken[0]["tick"], tick_before, "{broken:?}");
+    assert!(s.run("entity.get", &json!({"id": CRATE})).is_err());
+    assert_eq!(
+        var(&s, "crates_broken"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    // Nothing more of the three kinds while the pieces fly and lie.
+    let step = s.run("sim.step", &json!({"ticks": 240})).unwrap();
+    for event in ["plant_felled", "trunk_landed", "entity_broken"] {
+        assert!(
+            events_of(&step, event).is_empty(),
+            "{event}: {}",
+            step["events"]
+        );
+    }
+    assert_eq!(
+        var(&s, "crates_broken"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    // The game master's overview lists them.
+    let overview = s.run("gm.overview", &json!({})).unwrap();
+    let listed: Vec<&str> = overview["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .collect();
+    assert!(listed.contains(&"plant_felled"), "{listed:?}");
+    assert!(listed.contains(&"trunk_landed"), "{listed:?}");
+    assert!(listed.contains(&"entity_broken"), "{listed:?}");
+    // Recorded and replayed to the same hash.
+    let journal = s.journal().expect("a journal while playing");
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
+}
+
+#[test]
+fn the_who_of_plant_fell_and_entity_break_is_the_character_that_did_it() {
+    let mut s = with_breakable(4, 1);
+    s.run("var.set", &json!({"name": "scout_did", "value": 0}))
+        .unwrap();
+    for event in ["plant_felled", "entity_broken"] {
+        s.run(
+            "trigger.add",
+            &json!({"id": event, "once": false, "when": {"event": event, "who": "Scout"},
+                    "do": [{"command": "var.set", "params": {"name": "scout_did", "add": 1}}]}),
+        )
+        .unwrap();
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    let scout = s.run("entity.get", &json!({"id": "Scout"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.run("plant.fell", &json!({"plant": OAK, "who": "Scout"}))
+        .unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let felled = events_of(&step, "plant_felled");
+    assert_eq!(felled.len(), 1, "{}", step["events"]);
+    assert_eq!(felled[0]["who"], scout, "{felled:?}");
+    assert_eq!(var(&s, "scout_did"), gamecraft_world::VarValue::Number(1.0));
+    s.run("entity.break", &json!({"entity": CRATE, "who": "Scout"}))
+        .unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let broken = events_of(&step, "entity_broken");
+    assert_eq!(broken.len(), 1, "{}", step["events"]);
+    assert_eq!(broken[0]["who"], scout, "{broken:?}");
+    assert_eq!(broken[0]["pieces"], 4, "{broken:?}");
+    assert_eq!(var(&s, "scout_did"), gamecraft_world::VarValue::Number(2.0));
+    // A `who` that is no character is refused, naming it and the game master; an unknown one
+    // is refused naming it too.
+    let mut s = with_breakable(4, 1);
+    refuse(
+        &mut s,
+        "plant.fell",
+        json!({"plant": OAK, "who": CRATE}),
+        &["`who`", "is no character", "game master"],
+    );
+    refuse(
+        &mut s,
+        "entity.break",
+        json!({"entity": CRATE, "who": OAK}),
+        &["`who`", "is no character", "game master"],
+    );
+    refuse(
+        &mut s,
+        "plant.fell",
+        json!({"plant": OAK, "who": 999}),
+        &["`who`", "999"],
+    );
+    // A trigger on the events may use `$who` and `$target`; one on `trunk_landed` has no
+    // `$who`, and its `do` is refused naming it.
+    s.run(
+        "trigger.add",
+        &json!({"id": "cut", "when": {"event": "plant_felled", "who": "Scout"},
+                "do": [{"command": "message.show", "params": {"text": "cut", "to": "$who"}}]}),
+    )
+    .unwrap();
+    refuse(
+        &mut s,
+        "trigger.add",
+        json!({"id": "lying", "when": {"event": "trunk_landed"},
+               "do": [{"command": "message.show", "params": {"text": "down", "to": "$who"}}]}),
+        &[
+            "step 1 (`message.show`)",
+            "`$who` has no value",
+            "`trunk_landed` event",
+        ],
+    );
+    s.run(
+        "trigger.add",
+        &json!({"id": "lying", "when": {"event": "trunk_landed"},
+                "do": [{"command": "message.show", "params": {"text": "down", "to": "$target"}}]}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_trigger_on_the_felling_events_with_bad_references_names_the_field() {
+    let mut s = example();
+    for (when, needles) in [
+        (
+            json!({"event": "plant_felled", "target": ""}),
+            vec!["when.target", "empty"],
+        ),
+        (
+            json!({"event": "plant_felled", "who": "tag:"}),
+            vec!["when.who", "tag:"],
+        ),
+        (
+            json!({"event": "trunk_landed", "target": " "}),
+            vec!["when.target", "empty"],
+        ),
+        (
+            json!({"event": "entity_broken", "who": ""}),
+            vec!["when.who", "empty"],
+        ),
+        (
+            json!({"event": "entity_broken", "target": "tag:crate"}),
+            vec!["when.target", "a tag cannot name it", "id or the name"],
+        ),
+        (
+            json!({"event": "trunk_landed", "who": "Scout"}),
+            vec!["unknown field `who`"],
+        ),
+    ] {
+        refuse(
+            &mut s,
+            "trigger.add",
+            json!({"id": "t", "when": when, "do": []}),
+            &needles,
+        );
+    }
+    // A `who` or `target` the world does not have is refused when the trigger runs, not now:
+    // entity references are resolved then.
+    s.run(
+        "trigger.add",
+        &json!({"id": "cut", "when": {"event": "plant_felled", "target": "Nowhere"}, "do": []}),
+    )
+    .unwrap();
+}

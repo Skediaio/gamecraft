@@ -1221,3 +1221,99 @@ fn a_limb_lost_trigger_is_about_a_character_with_nobody_acting() {
         );
     }
 }
+
+#[test]
+fn felling_and_breaking_triggers_are_about_the_plant_or_what_broke_and_who_did_it() {
+    // A cut and a breaking are somebody's act when a character did them: the event has a
+    // `$who` beside its `$target`, the plant and what broke. A trunk that comes to rest is
+    // nobody's doing: a `$target` and no `$who`, as a limb lost
+    // (`design/physics.md`, *Felling and breaking*).
+    for (event, when) in [
+        (
+            "plant_felled",
+            r#"{"event": "plant_felled", "who": "Scout", "target": "Oak"}"#,
+        ),
+        (
+            "entity_broken",
+            r#"{"event": "entity_broken", "who": "Scout", "target": "Crate"}"#,
+        ),
+    ] {
+        let text =
+            format!(r#"{{"gamecraft": 1, "triggers": [{{"id": "t", "when": {when}, "do": []}}]}}"#);
+        let w = World::from_json(&text).unwrap();
+        let read = w.triggers[0].when.clone();
+        assert_eq!(read.event(), event);
+        assert!(read.has_who(), "{event}");
+        assert!(read.has_target(), "{event}");
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::from_str::<serde_json::Value>(when).unwrap()
+        );
+        // Without a filter: every plant cut, everything broken.
+        let bare: When = serde_json::from_value(serde_json::json!({ "event": event })).unwrap();
+        assert!(matches!(
+            bare,
+            When::PlantFelled {
+                who: None,
+                target: None
+            } | When::EntityBroken {
+                who: None,
+                target: None
+            }
+        ));
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            serde_json::json!({ "event": event })
+        );
+    }
+    let text = r#"{"gamecraft": 1, "triggers": [{"id": "lying", "when": {"event": "trunk_landed",
+        "target": "Oak"}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    let when = w.triggers[0].when.clone();
+    assert_eq!(when.event(), "trunk_landed");
+    assert!(!when.has_who(), "nobody acts in a trunk landed");
+    assert!(when.has_target());
+    assert_eq!(
+        serde_json::to_value(&when).unwrap(),
+        serde_json::json!({"event": "trunk_landed", "target": "Oak"})
+    );
+    let bare: When = serde_json::from_value(serde_json::json!({"event": "trunk_landed"})).unwrap();
+    assert!(matches!(bare, When::TrunkLanded { target: None }));
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        serde_json::json!({"event": "trunk_landed"})
+    );
+    // A reference that is empty, or a tag where none can match, is refused, naming the field.
+    for (when, needle) in [
+        (r#"{"event": "plant_felled", "target": ""}"#, "when.target"),
+        (r#"{"event": "plant_felled", "who": "tag:"}"#, "when.who"),
+        (
+            r#"{"event": "trunk_landed", "target": "  "}"#,
+            "when.target",
+        ),
+        (r#"{"event": "entity_broken", "who": ""}"#, "when.who"),
+        (
+            r#"{"event": "entity_broken", "target": "tag:crate"}"#,
+            "when.target",
+        ),
+    ] {
+        let said = err(&format!(
+            r#"{{"gamecraft": 1, "triggers": [{{"id": "t", "when": {when}, "do": []}}]}}"#
+        ));
+        assert!(said.contains(needle), "{said}");
+    }
+    let said = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "t", "when": {"event": "entity_broken",
+            "target": "tag:crate"}, "do": []}]}"#,
+    );
+    assert!(
+        said.contains("a tag cannot name it") && said.contains("id or the name"),
+        "{said}"
+    );
+    // A `trunk_landed` trigger has no `who` to filter.
+    let said = err(
+        r#"{"gamecraft": 1, "triggers": [{"id": "t", "when": {"event": "trunk_landed",
+            "who": "Scout"}, "do": []}]}"#,
+    );
+    assert!(said.contains("unknown field `who`"), "{said}");
+}

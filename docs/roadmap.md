@@ -2929,7 +2929,9 @@ Later examples, each for what the first five do not test (the order follows the 
        body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into
        pieces whose volumes add up to its own, the same from the same seed; both are edits of
        the document, both act on a running world, and the `felling-and-breaking` scenario of
-       `cargo xtask wasm-hash` pins them natively and in wasm.
+       `cargo xtask wasm-hash` pins them natively and in wasm. Since 2026-12-20 they are
+       events too (`plant_felled`, `trunk_landed`, `entity_broken`; `decisions.md`), so a
+       trigger can wait for a tree to go down or a crate to break.
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile

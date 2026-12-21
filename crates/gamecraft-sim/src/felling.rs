@@ -39,6 +39,12 @@
 //! A plant with a `health` component is felled by damage too ([`Sim::fell_damaged`]): when a
 //! hit takes its health to 0, the way the round was going.
 //!
+//! **Events.** Each felling is said once, as `plant_felled` ([`felled_event`]), on the tick of
+//! the cut: the command's, or the hit's that used up the plant's health. A trunk that comes to
+//! rest after its release is said once, as `trunk_landed`, on the tick the physics puts it to
+//! sleep ([`Sim::settle_rolls`]): the moment a machine may take it up. A document that brings
+//! a tree felled or its trunk lying says neither: it happened in another run.
+//!
 //! Nothing of this is state of its own in the hash: the record is text of the document and the
 //! trunk is a body, so a world without a felled tree hashes as it did.
 
@@ -56,6 +62,7 @@ use crate::DT;
 use crate::PlantSpecies;
 use crate::Sim;
 use crate::SimError;
+use crate::events::EventKind;
 use crate::physics::{JointSpec, Link, Velocity};
 
 /// How far a felled trunk leans towards the way it is felled to fall when the felling makes
@@ -117,6 +124,24 @@ pub const ROLL_STICK_RADPS: f64 = 0.1;
 /// How many ticks at most after its release a trunk's roll is damped: after that it is a
 /// body like any other, whether it came to rest or not.
 pub const SETTLING_TICKS: u32 = 300;
+
+/// A trunk released from its stump that did not come to rest yet ([`Sim::settling`]): its roll
+/// is damped for its first [`SETTLING_TICKS`], and it is watched until it sleeps, to say
+/// `trunk_landed` once ([`Sim::settle_rolls`]). Not state of its own in the hash: a replay of
+/// the commands brings the list back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settling {
+    /// The plant it was cut from, a stump.
+    pub(crate) plant: EntityId,
+    /// The trunk.
+    pub(crate) trunk: EntityId,
+    /// The ticks since its release.
+    pub(crate) ticks: u32,
+    /// Whether it was seen awake since its release: a trunk is said to land only once it moved.
+    /// One released upright by a document (its `hinged` set false while it stood) may sleep
+    /// where it stands before anything topples it; that is no landing.
+    pub(crate) moved: bool,
+}
 
 /// The colour of a stump in a picture: sawn wood, linear RGB.
 pub const STUMP_COLOR: [f32; 3] = [0.42, 0.3, 0.18];
@@ -405,6 +430,26 @@ pub fn fell(
     Ok(trunk_id)
 }
 
+/// The event of the felling of the plant `plant` of `world`: `plant_felled` with the plant, the
+/// trunk its record names and the way it falls ([`fell`] made them), cut by `who` when a
+/// character did. `None` for a plant that is not felled or names no trunk that is in the world.
+/// The one the `plant.fell` command says ([`Sim::fell`] says it itself) and the one the tick
+/// says for a plant damage brought down.
+pub fn felled_event(world: &World, plant: EntityId, who: Option<EntityId>) -> Option<EventKind> {
+    let entity = world.entity(plant)?;
+    let felled = entity.plant()?.felled.as_ref()?;
+    let trunk = felled.trunk?;
+    if !felled.direction_deg.is_finite() || world.entity(trunk).is_none() {
+        return None;
+    }
+    Some(EventKind::PlantFelled {
+        target: plant,
+        trunk,
+        direction_deg: felled.direction_deg,
+        who,
+    })
+}
+
 /// A felled plant of the running world as [`Sim::fellings`] answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct FelledTrunk {
@@ -491,11 +536,11 @@ impl Sim {
             }
         }
         // Those that left the list lose their hinge and may sleep again.
-        for &(trunk, _) in &before {
+        for &(trunk, plant) in &before {
             if kept.iter().any(|&(t, _)| t == trunk) {
                 continue;
             }
-            self.release_hinge(trunk);
+            self.release_hinge(trunk, plant);
         }
         self.fellings = kept;
         let pairs = self.fellings.clone();
@@ -525,12 +570,18 @@ impl Sim {
         }
     }
 
-    /// Takes the hinge off the trunk `trunk`, lets it sleep again and notes it as settling:
-    /// its roll is damped from now until it lies still or [`SETTLING_TICKS`] have passed.
-    fn release_hinge(&mut self, trunk: EntityId) {
+    /// Takes the hinge off the trunk `trunk` of the felled plant `plant`, lets it sleep again
+    /// and notes it as settling: its roll is damped from now until it lies still or
+    /// [`SETTLING_TICKS`] have passed, and it is watched until it sleeps, to say it landed.
+    fn release_hinge(&mut self, trunk: EntityId, plant: EntityId) {
         self.physics.remove_joint(trunk);
-        if !self.settling.iter().any(|&(t, _)| t == trunk) {
-            self.settling.push((trunk, 0));
+        if !self.settling.iter().any(|s| s.trunk == trunk) {
+            self.settling.push(Settling {
+                plant,
+                trunk,
+                ticks: 0,
+                moved: false,
+            });
         }
         if self.physics.is_dynamic(trunk) == Some(true)
             && let Err(why) = self.physics.set_may_sleep(trunk, true)
@@ -545,10 +596,11 @@ impl Sim {
     /// past [`RELEASE_DEG`] is released, its plant's record set to `hinged: false` in one
     /// change taken over, so the hinge goes and the trunk goes on flying as a free body. Then
     /// the roll of every trunk released and not yet at rest is damped
-    /// ([`ROLL_DAMPING_PER_S`]): a trunk settles along the way it fell, and lies still.
-    pub(crate) fn settle_fellings(&mut self) {
+    /// ([`ROLL_DAMPING_PER_S`]): a trunk settles along the way it fell, and lies still. What
+    /// came to rest: a `trunk_landed` for each, in the order of the trunks' ids.
+    pub(crate) fn settle_fellings(&mut self) -> Vec<EventKind> {
         self.release_lying();
-        self.settle_rolls();
+        self.settle_rolls()
     }
 
     /// Releases the felled trunks that lean past [`RELEASE_DEG`].
@@ -584,90 +636,115 @@ impl Sim {
             ));
             for &(trunk, plant) in &released {
                 self.fellings.retain(|&(_, p)| p != plant);
-                self.release_hinge(trunk);
+                self.release_hinge(trunk, plant);
             }
         }
     }
 
-    /// Damps the spin about their own axis of the trunks released and not yet at rest, and
-    /// forgets those at rest, gone, or out of time ([`SETTLING_TICKS`]). In the order of
-    /// their ids, so the damping is the same on every run.
-    fn settle_rolls(&mut self) {
-        if self.settling.is_empty() {
-            return;
-        }
-        let share = ROLL_DAMPING_PER_S * DT / (1.0 + ROLL_DAMPING_PER_S * DT);
-        let settling = std::mem::take(&mut self.settling);
-        let mut kept = Vec::with_capacity(settling.len());
-        for &(trunk, ticks) in &settling {
-            let Some(axis) = self
-                .world
-                .entity(trunk)
-                .map(|e| e.orientation().turn([0.0, 1.0, 0.0]))
-            else {
-                continue;
-            };
-            let resting = self.physics.is_sleeping(trunk).unwrap_or(true);
-            let done = resting || ticks >= SETTLING_TICKS;
-            if !done {
-                let velocity = self.physics.velocity(trunk).unwrap_or(Velocity::ZERO);
-                // Its spin about its own axis, and the way it rolls for it: the horizontal
-                // direction at right angles to the axis. Both are damped together, or the
-                // ground's grip would spin it up again from its slide.
-                let along = velocity.angular[0] * axis[0]
-                    + velocity.angular[1] * axis[1]
-                    + velocity.angular[2] * axis[2];
-                let roll = [along * axis[0], along * axis[1], along * axis[2]];
-                let flat = axis[0].phypot(axis[2]);
-                let rolling = if flat > 1e-9 {
-                    [-axis[2] / flat, 0.0, axis[0] / flat]
-                } else {
-                    [0.0; 3]
+    /// Damps the spin about their own axis of the trunks released and not yet at rest, for no
+    /// longer than [`SETTLING_TICKS`] after their release, and watches each until it sleeps:
+    /// the tick a trunk that moved since its release first sleeps, it came to rest, and
+    /// `trunk_landed` says so, once, while its stump is still in the world. A trunk that is
+    /// gone, no body any longer, or whose stump went, leaves the list unsaid. In the order of
+    /// their ids, so the damping is the same on every run. The events too, each made from what
+    /// the list keeps: no walk of the world.
+    fn settle_rolls(&mut self) -> Vec<EventKind> {
+        let mut landed: Vec<Settling> = Vec::new();
+        if !self.settling.is_empty() {
+            let share = ROLL_DAMPING_PER_S * DT / (1.0 + ROLL_DAMPING_PER_S * DT);
+            let settling = std::mem::take(&mut self.settling);
+            let mut kept = Vec::with_capacity(settling.len());
+            for mut s in settling {
+                let trunk = s.trunk;
+                let Some(axis) = self
+                    .world
+                    .entity(trunk)
+                    .map(|e| e.orientation().turn([0.0, 1.0, 0.0]))
+                else {
+                    continue;
                 };
-                let rolling_speed =
-                    velocity.linear[0] * rolling[0] + velocity.linear[2] * rolling[2];
-                let share = if along.abs() < ROLL_STICK_RADPS {
-                    1.0
-                } else {
-                    share
+                // No answer: no body any longer (the entity's `body` was taken off).
+                let Ok(resting) = self.physics.is_sleeping(trunk) else {
+                    continue;
                 };
-                let damped = Velocity {
-                    linear: [
-                        velocity.linear[0] - rolling[0] * rolling_speed * share,
-                        velocity.linear[1],
-                        velocity.linear[2] - rolling[2] * rolling_speed * share,
-                    ],
-                    angular: [
-                        velocity.angular[0] - roll[0] * share,
-                        velocity.angular[1] - roll[1] * share,
-                        velocity.angular[2] - roll[2] * share,
-                    ],
-                };
-                if damped.is_finite() {
-                    let given = self.physics.slow_down(trunk, damped);
-                    if let Err(why) = given {
-                        self.problem(format!(
-                            "the roll of the released trunk {trunk} could not be damped: {why}"
-                        ));
+                s.moved |= !resting;
+                if resting {
+                    if s.moved && self.world.entity(s.plant).is_some() {
+                        landed.push(s);
+                    }
+                    continue;
+                }
+                if s.ticks < SETTLING_TICKS {
+                    let velocity = self.physics.velocity(trunk).unwrap_or(Velocity::ZERO);
+                    // Its spin about its own axis, and the way it rolls for it: the horizontal
+                    // direction at right angles to the axis. Both are damped together, or the
+                    // ground's grip would spin it up again from its slide.
+                    let along = velocity.angular[0] * axis[0]
+                        + velocity.angular[1] * axis[1]
+                        + velocity.angular[2] * axis[2];
+                    let roll = [along * axis[0], along * axis[1], along * axis[2]];
+                    let flat = axis[0].phypot(axis[2]);
+                    let rolling = if flat > 1e-9 {
+                        [-axis[2] / flat, 0.0, axis[0] / flat]
+                    } else {
+                        [0.0; 3]
+                    };
+                    let rolling_speed =
+                        velocity.linear[0] * rolling[0] + velocity.linear[2] * rolling[2];
+                    let share = if along.abs() < ROLL_STICK_RADPS {
+                        1.0
+                    } else {
+                        share
+                    };
+                    let damped = Velocity {
+                        linear: [
+                            velocity.linear[0] - rolling[0] * rolling_speed * share,
+                            velocity.linear[1],
+                            velocity.linear[2] - rolling[2] * rolling_speed * share,
+                        ],
+                        angular: [
+                            velocity.angular[0] - roll[0] * share,
+                            velocity.angular[1] - roll[1] * share,
+                            velocity.angular[2] - roll[2] * share,
+                        ],
+                    };
+                    if damped.is_finite() {
+                        let given = self.physics.slow_down(trunk, damped);
+                        if let Err(why) = given {
+                            self.problem(format!(
+                                "the roll of the released trunk {trunk} could not be damped: {why}"
+                            ));
+                        }
                     }
                 }
+                s.ticks = s.ticks.saturating_add(1);
+                kept.push(s);
             }
-            if !done {
-                kept.push((trunk, ticks + 1));
-            }
+            self.settling = kept;
         }
-        self.settling = kept;
+        landed.sort_unstable_by_key(|s| s.trunk);
+        landed
+            .into_iter()
+            .map(|s| EventKind::TrunkLanded {
+                target: s.plant,
+                trunk: s.trunk,
+            })
+            .collect()
     }
 
     /// Fells the standing plant `plant` of the running world so its trunk falls towards
     /// `direction_deg`: [`fell`] on a copy of the world, taken over as a change touching the
     /// plant and the trunk it makes, so the hinge is made at once and the trunk falls from the
-    /// next tick. The trunk it made. What [`fell`] refuses is the error.
+    /// next tick. `plant_felled` is said with the next events, naming nobody. The trunk it
+    /// made. What [`fell`] refuses is the error, and nothing is said.
     pub fn fell(&mut self, plant: EntityId, direction_deg: f64) -> Result<EntityId, SimError> {
         let species = Arc::clone(&self.plants);
         let mut next = self.world.clone();
         let trunk = fell(&mut next, plant, direction_deg, &species)?;
         self.replace_world(next)?;
+        if let Some(kind) = felled_event(&self.world, plant, None) {
+            self.raise(kind);
+        }
         Ok(trunk)
     }
 
@@ -676,8 +753,14 @@ impl Sim {
     /// component at 0 that are not felled yet, each the way the round that used up its health
     /// was going ([`Sim::note_felling_direction`]), else the way the plant faces. One change
     /// for all. A plant without a trunk (a shrub at health 0) is left as it is; what else
-    /// could not be felled is a sentence in `problems`.
-    pub(crate) fn fell_damaged(&mut self, at_stake: &[EntityId]) {
+    /// could not be felled is a sentence in `problems`. `shooters` names, by entity at stake,
+    /// the shooter of the last round that hit it this tick: the one that cut each tree, for
+    /// the `plant_felled` the tick says for it. The events, in the order of the plants' ids.
+    pub(crate) fn fell_damaged(
+        &mut self,
+        at_stake: &[EntityId],
+        shooters: &BTreeMap<EntityId, EntityId>,
+    ) -> Vec<EventKind> {
         let species = Arc::clone(&self.plants);
         let directions = std::mem::take(&mut self.fell_directions);
         let brought_down: Vec<(EntityId, f64, String)> = at_stake
@@ -697,21 +780,30 @@ impl Sim {
             })
             .collect();
         if brought_down.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut next = self.world.clone();
+        let mut felled: Vec<(EntityId, EntityId)> = Vec::with_capacity(brought_down.len());
         for (plant, direction_deg, name) in brought_down {
-            if let Err(why) = fell(&mut next, plant, direction_deg, &species) {
-                self.problem(format!(
+            match fell(&mut next, plant, direction_deg, &species) {
+                Ok(trunk) => felled.push((plant, trunk)),
+                Err(why) => self.problem(format!(
                     "the plant {plant} (\"{name}\") was not felled: {why}"
-                ));
+                )),
             }
         }
         if let Err(why) = self.replace_world(next) {
             self.problem(format!(
                 "a plant brought down by damage was not felled: {why}"
             ));
+            return Vec::new();
         }
+        felled
+            .into_iter()
+            .filter_map(|(plant, _)| {
+                felled_event(&self.world, plant, shooters.get(&plant).copied())
+            })
+            .collect()
     }
 
     /// Remembers the way a round was going when it hit the plant `plant`, for the felling

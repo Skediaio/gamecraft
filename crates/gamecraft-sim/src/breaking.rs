@@ -16,6 +16,10 @@
 //! ([`Piece::velocity_mps`]), outwards and up, with a spin. What damage breaks is chosen from
 //! the entities a round hit or a change brought to no health ([`Sim::note_brought_down`]):
 //! a tick never walks the world for it.
+//!
+//! **Events.** Each breaking is said once, as `entity_broken` ([`Broken::event`]), on the tick
+//! of the breaking: the command's, or the hit's that used up the entity's health. A document
+//! that brings an entity broken says nothing: it happened in another run.
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, BREAK_PIECES_MAX};
@@ -24,9 +28,11 @@ use gamecraft_world::{
     World,
 };
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use crate::Sim;
 use crate::SimError;
+use crate::events::EventKind;
 use crate::physics::Velocity;
 
 /// [`BREAK_PIECES_MAX`] as a count.
@@ -90,6 +96,19 @@ impl Broken {
     /// [`VOLUME_TOLERANCE`] of its volume.
     pub fn fills(&self) -> bool {
         (self.pieces_volume_m3() - self.volume_m3).abs() <= VOLUME_TOLERANCE * self.volume_m3
+    }
+
+    /// The event of this breaking: `entity_broken` with what broke, its name, how many pieces
+    /// it broke into, and `who` as the one that broke it when a character did. The one the
+    /// `entity.break` command says ([`Sim::break_entity`] says it itself) and the one the tick
+    /// says for what damage broke.
+    pub fn event(&self, who: Option<EntityId>) -> EventKind {
+        EventKind::EntityBroken {
+            target: self.entity,
+            name: self.name.clone(),
+            pieces: self.pieces.len(),
+            who,
+        }
     }
 }
 
@@ -370,9 +389,19 @@ pub fn break_entity(world: &mut World, id: EntityId) -> Result<Broken, SimError>
 
 impl Sim {
     /// Breaks the entity `id` of the running world ([`break_entity`] on a copy of the world,
-    /// taken over as a change), and throws its pieces as [`Piece`] says. What [`break_entity`]
-    /// refuses is the error, and nothing changes.
+    /// taken over as a change), throws its pieces as [`Piece`] says, and says `entity_broken`
+    /// with the next events, naming nobody. What [`break_entity`] refuses is the error, and
+    /// nothing changes and nothing is said.
     pub fn break_entity(&mut self, id: EntityId) -> Result<Broken, SimError> {
+        let broken = self.break_unsaid(id)?;
+        self.raise(broken.event(None));
+        Ok(broken)
+    }
+
+    /// Breaks the entity `id` of the running world and throws its pieces, as
+    /// [`Sim::break_entity`] does, without saying it: for the tick, which says what it broke
+    /// with the tick's own number ([`Sim::what_damage_brought_about`]).
+    fn break_unsaid(&mut self, id: EntityId) -> Result<Broken, SimError> {
         let mut next = self.world.clone();
         let broken = break_entity(&mut next, id)?;
         self.replace_world(next)?;
@@ -394,8 +423,14 @@ impl Sim {
     /// at 0 is broken, one change each, and its pieces thrown; then every standing plant with
     /// a `health` component at 0 is felled ([`Sim::fell_damaged`]), one change for all. The
     /// list is spent: nothing is looked for again in the next tick. What could not be done is
-    /// a sentence in `problems`.
-    pub(crate) fn what_damage_brought_about(&mut self) {
+    /// a sentence in `problems`. `shooters` names, by entity at stake, the shooter of the last
+    /// round that hit it this tick: the one that broke or cut each, for the events the tick
+    /// says for them: every `entity_broken`, then every `plant_felled`, each kind in the order
+    /// of the entities' ids.
+    pub(crate) fn what_damage_brought_about(
+        &mut self,
+        shooters: &BTreeMap<EntityId, EntityId>,
+    ) -> Vec<EventKind> {
         let mut at_stake = std::mem::take(&mut self.at_stake);
         at_stake.sort_unstable();
         at_stake.dedup();
@@ -409,12 +444,15 @@ impl Sim {
                 })
             })
             .collect();
+        let mut events = Vec::new();
         for id in breakables {
-            if let Err(why) = self.break_entity(id) {
-                self.problem(format!("entity {id} was not broken at no health: {why}"));
+            match self.break_unsaid(id) {
+                Ok(broken) => events.push(broken.event(shooters.get(&id).copied())),
+                Err(why) => self.problem(format!("entity {id} was not broken at no health: {why}")),
             }
         }
-        self.fell_damaged(&at_stake);
+        events.extend(self.fell_damaged(&at_stake, shooters));
+        events
     }
 
     /// Queues what a change taken over brought to no health ([`Sim::note_brought_down`]

@@ -362,8 +362,8 @@ pub use falls::{
     WATER_SAFE_ENTRY_MPS,
 };
 pub use felling::{
-    BASE_CLEARANCE_M, FelledTrunk, Trunk, Trunkless, fell, lean_deg, stump_height_m, stump_top,
-    trunk_of,
+    BASE_CLEARANCE_M, FelledTrunk, Trunk, Trunkless, fell, felled_event, lean_deg, stump_height_m,
+    stump_top, trunk_of,
 };
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
@@ -1816,9 +1816,9 @@ pub struct Sim {
     /// The trunks still hinged to their stumps with their plants, by trunk, in id order
     /// ([`felling`] docs): derived from the document, the hinge itself lives in the physics.
     fellings: Vec<(EntityId, EntityId)>,
-    /// The trunks released from their stumps and not yet at rest, with the ticks since their
-    /// release, in id order ([`felling`] docs): their roll is damped until they lie still.
-    settling: Vec<(EntityId, u32)>,
+    /// The trunks released from their stumps and not yet at rest, in id order ([`felling`]
+    /// docs): their roll is damped until they lie still, and each is said to land once.
+    settling: Vec<felling::Settling>,
     /// The way the rounds that hit a standing plant this tick were going, by plant, for the
     /// felling damage brings about ([`Sim::fell_damaged`]); spent within the tick.
     fell_directions: BTreeMap<EntityId, f64>,
@@ -1827,6 +1827,10 @@ pub struct Sim {
     /// what a tick breaks or fells is chosen from these, never from a walk of the world.
     /// Spent within the tick.
     at_stake: Vec<EntityId>,
+    /// The shooter of the last round that hit each entity at stake this tick, by entity: the
+    /// `who` of the `entity_broken` or `plant_felled` the tick says for it; spent with the
+    /// list.
+    at_stake_by: BTreeMap<EntityId, EntityId>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -2136,6 +2140,7 @@ impl Sim {
             settling: Vec::new(),
             fell_directions: BTreeMap::new(),
             at_stake: Vec::new(),
+            at_stake_by: BTreeMap::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -5416,6 +5421,7 @@ impl Sim {
                 })
             {
                 self.at_stake.push(*target);
+                self.at_stake_by.insert(*target, *shooter);
                 let from = self.world.entity(*shooter).map(|e| e.position);
                 if let Some(from) = from
                     && self
@@ -6235,8 +6241,8 @@ impl Sim {
             let ran_out = self.step_rigids();
             self.contact_hits();
             // The felled trunks that have fallen past horizontal are released from their
-            // stumps and go on as free bodies.
-            self.settle_fellings();
+            // stumps and go on as free bodies; those that came to rest are said to land.
+            let trunks_landed = self.settle_fellings();
             // The loose items that came to rest in the step lie still from now on.
             let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
@@ -6255,8 +6261,10 @@ impl Sim {
             self.carry_children();
             let shots = self.shoot();
             let hits = self.fly();
-            // What a hit broke or brought down: a breakable at no health, a tree used up.
-            self.what_damage_brought_about();
+            // What a hit broke or brought down: a breakable at no health, a tree used up,
+            // each said with the one whose round did it.
+            let at_stake_by = std::mem::take(&mut self.at_stake_by);
+            let brought_about = self.what_damage_brought_about(&at_stake_by);
             // Who a round hit or a fall hurt in this tick, before the events go their way:
             // it interrupts whoever treats among them.
             let hurt = hurt_of(&hits, &falls);
@@ -6302,6 +6310,9 @@ impl Sim {
             for kind in landed {
                 self.push_event(tick, kind);
             }
+            for kind in trunks_landed {
+                self.push_event(tick, kind);
+            }
             for kind in downs.drain(..) {
                 self.push_event(tick, kind);
             }
@@ -6335,6 +6346,10 @@ impl Sim {
             }
             for kind in sounds {
                 self.note_sound(&kind);
+                self.push_event(tick, kind);
+            }
+            // What a round of this tick broke or brought down: said after the round's `hit`.
+            for kind in brought_about {
                 self.push_event(tick, kind);
             }
             // What a round or a landing of this tick did to who treats or is treated: said

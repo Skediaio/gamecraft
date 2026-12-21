@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A felling and a breaking are events, said on the tick of the cut; a trunk at rest is a third
+
+The approved felling and breaking (`design/physics.md`, *Felling and breaking*) left one thing
+open: a trigger could not wait for a tree to go down or a crate to break. Decided by the
+orchestrator:
+
+- **`plant_felled` is said on the tick of the cut, not of the impact.** A trigger wants to
+  know that the tree is going down while it goes down (to clear the road, to start the
+  scream, to count the day's trees); the landing is a moment of the physics, seconds later
+  and not the same tick on every trunk. A round that uses up a plant's `health` says it after
+  that round's `hit`, in the tick of the hit.
+- **`trunk_landed` is an event of its own, and has no `who`.** A trunk comes to rest by the
+  physics, nobody's doing (as a limb lost); it is said on the tick the trunk first sleeps, once:
+  the list a felling or a hinge fills in the simulation holds each trunk with its plant until
+  then, so the tick never walks the world to find the plant of a body. A state a document
+  brings is never an event; a trunk a saved world brings still hanging says its landing in the
+  run that brings it to rest, because that happens in that run.
+- **`entity_broken` keeps the `name` of what broke.** The entity is gone when the event comes,
+  and a trigger's `target` is an entity reference: the document's validation refuses a `tag:`
+  reference for it (it cannot name what no longer exists), and the match takes an id or the
+  kept name, never an error.
+- **`plant.fell` and `entity.break` take an optional `who`**, the character that does it (else
+  the game master), as a shot's event carries its shooter. A `who` that is no character is
+  refused, naming it.
+
 ### 2026-12-20: A kept world keeps who sits in which seat, as a field of the character
 
 Roadmap M2/M4 (`design/physics.md`, *Seats*). The orchestrator's decision, after the tyre-flat
