@@ -3,7 +3,9 @@
 //! becomes a body hinged to the stump's edge, which falls the way it was felled to fall, in
 //! the time its own equation of motion gives, and lies along that way a trunk's length from
 //! the stump; from then on a character or a machine moves it; a saved world keeps it all; a
-//! plant a hit brought down falls the way it faces; what cannot be felled is refused by name.
+//! plant a hit brought down falls the way it faces; what cannot be felled is refused by name;
+//! a round stops at the trunk of a tree with `health` and the one that reaches zero fells it,
+//! and passes through every other plant as it always did.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -955,5 +957,408 @@ fn a_plant_a_round_brought_down_is_said_on_the_tick_of_the_hit_by_the_shooter() 
         again += said(&sim.take_events(), &["plant_felled"]).len();
     }
     assert_eq!(again, 0);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+/// A rifle on a post at `[x, GROUND, range_m]`, firing north along -z from `height` metres up
+/// with no spread: 4 g at 800 m/s (1280 J), and `damage_per_joule` the launcher's.
+fn rifle(world: &mut World, x: f64, range_m: f64, height: f64, damage_per_joule: f64) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "rifle".into(),
+            position: [x, GROUND, range_m],
+            components: vec![Component::Launcher(gamecraft_world::Launcher {
+                muzzle_velocity_mps: 800.0,
+                mass_kg: 0.004,
+                ballistic_coefficient: 400.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.1,
+                magazine: 10,
+                reload_s: 2.0,
+                damage_per_joule,
+                muzzle_height_m: height,
+                max_flight_s: 10.0,
+                sound_range_m: 0.0,
+                ..gamecraft_world::Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A solid wall across the rifle's way, 6 m wide and 3 m high, standing 10 m north of the
+/// origin: what a round that passes a plant meets.
+fn wall(world: &mut World) -> EntityId {
+    common::add_shape(
+        world,
+        ShapeKind::Box,
+        [6.0, 3.0, 0.5],
+        [0.0, GROUND, -10.0],
+        0.0,
+        true,
+    )
+}
+
+/// The `target` of an event, as a trigger reads it; `None` for an event without one or for the
+/// terrain.
+fn target_of(event: &gamecraft_sim::Event) -> Option<EntityId> {
+    let value = serde_json::to_value(&event.kind).unwrap_or(serde_json::Value::Null);
+    value
+        .get("target")
+        .and_then(serde_json::Value::as_u64)
+        .map(EntityId)
+}
+
+#[test]
+fn a_round_stopped_by_the_trunk_of_a_tree_with_health_takes_its_health_down_and_the_last_one_fells_it()
+ {
+    const RANGE_M: f64 = 50.0;
+    const HEALTH: f64 = 30.0;
+    const PER_JOULE: f64 = 0.01;
+    let mut world = field();
+    // No shape of its own: the tree as the flora draws it.
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Health(Health {
+            max: HEALTH,
+            current: HEALTH,
+            ..Health::default()
+        }));
+    let rifle = rifle(&mut world, 0.0, RANGE_M, 1.5, PER_JOULE);
+    let mut sim = simulation(world);
+    sim.step(5);
+    assert!(sim.take_events().is_empty());
+    assert!(
+        sim.world()
+            .entity(oak)
+            .unwrap()
+            .plant()
+            .unwrap()
+            .felled
+            .is_none()
+    );
+    let mut left = HEALTH;
+    let mut all: Vec<gamecraft_sim::Event> = Vec::new();
+    let mut rounds = 0;
+    let (mut cut, mut last_hit) = (None, 0);
+    while cut.is_none() {
+        rounds += 1;
+        assert!(
+            rounds <= 6,
+            "six rounds did not fell a tree of {HEALTH} health: {all:?}"
+        );
+        sim.fire(rifle, Some(0.0), Some(0.0))
+            .expect("the rifle is ready");
+        // The round is in flight for a few ticks: step until it hits something.
+        let mut hit_at = None;
+        for _ in 0..120 {
+            sim.step(1);
+            let before = all.len();
+            let events = sim.take_events();
+            let hit = events
+                .iter()
+                .position(|e| e.kind.name() == "hit")
+                .map(|at| before + at);
+            all.extend(events);
+            if let Some(at) = hit {
+                hit_at = Some(at);
+                break;
+            }
+        }
+        let at = hit_at.unwrap_or_else(|| panic!("round {rounds} never hit: {all:?}"));
+        last_hit = at;
+        // The round stops in the trunk: a hit against the tree, where the trunk column is
+        // (its near side, 0.3 m from its axis, at the muzzle's height), in no material and
+        // at no depth.
+        let gamecraft_sim::EventKind::Hit {
+            shooter,
+            target,
+            point,
+            normal,
+            energy_j,
+            material,
+            depth_m,
+            ..
+        } = all[at].kind.clone()
+        else {
+            panic!("a hit: {:?}", all[at])
+        };
+        assert_eq!((shooter, target), (rifle, Some(oak)));
+        assert!(material.is_none() && depth_m.is_none(), "{:?}", all[at]);
+        let off_axis = (point[0] * point[0] + point[2] * point[2]).sqrt();
+        assert!(
+            (off_axis - OAK.radius_m).abs() < 1e-6,
+            "{point:?} is not on the trunk"
+        );
+        assert!(point[1] > 1.45 && point[1] < 1.5, "{point:?}");
+        // (Over 50 m the round drifts a hair east: the spin of the Earth.)
+        assert!(
+            normal[0].abs() < 0.01 && normal[1].abs() < 1e-3,
+            "{normal:?}"
+        );
+        assert!((normal[2] - 1.0).abs() < 1e-4, "{normal:?}");
+        // By the same rule as any hit: the round's energy times the launcher's per joule off
+        // the health.
+        let expected = (left - energy_j * PER_JOULE).max(0.0);
+        let health = sim.world().entity(oak).unwrap().health().unwrap().current;
+        assert!(
+            (health - expected).abs() < 1e-9,
+            "round {rounds}: {health} against {expected}"
+        );
+        // The tree falls on the round that reaches zero, and only then: a round that leaves
+        // health says nothing.
+        cut = all[at + 1..]
+            .iter()
+            .position(|e| matches!(e.kind, gamecraft_sim::EventKind::PlantFelled { .. }))
+            .map(|i| at + 1 + i);
+        assert!(
+            (cut.is_none() && expected > 0.0) || (cut.is_some() && expected == 0.0),
+            "round {rounds}: {health} left, cut {:?}",
+            cut.is_some()
+        );
+        left = expected;
+        if cut.is_none() {
+            // Nothing fell, and nothing is said while the rifle gets ready again.
+            sim.step(8);
+            let idle = sim.take_events();
+            assert!(
+                said(&idle, &["plant_felled", "down"]).is_empty(),
+                "{idle:?}"
+            );
+            all.extend(idle);
+            assert!(
+                sim.world()
+                    .entity(oak)
+                    .unwrap()
+                    .plant()
+                    .unwrap()
+                    .felled
+                    .is_none()
+            );
+        }
+    }
+    // 30 health at about 12.6 a round: the third round reaches zero.
+    assert_eq!(rounds, 3, "{all:?}");
+    let cut = cut.expect("felled");
+    assert_eq!(left, 0.0);
+    assert!(sim.world().entity(oak).unwrap().health().unwrap().is_down());
+    // The tree falls on the round that reaches zero: the cut is said in the tick of that
+    // round's hit, after it, by the shooter; between the two, nothing but what any entity at
+    // no health says (`down`).
+    assert_eq!(
+        all[cut].tick,
+        all[last_hit].tick,
+        "{:?}",
+        &all[last_hit..=cut]
+    );
+    assert!(
+        all[last_hit + 1..cut]
+            .iter()
+            .all(|e| e.kind.name() == "down"),
+        "{:?}",
+        &all[last_hit..=cut]
+    );
+    let gamecraft_sim::EventKind::PlantFelled {
+        target,
+        trunk,
+        direction_deg,
+        who,
+    } = all[cut].kind.clone()
+    else {
+        panic!("a plant_felled: {:?}", all[cut])
+    };
+    assert_eq!((target, who), (oak, Some(rifle)));
+    // The way the round was going: -z, which is 0 degrees.
+    assert!(
+        direction_deg.abs() < 0.2 || (direction_deg - 360.0).abs() < 0.2,
+        "{direction_deg}"
+    );
+    let record = felled(&sim, oak);
+    assert_eq!(record.trunk, Some(trunk));
+    assert!(record.hinged, "{record:?}");
+    // Not said again while it falls; and it lies along the way the rounds went.
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 900);
+    assert!(
+        said(&sim.take_events(), &["plant_felled"]).is_empty(),
+        "the cut was said again"
+    );
+    assert!(
+        sim.rigid_body(trunk).unwrap().sleeping,
+        "the trunk never lay still"
+    );
+    assert!(
+        top(&sim, trunk, OAK.length_m)[2] < -5.0,
+        "the trunk did not fall the way the rounds went"
+    );
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_round_passes_through_every_plant_it_always_passed_through() {
+    // A tree without `health` (every tree of every example), a shrub with `health` and no
+    // trunk, and the leaves above a trunk: none of them is met by a round.
+    let shoot = |with_plants: bool| {
+        let mut world = field();
+        let (oak, bush) = if with_plants {
+            let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+            let bush = plant(&mut world, "test-bush", [0.0, GROUND, -5.0], 0.0);
+            world
+                .entity_mut(bush)
+                .unwrap()
+                .set_component(Component::Health(Health::default()));
+            (Some(oak), Some(bush))
+        } else {
+            (None, None)
+        };
+        let wall = wall(&mut world);
+        let rifle = rifle(&mut world, 0.0, 50.0, 1.5, 1.0);
+        let mut sim = simulation(world);
+        sim.step(5);
+        sim.take_events();
+        sim.fire(rifle, Some(0.0), Some(0.0)).unwrap();
+        sim.step(30);
+        let events = sim.take_events();
+        (sim, oak, bush, wall, events)
+    };
+    let (sim, oak, bush, wall, events) = shoot(true);
+    let hits: Vec<&gamecraft_sim::Event> =
+        events.iter().filter(|e| e.kind.name() == "hit").collect();
+    assert_eq!(hits.len(), 1, "{events:?}");
+    // The round went through the oak's trunk and the shrub and stopped in the wall behind.
+    assert_eq!(target_of(hits[0]), Some(wall), "{:?}", hits[0]);
+    let point = |e: &gamecraft_sim::Event| match &e.kind {
+        gamecraft_sim::EventKind::Hit { point, .. } => *point,
+        _ => panic!("a hit: {e:?}"),
+    };
+    assert!((point(hits[0])[2] + 9.75).abs() < 1e-6, "{:?}", hits[0]);
+    // The same round in a world without the two plants ends at the same place, at the same
+    // speed: the plants changed nothing.
+    let (_bare, _, _, _, bare_events) = shoot(false);
+    let bare_hit = bare_events
+        .iter()
+        .find(|e| e.kind.name() == "hit")
+        .expect("the round hit the wall");
+    assert_eq!(point(bare_hit), point(hits[0]), "{bare_events:?}");
+    assert_eq!(
+        said(&events, &["hit"]),
+        said(&bare_events, &["hit"]),
+        "a different tick"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| target_of(e).is_none_or(|t| t != oak.unwrap() && t != bush.unwrap())),
+        "an event names a plant: {events:?}"
+    );
+    assert!(
+        events.len() == bare_events.len(),
+        "{events:?} against {bare_events:?}"
+    );
+    let oak = sim.world().entity(oak.unwrap()).unwrap();
+    assert!(oak.health().is_none() && oak.plant().unwrap().felled.is_none());
+    let bush = sim.world().entity(bush.unwrap()).unwrap();
+    assert_eq!(bush.health().unwrap().current, 100.0);
+    assert!(bush.plant().unwrap().felled.is_none());
+    assert!(sim.fellings().is_empty());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+/// Fires the rifle `rifle` along its bore and gives the simulation's events until its round
+/// hit something or flew for two seconds.
+fn shoot(sim: &mut Sim, rifle: EntityId, pitch_deg: f64) -> Vec<gamecraft_sim::Event> {
+    sim.step(5);
+    sim.take_events();
+    sim.fire(rifle, Some(0.0), Some(pitch_deg)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..120 {
+        sim.step(1);
+        let hit = sim.take_events();
+        let found = hit.iter().any(|e| e.kind.name() == "hit");
+        events.extend(hit);
+        if found {
+            break;
+        }
+    }
+    events
+}
+
+/// The one `hit` of `events`: whom it hit (`None` for the terrain), where, and with what
+/// energy, joules.
+fn the_hit(events: &[gamecraft_sim::Event]) -> (Option<EntityId>, [f64; 3], f64) {
+    let hits: Vec<&gamecraft_sim::Event> =
+        events.iter().filter(|e| e.kind.name() == "hit").collect();
+    assert_eq!(hits.len(), 1, "{events:?}");
+    match &hits[0].kind {
+        gamecraft_sim::EventKind::Hit {
+            target,
+            point,
+            energy_j,
+            ..
+        } => (*target, *point, *energy_j),
+        _ => panic!("a hit: {:?}", hits[0]),
+    }
+}
+
+#[test]
+fn the_trunk_a_round_meets_is_the_species_own_by_the_plant_s_growth() {
+    // The column is the one `query.raycast` reports with `plants: true` and the one a felling
+    // makes a body of: as wide as the species' trunk, by growth, and no wider; above it a
+    // round passes as it always did.
+    let mut world = field();
+    let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
+    world
+        .entity_mut(oak)
+        .unwrap()
+        .set_component(Component::Health(Health::default()));
+    world.entity_mut(oak).unwrap().plant_mut().unwrap().growth = 0.5;
+    let wall = wall(&mut world);
+    // Half grown: the trunk is 0.15 m wide and 5 m long. A round 0.1 m off its axis stops in
+    // it, on its near side.
+    let near = rifle(&mut world, 0.1, 50.0, 1.0, 0.01);
+    let mut sim = simulation(world.clone());
+    let events = shoot(&mut sim, near, 0.0);
+    let (target, point, energy_j) = the_hit(&events);
+    assert_eq!(target, Some(oak), "{events:?}");
+    let off_axis = (point[0] * point[0] + point[2] * point[2]).sqrt();
+    assert!((off_axis - 0.5 * OAK.radius_m).abs() < 1e-6, "{point:?}");
+    assert!(
+        (sim.world().entity(oak).unwrap().health().unwrap().current - (100.0 - energy_j * 0.01))
+            .abs()
+            < 1e-9,
+        "{events:?}"
+    );
+    // Beside it, 0.2 m off the axis: through, into the wall.
+    let beside = rifle(&mut world, 0.2, 50.0, 1.0, 0.01);
+    let mut sim = simulation(world.clone());
+    let events = shoot(&mut sim, beside, 0.0);
+    assert_eq!(
+        the_hit(&events).0,
+        Some(wall),
+        "a 0.15 m trunk met at 0.2 m: {events:?}"
+    );
+    assert_eq!(
+        sim.world().entity(oak).unwrap().health().unwrap().current,
+        100.0
+    );
+    // Above the trunk (5 m when half grown), a round passes as it always did: a shot through
+    // the canopy. From 11 m up, 5.75 m over the trunk's top, it comes down 6 degrees, over
+    // the wall (3 m high, 60 m on, at 4.7 m) and into the ground behind.
+    let high = rifle(&mut world, 0.0, 50.0, 11.0, 0.01);
+    let mut sim = simulation(world);
+    let events = shoot(&mut sim, high, -6.0);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, None, "the terrain: {events:?}");
+    assert!(point[2] < -30.0 && point[2] > -70.0, "{events:?}");
+    assert!(
+        sim.world()
+            .entity(oak)
+            .unwrap()
+            .plant()
+            .unwrap()
+            .felled
+            .is_none()
+    );
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }

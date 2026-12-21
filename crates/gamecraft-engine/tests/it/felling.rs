@@ -3,7 +3,9 @@
 //! world: a felled oak records its felling and gets a stump and a trunk that falls while the
 //! world plays, until it lies; a breakable crate goes and its pieces fly, and one brought to
 //! no health breaks by itself; what cannot be felled or broken is refused, naming the
-//! parameter and the nearest valid value.
+//! parameter and the nearest valid value; an oak with `health` is shot down at its trunk by
+//! `sim.input` fire and a trigger on its `plant_felled` fires, and one without `health` is
+//! not met by a round.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -17,7 +19,7 @@
 use crate::common;
 use common::{example, playing, refuse, undo_depth};
 use gamecraft_engine::Session;
-use gamecraft_world::WOOD_DENSITY_DEFAULT_KG_M3;
+use gamecraft_world::{WOOD_DENSITY_DEFAULT_KG_M3, World};
 use serde_json::{Value, json};
 
 /// The example world's oak and crate.
@@ -880,4 +882,234 @@ fn a_trigger_on_the_felling_events_with_bad_references_names_the_field() {
         &json!({"id": "cut", "when": {"event": "plant_felled", "target": "Nowhere"}, "do": []}),
     )
     .unwrap();
+}
+
+/// The `health` of the entity `name` as `entity.get` shows it (`Null` without one).
+fn health_of(s: &mut Session, name: &str) -> Value {
+    s.run("entity.get", &json!({"id": name})).unwrap()["health"].clone()
+}
+
+/// A flat range for shooting at the oak: `Oak` (`quercus-robur`: its trunk 0.704 m wide and
+/// 3.08 m long) at the origin, with `health` of `health` when it has some, and `Scout` 8 m
+/// south of it, facing it, with the default launcher (10 g at 800 m/s: 0.05 health a joule,
+/// about 160 a hit) without spread or sway. A trigger on `plant_felled` for the oak counts
+/// into `oaks_shot_down`. Not playing yet.
+fn oak_range(health: Option<f64>) -> Session {
+    let mut s = Session::new(World::new("Oak range", 3));
+    let mut run = |c: &str, p: Value| s.run(c, &p).unwrap();
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    run("environment.set", json!({"wind_speed_mps": 0}));
+    let mut components = vec![json!({"type": "plant", "species": "quercus-robur"})];
+    if let Some(health) = health {
+        components.push(json!({"type": "health", "max": health, "current": health}));
+    }
+    run(
+        "entity.add",
+        json!({"name": OAK, "at": [0, 0], "components": components}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 8], "components": [
+            {"type": "character", "sway": {"stand_mrad": 0, "crouch_mrad": 0, "prone_mrad": 0}},
+            {"type": "launcher", "dispersion_mrad": 0},
+            {"type": "health"}]}),
+    );
+    run("var.set", json!({"name": "oaks_shot_down", "value": 0}));
+    run(
+        "trigger.add",
+        json!({"id": "oak-shot-down", "when": {"event": "plant_felled", "target": OAK},
+               "do": [{"command": "var.set", "params": {"name": "oaks_shot_down", "add": 1}}]}),
+    );
+    s
+}
+
+#[test]
+fn an_oak_with_health_is_shot_down_at_its_trunk_by_sim_input_and_a_trigger_on_its_plant_felled_fires()
+ {
+    // Two rounds of the default launcher bring 300 down.
+    let mut s = oak_range(Some(300.0));
+    let oak = s.run("entity.get", &json!({"id": OAK})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let scout = s.run("entity.get", &json!({"id": "Scout"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(health_of(&mut s, OAK)["current"], 300.0);
+    let trunk = gamecraft_engine::plants::trunk("quercus-robur").expect("the oak has a trunk");
+    assert!(
+        (trunk.radius_m - 0.704).abs() < 1e-3 && (trunk.height_m - 3.08).abs() < 0.02,
+        "{trunk:?}"
+    );
+    // While the world is not playing, no capsule is in the way. The column a round stops at
+    // is the column the query reports: from the Scout's eyes the oak is hit as its trunk, its
+    // near side a trunk's radius short of its axis, and without `plants` the same ray passes
+    // through it.
+    let mut ray = json!({"origin": [0.0, 1.65, 8.0], "direction": [0, 0, -1], "plants": true});
+    let hit = s.run("query.raycast", &ray).unwrap();
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["kind"], "entity", "{hit}");
+    assert_eq!(hit["entity"], oak, "{hit}");
+    assert_eq!(
+        hit["plant"],
+        json!({"species": "quercus-robur", "cylinder": "trunk"}),
+        "{hit}"
+    );
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - (8.0 - trunk.radius_m)).abs() < 1e-3,
+        "{hit}"
+    );
+    ray["plants"] = json!(false);
+    let through = s.run("query.raycast", &ray).unwrap();
+    assert_eq!(
+        through["hit"], false,
+        "a ray without plants met the oak: {through}"
+    );
+    s.run("sim.start", &json!({})).unwrap();
+    // The Scout holds its fire: every round stops in the trunk and takes its health down.
+    s.run("sim.input", &json!({"entity": "Scout", "fire": true}))
+        .unwrap();
+    let (mut hits, mut cut, mut after_first) = (Vec::new(), None, false);
+    for _ in 0..60 {
+        let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        for event in step["events"].as_array().into_iter().flatten() {
+            match event["event"].as_str().unwrap_or("") {
+                "hit" => hits.push(event.clone()),
+                "plant_felled" => {
+                    assert!(cut.is_none(), "said twice: {event}");
+                    cut = Some(event.clone());
+                }
+                _ => {}
+            }
+        }
+        if hits.len() == 1 && !after_first {
+            let taken = hits[0]["energy_j"].as_f64().unwrap() * 0.05;
+            let left = health_of(&mut s, OAK)["current"].as_f64().unwrap();
+            assert!(
+                (left - (300.0 - taken)).abs() < 1e-6,
+                "{left} left after {taken}"
+            );
+            assert!(left > 0.0 && left < 200.0, "{left}");
+            assert!(
+                plant_of(&mut s, OAK).get("felled").is_none(),
+                "felled by a round that left health"
+            );
+            assert!(cut.is_none(), "said before the health was used up");
+            after_first = true;
+        }
+        if cut.is_some() {
+            break;
+        }
+    }
+    let cut = cut.expect("the oak was never shot down: a round does not meet its trunk");
+    assert!(after_first, "two rounds in one tick: {hits:?}");
+    assert_eq!(
+        hits.len(),
+        2,
+        "said to fall after a round that left health: {hits:?}"
+    );
+    for hit in &hits {
+        assert_eq!(
+            (hit["shooter"].clone(), hit["target"].clone()),
+            (json!(scout), json!(oak)),
+            "{hit}"
+        );
+        assert!(hit.get("material").is_none(), "{hit}");
+        let point = &hit["point"];
+        assert!(
+            (point[2].as_f64().unwrap() - trunk.radius_m).abs() < 1e-3
+                && point[1].as_f64().unwrap() > 1.5
+                && point[1].as_f64().unwrap() < 1.7,
+            "not on the trunk: {hit}"
+        );
+    }
+    // The cut: in the tick of the round that reached zero, after its hit, by the Scout, and
+    // the trigger on `plant_felled` for the oak counted it.
+    assert_eq!(
+        (
+            cut["target"].clone(),
+            cut["who"].clone(),
+            cut["tick"].clone()
+        ),
+        (json!(oak), json!(scout), hits[1]["tick"].clone()),
+        "{cut}"
+    );
+    assert_eq!(
+        var(&s, "oaks_shot_down"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    let record = plant_of(&mut s, OAK)["felled"].clone();
+    assert_eq!(record["trunk"], cut["trunk"], "{record}");
+    // `hinged` is written only once it is released: left out, it hangs on its stump.
+    assert!(record.get("hinged").is_none(), "{record}");
+    assert_eq!(health_of(&mut s, OAK)["current"], 0.0);
+    // The Scout lets go; the trunk falls while the world plays and lies, and nothing is said
+    // again.
+    s.run("sim.input", &json!({"entity": "Scout", "fire": false}))
+        .unwrap();
+    let trunk = cut["trunk"].as_u64().unwrap();
+    let ticks = step_until(&mut s, |s| body_of(s, trunk)["sleeping"] == true, 900);
+    assert!(ticks < 900, "the trunk never came to rest");
+    let step = s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    assert!(
+        events_of(&step, "plant_felled").is_empty(),
+        "{}",
+        step["events"]
+    );
+    assert_eq!(
+        var(&s, "oaks_shot_down"),
+        gamecraft_world::VarValue::Number(1.0)
+    );
+    // Recorded and replayed to the same hash.
+    let journal = s.journal().expect("a journal while playing");
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
+}
+
+#[test]
+fn an_oak_without_health_is_not_met_by_a_round_as_it_always_was() {
+    // Every tree of every example: the query still reports its trunk, but a round passes
+    // through it and the oak stands.
+    let mut s = oak_range(None);
+    let oak = s.run("entity.get", &json!({"id": OAK})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(health_of(&mut s, OAK), Value::Null);
+    let hit = s
+        .run(
+            "query.raycast",
+            &json!({"origin": [0.0, 1.65, 8.0], "direction": [0, 0, -1], "plants": true}),
+        )
+        .unwrap();
+    assert_eq!(
+        (hit["hit"].clone(), hit["entity"].clone()),
+        (json!(true), json!(oak))
+    );
+    assert_eq!(hit["plant"]["cylinder"], "trunk", "{hit}");
+    s.run("sim.start", &json!({})).unwrap();
+    // A whole magazine, one round every 0.1 s: out over the terrain, and nothing is hit.
+    s.run("sim.input", &json!({"entity": "Scout", "fire": true}))
+        .unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 150})).unwrap();
+    assert!(
+        events_of(&step, "hit").is_empty(),
+        "a round met something: {:?}",
+        events_of(&step, "hit")
+    );
+    assert!(events_of(&step, "plant_felled").is_empty());
+    assert!(plant_of(&mut s, OAK).get("felled").is_none());
+    assert_eq!(
+        var(&s, "oaks_shot_down"),
+        gamecraft_world::VarValue::Number(0.0)
+    );
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(
+        state["projectiles"].as_array().is_none_or(|p| p.is_empty()),
+        "{}",
+        state["projectiles"]
+    );
+    assert_eq!(state["problems"], json!([]), "{}", state["problems"]);
 }

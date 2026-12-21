@@ -1802,6 +1802,27 @@ what broke had, and a trigger's `target` matches the id or that name, never a ta
 document's validation refuses one, saying why). The events are not state: they are found the
 same way on every target and no pinned hash moved.
 
+**A round meets the trunk of a plant with `health` (2026-12-20).** The trunk a felling makes a
+body of is also what a round stops at, for as long as the tree stands: the projectile's cast
+(`gamecraft-sim/src/combat.rs`, `impact`) gives a standing plant that has a `health` component
+its trunk column, the one `query.raycast` reports with `plants: true` (`trunk_of`: the
+species' trunk radius and crown base, by growth and scale), and nothing of any other plant. So
+a tree is shot down by sustained fire. Each round the trunk stops is a `hit` against the
+plant, by the rule of every hit (its energy times `damage_per_joule`, less `armor`, off the
+`health`), with no material and no depth, as in the ground; the round that brings the health to
+0 fells the tree on its own tick, the way the round was going, and says `plant_felled` with the
+shooter as `who`, after that round's `hit` and the `down` any entity brought to no health
+says.
+*Why a `hit` against the plant and no new kind of event:* while the tree stands its trunk is
+not an entity but a column derived from the plant's species and growth, and the trunk entity
+exists only once the felling made it; the engine does the same for a breakable (a round on the
+crate is a `hit` against the crate, then `entity_broken`), and one queue finds both
+(`Sim::at_stake`). *Why only a plant with `health`:* a plant opts in by its health. A round
+passes through every other plant as it always did (`decisions.md`, 2026-11-27), so no world
+without such a plant changes and no pinned hash moved: no example and no wasmcheck scene gives
+a plant a `health`. A tree is felled by sustained fire only where a pack gives it a health a
+round can use up: that is data, and needs no engine default.
+
 **Breaking.** A `breakable` component (`count` 1 to 64, default 8; `seed`, default 0;
 `material`, optional) on an entity with a `shape` that is a box, a sphere or a cylinder, never
 on a character. `entity.break`, or a hit that brings its `health` to 0, replaces it: the
@@ -1841,11 +1862,12 @@ damped is the bodies' velocities.
 
 **Open.** A trunk is a smooth cylinder between its release and its rest, without a crown's
 drag or a real trunk's taper; a breaking's pieces are cubes; the damage a tree takes before it
-falls is the `health` component a pack puts on it (no species gives one), and a round meets a
-standing plant only where the plant has a shape of its own: the projectile's cast passes the
-trunk column through (`gamecraft-sim/src/ray.rs`, `strike_in` casts with `no_plants`), so a
-tree as the flora draws it, without a shape, cannot be shot down (found while testing the
-events, 2026-12-20; whether a round should meet the trunk column is for the developer).
+falls is the `health` component a pack puts on it (no species gives one), which is also what
+makes its trunk stop a round (2026-12-20); and whether *every* trunk should stop a round,
+health or no health (cover behind trees, a realism a military sandbox wants), is for the
+developer: it reverses the decision of 2026-11-27 for projectiles and moves the Lantern and
+Skirmish golden hashes and the directed Skirmish journal, as 679db0e did. A trunk a round
+stops in names no material, so no round goes through it or bounces off it.
 
 ### Performance and limits (2026-12-06)
 

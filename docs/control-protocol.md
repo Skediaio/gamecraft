@@ -442,7 +442,8 @@ declares turned on or off for a character; `on` true or false picks the turn;
 `{"event": "weapon", "who"?, "from"?, "to"?}` (a character switched the `weapons` it carries:
 `who` is the character, and `from` and `to` keep only the switches out of and into the slots
 of those names; `design/held-weapon.md`, *Carried in slots*)}`, `{"event": "plant_felled",
-"target"?, "who"?}` (a plant was cut down: `target` the plant, `who` the character that cut it),
+"target"?, "who"?}` (a plant was cut down: `target` the plant, `who` the character that cut it
+or shot it down),
 `{"event": "trunk_landed", "target"?}` (the trunk of the felled plant `target` came to rest:
 nobody acts in it, and there is no `$who`) and `{"event": "entity_broken", "target"?, "who"?}`
 (an entity broke: `target` what broke, by its id or by the name the event keeps, since the
@@ -463,7 +464,11 @@ stopped, `zone` the zone of a character's body it stopped in and `plate` the mat
 plate it stopped in: `design/ballistics.md`, *Bodies*; `plate_wear` (0 to 1, how worn that
 plate is after the hit) and `plate_failed` only for a plate whose material declares `wear`;
 `medium` is `"water"` only for a hit under the surface of a water area: `design/ballistics.md`,
-*In water*),
+*In water*; since 2026-12-20 a round stops in the trunk of a standing plant that has a
+`health` component, with `target` the plant and neither a `material` nor a `depth_m`: the hit
+takes its health down as any other, and the round that brings it to 0 fells the tree, saying
+`plant_felled` with the shooter as `who`; a plant without `health` is passed through by rounds:
+`design/physics.md`, *Felling and breaking*),
 `{tick, event: "plate_failed", projectile, shooter, target, zone, plate, absorbed_j,
 fails_after_j}` (a hit made the plate over `zone` of `target` take the last of the energy its
 material names: from now on a round meets the zone under it, or the plate behind it, as if it

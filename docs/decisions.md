@@ -8,6 +8,36 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-20: A round meets the trunk of a plant that has a `health` component; every other plant stays as it was
+
+The felling events left it open whether a round should meet a standing tree's trunk: the
+projectile's cast passed every plant through (`ray::strike_in` with `no_plants`), so a tree as
+the flora draws it could not be shot down, only a plant given a `shape` of its own. The card
+that closed it opened from "a trunk stops a round today", citing 679db0e; that was found wrong
+before anything was built: the trunk blocking of 679db0e was on purpose not taken back into the
+integration line (the merge 2da0a29, by the decisions of 2026-11-27 and 2026-11-28 below), so
+a round passes through every trunk. Decided by the orchestrator (2026-12-20;
+`design/physics.md`, *Felling and breaking*):
+
+- **A plant opts in by its `health`.** A round stops at the trunk of a standing plant that has
+  a `health` component: the hit is against the plant, by the rule of every hit, and the round
+  that brings its health to 0 fells it (`plant_felled` with the shooter as `who`). The trunk is
+  the column `query.raycast` reports with `plants: true` and the body a felling makes
+  (`felling::trunk_of`).
+- **A plant without `health` is passed through by rounds as it always was.** The decision of
+  2026-11-27 stands, with the one exception above. Why: no world without such a plant changes,
+  so no pinned hash moved (no example and no wasmcheck scene gives a plant a `health`); and a
+  tree that can be shot down and a tree that stops bullets are one opt-in, which a pack gives
+  with a health a round can use up. A tree is felled by sustained fire only where the pack
+  gives it a low health: data, not an engine default.
+- **A trunk hit is a `hit` against the plant, not a new kind of event.** While the tree stands
+  its trunk is not an entity but a column derived from its species and growth; the engine does
+  the same for a breakable (a `hit` against the crate, then `entity_broken`).
+- **Left for the developer:** whether every trunk should stop a round, health or no health
+  (cover behind trees, realism). That reverses the decision of 2026-11-27 for projectiles and
+  moves the Lantern and Skirmish golden hashes and the directed Skirmish journal, as 679db0e
+  did; it is a card of its own.
+
 ### 2026-12-20: A felling and a breaking are events, said on the tick of the cut; a trunk at rest is a third
 
 The approved felling and breaking (`design/physics.md`, *Felling and breaking*) left one thing
