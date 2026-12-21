@@ -46,6 +46,7 @@ binary_id(=gamecraft-render::impact_marks) |
 binary_id(=gamecraft-render::import) |
 binary_id(=gamecraft-render::lamp_metering) |
 binary_id(=gamecraft-render::lens_lod) |
+binary_id(=gamecraft-render::load_drawn) |
 binary_id(=gamecraft-render::lod) |
 binary_id(=gamecraft-render::lod_twins) |
 binary_id(=gamecraft-render::map) |

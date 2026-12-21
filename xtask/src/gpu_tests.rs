@@ -153,6 +153,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "import", 100),
     gpu("gamecraft-render", "lamp_metering", 55),
     gpu("gamecraft-render", "lens_lod", 105),
+    // Measured on llvmpipe on 2026-12-21: five pictures of 640x360 and two small scenes.
+    gpu("gamecraft-render", "load_drawn", 290),
     gpu("gamecraft-render", "lod", 878),
     gpu("gamecraft-render", "lod_twins", 75),
     gpu("gamecraft-render", "map", 180),
