@@ -2767,7 +2767,10 @@ const KINDS: &[Kind] = &[
                   `load`, up to `capacity_m3`, and lets it go when it tilts past `dump_deg`; a \
                   blade sets what it cuts down ahead of itself; a body cuts nothing: its edge is \
                   its tail, a bucket that dumps over it fills it up to `capacity_m3`, and tipped \
-                  past `dump_deg` with the tail down it lets its load out through the tail. A \
+                  past `dump_deg` with the tail down, or pressed toward its tail down a slope \
+                  past its soil's angle of repose, it lets its load out through the tail; the \
+                  walls of a bucket or a body stand `wall_m` above its floor, and what the load \
+                  carries above them spills over the side it presses on most. A \
                   bucket pushed into rock stalls. tool.add adds one, tool.set changes it, \
                   tool.remove takes it off, tool.inspect reads what it met. Only on an entity \
                   with a `body`.",
@@ -2786,12 +2789,13 @@ type Example = fn() -> Value;
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
-    // example of each; and a body's tail is neither's.
+    // example of each; and a body's tail is neither's. The walls' height is written only
+    // where it is set: the body's example sets it.
     (
         "tool",
         &[
             || json!({"type": "tool", "edge": [[-0.6, 0, 0.6], [0.6, 0, 0.6]], "capacity_m3": 0.8, "dump_deg": 95}),
-            || json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4}),
+            || json!({"type": "tool", "kind": "body", "edge": [[-1.2, 0.1, 2.8], [1.2, 0.1, 2.8]], "capacity_m3": 4, "wall_m": 1.2}),
         ],
     ),
     // A burst is not a standing effect's, but the field is the component's: what a material's
@@ -3365,6 +3369,16 @@ const TOOL_FIELDS: &[Field] = &[
          out, in degrees between its own up and the world's: above 0 and at most 180. Default \
          100 for a bucket, 35 for a body. Not for a blade. Written only when it is not the \
          kind's default.",
+    ),
+    field(
+        "wall_m",
+        "number",
+        Some("m"),
+        "How high the walls of a bucket or a body stand above its floor: above 0 and at most \
+         20. Default: the height at which they hold `capacity_m3` when the load lies level, \
+         over the entity's footprint (its shape's box). What the load carries above the walls \
+         is a heap, and it spills over the side it presses on most once the soil's slope that \
+         way passes its angle of repose. Not for a blade. Written only when it is set.",
     ),
 ];
 
