@@ -6,9 +6,9 @@
 //! view is built again at each change, and says so in the cost of the change
 //! ([`WorldRenderer::stream_cost`]).
 //!
-//! - **A cell's part** ([`CellPart`]) holds what stands still in the cell: shapes, prisms,
-//!   models, ponds, plants, decals and glows. It is built over the cell's entities alone,
-//!   listed by [`CellIndex`], never by a walk of the world.
+//! - **A cell's part** ([`CellPart`]) holds what stands still in the cell: shapes, the heaps
+//!   of loads, prisms, models, ponds, plants, decals and glows. It is built over the cell's
+//!   entities alone, listed by [`CellIndex`], never by a walk of the world.
 //! - **What is whole over the view** is the scene's own build ([`WorldRenderer::built`]): the
 //!   entities that walk and what hangs on them (characters, the wheels of vehicles), the
 //!   cables, the sprites and the tile maps, and the far levels. They move between cells
@@ -374,6 +374,7 @@ fn cell_items(
     if let Some(units) = units {
         scene.shapes(world, units, plan);
     }
+    scene.loads(world);
     scene.prisms(world, field, plan);
     scene.models(world, models, None, None, plan);
     scene.ponds(world, pond_material);
@@ -435,13 +436,22 @@ fn entity_cost(
     if e.water().is_some() {
         return EntityCost::Unknown;
     }
+    // The heap a load draws as over its carrier's box ([`Scene::loads`]): its mesh is made
+    // when the cell comes in, of a size that does not depend on the load, and one instance.
+    if mound::carried(e).is_some() {
+        bytes = bytes.saturating_add(mesh::packed_bytes(
+            mound::MESH_VERTICES,
+            3 * mound::MESH_TRIANGLES,
+        ));
+    }
     // An instance of an item per thing the entity shows in its cell: its shape, its model,
-    // its plant, a decal's quad, a glow's quad.
+    // its plant, a decal's quad, a glow's quad, its load.
     let instances = usize::from(e.visible_shape().is_some())
         + usize::from(e.visible_model().is_some())
         + usize::from(e.plant().is_some())
         + usize::from(e.decal().is_some())
-        + usize::from(e.visible_glow().is_some());
+        + usize::from(e.visible_glow().is_some())
+        + usize::from(mound::carried(e).is_some());
     bytes = bytes.saturating_add(instances as u64 * INSTANCE_BYTES);
     EntityCost::Bytes(bytes)
 }

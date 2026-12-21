@@ -114,6 +114,7 @@ pub mod marks;
 pub mod menu;
 pub mod mesh;
 pub mod model;
+pub mod mound;
 pub mod mounts;
 pub mod obstruct;
 pub mod overlay;
