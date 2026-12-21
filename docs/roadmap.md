@@ -2877,8 +2877,17 @@ Later examples, each for what the first five do not test (the order follows the 
        `vehicle.inspect`, `sim.state` and `body.assembly` (a vehicle's mass and centre of mass
        follow its tools). The `hydraulics` scenario (an excavator that swings its arm round and
        lifts a crate, a dumper that tips one out at `tan phi = mu`, a loader, a dozer, a crane
-       that stalls) hashes alike natively and as wasm. **Part b**, after step 1: the tool's
-       contact with the ground.
+       that stalls) hashes alike natively and as wasm. **Part b done 2026-12-21**
+       (`design/soil.md`, *Tools*): a `tool` component, a bucket or a blade, with an edge; a
+       bucket keeps what it cuts as its `load` up to a capacity and dumps it past an angle, a
+       blade sets what it cuts down ahead of itself, a tool stalls where the ground resists more
+       than the drives that move it can push, and `tool.add`, `tool.set`, `tool.remove` and
+       `tool.inspect` write and read it; the `tool-dig` scene digs a bucketful, lifts it, swings
+       and dumps it. **Part c done 2026-12-21** (`design/soil.md`, *Bodies that carry*): the
+       third kind of tool, a body, holds what a bucket dumps over it and tips it out through
+       its tail past its angle, and weighs it, so a laden truck sits lower and accelerates less;
+       the `dump-body` scene loads a truck with two bucketfuls, drives it 20 m off and tips a
+       heap, hashed alike natively and as wasm.
     3. **Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil behaves.
     4. **Felling and breaking** (M4): a tree that is cut falls as a body; a rock broken into
