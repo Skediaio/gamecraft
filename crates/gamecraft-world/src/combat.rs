@@ -1963,8 +1963,9 @@ pub struct Behaviour {
     /// What it does when something the navigation mesh does not know holds its character
     /// back (`docs/design/navigation.md`, *Held back by what the mesh does not know*): how
     /// long before it says so and how many times it tries to get round it
-    /// (`gamecraft_world::HeldRule`). Read by a behaviour with `path: "nav"`. Default none:
-    /// the engine's numbers; written only when there is one.
+    /// (`gamecraft_world::HeldRule`). The seconds count for every way of walking; the tries
+    /// for a behaviour with `path: "nav"` only: one that walks straight is only said to be
+    /// held. Default none: the engine's numbers; written only when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<crate::held_rule::HeldRule>,
     /// The orders that wait behind the one it follows (`mode` and `route`), first to come

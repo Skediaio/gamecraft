@@ -10,7 +10,10 @@
 //!
 //! **Detected here, every tick**, in the loop of `Sim::step`: a character that set out to
 //! walk this tick made less than [`HELD_SHARE`] of the progress it set out to make, along the
-//! course avoidance chose for it. A tick without progress is counted per character
+//! course avoidance chose for it; or, for a character that does not walk the mesh
+//! (`Walked::walks_the_mesh`: one that walks straight, or as its input says), along the
+//! velocity its input asks for (`Stepped::wanted` of `crate::motion`). A tick without progress
+//! is counted per character
 //! ([`Sim::stalls`], runtime state, hashed); after `after_s` of its behaviour's `held` block
 //! (whole ticks, rounded up), the character is **held** ([`HeldBack`]): `nav.held` is raised,
 //! and `sim.state`, `entity.get` and `gm.overview` say since when, by what and where. The
@@ -31,7 +34,18 @@
 //!   (`Solids::push`, as `Surroundings::step` pushes it), else by nothing: `by` is `None` and
 //!   the answers say `unknown`.
 //!
-//! **Got round by the engine.** The engine plans again for a held character between the ticks
+//! **A character that does not walk the mesh** (2026-12-21) is found the same way: one that
+//! walks straight (a behaviour with `path: "straight"`: a patrol's route, a `move` order
+//! without the mesh, a guard going back to its post) and one driven by an input that is not
+//! its behaviour's (a player's character, one an agent took over). It set out to move on its
+//! feet and made less than [`HELD_SHARE`] of what its input asked for, along it: for a
+//! straight walk that is the line to its goal, since its input points there
+//! (`Mind::go` of `crate::behaviour`). Its rule is its behaviour's `held` block, else the engine's
+//! numbers. It is **only said so** ([`HeldBack::walks_the_mesh`]): the engine plans nothing
+//! for it and no order fails. A player decides for a player's character, and a straight order
+//! promises no way (`docs/decisions.md`, 2026-12-21).
+//!
+//! **Got round by the engine.** For one that walks the mesh, the engine plans again between the ticks
 //! (`gamecraft_engine`'s `held`): a sidestep over the mesh with the blocker's footprint kept
 //! out, then a new way, as many times as the block's `tries` say, then the order fails and
 //! says why. What was tried is kept with the plan in hand ([`Chain`]): a plan handed over for
@@ -95,6 +109,12 @@ pub struct HeldBack {
     /// many as its rule names before one begins, so it can be read while the engine already
     /// got the character moving again.
     pub progress: u64,
+    /// Whether it walked the mesh in the tick this was read, its course given by avoidance:
+    /// the engine gets such a one round what holds it. One that walks straight, or as its
+    /// input says (a player's character, an agent's), is only said to be held. Read again
+    /// every tick, like `by`. Not in the state hash: it follows from the behaviour's `path`
+    /// and from what the character set out to do this tick.
+    pub walks_the_mesh: bool,
 }
 
 /// Ticks without progress so far, and what was blamed for the last of them ([`Sim::stalls`]).
@@ -158,8 +178,8 @@ impl Chain {
     }
 }
 
-/// One character that set out to walk the mesh this tick, as the detection reads it: gathered
-/// in the loop of `Sim::step`, read after every character moved.
+/// One character that set out to walk this tick, as the detection reads it: gathered in the
+/// loop of `Sim::step`, read after every character moved.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Walked {
     /// The character.
@@ -168,6 +188,10 @@ pub(crate) struct Walked {
     pub from: [f64; 2],
     /// What it set out to do.
     pub intent: Intent,
+    /// Whether it walks the mesh this tick, its course given by avoidance ([`Intent`] is
+    /// avoidance's); else it walks straight or as its input says, and `intent` is the step
+    /// its input asks for.
+    pub walks_the_mesh: bool,
     /// Its feet.
     pub feet: f64,
     /// The top of its collider above its feet.
@@ -188,11 +212,9 @@ pub fn after_ticks(rule: &HeldRule) -> u64 {
 }
 
 /// The rule a character goes by when held back: its behaviour's `held` block, else the
-/// engine's numbers. `None` for a character without a behaviour that walks the mesh.
-pub(crate) fn rule_of(entity: &gamecraft_world::Entity) -> Option<HeldRule> {
-    let behaviour = entity.behaviour()?;
-    (behaviour.path == gamecraft_world::WalkStyle::Nav)
-        .then(|| HeldRule::or_default(behaviour.held.as_ref()))
+/// engine's numbers (a character without a behaviour, one a player or an agent drives).
+pub(crate) fn rule_of(entity: &gamecraft_world::Entity) -> HeldRule {
+    HeldRule::or_default(entity.behaviour().and_then(|b| b.held.as_ref()))
 }
 
 /// A reason cut to the most characters a blocked stretch or way may carry
@@ -359,7 +381,8 @@ impl Sim {
     }
 
     /// Who is held back after every character moved this tick ([`crate::held_back`]): the
-    /// characters that set out to walk the mesh (`walked`), the progress each character made
+    /// characters that set out to walk, on the mesh or not (`walked`), the progress each
+    /// character made
     /// along what it set out to do (`progresses`; 0 for one that set out to do nothing), the
     /// crowd of the tick, and the tick. The holds that began are returned as events, for the
     /// caller to raise with the tick's.
@@ -371,8 +394,8 @@ impl Sim {
         tick: u64,
     ) -> Vec<EventKind> {
         let mut raised = Vec::new();
-        // A character that did not set out to walk the mesh this tick is not held, whatever
-        // went before: it stands, fights, crosses a link, or was pushed off its feet. Unless
+        // A character that did not set out to walk this tick is not held, whatever went
+        // before: it stands, fights, crosses a link, or was pushed off its feet. Unless
         // its plan is blocked: one that holds because nothing got it round what held it keeps
         // saying so until it moves again or gets another plan.
         let walking: BTreeSet<EntityId> = walked.iter().map(|w| w.id).collect();
@@ -420,19 +443,12 @@ impl Sim {
                 // rule waited before it began; a tick of it is not enough.
                 if let Some(held) = self.held_back.get_mut(&w.id) {
                     held.progress = held.progress.saturating_add(1);
-                    if let Some(rule) = rule
-                        && held.progress >= after_ticks(&rule)
-                    {
+                    if held.progress >= after_ticks(&rule) {
                         self.held_back.remove(&w.id);
                     }
                 }
                 continue;
             }
-            let Some(rule) = rule else {
-                self.stalls.remove(&w.id);
-                self.held_back.remove(&w.id);
-                continue;
-            };
             let since = match self.stalls.get(&w.id) {
                 Some(stall) => stall.ticks.saturating_add(1),
                 None => 1,
@@ -451,6 +467,7 @@ impl Sim {
                         at: pos,
                         blocker_on_its_way: false,
                         progress: 0,
+                        walks_the_mesh: w.walks_the_mesh,
                     },
                 );
                 raised.push(EventKind::NavHeld {
@@ -465,6 +482,7 @@ impl Sim {
             if let Some(held) = self.held_back.get_mut(&w.id) {
                 held.by = by;
                 held.blocker_on_its_way = blocker_on_its_way;
+                held.walks_the_mesh = w.walks_the_mesh;
                 held.progress = 0;
             }
         }
