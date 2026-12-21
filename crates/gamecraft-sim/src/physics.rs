@@ -2627,6 +2627,9 @@ pub struct Physics {
     dynamic: usize,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
     work: Work,
+    /// How many height samples the terrain's shape was built from since the physics was
+    /// made ([`Physics::terrain_samples_built`]): the whole field at each making.
+    terrain_samples: u64,
     /// For the tests of the simulation's fence around the terrain
     /// ([`Physics::refuse_next_terrain`]).
     #[cfg(test)]
@@ -2740,6 +2743,7 @@ impl Clone for Physics {
             held: Vec::new(),
             dynamic: self.dynamic,
             work: self.work,
+            terrain_samples: self.terrain_samples,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
         }
@@ -2770,6 +2774,7 @@ impl Physics {
             held: Vec::new(),
             dynamic: 0,
             work: Work::ZERO,
+            terrain_samples: 0,
             #[cfg(test)]
             refuse_terrain: false,
         }
@@ -3433,13 +3438,14 @@ impl Physics {
                 "the terrain was refused, as a test of the simulation asked".to_string(),
             ));
         }
-        let (shape, centre) = terrain_of(field)?;
+        let (shape, centre, samples) = terrain_of(field)?;
         let collider = ColliderBuilder::new(shape)
             .translation(centre)
             .friction(TERRAIN_FRICTION)
             .restitution(0.0);
         self.remove_terrain();
         self.terrain = Some(self.world.insert_collider(collider, None));
+        self.terrain_samples = self.terrain_samples.saturating_add(samples);
         Ok(())
     }
 
@@ -3448,7 +3454,7 @@ impl Physics {
     /// have stood, kept apart from the world so that nothing is inserted behind the
     /// simulation's back.
     pub(crate) fn spare_terrain(field: &HeightField) -> Result<Standing, SimError> {
-        let (shape, at) = terrain_of(field)?;
+        let (shape, at, _) = terrain_of(field)?;
         Ok(Standing::One {
             shape,
             at: LibraryPose::from_translation(at),
@@ -3773,6 +3779,14 @@ impl Physics {
     /// [`Physics::step_vehicles`] after it): the work of nothing before the first step.
     pub fn last_work(&self) -> Work {
         self.work
+    }
+
+    /// How many height samples the terrain collider was built from since the physics was
+    /// made (AGENTS.md rule 18): the whole field each time it was made again. The library's
+    /// height field cannot be changed in place, so a change of the ground costs every sample
+    /// (`docs/design/soil.md`, *What is not here yet*).
+    pub fn terrain_samples_built(&self) -> u64 {
+        self.terrain_samples
     }
 
     /// A tick that stepped nothing (a world without a dynamic body): the work of the physics
@@ -6157,9 +6171,9 @@ fn sweep_shape(
     }))
 }
 
-/// The terrain's collider as [`Physics::set_terrain`] builds it: its shape, and the centre
-/// of where it stands.
-fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
+/// The terrain's collider as [`Physics::set_terrain`] builds it: its shape, the centre of
+/// where it stands, and how many samples it was built from (AGENTS.md rule 18).
+fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector, u64), SimError> {
     let (rows, cols) = (field.rows(), field.cols());
     if rows < 2 || cols < 2 {
         return Err(SimError::BadInput(format!(
@@ -6176,6 +6190,7 @@ fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
     }
     let cell = field.cell_m();
     let heights = field.heights();
+    let samples = u64::try_from(rows.saturating_mul(cols)).unwrap_or(u64::MAX);
     // The library keeps its samples column by column (a row along z, a column along x).
     let mut data = Vec::with_capacity(rows.saturating_mul(cols));
     for col in 0..cols {
@@ -6209,7 +6224,7 @@ fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
     }
     let [x0, z0] = field.min();
     let centre = Vector::new(x0 + scale.x * 0.5, 0.0, z0 + scale.z * 0.5);
-    Ok((SharedShape::new(shape), centre))
+    Ok((SharedShape::new(shape), centre, samples))
 }
 
 /// The collision layers of a collider: as the library holds them, with a heavy body's upper

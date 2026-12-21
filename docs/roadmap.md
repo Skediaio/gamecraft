@@ -2899,7 +2899,13 @@ Later examples, each for what the first five do not test (the order follows the 
        terrain is cut, into it and at its edge; the volume taken is the volume set down, the
        ground is rebuilt in the tiles that changed, on a running world too, and the
        `soil-dig-dump` scenario (a tool takes ground away, a wagon carries it and a heap grows
-       where it is tipped) hashes alike natively and as wasm.
+       where it is tipped) hashes alike natively and as wasm. The follow-up of 2026-12-20
+       redraws a dig per chunk: the terrain chunks over the changed samples and a ring round
+       them, their road chunks and the apron where it is touched, are replaced in place and the
+       rest of the scene stays (a bite on the 400 m site is 1 chunk and 8,192 triangles where a
+       whole build is 17 and 89,600; counted by the renderer). The terrain collider per tile was
+       tried the same day and not taken: characters are pushed differently across a tile's
+       border and the pinned hashes move (`design/soil.md`).
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
