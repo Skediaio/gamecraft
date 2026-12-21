@@ -5257,7 +5257,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "fc9e0c7a180e61f5",
     "2deacd510e2e1024",
     "132033a61f8ba1dd",
-    "3fdd8c73a9b65be3",
+    "09fb71194f53deaa",
     "57c9f86c186e306a",
     "6ca338a61b757cae",
     "2558744df95df5d0",
@@ -5267,7 +5267,7 @@ const DUMP_BODY_PINS: &[&str] = &[
     "9703f3bbf6cca1fd",
     "451f56ac4b46d3c1",
     "d3ec40bd6e943092",
-    "e4bb3f0907403c58",
+    "81a7b0a4821d57be",
     "6fc257241f1269b2",
 ];
 

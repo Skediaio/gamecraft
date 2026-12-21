@@ -15301,6 +15301,7 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
             repose_deg: Some(32.0),
             cut_resistance_mpa: Some(LOOSE_SAND_MPA),
             layer: Some("sand".into()),
+            soft: Default::default(),
         },
     );
     let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
