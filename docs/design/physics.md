@@ -899,28 +899,40 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
 An actuator is a joint driven toward a target by input, as a hydraulic cylinder or a slewing
 ring is driven: the boom, the stick and the bucket of an excavator, the arms and the tilt of a
 wheel loader's bucket, the bed of a tipper, the blade of a dozer. It is optional data of the
-joint it is on (`joint.add` and `joint.set`): a hinge's `actuator {speed_dps, max_torque_nm}`, a
-slider's `{speed_mps, max_force_n}`. A joint without one is as it was, and a world without
+joint it is on (`joint.add` and `joint.set`): a hinge's `actuator {speed_dps, max_torque_nm,
+accel_dps2?}`, a slider's `{speed_mps, max_force_n, accel_mps2?}`. A joint without one is as it
+was, and a world without
 one hashes as it did. Not with a `motor`: a hinge has one drive, a motor that turns toward a
 speed of the document or an actuator that goes where input sends it.
 
-- **What it does.** It moves toward its target at its speed, no faster; it pushes with at most
-  its torque (force); it holds its target under a load that takes less, and yields under one
-  that takes more: it is then *stalled*. The range is the joint's `limits_deg` (`limits_m`):
+- **What it does.** It moves toward its target on a ramp, at its speed once there, no faster;
+  it slows down on a ramp too, so nothing lying loose on what it drives is started or stopped
+  in a tick (2026-12-21, `docs/decisions.md`); it pushes with at most its torque (force); it
+  holds its target under a load that takes less, and yields under one that takes more: it is
+  then *stalled*. The range is the joint's `limits_deg` (`limits_m`):
   the target is brought within them and the joint stops at them, as any hinge's does.
-- **How.** Each tick, before the physics steps, the simulation commands the joint the speed
-  that closes on what is left of the way in a tenth of a second, `(target - position) / (6 dt)`,
-  clamped to the actuator's speed: the last three degrees (at 30 degrees a second) are run on
-  a curve, so it arrives without swinging past and back, which a load near its limit would
-  make of a stop asked in one tick. And no more than it can stop from: at its limit while it
-  changes its speed toward its target (coming up to speed, or slowing down), the change it
-  managed is kept, half the last step's and half what was kept, never taken under its speed
-  in two seconds (a floor that only keeps a joint from being asked a crawl); from speed *v* it needs *v*² / (2 *brake*) of the way to stop, and it is asked no
-  speed that way left could not stop from. A slewing ring under a long arm comes up to its
-  speed over half a second and, gravity helping it none, needs as long to stop: asked the
-  curve alone it swung 3.5 degrees past its target and rang for eight seconds (measured
-  2026-12-20); it is now asked to slow down in time and never passes its target by half a
-  degree. The library's motor is force-based on the joint's axis
+- **How.** Each tick, before the physics steps, the simulation works out the speed that closes
+  on what is left of the way in a tenth of a second, `(target - position) / (6 dt)`, clamped
+  to the actuator's speed: the last three degrees (at 30 degrees a second) are run on a
+  curve, so it arrives without swinging past and back, which a load near its limit would
+  make of a stop asked in one tick. And no more than it can stop from: from speed *v* it needs
+  *v*² / (2 *a*) of the way for an acceleration *a* it can hold, a fifth held in reserve
+  (`BRAKE_MARGIN`). What it can hold is its ramp's acceleration, or less once it showed less
+  at its limit: at its limit while it changes its speed toward its target (coming up to
+  speed, or slowing down), the change it managed is kept, half the last step's and half what
+  was kept, never taken under its speed in two seconds (a floor that only keeps a joint from
+  being asked a crawl). A slewing ring of 1000 N·m under a long arm comes up to its speed
+  over a second and, gravity helping it none, needs as long to stop: asked the curve alone it
+  swung 9 degrees past its target and rang (measured 2026-12-20); it is now asked to slow
+  down in time and never passes its target by half a degree. **The ramp.** The speed asked of
+  the joint then moves from the last one asked by at most the actuator's acceleration over a
+  tick, up and down alike: `accel_dps2` (`accel_mps2`) of the joint, or twice its speed when
+  the joint gives none (`ACTUATOR_RAMP_S`: half a second to it). Before the ramp the command
+  was a step and the motor gave its whole torque until the joint was within a creep of it, so
+  a 100 kg bucket was at full speed in a tick and a crate on it was thrown when the arm's
+  joints were ordered together (the `hydraulics` scene, 2026-12-20); two joints with the same
+  speed and acceleration ordered together now move alike from the first tick, and a bucket
+  counter-rotating against its boom stays level. The library's motor is force-based on the joint's axis
   with that speed as its target and the actuator's limit as its maximum; its damping is the
   limit over a *creep speed* (half a degree a second for a hinge, a millimetre a second for a
   slider), so it gives its whole torque at that much speed error. The motor is a spring on the
@@ -935,9 +947,13 @@ speed of the document or an actuator that goes where input sends it.
   saturates and the load has its way. `stalled` is read once it has pushed at its limit for 15
   ticks in a row (a quarter of a second) without gaining a creep's worth on its target: a
   heavy swing that is still coming up to speed under all it has comes closer every tick and
-  is not stalled (the ring of the `hydraulics` scene takes three tenths of a second at its
-  limit to come up to speed); a jib that yields under its load is. The joint is asked again only when the speed it is asked changes by more than a
-  quarter of the creep speed, so a joint at rest is left alone and its bodies may sleep.
+  is not stalled (a boom of the sim's tests with 5000 N·m under its 4414 comes up to speed at
+  its limit for half a second, slower than its ramp, and is not stalled); a jib that yields
+  under its load is. The joint is asked again whenever the ramp carried the speed asked, and
+  else only when it changes by more than a quarter of the creep speed, so a joint at rest is
+  left alone and its bodies may sleep (a ramp slower than that band would never move: the
+  joint was told only outside the band, and stayed where it was; found 2026-12-21 with a ramp
+  of 6 degrees a second squared).
 - **What drives it.** Two ways, summed and clamped to -1 to 1. (1) `sim.input` by the id of the
   body the actuator hangs from: `axes: {<actuator>: -1..1}`, held, moves the target at the
   actuator's speed every tick; `targets: {<actuator>: deg | m}` sends it there now, within the
@@ -949,8 +965,9 @@ speed of the document or an actuator that goes where input sends it.
   session of peers an input is a record a character carries: `axes` and `targets` are refused
   there, and the seats' `controls` go through the driver's record.
 - **What it hangs from.** The body at the top of the chain of joints that hold the actuator's
-  entity (`World::actuator_head`): the bucket hangs from the boom, the boom from the slew,
-  the slew from the undercarriage, and all are driven by the id of the undercarriage. A chain
+  entity (`World::actuator_head`): the bucket hangs from the stick, the stick from the boom,
+  the boom from the slew, the slew from the undercarriage, and all are driven by the id of the
+  undercarriage. A chain
   is at most 32 joints long and may not loop. A seat's `controls` may only name actuators that
   hang from the seat's own vehicle, and only while the vehicle is jointed below nothing (the
   check is the world's, at every change).
@@ -959,14 +976,16 @@ speed of the document or an actuator that goes where input sends it.
   one take-over to the next while the joint keeps its actuator, going where it was going; a
   joint that loses it forgets its target and its axes; `joint.set` that keeps the actuator
   keeps the target. The axes of a body are kept while their actuators are.
-- **The hash.** What an actuator keeps (its target, its droop estimate, its stall count) is in
-  the state hash under a mark of its own, written only while there is one, and the axes only
+- **The hash.** What an actuator keeps (its target, the speed last asked, its droop estimate,
+  its stall count, what it showed of its braking) is in the state hash under a mark of its
+  own, written only while there is one, and the axes only
   while any is on: every pinned hash of a world without actuators stayed. The load it pushes
   with is not hashed: it follows from the poses and the targets, which are.
 - **What is read back.** `joint.inspect` (`actuator`, null without one), `vehicle.inspect`
   (`actuators`: every one below the vehicle, in id order) and `sim.state` (`actuators`: those
-  that hang from a body that is no vehicle): `{kind, position, target, speed, limit, load,
-  axis, stalled}` in the kind's units (degrees and newton-metres, metres and newtons). The
+  that hang from a body that is no vehicle): `{kind, position, target, speed, accel, limit,
+  load, axis, stalled}` in the kind's units (degrees and newton-metres, metres and newtons;
+  `accel` the acceleration it ramps at, its own or twice its speed). The
   `load` is the motor's impulse in the last substep over that substep, positive the way a
   positive speed turns or slides: what it carries when it holds still, its limit when stalled.
   The `axis` is what the body was last given with `sim.input`; what seats add is in the
@@ -985,10 +1004,14 @@ speed of the document or an actuator that goes where input sends it.
   0.1 degree in 3 s, carrying 850 N·m, not at its limit), stalls under the same load with 500
   N·m (pushing with its limit, never rising), stops at its limits; a slider lifts 100 kg with
   2000 N and stalls with 500 N. `gamecraft-sim`'s `tests/it/actuators.rs`: a 300 kg boom on an
-  undercarriage reaches 40 degrees within half a degree in the closed form and the arrival
-  (94 ticks), settles within a tenth of a degree a quarter of a second later and carries its
-  load there; a stalled one is said so 15 ticks on and recovers when given its torque back,
-  and one that comes up to speed at its limit is never said so; a slewing ring of 1000 N·m
+  undercarriage ramps to its 30 degrees a second in half a second (a sixth of a degree in its
+  tenth tick, a quarter in its fifteenth, 7.5 degrees of the way in its thirtieth where a
+  step start covers 15), with an acceleration of its own ramps at it, and reaches 40 degrees
+  within half a degree in the closed form and the arrival (98 to 114 ticks: 30 of ramp, 46
+  at its speed, 37 of slowing down), settles within a tenth of a degree a quarter of a
+  second later and carries its load there; a stalled one is said so 15 ticks on and recovers
+  when given its torque back, and one that comes up to speed at its limit is never said so;
+  a slewing ring of 1000 N·m
   under a boom, ordered round 60 degrees, is never more than half a degree past its target
   and is within half a degree of it in 120 to 260 ticks, where the curve alone took it 9
   degrees past;
@@ -999,8 +1022,14 @@ speed of the document or an actuator that goes where input sends it.
   `gamecraft-wasmcheck`'s `hydraulics` scene tips a crate out at `tan phi = mu`, and states
   the slope that would tip the dumper backwards from its centre of mass before the bed rises
   and with it up: the raised, loaded bed brings it down by more than half a degree. The
-  excavator of that scene swings its arm round by the ring and lifts its crate in two stages,
-  each keeping the bucket level, and `body.assembly` carries the crate through both.
+  excavator of that scene (ring, boom, stick and bucket, each pin 5 cm inside the end of the
+  part it hangs from, so the boxes meet in every pose) swings its arm round by the ring and
+  lifts its crate in three stages, the boom and the bucket ordered together and then the
+  stick and the bucket: the bucket's tilt in the world, the sum of the arm's three joint
+  angles read every tick, is at most 0.7 degrees while the boom rises and 0.5 while the stick
+  comes in (2.8 for a moment as the arm wakes at the ring's start, back within a second),
+  and `body.assembly` carries the crate through all three. Before the ramp the same orders
+  threw the crate (2026-12-20).
 - **Open.** A kept world's actuators start again at 0 where the bodies then stand (as every
   joint's zero pose is not in the document). Digging, the soil an actuator's tool meets, is a
   decision for after soil lands (`docs/roadmap.md`). And a limitation of the library's

@@ -48,41 +48,62 @@ const KIND_DOC: &str = "What the joint lets the two bodies do: `fixed` (nothing:
 /// The notation of a joint in the answers: the component as it is now.
 const JOINT_DOC: &str = "{kind, other: id | null, anchor: [x, y, z], other_anchor: [x, y, z] | \
      null, axis: [x, y, z] | null, limits_deg: [min, max] | null, limits_m: [min, max] | null, \
-     motor: {target_dps, max_torque_nm} | null, actuator: {speed_dps, max_torque_nm} | {speed_mps, \
-     max_force_n} | null, cone_deg: number | null, min_m: number | null, \
+     motor: {target_dps, max_torque_nm} | null, actuator: {speed_dps, max_torque_nm, accel_dps2?} | \
+     {speed_mps, max_force_n, accel_mps2?} | null, cone_deg: number | null, min_m: number | null, \
      max_m: number | null}";
 
 /// What the `actuator` parameter is, as `joint.add` and `joint.set` say it.
-const ACTUATOR_PARAM_DOC: &str = "A hinge's actuator, `{speed_dps, max_torque_nm}`, or a slider's, \
-     `{speed_mps, max_force_n}`: driven toward a target by input, as a slewing ring or a \
-     hydraulic cylinder is, at its speed (degrees per second up to 2700, metres per second up \
-     to 50) and with at most its torque or force (up to 1e9 newton-metres, 1e8 newtons). It \
-     holds its target under less and stalls under more. Driven by `sim.input` naming what it \
+const ACTUATOR_PARAM_DOC: &str = "A hinge's actuator, `{speed_dps, max_torque_nm, accel_dps2?}`, or a \
+     slider's, `{speed_mps, max_force_n, accel_mps2?}`: driven toward a target by input, as a \
+     slewing ring or a hydraulic cylinder is, at its speed (degrees per second up to 2700, \
+     metres per second up to 50) and with at most its torque or force (up to 1e9 \
+     newton-metres, 1e8 newtons). Its speed ramps at the acceleration (degrees, metres per \
+     second squared, above 0 and up to 162000, 3000), up and down alike, so nothing on what \
+     it drives is started or stopped in a tick; left out, it reaches its speed in half a \
+     second. It holds its target under less and stalls under more. Driven by `sim.input` naming what it \
      hangs from, or by a seat's `controls` (design/physics.md, *Actuators*). Not with \
      `motor`: a hinge has one drive. Left out, none.";
 
 /// The notation of an actuator as `joint.inspect`, `vehicle.inspect` and `sim.state` read it \
 /// back (`crate::actuator_cmds::actuator_json`).
 pub(crate) const ACTUATOR_READ_DOC: &str = "{kind, position_deg, target_deg, speed_dps, \
-     max_torque_nm, torque_nm, stalled} for a hinge, {kind, position_m, target_m, speed_mps, \
-     max_force_n, force_n, stalled} for a slider";
+     accel_dps2, max_torque_nm, torque_nm, axis, stalled} for a hinge, {kind, position_m, target_m, \
+     speed_mps, accel_mps2, max_force_n, force_n, axis, stalled} for a slider";
 
 /// The actuator of a joint as the answers show it: `null` without one.
 fn actuator_document_json(joint: &Joint) -> Value {
     match joint.actuator() {
         None => Value::Null,
-        Some(gamecraft_world::joint::Actuator::Rotary(actuator)) => json!({
-            "speed_dps": actuator.speed_dps,
-            "max_torque_nm": actuator.max_torque_nm,
-        }),
-        Some(gamecraft_world::joint::Actuator::Linear(actuator)) => json!({
-            "speed_mps": actuator.speed_mps,
-            "max_force_n": actuator.max_force_n,
-        }),
+        // The acceleration is written only when the joint gives one (as the document is).
+        Some(gamecraft_world::joint::Actuator::Rotary(actuator)) => with_accel(
+            json!({
+                "speed_dps": actuator.speed_dps,
+                "max_torque_nm": actuator.max_torque_nm,
+            }),
+            "accel_dps2",
+            actuator.accel_dps2,
+        ),
+        Some(gamecraft_world::joint::Actuator::Linear(actuator)) => with_accel(
+            json!({
+                "speed_mps": actuator.speed_mps,
+                "max_force_n": actuator.max_force_n,
+            }),
+            "accel_mps2",
+            actuator.accel_mps2,
+        ),
     }
 }
 
-/// A joint's component as the answers show it: every field, `null` for what it does not have.
+/// An actuator's object with its acceleration when it has one.
+fn with_accel(mut actuator: Value, field: &str, accel: Option<f64>) -> Value {
+    if let (Some(accel), Some(object)) = (accel, actuator.as_object_mut()) {
+        object.insert(field.to_owned(), json!(accel));
+    }
+    actuator
+}
+
+/// A joint's component as the answers show it: every field, `null` for what it does not
+/// have; the actuator's own acceleration only when the joint gives one.
 fn joint_json(joint: &Joint) -> Value {
     let (mut axis, mut limits_deg, mut limits_m, mut motor, mut cone_deg, mut min_m, mut max_m) = (
         Value::Null,
@@ -148,16 +169,16 @@ fn motor_json(motor: &JointMotor) -> Value {
     json!({"target_dps": motor.target_dps, "max_torque_nm": motor.max_torque_nm})
 }
 
-/// The actuator an object gives: `{speed_dps, max_torque_nm}` of a hinge (`rotary`) or
-/// `{speed_mps, max_force_n}` of a slider.
+/// The actuator an object gives: `{speed_dps, max_torque_nm, accel_dps2?}` of a hinge
+/// (`rotary`) or `{speed_mps, max_force_n, accel_mps2?}` of a slider.
 fn actuator_of(
     value: &Value,
     rotary: bool,
 ) -> Result<gamecraft_world::joint::Actuator, CommandError> {
     let shape = if rotary {
-        "{speed_dps, max_torque_nm}"
+        "{speed_dps, max_torque_nm, accel_dps2?}"
     } else {
-        "{speed_mps, max_force_n}"
+        "{speed_mps, max_force_n, accel_mps2?}"
     };
     let Some(object) = value.as_object() else {
         return Err(bad(format!(
@@ -178,11 +199,18 @@ fn actuator_of(
             })
     };
     for field in object.keys() {
-        let known = ["speed_dps", "max_torque_nm", "speed_mps", "max_force_n"];
+        let known = [
+            "speed_dps",
+            "max_torque_nm",
+            "accel_dps2",
+            "speed_mps",
+            "max_force_n",
+            "accel_mps2",
+        ];
         let mine = if rotary {
-            ["speed_dps", "max_torque_nm"]
+            ["speed_dps", "max_torque_nm", "accel_dps2"]
         } else {
-            ["speed_mps", "max_force_n"]
+            ["speed_mps", "max_force_n", "accel_mps2"]
         };
         if known.contains(&field.as_str()) && !mine.contains(&field.as_str()) {
             return Err(bad(format!(
@@ -191,15 +219,25 @@ fn actuator_of(
             )));
         }
     }
+    // The acceleration is optional: given, it must be a finite number like the rest; left
+    // out, the actuator reaches its speed in half a second. Its range is the world's check.
+    let optional_number = |field: &str| -> Result<Option<f64>, CommandError> {
+        match object.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => number(field).map(Some),
+        }
+    };
     if rotary {
         Ok(gamecraft_world::joint::Actuator::Rotary(RotaryActuator {
             speed_dps: number("speed_dps")?,
             max_torque_nm: number("max_torque_nm")?,
+            accel_dps2: optional_number("accel_dps2")?,
         }))
     } else {
         Ok(gamecraft_world::joint::Actuator::Linear(LinearActuator {
             speed_mps: number("speed_mps")?,
             max_force_n: number("max_force_n")?,
+            accel_mps2: optional_number("accel_mps2")?,
         }))
     }
 }
@@ -364,8 +402,8 @@ fn kind_of(p: &Params<'_>, was: Option<&Joint>) -> Result<JointKind, CommandErro
                 Some(Some(gamecraft_world::joint::Actuator::Rotary(actuator))) => Some(actuator),
                 Some(Some(gamecraft_world::joint::Actuator::Linear(_))) => {
                     return Err(bad(
-                        "`actuator` of a hinge is {speed_dps, max_torque_nm}; {speed_mps, \
-                         max_force_n} is a slider's (kind \"prismatic\")",
+                        "`actuator` of a hinge is {speed_dps, max_torque_nm, accel_dps2?}; \
+                         {speed_mps, max_force_n, accel_mps2?} is a slider's (kind \"prismatic\")",
                     ));
                 }
                 Some(None) => None,
@@ -401,8 +439,8 @@ fn kind_of(p: &Params<'_>, was: Option<&Joint>) -> Result<JointKind, CommandErro
                 Some(Some(gamecraft_world::joint::Actuator::Linear(actuator))) => Some(actuator),
                 Some(Some(gamecraft_world::joint::Actuator::Rotary(_))) => {
                     return Err(bad(
-                        "`actuator` of a slider is {speed_mps, max_force_n}; {speed_dps, \
-                         max_torque_nm} is a hinge's (kind \"revolute\")",
+                        "`actuator` of a slider is {speed_mps, max_force_n, accel_mps2?}; \
+                         {speed_dps, max_torque_nm, accel_dps2?} is a hinge's (kind \"revolute\")",
                     ));
                 }
                 Some(None) => None,

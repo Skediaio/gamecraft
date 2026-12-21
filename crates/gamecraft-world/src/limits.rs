@@ -988,6 +988,16 @@ pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
 pub const JOINT_ACTUATOR_SPEED_MAX_MPS: f64 = 50.0;
 /// Most force an actuator of a slider applies, newtons: the most a vehicle's engine gives.
 pub const JOINT_ACTUATOR_FORCE_MAX_N: f64 = 1.0e8;
+/// Within how many seconds an actuator that is given no acceleration of its own comes up to
+/// its speed: its acceleration is then twice its speed, in degrees (metres) per second
+/// squared. The speed asked of it changes by that much each tick, up and down alike, so
+/// nothing it drives is started or stopped in a tick (2026-12-21, `docs/decisions.md`).
+pub const ACTUATOR_RAMP_S: f64 = 0.5;
+/// Most acceleration of a hinge's actuator, degrees per second squared: its top speed in one
+/// tick of the simulation (a sixtieth of a second), which is no ramp at all.
+pub const JOINT_ACTUATOR_ACCEL_MAX_DPS2: f64 = 60.0 * JOINT_MOTOR_SPEED_MAX_DPS;
+/// Most acceleration of a slider's actuator, metres per second squared: as the hinge's.
+pub const JOINT_ACTUATOR_ACCEL_MAX_MPS2: f64 = 60.0 * JOINT_ACTUATOR_SPEED_MAX_MPS;
 /// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
 pub const SEAT_CONTROLS_MAX: usize = 16;
 /// Most joints an actuator's chain of holders may count, from the actuator up to the body it

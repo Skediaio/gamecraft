@@ -221,6 +221,90 @@ fn an_actuator_is_refused_with_a_motor_with_the_other_kinds_shape_and_out_of_ran
 }
 
 #[test]
+fn an_actuator_s_acceleration_is_data_with_it_and_is_checked_by_name() {
+    let mut s = playing();
+    // Left out, the actuator ramps to its speed in half a second, and the read-backs say
+    // the acceleration that is used: 30 degrees a second over half a second.
+    let read = s.run("joint.inspect", &json!({"entity": "Boom"})).unwrap();
+    assert_eq!(read["actuator"]["speed_dps"], json!(30.0));
+    assert_eq!(read["actuator"]["accel_dps2"], json!(60.0));
+    // Given, it is data of the joint: written when it is set, and read back everywhere.
+    s.run(
+        "joint.set",
+        &json!({"entity": "Boom", "actuator": {"speed_dps": 30, "max_torque_nm": 12_000, "accel_dps2": 20}}),
+    )
+    .unwrap();
+    assert_eq!(
+        joint(&mut s, "Boom")["actuator"],
+        json!({"speed_dps": 30.0, "max_torque_nm": 12_000.0, "accel_dps2": 20.0})
+    );
+    let read = s.run("joint.inspect", &json!({"entity": "Boom"})).unwrap();
+    assert_eq!(read["actuator"]["accel_dps2"], json!(20.0));
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let boom = state["actuators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["entity"] == json!(id(&mut s, "Boom")))
+        .unwrap();
+    assert_eq!(boom["accel_dps2"], json!(20.0));
+    assert!(!boom.get("accel_mps2").is_some(), "{boom}");
+    // A slider's is in metres per second squared: a metre a second over half a second.
+    s.run(
+        "entity.add",
+        &json!({"name": "Slide", "at": [8, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+            {"type": "body", "mass_kg": 50},
+            {"type": "joint", "kind": "prismatic", "axis": [0, 1, 0], "limits_m": [-0.5, 0.5],
+             "actuator": {"speed_mps": 1, "max_force_n": 2000, "accel_mps2": 0.5}}
+        ]}),
+    )
+    .unwrap();
+    let read = s.run("joint.inspect", &json!({"entity": "Slide"})).unwrap();
+    assert_eq!(read["actuator"]["accel_mps2"], json!(0.5));
+    assert!(!read["actuator"].get("accel_dps2").is_some(), "{read}");
+    s.run(
+        "joint.set",
+        &json!({"entity": "Slide", "actuator": {"speed_mps": 1, "max_force_n": 2000}}),
+    )
+    .unwrap();
+    let read = s.run("joint.inspect", &json!({"entity": "Slide"})).unwrap();
+    assert_eq!(read["actuator"]["accel_mps2"], json!(2.0));
+    // Out of range, not a number, or the other kind's: refused, naming the field.
+    refuse(
+        &mut s,
+        "joint.set",
+        json!({"entity": "Boom", "actuator": {"speed_dps": 30, "max_torque_nm": 12_000, "accel_dps2": 0}}),
+        &["actuator.accel_dps2", "above 0"],
+    );
+    refuse(
+        &mut s,
+        "joint.set",
+        json!({"entity": "Boom", "actuator": {"speed_dps": 30, "max_torque_nm": 12_000, "accel_dps2": 1.0e6}}),
+        &["actuator.accel_dps2", "162000"],
+    );
+    refuse(
+        &mut s,
+        "joint.set",
+        json!({"entity": "Boom", "actuator": {"speed_dps": 30, "max_torque_nm": 12_000, "accel_dps2": "quick"}}),
+        &["`actuator.accel_dps2`", "a finite number"],
+    );
+    refuse(
+        &mut s,
+        "joint.set",
+        json!({"entity": "Boom", "actuator": {"speed_dps": 30, "max_torque_nm": 12_000, "accel_mps2": 1}}),
+        &["`actuator.accel_mps2`", "the other kind's"],
+    );
+    refuse(
+        &mut s,
+        "joint.set",
+        json!({"entity": "Slide", "actuator": {"speed_mps": 1, "max_force_n": 2000, "accel_mps2": 4000}}),
+        &["actuator.accel_mps2", "at most 3000"],
+    );
+    assert_eq!(joint(&mut s, "Boom")["actuator"]["accel_dps2"], json!(20.0));
+}
+
+#[test]
 fn sim_input_drives_the_actuators_of_a_body_and_the_answers_read_them_back() {
     let mut s = playing();
     let (slew, boom) = (id(&mut s, "Slew"), id(&mut s, "Boom"));

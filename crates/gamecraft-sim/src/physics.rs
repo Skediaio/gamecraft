@@ -1392,8 +1392,12 @@ pub struct Drive {
 }
 
 /// How far an actuator's speed sags below what the simulation asks of it under its whole
-/// limit, radians per second: it reaches its commanded speed to within this under no load,
-/// and this much short of it under its full torque. Half a degree a second.
+/// limit, radians per second, by the spring's own numbers: it reaches its commanded speed to
+/// within this under no load, and this much short of it under its full torque. Half a degree
+/// a second. The solver's own step leaves the spring about eight times softer than that
+/// (measured 2026-12-21: a boom asking 6000 N·m to hold 4414 rests with 2.9 degrees a second
+/// asked, 4 under the whole limit), which is why the simulation keeps its own estimate of the
+/// droop (`actuators.rs`).
 pub const ACTUATOR_CREEP_RADPS: f64 = std::f64::consts::PI / 360.0;
 /// The same of a slider, metres per second: a millimetre a second.
 pub const ACTUATOR_CREEP_MPS: f64 = 0.001;

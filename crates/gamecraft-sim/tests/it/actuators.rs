@@ -122,6 +122,7 @@ fn boom_at(
                     actuator: limit_nm.map(|max_torque_nm| RotaryActuator {
                         speed_dps: 30.0,
                         max_torque_nm,
+                        accel_dps2: None,
                     }),
                 }),
                 other,
@@ -152,6 +153,7 @@ fn bucket(world: &mut World, boom: EntityId) -> EntityId {
                     actuator: Some(RotaryActuator {
                         speed_dps: 60.0,
                         max_torque_nm: 1500.0,
+                        accel_dps2: None,
                     }),
                 }),
                 boom,
@@ -220,20 +222,19 @@ fn an_actuator_holds_its_start_under_its_limit_and_raises_the_boom_at_its_speed(
         "carries {} N·m",
         held.load
     );
-    // To 40 degrees: 40 at 30 a second is 1.33 s, 80 ticks, and what the start and the
-    // arrival take on top. The boom's inertia about the hinge is m/12 (L^2 + t^2) + m (L/2)^2
-    // = 904 kg·m2; under the net 1586 N·m (6000 over the load of 4414) it reaches its speed
-    // in 0.3 s, covering 4.5 degrees of the way (18 ticks for 4.5 degrees where the straight
-    // run would take 9: 9 over); the last 3 degrees are run on the curve of
-    // `APPROACH_TICKS` (11 ticks where the straight run would take 6: 5 over). So it is
-    // within half a degree at about tick 94, and within a tenth of a degree a quarter of a
-    // second later; give or take the tick it lands on, the load that lets up as it rises,
-    // and the undercarriage rocking a little on the ground under the reaction.
+    // To 40 degrees: the actuator ramps its speed, by default to its 30 degrees a second in
+    // half a second (60 degrees a second squared: a degree a second a tick), so the start
+    // takes 30 ticks and covers 7.5 degrees; it slows down on `sqrt(2 * 0.8 * accel * way
+    // left)`, from 9.4 degrees out, which takes 0.625 s (37 ticks); the 23 degrees between
+    // are run at its speed (46 ticks). So it is at its target at about tick 114, and within
+    // half a degree eight ticks sooner; give or take the tick it lands on and the load that
+    // lets up as it rises. (Before the ramp the start took 18 ticks and the arrival 11: it
+    // was there at tick 94.)
     sim.set_actuator_targets(slew, BTreeMap::from([(boom, 40.0)]))
         .unwrap();
     assert_eq!(sim.actuator(boom).unwrap().target, 40.0);
-    let reached = run_until(&mut sim, 150, |sim| angle(sim, boom) >= 39.5).unwrap();
-    assert!((88..=100).contains(&reached), "reached at tick {reached}");
+    let reached = run_until(&mut sim, 180, |sim| angle(sim, boom) >= 39.5).unwrap();
+    assert!((98..=114).contains(&reached), "reached at tick {reached}");
     let settled = run_until(&mut sim, 20, |sim| angle(sim, boom) >= 39.9)
         .expect("it settles within a tenth of a degree");
     assert!(settled <= 18, "settled after {settled} more ticks");
@@ -287,12 +288,15 @@ fn an_actuator_stalls_under_a_load_above_its_limit() {
         revolute.actuator = Some(RotaryActuator {
             speed_dps: 30.0,
             max_torque_nm: 6000.0,
+            accel_dps2: None,
         });
     });
     sim.replace_world(next).unwrap();
     let reached =
-        run_until(&mut sim, 200, |sim| angle(sim, boom) >= 39.5).expect("it reaches its target");
-    assert!(reached >= 85, "from -43 degrees in {reached} ticks");
+        run_until(&mut sim, 320, |sim| angle(sim, boom) >= 39.5).expect("it reaches its target");
+    // 82.5 degrees of way: 30 ticks of ramp, 7.5 degrees of it, and 37 of slowing down on
+    // the last 9.4: about 180 (measured 182).
+    assert!(reached >= 170, "from -43 degrees in {reached} ticks");
     sim.step(30);
     let now = sim.actuator(boom).unwrap();
     assert!(!now.stalled, "{now:?}");
@@ -304,14 +308,15 @@ fn an_actuator_stalls_under_a_load_above_its_limit() {
 fn an_axis_moves_the_target_at_the_speed_and_is_let_go_where_it_stands() {
     let (mut sim, slew, boom) = settled(6000.0);
     // Half an axis for half a second: the target goes 7.5 degrees, and the boom follows it
-    // (a degree or two behind while it moves: the curve it comes in on).
+    // (ramping to the axis's 15 degrees a second in a quarter of a second, 1.9 degrees of
+    // the way, and a degree behind while it moves: the curve it comes in on).
     sim.set_actuator_axes(slew, BTreeMap::from([(boom, 0.5)]))
         .unwrap();
     sim.step(30);
     let now = sim.actuator(boom).unwrap();
     assert!((now.target - 7.5).abs() < 1e-9, "{now:?}");
     assert_eq!(now.axis, 0.5);
-    assert!(now.position > 4.0 && now.position < 7.5, "{now:?}");
+    assert!(now.position > 3.5 && now.position < 6.2, "{now:?}");
     // Let go: the target stays where it is and the boom comes to rest there.
     sim.set_actuator_axes(slew, BTreeMap::new()).unwrap();
     let let_go = sim.actuator(boom).unwrap().target;
@@ -371,7 +376,12 @@ fn a_chain_of_joints_hangs_from_the_body_at_its_top_which_alone_drives_it() {
         (a.target - 7.5).abs() < 1e-9 && (b.target + 30.0).abs() < 1e-9,
         "{a:?} {b:?}"
     );
-    assert!(b.position < -20.0, "the bucket curls: {b:?}");
+    // The bucket ramps to its 60 degrees a second over half a second too: 15 degrees of
+    // the way by then, a degree or so behind the target.
+    assert!(
+        b.position < -13.0 && b.position > -17.0,
+        "the bucket curls: {b:?}"
+    );
 }
 
 #[test]
@@ -562,6 +572,7 @@ fn a_seats_controls_drive_an_actuator_through_its_occupants_actions() {
                     actuator: Some(RotaryActuator {
                         speed_dps: 30.0,
                         max_torque_nm: 2500.0,
+                        accel_dps2: None,
                     }),
                 }),
                 car,
@@ -698,6 +709,7 @@ fn a_take_over_keeps_a_kept_actuator_and_forgets_one_that_goes() {
         revolute.actuator = Some(RotaryActuator {
             speed_dps: 30.0,
             max_torque_nm: 6000.0,
+            accel_dps2: None,
         });
     });
     sim.replace_world_whole(next).unwrap();
@@ -716,6 +728,7 @@ fn a_stalled_actuator_is_said_so_after_a_quarter_of_a_second_at_its_limit() {
         revolute.actuator = Some(RotaryActuator {
             speed_dps: 30.0,
             max_torque_nm: 3000.0,
+            accel_dps2: None,
         });
     });
     sim.replace_world(next).unwrap();
@@ -742,10 +755,12 @@ fn a_stalled_actuator_is_said_so_after_a_quarter_of_a_second_at_its_limit() {
 
 #[test]
 fn an_actuator_coming_up_to_speed_at_its_limit_is_not_stalled() {
-    // The boom with 5500 N·m under its 4414 N·m: ordered up, it pushes at its limit for
-    // a quarter of a second while it gains way. It comes closer to its target all that
-    // time, so it is not stalled: a heavy swing coming up to speed is no stall.
-    let (mut sim, slew, boom) = settled(5500.0);
+    // The boom with 5000 N·m under its 4414 N·m: ordered up, the 586 N·m over the load
+    // give its 904 kg·m2 half a radian per second squared, under the 1.05 the ramp asks, so
+    // it pushes at its limit for the second it takes to come up to speed while it gains way.
+    // It comes closer to its target all that time, so it is not stalled: a heavy swing
+    // coming up to speed is no stall.
+    let (mut sim, slew, boom) = settled(5000.0);
     sim.set_actuator_targets(slew, BTreeMap::from([(boom, 40.0)]))
         .unwrap();
     let mut stalled_on = None;
@@ -753,7 +768,7 @@ fn an_actuator_coming_up_to_speed_at_its_limit_is_not_stalled() {
     for tick in 1..=200 {
         sim.step(1);
         let now = sim.actuator(boom).unwrap();
-        if now.load >= 5490.0 {
+        if now.load >= 4990.0 {
             at_limit += 1;
         }
         if stalled_on.is_none() && now.stalled {
@@ -791,6 +806,7 @@ fn upper(world: &mut World, slew: EntityId, limit_nm: f64) -> EntityId {
                     actuator: Some(RotaryActuator {
                         speed_dps: 30.0,
                         max_torque_nm: limit_nm,
+                        accel_dps2: None,
                     }),
                 }),
                 slew,
@@ -848,4 +864,126 @@ fn a_weak_slewing_ring_stops_at_its_target_without_swinging_past() {
     assert!((ring(&sim) - 60.0).abs() < 0.1, "{}", ring(&sim));
     assert!(!sim.actuator(upper).unwrap().stalled);
     let _ = boom;
+}
+
+/// The scene with a boom of 6000 N·m whose actuator ramps at `accel_dps2`, settled for 30
+/// ticks, and the ids.
+fn settled_ramping(accel_dps2: f64) -> (Sim, EntityId, EntityId) {
+    let mut world = common::flat_world(GROUND);
+    let slew = slew(&mut world);
+    let boom = box_body(
+        &mut world,
+        "Boom",
+        BOOM_SIZE,
+        BOOM_AT,
+        BOOM_KG,
+        vec![Component::Joint(Joint {
+            anchor: [-1.5, 0.15, 0.0],
+            other_anchor: Some([0.0, 2.15, 0.0]),
+            ..Joint::to_entity(
+                JointKind::Revolute(Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    limits_deg: Some([-80.0, 60.0]),
+                    motor: None,
+                    actuator: Some(RotaryActuator {
+                        speed_dps: 30.0,
+                        max_torque_nm: 6000.0,
+                        accel_dps2: Some(accel_dps2),
+                    }),
+                }),
+                slew,
+            )
+        })],
+    );
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    (sim, slew, boom)
+}
+
+/// Orders the boom to the top of its range and returns how far it got in each of the first
+/// `ticks` ticks after, degrees.
+fn way_per_tick(sim: &mut Sim, slew: EntityId, boom: EntityId, ticks: u32) -> Vec<f64> {
+    sim.set_actuator_targets(slew, BTreeMap::from([(boom, 60.0)]))
+        .unwrap();
+    let mut was = angle(sim, boom);
+    let mut way = Vec::new();
+    for _ in 0..ticks {
+        sim.step(1);
+        let now = angle(sim, boom);
+        way.push(now - was);
+        was = now;
+    }
+    way
+}
+
+#[test]
+fn an_actuator_comes_up_to_its_speed_over_half_a_second() {
+    // Left to itself the actuator ramps to its speed in half a second: the speed asked
+    // changes by a degree a second each tick, so in its tenth tick it goes 10 degrees a
+    // second (a sixth of a degree), in its fifteenth 15 (a quarter), and in its thirtieth it
+    // has just got to 30; by then it has covered 7.5 degrees, where a start at full speed
+    // covers 15. A load lying on what it drives is then shoved with a third as much.
+    let (mut sim, slew, boom) = settled_ramping(60.0);
+    assert_eq!(sim.actuator(boom).unwrap().accel, 60.0);
+    let way = way_per_tick(&mut sim, slew, boom, 60);
+    let per_second = |tick: usize| way[tick - 1] * 60.0;
+    for (tick, speed) in [(5, 5.0), (10, 10.0), (15, 15.0), (29, 29.0)] {
+        let got = per_second(tick);
+        assert!(
+            (got - speed).abs() <= 1.5,
+            "tick {tick}: {got} degrees a second, not {speed}"
+        );
+    }
+    // The default, for one that gives no acceleration: the same ramp.
+    let (mut other, other_slew, other_boom) = settled(6000.0);
+    assert_eq!(other.actuator(other_boom).unwrap().accel, 60.0);
+    let other_way = way_per_tick(&mut other, other_slew, other_boom, 30);
+    for (a, b) in way.iter().zip(&other_way) {
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+    }
+    let gone: f64 = way[..30].iter().sum();
+    assert!((gone - 7.5).abs() < 0.5, "{gone} degrees in half a second");
+    // At its speed from then on: half a degree a tick.
+    for tick in [40, 50, 60] {
+        assert!(
+            (per_second(tick) - 30.0).abs() <= 1.0,
+            "tick {tick}: {}",
+            per_second(tick)
+        );
+    }
+    assert!(!sim.actuator(boom).unwrap().stalled);
+}
+
+#[test]
+fn an_actuator_with_an_acceleration_of_its_own_ramps_at_it() {
+    // 80 degrees a second squared, under the 100 that the 1586 N·m over its load give the
+    // boom's 904 kg·m2, so the ramp is the limit and not the torque: at its speed in
+    // 0.375 s, 22 and a half ticks, 5.6 degrees of the way; by tick 30, 9.4 degrees. And
+    // 6: five seconds to its speed, so at tick 30 it goes 3 degrees a second, after 0.75
+    // degrees. (Asked for 600, the boom still went at its torque's 100: the acceleration
+    // asked is a ceiling, and the motor gives what it has.)
+    let (mut sim, slew, boom) = settled_ramping(80.0);
+    assert_eq!(sim.actuator(boom).unwrap().accel, 80.0);
+    let way = way_per_tick(&mut sim, slew, boom, 30);
+    for (tick, speed) in [(1, 1.33), (10, 13.33), (22, 29.33), (30, 30.0)] {
+        let got = way[tick - 1] * 60.0;
+        assert!(
+            (got - speed).abs() <= 1.0,
+            "tick {tick}: {got} degrees a second, not {speed}"
+        );
+    }
+    let gone: f64 = way.iter().sum();
+    assert!((gone - 9.4).abs() < 0.6, "{gone} degrees in half a second");
+    let (mut slow, slow_slew, slow_boom) = settled_ramping(6.0);
+    let way = way_per_tick(&mut slow, slow_slew, slow_boom, 30);
+    assert!(
+        (way[29] * 60.0 - 3.0).abs() <= 0.4,
+        "tick 30: {}",
+        way[29] * 60.0
+    );
+    let gone: f64 = way.iter().sum();
+    assert!(
+        (gone - 0.75).abs() < 0.15,
+        "{gone} degrees in half a second"
+    );
 }

@@ -15,9 +15,9 @@ use crate::WorldError;
 use crate::entity::EntityId;
 use crate::error::Ctx;
 use crate::limits::{
-    JOINT_ACTUATOR_FORCE_MAX_N, JOINT_ACTUATOR_SPEED_MAX_MPS, JOINT_AXIS_UNIT_ERROR,
-    JOINT_CONE_MAX_DEG, JOINT_LIMIT_MAX_DEG, JOINT_MOTOR_SPEED_MAX_DPS, JOINT_MOTOR_TORQUE_MAX_NM,
-    MAX_COORDINATE_M,
+    JOINT_ACTUATOR_ACCEL_MAX_DPS2, JOINT_ACTUATOR_ACCEL_MAX_MPS2, JOINT_ACTUATOR_FORCE_MAX_N,
+    JOINT_ACTUATOR_SPEED_MAX_MPS, JOINT_AXIS_UNIT_ERROR, JOINT_CONE_MAX_DEG, JOINT_LIMIT_MAX_DEG,
+    JOINT_MOTOR_SPEED_MAX_DPS, JOINT_MOTOR_TORQUE_MAX_NM, MAX_COORDINATE_M,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -66,6 +66,20 @@ pub struct RotaryActuator {
     /// [`JOINT_MOTOR_TORQUE_MAX_NM`]. It holds its target under less, and yields under more
     /// (it is then stalled).
     pub max_torque_nm: f64,
+    /// How fast its speed may change, degrees per second squared: above 0 and at most
+    /// [`JOINT_ACTUATOR_ACCEL_MAX_DPS2`]. The speed asked of it ramps at this, up and down
+    /// alike. Left out: it comes up to its speed in [`crate::limits::ACTUATOR_RAMP_S`]
+    /// ([`RotaryActuator::accel`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_dps2: Option<f64>,
+}
+
+impl RotaryActuator {
+    /// The acceleration it ramps at: its own, or twice its speed when it was given none.
+    pub fn accel(&self) -> f64 {
+        self.accel_dps2
+            .unwrap_or_else(|| self.speed_dps / crate::limits::ACTUATOR_RAMP_S)
+    }
 }
 
 /// The actuator of a slider, as a hydraulic cylinder is: driven toward a target offset by
@@ -79,6 +93,20 @@ pub struct LinearActuator {
     /// The most force it applies, newtons: above 0 and at most
     /// [`JOINT_ACTUATOR_FORCE_MAX_N`]. It holds its target under less, and yields under more.
     pub max_force_n: f64,
+    /// How fast its speed may change, metres per second squared: above 0 and at most
+    /// [`JOINT_ACTUATOR_ACCEL_MAX_MPS2`]. The speed asked of it ramps at this, up and down
+    /// alike. Left out: it comes up to its speed in [`crate::limits::ACTUATOR_RAMP_S`]
+    /// ([`LinearActuator::accel`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_mps2: Option<f64>,
+}
+
+impl LinearActuator {
+    /// The acceleration it ramps at: its own, or twice its speed when it was given none.
+    pub fn accel(&self) -> f64 {
+        self.accel_mps2
+            .unwrap_or_else(|| self.speed_mps / crate::limits::ACTUATOR_RAMP_S)
+    }
 }
 
 /// An actuator of either kind, as [`Joint::actuator`] gives a joint's.
@@ -106,6 +134,15 @@ impl Actuator {
         match self {
             Actuator::Rotary(actuator) => actuator.max_torque_nm,
             Actuator::Linear(actuator) => actuator.max_force_n,
+        }
+    }
+
+    /// How fast its speed may change: degrees per second squared of a hinge, metres per
+    /// second squared of a slider.
+    pub fn accel(&self) -> f64 {
+        match self {
+            Actuator::Rotary(actuator) => actuator.accel(),
+            Actuator::Linear(actuator) => actuator.accel(),
         }
     }
 
@@ -370,10 +407,16 @@ impl Joint {
                 if let (Some(motor), Some(actuator)) = (motor, actuator) {
                     return Err(ctx.invalid(
                         "joint.actuator",
-                        format!(
-                            "{{\"speed_dps\": {}, \"max_torque_nm\": {}}}",
-                            actuator.speed_dps, actuator.max_torque_nm
-                        ),
+                        match actuator.accel_dps2 {
+                            Some(accel) => format!(
+                                "{{\"speed_dps\": {}, \"max_torque_nm\": {}, \"accel_dps2\": {}}}",
+                                actuator.speed_dps, actuator.max_torque_nm, accel
+                            ),
+                            None => format!(
+                                "{{\"speed_dps\": {}, \"max_torque_nm\": {}}}",
+                                actuator.speed_dps, actuator.max_torque_nm
+                            ),
+                        },
                         format!(
                             "this hinge has a `motor` ({} degrees per second, at most {} \
                              newton-metres), and a hinge has one drive: leave `actuator` out, or \
@@ -408,6 +451,23 @@ impl Joint {
                             actuator.max_torque_nm,
                             format!("it must be at most {JOINT_MOTOR_TORQUE_MAX_NM} newton-metres"),
                         ));
+                    }
+                    if let Some(accel) = actuator.accel_dps2 {
+                        ctx.positive(
+                            "joint.actuator.accel_dps2",
+                            accel,
+                            " degrees per second squared",
+                        )?;
+                        if accel > JOINT_ACTUATOR_ACCEL_MAX_DPS2 {
+                            return Err(ctx.invalid(
+                                "joint.actuator.accel_dps2",
+                                accel,
+                                format!(
+                                    "it must be at most {JOINT_ACTUATOR_ACCEL_MAX_DPS2} degrees per \
+                                     second squared"
+                                ),
+                            ));
+                        }
                     }
                 }
                 Ok(())
@@ -447,6 +507,23 @@ impl Joint {
                             actuator.max_force_n,
                             format!("it must be at most {JOINT_ACTUATOR_FORCE_MAX_N} newtons"),
                         ));
+                    }
+                    if let Some(accel) = actuator.accel_mps2 {
+                        ctx.positive(
+                            "joint.actuator.accel_mps2",
+                            accel,
+                            " metres per second squared",
+                        )?;
+                        if accel > JOINT_ACTUATOR_ACCEL_MAX_MPS2 {
+                            return Err(ctx.invalid(
+                                "joint.actuator.accel_mps2",
+                                accel,
+                                format!(
+                                    "it must be at most {JOINT_ACTUATOR_ACCEL_MAX_MPS2} metres per \
+                                     second squared"
+                                ),
+                            ));
+                        }
                     }
                 }
                 Ok(())

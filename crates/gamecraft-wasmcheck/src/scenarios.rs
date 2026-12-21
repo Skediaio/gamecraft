@@ -13342,6 +13342,7 @@ fn hydraulic_hinge(
                 actuator: Some(RotaryActuator {
                     speed_dps,
                     max_torque_nm,
+                    accel_dps2: None,
                 }),
             }),
             other,
@@ -13374,6 +13375,7 @@ fn hydraulic_ring(
                 actuator: Some(RotaryActuator {
                     speed_dps,
                     max_torque_nm,
+                    accel_dps2: None,
                 }),
             }),
             other,
@@ -13385,16 +13387,19 @@ fn hydraulic_ring(
 /// machines as data on flat ground, each a heavy body with jointed parts driven by
 /// actuators through `sim.input`, and a crane that cannot lift its own jib.
 ///
-/// - An excavator: an upper of 1200 kg on a slewing ring (15 degrees a second, 4000 N·m)
+/// - An excavator: an upper of 1200 kg on a slewing ring (15 degrees a second, 5000 N·m)
 ///   on a 4 t undercarriage, a boom of 300 kg hinged to the upper (30 degrees a second,
-///   12 000 N·m) and a bucket of 100 kg hinged to the boom's end (1500 N·m) with a crate of
-///   50 kg on it. In two stages, each keeping the crate on a level bucket: the ring turns
-///   30 degrees with the arm still, then the boom rises to 30 while the bucket goes to -30.
-///   All three end within half a degree of their targets, none stalls, the crate stands a
-///   radius of the ring's axis away, 1.5 m up, where the swing put it, `body.assembly` of
-///   the undercarriage carries it, and nothing drifts in the two seconds after. (A stick
-///   between the boom and the bucket was tried: hinged to a joint of its own, the bucket
-///   swung 14 degrees under the boom's stop and the crate left it.)
+///   30 000 N·m), a stick of 150 kg hinged to the boom's end (8000 N·m) and a bucket of
+///   100 kg hinged to the stick's end (2000 N·m) with a crate of 50 kg on it. Each pin sits
+///   5 cm inside the end of the part it hangs from, as a pin sits in its lugs: the boxes
+///   meet in every pose. In three stages, each keeping the crate on a level bucket (the
+///   actuators ramp their speed, half a second to it, so two ordered together move alike):
+///   the ring turns 30 degrees with the arm still, the boom rises to 30 while the bucket
+///   goes to -30, and the stick comes in to 30 while the bucket goes to -60. All four end
+///   within half a degree of their targets, none stalls, the bucket tilts at most three
+///   degrees on the way, the crate stands 4.1 m from the ring's axis, 3 m up,
+///   where the swing and the lift put it, `body.assembly` of the undercarriage carries it,
+///   and nothing drifts in the two seconds after.
 /// - A dumper: a bed of 200 kg hinged to the rear of a 3 t chassis (8000 N·m at 20 degrees a
 ///   second) with a crate of 50 kg on it. The bed rises to 20 degrees and the crate stays
 ///   (`tan 20 = 0.36` under the friction of 0.5 the bodies' defaults give the pair); it rises
@@ -13428,8 +13433,11 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
         ..Terrain::default()
     });
     // The excavator, at the origin: the undercarriage on the ground, the upper on a ring on
-    // its top centre, the boom hinged to the upper at [0.4, 1.95] and the bucket to the
-    // boom's end. `slew` is the body the three are driven by: the top of the chain.
+    // its top centre, the boom hinged to the upper at [0.4, 1.95], the stick to the boom's
+    // end and the bucket to the stick's end. A part's pin is 5 cm inside the end of the part
+    // it hangs from (the boxes meet in every pose), on its axis; the bucket hangs from its
+    // top left corner, under the stick's. `slew` is the body the four are driven by: the
+    // top of the chain.
     let slew = machine_part(
         &mut world,
         "Undercarriage",
@@ -13450,7 +13458,7 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
             [0.0, 0.8, 0.0],
             [-180.0, 180.0],
             15.0,
-            4000.0,
+            5000.0,
         )],
     )?;
     let boom = machine_part(
@@ -13465,27 +13473,46 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
             [0.4, 1.15, 0.0],
             [-80.0, 60.0],
             30.0,
-            12_000.0,
+            30_000.0,
         )],
     )?;
+    // The stick continues the boom in a straight line: 1.5 m from [3.4, 1.8], its pin at
+    // its rear end's middle, which is 5 cm inside the boom's end.
+    let stick = machine_part(
+        &mut world,
+        "Stick",
+        [1.5, 0.3, 0.3],
+        [4.15, 1.8, 0.0],
+        150.0,
+        vec![hydraulic_hinge(
+            boom,
+            [-0.75, 0.15, 0.0],
+            [1.45, 0.15, 0.0],
+            [-150.0, 45.0],
+            30.0,
+            8000.0,
+        )],
+    )?;
+    // The bucket hangs below the stick's end: its top left corner on the pin, 5 cm inside
+    // the stick's end, so its top is level with the stick's axis and the crate on it stands
+    // beside the stick's end face, 10 cm clear of it. (An entity's position is the middle of
+    // its box's bottom face: the bucket's base is at [5.25, 1.15].)
     let bucket = machine_part(
         &mut world,
         "Bucket",
         [0.8, 0.8, 0.8],
-        [3.8, 1.55, 0.0],
+        [5.25, 1.15, 0.0],
         100.0,
-        // Pinned at its bottom left corner, 0.4 m under the boom's end, as a bucket hangs
-        // below the arm it is hinged to.
         vec![hydraulic_hinge(
-            boom,
-            [-0.4, 0.0, 0.0],
-            [1.5, -0.25, 0.0],
-            [-120.0, 90.0],
+            stick,
+            [-0.4, 0.8, 0.0],
+            [0.7, 0.15, 0.0],
+            [-150.0, 90.0],
             30.0,
-            1500.0,
+            2000.0,
         )],
     )?;
-    let lifted = load_crate(&mut world, "LiftedCrate", [3.8, 2.35, 0.0])?;
+    let lifted = load_crate(&mut world, "LiftedCrate", [5.25, 1.95, 0.0])?;
     // The dumper, at x = 10: the bed hinged at its rear end to the top of the chassis.
     let dumper = machine_part(
         &mut world,
@@ -13653,13 +13680,30 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
         .map(|_| ())
     };
     play.step(30)?;
-    // The excavator in two stages, each keeping the crate on a level bucket: the ring turns
-    // 30 degrees with the arm still; the boom rises to 30 while the bucket goes to -30.
+    // The excavator in three stages, each keeping the crate on a level bucket: the ring turns
+    // 30 degrees with the arm still; the boom rises to 30 while the bucket goes to -30; the
+    // stick comes in to 30 while the bucket goes to -60. Through it all the bucket's tilt in
+    // the world is the sum of the arm's three joint angles, read every tick: what a load on
+    // it feels.
+    let arm = [boom, stick, bucket];
+    let mut tilt_max = 0.0f64;
+    let watch = |play: &mut Play, ticks: u32| -> Result<f64, String> {
+        let mut widest = 0.0f64;
+        for _ in 0..ticks {
+            play.step(1)?;
+            let mut tilt = 0.0;
+            for part in arm {
+                tilt += number(&actuator(play, part)?, "position_deg")?;
+            }
+            widest = widest.max(tilt.abs());
+        }
+        Ok(widest)
+    };
     ordered(&mut play, slew, json!({upper.to_string(): 30}))?;
     play.mark("excavator ordered")?;
-    // 30 degrees at 15 a second is two seconds; with the arm's load the ring takes some
-    // three tenths of a second to come up to speed and as long to stop.
-    play.step(240)?;
+    // 30 degrees at 15 a second is two seconds; with the arm's load the ring ramps to its
+    // speed in half a second and slows down over the last five degrees.
+    tilt_max = tilt_max.max(watch(&mut play, 240)?);
     close(
         number(&actuator(&mut play, upper)?, "position_deg")?,
         30.0,
@@ -13676,38 +13720,51 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
         json!({boom.to_string(): 30, bucket.to_string(): -30}),
     )?;
     play.mark("boom ordered")?;
-    play.step(180)?;
-    let parts = [upper, boom, bucket];
-    let wants = [30.0, 30.0, -30.0];
+    tilt_max = tilt_max.max(watch(&mut play, 180)?);
+    play.mark("boom raised")?;
+    ordered(
+        &mut play,
+        slew,
+        json!({stick.to_string(): 30, bucket.to_string(): -60}),
+    )?;
+    play.mark("stick ordered")?;
+    tilt_max = tilt_max.max(watch(&mut play, 150)?);
+    let wants = [30.0, 30.0, 30.0, -60.0];
     let mut read = Vec::new();
-    for part in parts {
+    for part in [upper, boom, stick, bucket] {
         read.push(actuator(&mut play, part)?);
     }
-    for ((a, want), what) in read
-        .iter()
-        .zip(wants)
-        .zip(["the ring", "the boom", "the bucket"])
+    for ((a, want), what) in
+        read.iter()
+            .zip(wants)
+            .zip(["the ring", "the boom", "the stick", "the bucket"])
     {
         close(number(a, "position_deg")?, want, 0.5, what)?;
         if stalled(a)? {
             return Err(format!("{what} of the excavator stalled: {a}"));
         }
     }
+    // With the ramp the bucket stays level: the tilt is the difference of two actuators
+    // moving alike, and it never reaches three degrees.
+    if tilt_max > 3.0 {
+        return Err(format!("the bucket tilted {tilt_max} degrees on the way"));
+    }
     let whole = assembly(&mut play, slew)?;
-    let parts_of = [slew.0, upper.0, boom.0, bucket.0];
+    let parts_of = [slew.0, upper.0, boom.0, stick.0, bucket.0];
     if ids(&whole, "parts") != parts_of || ids(&whole, "carried") != [lifted.0] {
         return Err(format!("the excavator's assembly is {whole}"));
     }
     close(
         number(&whole, "mass_kg")?,
-        5650.0,
+        5800.0,
         5.0,
         "the excavator's mass",
     )?;
-    // The crate, on the bucket's top, ends with its centre 3.4 m from the ring's axis and
-    // 4.1 m up (the boom's end at [3.0, 3.45], the bucket's pin 0.4 m under the boom's
-    // axis, the bucket and half the crate above that: 1.5 m over where it started); turned
-    // 30 degrees round the axis it is at [3.4 cos 30, 4.1, -3.4 sin 30].
+    // The crate ends with its centre 4.1 m from the ring's axis and 4.97 m up: the stick's
+    // pin 2.95 m along the boom, turned 30 degrees, to [2.95, 3.43]; the bucket's pin 1.5 m
+    // along the stick, turned 60 degrees in the world, to [3.70, 4.72]; the crate 0.4 m
+    // beside the pin and a quarter over the bucket's top, which is level with it. Turned 30
+    // degrees round the ring's axis it is at [4.1 cos 30, 4.97, -4.1 sin 30].
     let swung = run(&mut play.session, "entity.get", &json!({"id": lifted}))?;
     let at = swung
         .get("position")
@@ -13715,7 +13772,7 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
         .ok_or_else(|| format!("no position: {swung}"))?;
     let place: Vec<f64> = at.iter().filter_map(Value::as_f64).collect();
     let angle = 30.0_f64.to_radians();
-    let expected = [3.4 * angle.pcos(), 4.1, -3.4 * angle.psin()];
+    let expected = [4.1 * angle.pcos(), 4.97, -4.1 * angle.psin()];
     for (got, want) in place.iter().zip(expected) {
         if (got - want).abs() > 0.3 {
             return Err(format!("the crate is at {place:?}, not near {expected:?}"));
@@ -13723,7 +13780,7 @@ pub fn hydraulics(hashes: &mut Hashes) -> Result<(), String> {
     }
     play.mark("excavator raised")?;
     play.step(120)?;
-    for (part, want) in parts.into_iter().zip(wants) {
+    for (part, want) in [upper, boom, stick, bucket].into_iter().zip(wants) {
         let a = actuator(&mut play, part)?;
         close(
             number(&a, "position_deg")?,

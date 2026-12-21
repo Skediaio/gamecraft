@@ -62,9 +62,10 @@ use crate::spec::kind_of;
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 
 /// An actuator as the last step left it ([`gamecraft_sim::Sim::actuator`]):
-/// `{kind, position_deg, target_deg, speed_dps, max_torque_nm, torque_nm, axis, stalled}` for
-/// a hinge, `{kind, position_m, target_m, speed_mps, max_force_n, force_n, axis, stalled}` for
-/// a slider. `position` and `target` from the pose the joint was made at; `torque_nm`
+/// `{kind, position_deg, target_deg, speed_dps, accel_dps2, max_torque_nm, torque_nm, axis,
+/// stalled}` for a hinge, `{kind, position_m, target_m, speed_mps, accel_mps2, max_force_n,
+/// force_n, axis, stalled}` for a slider (`accel_dps2`, `accel_mps2`: how fast its speed
+/// ramps, its own or twice its speed). `position` and `target` from the pose the joint was made at; `torque_nm`
 /// (`force_n`) is how hard it pushed along its axis in the last substep, the way a positive
 /// speed turns or slides: what it carries when it holds still, its limit when it is stalled;
 /// `axis` is what the body it hangs from was last given with `sim.input`, -1 to 1 (what the
@@ -81,6 +82,7 @@ pub(crate) fn actuator_json(read: &ActuatorRead) -> Value {
             "position_deg": read.position,
             "target_deg": read.target,
             "speed_dps": read.speed,
+            "accel_dps2": read.accel,
             "max_torque_nm": read.limit,
             "torque_nm": read.load,
             "axis": axis,
@@ -93,6 +95,7 @@ pub(crate) fn actuator_json(read: &ActuatorRead) -> Value {
             "position_m": read.position,
             "target_m": read.target,
             "speed_mps": read.speed,
+            "accel_mps2": read.accel,
             "max_force_n": read.limit,
             "force_n": read.load,
             "axis": axis,

@@ -2103,13 +2103,15 @@ const JOINT_FIELDS: &[Field] = &[
     ),
     field(
         "actuator",
-        "{speed_dps, max_torque_nm} | {speed_mps, max_force_n}",
+        "{speed_dps, max_torque_nm, accel_dps2?} | {speed_mps, max_force_n, accel_mps2?}",
         None,
-        "Of a hinge (`{speed_dps, max_torque_nm}`) or a slider (`{speed_mps, max_force_n}`): \
-         driven toward a target by input, as a slewing ring or a hydraulic cylinder is, at up \
-         to `speed_dps` (2700) or `speed_mps` (50), pushing with at most its torque (1e9 \
-         newton-metres) or force (1e8 newtons): it holds its target under less and stalls \
-         under more. Not with `motor`. Left out: none. Written only when set.",
+        "Of a hinge (`{speed_dps, max_torque_nm, accel_dps2?}`) or a slider (`{speed_mps, \
+         max_force_n, accel_mps2?}`): driven toward a target by input, as a slewing ring or a \
+         hydraulic cylinder is, at up to `speed_dps` (2700) or `speed_mps` (50), pushing with \
+         at most its torque (1e9 newton-metres) or force (1e8 newtons): it holds its target \
+         under less and stalls under more. Its speed ramps at `accel_dps2` (`accel_mps2`; \
+         above 0, up to 162000, 3000), up and down alike; left out, it reaches its speed in \
+         half a second. Not with `motor`. Left out: none. Written only when set.",
     ),
 ];
 
@@ -2798,8 +2800,10 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
         &[
             || json!({"type": "joint", "kind": "prismatic", "axis": [0.0, 1.0, 0.0], "limits_m": [0.0, 0.6]}),
             || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
-            // A hinge with an actuator, driven toward its target by input.
+            // A hinge with an actuator, driven toward its target by input: at its speed in
+            // half a second, or at the acceleration it is given.
             || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "limits_deg": [-80.0, 60.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000}}),
+            || json!({"type": "joint", "kind": "revolute", "axis": [0.0, 0.0, 1.0], "actuator": {"speed_dps": 30, "max_torque_nm": 6000, "accel_dps2": 20}}),
             || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
         ],
     ),

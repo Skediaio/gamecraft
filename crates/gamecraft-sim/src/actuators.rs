@@ -4,15 +4,20 @@
 //! running world's side of it.
 //!
 //! - **What the simulation keeps** of each: where it is going (the target, degrees of a hinge,
-//!   metres of a slider, from the pose the joint was made at), how many ticks in a row it
-//!   pushed at its limit, what change of speed it showed at its limit, and what the last
-//!   step's readings were. Made when the simulation first sees the joint, kept from one
+//!   metres of a slider, from the pose the joint was made at), the speed it last asked (the
+//!   ramp: the next ask differs from it by at most the actuator's acceleration over a
+//!   tick), how many ticks in a row it pushed at its limit, what change of speed it showed
+//!   at its limit, and what the last step's readings were. Made when the simulation first sees the joint, kept from one
 //!   take-over to the next, gone with the joint.
 //! - **Each tick**, before the physics steps, the target is moved by the axes given to it
 //!   ([`Sim::set_actuator_axes`], and what the seats that control it ask through their
 //!   occupants' actions), brought within the joint's limits, and the joint is commanded the
 //!   speed that closes on it in [`APPROACH_TICKS`], at most the actuator's speed, and at most
-//!   what it can stop from within what it showed of its own braking (`brake`)
+//!   what it can stop from within the lesser of its acceleration and what it showed of its
+//!   own braking (`brake`); and the speed asked moves from the last one asked by at most the
+//!   actuator's acceleration over a tick, up and down alike, so an actuator starts and stops
+//!   on a ramp (half a second to its speed unless the joint gives `accel_dps2` or
+//!   `accel_mps2`) and nothing lying loose on what it drives is thrown
 //!   ([`physics::Physics::drive_joint`]). The library's motor reaches that speed with at most
 //!   the actuator's torque or force: it holds where it is put under a lesser load (what is
 //!   left of the way is asked of it again and again), and yields under a greater one. After
@@ -74,10 +79,11 @@ pub const APPROACH_TICKS: f64 = 6.0;
 /// half a radian per second squared: under the floor by a third at 30 degrees a second.
 pub const BRAKE_FLOOR_S: f64 = 2.0;
 
-/// How much of the change of speed it showed an actuator is asked to count on when it slows
-/// down for its target: four fifths, so that it stops short of a swing past when its braking
-/// is a little under what its coming up to speed was (measured 2026-12-20: a ring of
-/// 1000 N·m under a boom braked with 0.70 rad/s² after it came up with 0.75).
+/// How much of the acceleration an actuator is taken to be able to slow down with when it
+/// nears its target, the ramp's or what it showed at its limit, whichever is less: four
+/// fifths, so that it stops short of a swing past when its braking is a little under what
+/// its coming up to speed was (measured 2026-12-20: a ring of 1000 N·m under a boom braked
+/// with 0.70 rad/s² after it came up with 0.75).
 pub const BRAKE_MARGIN: f64 = 0.8;
 
 /// The least upward share of the push a body is given by the part of a vehicle it rests on
@@ -98,6 +104,9 @@ pub struct ActuatorRead {
     pub rotary: bool,
     /// How fast it moves toward its target: degrees per second, metres per second.
     pub speed: f64,
+    /// How fast its speed may change: degrees per second squared of a hinge, metres per
+    /// second squared of a slider. Its own, or twice its speed (half a second to it).
+    pub accel: f64,
     /// The most it pushes with: newton-metres, newtons.
     pub limit: f64,
     /// Where it is, from the pose the joint was made at.
@@ -121,7 +130,9 @@ pub(crate) struct Kept {
     /// Where it is going, from the pose the joint was made at.
     pub target: f64,
     /// The speed the simulation last asked of the joint, radians per second (metres per
-    /// second): it asks again only when the next speed differs by more than the band
+    /// second): the next one asked differs from it by at most the actuator's acceleration
+    /// over a tick (the ramp, up and down alike); and it is asked again only when the next
+    /// speed differs by more than the band
     /// ([`gamecraft_sim::physics::ACTUATOR_BAND_RADPS`]), so a joint holding still is left
     /// alone and its bodies may sleep.
     pub commanded: f64,
@@ -142,8 +153,11 @@ pub(crate) struct Kept {
     /// The change of speed, radians per second per second (metres per second per second),
     /// the joint showed at its limit while it came up to speed or slowed down toward its
     /// target: half the last step's and half what was kept before, and never under its speed
-    /// over [`BRAKE_FLOOR_S`] (the floor only keeps a joint from being asked a crawl). Positive infinity until it showed any. From its speed `v` it
-    /// needs `v^2 / (2 brake)` of the way to stop, and it is asked no speed it could not
+    /// over [`BRAKE_FLOOR_S`] (the floor only keeps a joint from being asked a crawl).
+    /// Positive infinity until it showed any; the ramp's acceleration bounds it from above
+    /// (a joint that follows its ramp can stop within it), so it is the lesser one for a
+    /// joint that showed less than its ramp at its limit. From its speed `v` it needs
+    /// `v^2 / (2 brake)` of the way to stop, and it is asked no speed it could not
     /// stop from in the way left, less [`BRAKE_MARGIN`].
     pub brake: f64,
     /// Ticks in a row it pushed at its limit without coming a creep's worth closer to its
@@ -329,30 +343,42 @@ impl Sim {
             } else {
                 actuator.speed()
             };
+            let accel = if rotary {
+                deg_to_rad(actuator.accel())
+            } else {
+                actuator.accel()
+            };
             let error = if rotary { deg_to_rad(error) } else { error };
             // The speed that closes on the target in `APPROACH_TICKS`, at most the
             // actuator's, and the droop the last steps showed on top: under a load the joint
             // trails the speed it is asked by that much, so asked for its speed and the
             // droop it moves at its speed.
             let curve = (error / (APPROACH_TICKS * DT)).clamp(-speed, speed);
-            // And no more than it can stop from in the way left, once it showed how little
-            // that is: from speed `v` it needs `v^2 / (2 brake)` of the way, a fifth held in
-            // reserve.
-            let braking = (2.0 * BRAKE_MARGIN * kept.brake * error.abs()).sqrt();
-            let asked = if braking < speed {
-                curve.clamp(-braking, braking)
-            } else {
-                curve
-            } + kept.lag;
+            // And no more than it can stop from in the way left: from speed `v` it needs
+            // `v^2 / (2 a)` of the way for an acceleration `a` it can hold, a fifth held in
+            // reserve. What it can hold is its ramp's, or less once it showed less at its
+            // limit (a joint too weak to follow its ramp, coming up or slowing down).
+            let capable = kept.brake.min(accel);
+            let braking = (2.0 * BRAKE_MARGIN * capable * error.abs()).sqrt();
+            let wanted = curve.clamp(-braking, braking) + kept.lag;
+            // The ramp: the speed asked moves from the last one asked by at most the
+            // acceleration over a tick, up and down alike.
+            let step = accel * DT;
+            // A ramp slower than the band would never move: the asked speed would stay within
+            // a band of the last one asked for ever. So the joint is told whenever the ramp
+            // carried the ask, and else only when it moved by more than the band.
+            let ramping = (wanted - kept.commanded).abs() > step;
+            let asked = wanted.clamp(kept.commanded - step, kept.commanded + step);
             kept.position_before = position;
-            // The joint is told only when the speed asked moved by more than the band: one
-            // holding still asks the same within it, tick after tick, and is left alone.
+            // The joint is told when the ramp carried the speed asked, and else only when it
+            // moved by more than the band: one holding still asks the same within it, tick
+            // after tick, and is left alone.
             let band = if rotary {
                 physics::ACTUATOR_BAND_RADPS
             } else {
                 physics::ACTUATOR_BAND_MPS
             };
-            if (asked - kept.commanded).abs() > band {
+            if ramping || (asked - kept.commanded).abs() > band {
                 kept.commanded = asked;
                 let _ = self.physics.drive_joint(id, asked, true);
             }
@@ -463,6 +489,7 @@ impl Sim {
             entity: id,
             rotary,
             speed: actuator.speed(),
+            accel: actuator.accel(),
             limit: actuator.limit(),
             position: position_of(self, id, rotary).unwrap_or(0.0),
             target: kept.target,
@@ -586,6 +613,7 @@ impl Sim {
         for (id, kept) in &self.actuators {
             hasher.write_u64(id.0);
             hasher.write_f64(kept.target);
+            hasher.write_f64(kept.commanded);
             hasher.write_f64(kept.lag);
             hasher.write_u64(u64::from(kept.stall_ticks));
             match kept.brake {
