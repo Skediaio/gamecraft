@@ -3364,6 +3364,104 @@ impl Physics {
         Ok((mass, centre))
     }
 
+    /// What the brakes of the vehicle `id` can do now, metres per second squared at full
+    /// brake: over every wheel that stood on something in its last step, the lesser of its
+    /// brake's force at its tyre and of what its tyre may hold where it stands (its load, the
+    /// share the surface under it leaves of its grip, the soil's strength on soft ground),
+    /// over the mass they stop ([`Physics::stopped_mass_kg`]). A wheel in the air brakes
+    /// nothing; a vehicle that has not stepped yet is read from its data alone, every wheel
+    /// counted and nothing capping it. Infinite, more than any stop asks, for what is no
+    /// vehicle here or weighs nothing.
+    pub(crate) fn braking_mps2(&self, id: EntityId) -> f64 {
+        let Some(vehicle) = self.vehicles.get(&id) else {
+            return f64::INFINITY;
+        };
+        let spec = &vehicle.spec;
+        let count = spec.wheels.len();
+        let mass_kg = self.stopped_mass_kg(vehicle.chassis);
+        if count == 0 || !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return f64::INFINITY;
+        }
+        let stepped = vehicle.ticks.len() == count;
+        let steers: Vec<bool> = spec.wheels.iter().map(|wheel| wheel.steer).collect();
+        let named = spec
+            .brakes
+            .as_ref()
+            .map(|brakes| brakes.front_over(&steers));
+        let front = named.as_deref().unwrap_or(&[]);
+        let mut force_n = 0.0;
+        for (index, wheel) in spec.wheels.iter().enumerate() {
+            let tick = vehicle.ticks.get(index);
+            if stepped && tick.is_none_or(|tick| !tick.contact) {
+                continue;
+            }
+            let by_brake_n = match &spec.brakes {
+                Some(brakes) if wheel.radius > 0.0 => {
+                    brakes.torque_at(index, count, front) / wheel.radius
+                }
+                Some(_) => 0.0,
+                None => spec.brake_force_n / count as f64,
+            };
+            let mut hold_n = by_brake_n;
+            if stepped
+                && let (Some(tick), Some(model)) = (tick, vehicle.model.wheels.get(index))
+                && model.grip.reference_load_n > 0.0
+                && tick.tyre_peak_force_n.is_finite()
+                && tick.tyre_peak_force_n > 0.0
+            {
+                let load_n = tick.tyre_peak_force_n;
+                let surface = vehicle
+                    .surfaces
+                    .get(index)
+                    .and_then(|on| on.as_ref())
+                    .map_or(1.0, |(_, share)| *share);
+                let friction = model.grip.friction(load_n) * surface;
+                let friction = tick
+                    .soil_friction
+                    .map_or(friction, |soil| friction.min(soil));
+                hold_n = hold_n.min(friction * load_n);
+            }
+            if hold_n.is_finite() && hold_n > 0.0 {
+                force_n += hold_n;
+            }
+        }
+        force_n / mass_kg
+    }
+
+    /// The mass the brakes of the body `chassis` stop, kilograms: its own with all it
+    /// carries, and that of every dynamic body a joint holds to it, along the joints, as far
+    /// as [`gamecraft_world::limits::ACTUATOR_CHAIN_MAX`] joints away (a bed that hinges on a
+    /// machine, what it carries, a trailer). Each once, summed in id order of the entities:
+    /// the same bits on every run.
+    fn stopped_mass_kg(&self, chassis: RigidBodyHandle) -> f64 {
+        let mut joined = HashSet::from([chassis]);
+        for _ in 0..gamecraft_world::limits::ACTUATOR_CHAIN_MAX {
+            let mut more = HashSet::new();
+            for (_, joint) in self.world.impulse_joints.iter() {
+                let (a, b) = (joint.body1(), joint.body2());
+                if joined.contains(&a) && !joined.contains(&b) {
+                    more.insert(b);
+                } else if joined.contains(&b) && !joined.contains(&a) {
+                    more.insert(a);
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            joined.extend(more);
+        }
+        let mut mass_kg = 0.0;
+        for handle in self.bodies.values() {
+            if joined.contains(handle)
+                && let Some(body) = self.world.bodies.get(*handle)
+                && body.is_dynamic()
+            {
+                mass_kg += body.mass();
+            }
+        }
+        mass_kg
+    }
+
     /// Moves the centre of mass of the dynamic body of entity `id` by `offset_m`, metres along
     /// the body's own axes, from where its colliders put it (a `body` component's
     /// `centre_of_mass_offset_m`): once, on a body just made. Every collider that weighs
