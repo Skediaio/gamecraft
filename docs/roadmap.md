@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-20. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-21. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -217,7 +217,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight; `skinned_clips`, the last, runs its clock without drawing since 2026-12-07; since that evening the picture tests draw only what they look at and their renderers are made for stills, a picture having been a pipeline compile, and their weights are counted with `GAMECRAFT_PICTURE_LOG`: the total went from 46 037 s to 14 873 s, `decisions.md`); `debug_assert!` and its `eq` and `ne` variants are kept out of every crate, tests included, by clippy's `disallowed_macros` since 2026-12-21: they panic in every debug build, so the seven that stood in non-test code became errors to return, comments on what is true by construction, or tests (`AGENTS.md`, *Never crash*) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
