@@ -1022,6 +1022,7 @@ mod tests {
                         jump: true,
                         ..Input::default()
                     },
+                    look_follows: false,
                 }],
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),

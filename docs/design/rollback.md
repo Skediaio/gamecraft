@@ -88,9 +88,11 @@ not written into the running simulation at once but kept for tick *t + 1 + d*, a
 A tick's own record is therefore what the player held *d + 1* ticks ago; the player who
 changes nothing holds the same record (the simulation's own rule), and the presses a tick
 consumes (a vault, a fire mode) are consumed on every peer alike, since every peer steps the
-same record. The delay is a setting of the session ([`RollbackSettings::input_delay_ticks`],
-0 to [`MAX_INPUT_DELAY_TICKS`]) and must be the same on every peer: the handshake carries it
-*(planned)*.
+same record. The record kept is the one the simulation will store, and a look the host does
+not give, for a character that keeps no record, is the character's facing when the tick steps,
+on every peer alike (*As built: a record is what the host gave*). The delay is a setting of
+the session ([`RollbackSettings::input_delay_ticks`], 0 to [`MAX_INPUT_DELAY_TICKS`]) and must
+be the same on every peer: the handshake carries it *(planned)*.
 
 **The prediction barrier.** Before a tick steps, every peer must be joined and its inputs
 must be known to within [`ROLLBACK_WINDOW_TICKS`] (8: 133 ms at sixty ticks a second, GGPO's
@@ -207,7 +209,7 @@ server's session, a client's and a peer's.
 | `net.receive {seat, packet}` | Hands in a packet that came from `seat`; read before the next step. |
 | `net.leave` | Ends the session here: the links go, and the world goes on playing here alone from where it stands. A peer that is not told of the leave (`net.peer.left`) waits for this one's inputs within the window, then refuses to step, naming it. |
 | `net.state`, `net.profile` | What the peer knows: its seat, the tick, the confirmed tick, each peer's known tick, the ticks stepped on prediction, the rollbacks and the ticks stepped again, the hash checks, the last desync, and the packets sent, received, stale and bad. |
-| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway. Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session, and the input of a vehicle on its own. |
+| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway; both as the simulation stores them, so a record given again while it is held is no change (*As built: a record is what the host gave*). Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session, and the input of a vehicle on its own. |
 | `sim.step` | One tick a frame (`ticks: 1`; `ticks: 0` pumps without stepping; `seconds` and more ticks are refused). Refused, naming the peer and the ticks, while a peer is not joined or is beyond the window. |
 | `sim.state` | Gains `rollback` in the session: the same readings as `net.state`'s, from the simulation itself. |
 | `sim.stop`, `sim.save` | As ever: stopping ends the session; a save is of this peer's world and resumes alone. |
@@ -252,6 +254,8 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 | a see-saw on a hinge, a ball dropped on it, two peers over a link of three frames with five frames of packets dropped: both peers and one session end on one hash, and the checkpoints are compared natively and as wasm | `gamecraft-wasmcheck` `rollback-seesaw` |
 | a page (the window's own frame loop, and the page itself in headless Chromium) and a native peer over a real relay with delay, jitter, loss and duplicates play the seesaw to its pinned hash, each confirmed through 180; a page that joins late replays to the head's hash and ends on the native peer's; a page of another world or of a taken seat is refused and shows why | `gamecraft` `tests/relay_page.rs`, `apps/gamecraft/browser-smoke/relay-smoke.mjs` (2026-12-19) |
 | one peer drives the excavator of `tool-dig` from its seat, through the `actions` of its record, and digs while another watches: over a loopback of 0 ms and of 120 ms with a tick of jitter and 5 % loss, three seeds each, and three peers over sockets and a relay with a late joiner that replays 839 ticks through the cut, all end on one hash, the hash of a session alone replaying the log of what they stepped; the state hash covers the tool's load and every sample of the soil layer (`hash_tools`) | `gamecraft-net` `tests/rollback_dig.rs`, `tests/relay_dig.rs` (2026-12-21; `design/networking.md`, *As built: moved ground and tools*) |
+| the dig over a link of no latency is the script on one session: the driver's peer keeps the script's twelve records, each at its tick, the watcher's peer none, and both end on the hash of a session alone given the script at the ticks it is for | `gamecraft-net` `tests/rollback_dig.rs` (2026-12-21; *As built: a record is what the host gave*) |
+| a record given again each frame is one record on the wire, as the simulation stores it; a look the host did not give is the facing of the tick the record steps, on both peers | `gamecraft-engine` `rollback` unit (2026-12-21) |
 | the frame loop's rules: the delay (a record steps its tick as one session steps it), the prediction, the late input, the window, the ring, the refusals, the seats and the settings, the corrupted peer | `gamecraft-engine` `rollback` unit (12) |
 | a packet round-trips as JSON; bytes that are not one are refused, never a panic | `gamecraft-net` `rollback` unit |
 
@@ -831,3 +835,57 @@ hash of one session given the records they stepped. In
 and says so in `net.state` and in the line the window tells, the native peer rolls the repeats
 back, and the page's character ends elsewhere than the reference; the seesaw still ends on
 `138825fe3854d3c8` at tick 180.
+
+## As built: a record is what the host gave (2026-12-21)
+
+The dig over the peer mode, built the day before, put 169 records on the wire for a script of
+twelve, and its two peers ended on another hash than the one session that plays the script
+(`a890144efa8ce730` against `ca412cfb468086d3`). The dig was the same to the bit (1.294 m³ cut
+on both); what differed was the record the simulation stored, and it was not what the host
+gave. A host samples each own character's record with every `sim.input` it sends (a window
+sends the whole record every frame; the dig's host sends the held actions every frame), and
+the engine made two things of it that the host never gave.
+
+**Kept as given, stored as tidied.** `sim.input` kept the record as the host gave it, and
+decided that it was a change by comparing it with the record kept for a tick to come or
+stored in the simulation. The simulation stores a record within its ranges
+(`Sim::tidied_input`): an action whose value is 0 is off, a yaw beyond 360 is wrapped, a pair
+beyond the unit disc is scaled, a pitch or a head's yaw is clamped. So a record with
+`{stick: 0}` given again after the tick that stored it differed from the stored one every
+time: a new record every `1 + d` ticks for as long as the host held it, each sent and stepped
+on every peer (to the same end: no determinism bug). The same difference made a record that
+came for a tick already stepped with it look like a late one that differed, and ask for a
+rollback that changed nothing. A peer now keeps the record as the simulation will store it:
+given again, it is what the tick would have anyway, and nothing goes out; a late record is
+compared with what its tick stepped with in the same form.
+
+**The look was sampled from the simulation.** A host that gives no look (`forward`,
+`actions`) patches the character's stored record, and a character that has none starts from
+where it stands turned: `sim.input` seeds the record with the entity's facing. On one session
+that is the facing of the frame the record is given in, the tick before its own. A peer
+samples `1 + d` ticks early, and a seat turns its occupant as the machine turns: the seated
+driver's first record carried the machine's facing of three ticks before its tick, with the
+settling of the physics in it (4.3e-7 degrees where the session alone took 6.0e-7). The state
+hash writes the stored record's `yaw_deg`, so the peers ended on another hash. A record now
+carries a flag, `look_follows`, for a look the host did not give: each peer takes the look
+from the facing in its own world when the tick steps (`stepped_in`, by `write_inputs`, in the
+first pass, in a rollback's resimulation and in a late join's replay alike), which is the same
+on every peer, since every peer steps a tick from the same world, and is the one the session
+alone stores. A record that patches a kept record inherits the flag; `yaw_deg`, `face` or
+`face_entity` given clears it; the empty record keeps it. The answer of `sim.input` shows such
+a look as the facing of now. The packet says the flag only when it is on, and a record of an
+older build reads with it off.
+
+**What does not change.** What the simulation does with a record (`set_input` stores what it
+stored and refuses what it refused, through the same tidying); the prediction, the rollback,
+the late join (the log holds the records as their ticks stepped them); the hashes of every
+scenario without a seated character: a character nobody moved faces where the document put
+it, so the look of its first record is the same at any tick.
+
+**Proof.** In `gamecraft-engine`'s `rollback` tests: a record given again each frame, with a
+yaw of 370 and an action of 0, is one record on the wire, with the yaw wrapped and the action
+off; a look the host did not give is the facing of the tick the record steps, on both peers,
+when a command nested in a tick turns the character between the sampling and the tick, and
+both end on the hash of one session that gives the record at its tick. In `gamecraft-net`,
+over a link of no latency, the dig keeps the script's twelve records on both peers' logs, each
+at its tick, the watcher's peer none, and both end on the hash of `digger::alone`.

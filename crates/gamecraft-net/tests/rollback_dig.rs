@@ -163,6 +163,26 @@ fn frame(p: &mut Pair, input_a: Option<Value>, step_a: bool, step_b: bool) {
     }
 }
 
+/// The actions that are on, by name with their value: of `sim.input`'s `actions` or of a
+/// record as the simulation keeps it. One that is 0 is off, as the simulation keeps it, so a
+/// script's `{"stick": 0}` is the record that holds none.
+fn on(actions: &Value) -> std::collections::BTreeMap<String, f64> {
+    actions
+        .as_object()
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .as_f64()
+                        .filter(|value| *value != 0.0)
+                        .map(|value| (name.clone(), value))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn counted(peer: &Peer, name: &str) -> u64 {
     peer.state()
         .unwrap()
@@ -219,6 +239,91 @@ fn profiles() -> Vec<(&'static str, Profile)> {
             },
         ),
     ]
+}
+
+/// A seated driver's records are the script's, and the dig is one session's: over a link of
+/// no latency the driver's peer keeps one record for each record the script gives, at the
+/// tick it is for; the watcher's peer keeps none; neither gives an empty record (nobody
+/// waits); and both end on the hash of [`digger::alone`], the script on one session. Until
+/// 2026-12-21 the peers kept 169 records for the script's 12 and ended on another hash: a
+/// peer kept the record as the host gave it while the simulation stored it tidied (an
+/// action of 0 is off), so the record given again was a change every `1 + delay` ticks, and
+/// the look the host never gave was seeded from the machine's facing when the record was
+/// sampled, two ticks before a session alone takes it.
+#[test]
+fn a_seated_driver_s_records_are_the_script_s_and_the_dig_is_one_session_s() {
+    let profile = Profile {
+        latency_ticks: 0,
+        jitter_ticks: 0,
+        loss_per_mille: 0,
+        duplicate_per_mille: 0,
+    };
+    let ticks = end_tick();
+    let world = digger::world().unwrap();
+    let alone = digger::hash_of(&mut digger::alone(&world, u64::from(DELAY), ticks).unwrap());
+    for seed in [1_u64, 2, 3] {
+        let mut p = pair(&world, profile, seed);
+        run(&mut p);
+        let label = format!("seed {seed}");
+        for (who, peer) in [("a", &p.a), ("b", &p.b)] {
+            // The script's records, each at the tick it is for, and no other: a peer keeps
+            // what its host gave as the simulation stores it, so a record given again is no
+            // change.
+            let log = peer.session().rollback().unwrap().log_since(1);
+            let kept = log
+                .iter()
+                .flat_map(|changes| {
+                    changes
+                        .records
+                        .iter()
+                        .map(move |record| (changes.tick, record))
+                })
+                .collect::<Vec<_>>();
+            let others = kept
+                .iter()
+                .filter(|(_, record)| record.entity != p.driver)
+                .count();
+            assert_eq!(
+                others, 0,
+                "{label}, {who}: records of characters the script does not play"
+            );
+            let mine = kept
+                .iter()
+                .filter(|(_, record)| record.entity == p.driver)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                mine.len(),
+                digger::script().len(),
+                "{label}, {who}: {} records kept for the script's {}",
+                mine.len(),
+                digger::script().len()
+            );
+            for ((tick, record), (x, actions)) in mine.iter().zip(digger::script()) {
+                assert_eq!(
+                    *tick,
+                    digger::tick_of(u64::from(DELAY), x),
+                    "{label}, {who}"
+                );
+                assert_eq!(
+                    on(&json!(record.input.actions)),
+                    on(&actions["actions"]),
+                    "{label}, {who}, tick {tick}"
+                );
+            }
+            assert_eq!(counted(peer, "ungiven_ticks"), 0, "{label}, {who}");
+        }
+        let hash_a = digger::hash_of(p.a.session_mut());
+        let hash_b = digger::hash_of(p.b.session_mut());
+        assert_eq!(
+            hash_a, alone,
+            "{label}: a dug otherwise than one session does"
+        );
+        assert_eq!(
+            hash_b, alone,
+            "{label}: b dug otherwise than one session does"
+        );
+        eprintln!("rollback dig, {label}: both end on {hash_a}, one session's {alone}");
+    }
 }
 
 #[test]
@@ -283,9 +388,8 @@ fn two_peers_dig_the_same_ground_and_end_on_one_hash() {
             );
             if profile.latency_ticks == 0 {
                 // Nobody waited: the driver's actions reached their ticks as the script gave
-                // them, held from each record's tick on. (The driver's records change more
-                // often than the script's: a peer samples the simulation's stored record
-                // each frame, and the seated driver's facing follows the machine's.)
+                // them, held from each record's tick on. A peer keeps the script's records,
+                // one for each the script gives (a record given again is no change).
                 let mut actions_at = std::collections::BTreeMap::new();
                 for changes in &log {
                     for record in changes
@@ -293,22 +397,14 @@ fn two_peers_dig_the_same_ground_and_end_on_one_hash() {
                         .iter()
                         .filter(|record| record.entity == p.driver)
                     {
-                        actions_at.insert(changes.tick, json!(record.input.actions));
+                        actions_at.insert(changes.tick, on(&json!(record.input.actions)));
                     }
                 }
                 for (x, actions) in digger::script() {
                     let tick = digger::tick_of(u64::from(DELAY), x);
-                    let numbers = |actions: &Value| {
-                        actions
-                            .as_object()
-                            .unwrap()
-                            .iter()
-                            .map(|(name, on)| (name.clone(), on.as_f64().unwrap()))
-                            .collect::<std::collections::BTreeMap<_, _>>()
-                    };
                     assert_eq!(
-                        actions_at.get(&tick).map(&numbers),
-                        Some(numbers(&actions["actions"])),
+                        actions_at.get(&tick),
+                        Some(&on(&actions["actions"])),
                         "{label}: the actions of the script's frame {x} were not stepped at \
                          tick {tick}"
                     );
@@ -319,15 +415,22 @@ fn two_peers_dig_the_same_ground_and_end_on_one_hash() {
                 // Seven ticks of latency against two of delay: the driver's records are
                 // late on the watcher's peer (it steps most frames on a prediction and
                 // steps them again, with the ground they moved), and lost packets lose
-                // nothing. The watcher gives no record, so the driver's peer never resimulates.
+                // nothing. One rollback for each record of the script, each stepping again
+                // at least the link's seven ticks less the jitter's one and the delay's two:
+                // twelve rollbacks and forty-eight ticks at least (twelve and 58 with the first
+                // seed). Until 2026-12-21 more than sixty were counted: a record the driver's
+                // peer gave again each frame, kept as given, differed from the one the
+                // simulation stored, and went out as a change every third tick. The watcher
+                // gives no record, so the driver's peer never resimulates.
                 assert_eq!(counted(&p.a, "rollbacks"), 0, "{label}: a");
                 assert_eq!(counted(&p.a, "late_inputs"), 0, "{label}: a");
                 assert!(
-                    counted(&p.b, "rollbacks") > 60,
+                    counted(&p.b, "rollbacks")
+                        >= u64::try_from(digger::script().len()).unwrap_or(0),
                     "{label}: b: {}",
                     p.b.state().unwrap()
                 );
-                assert!(counted(&p.b, "resimulated_ticks") > 300, "{label}: b");
+                assert!(counted(&p.b, "resimulated_ticks") >= 48, "{label}: b");
             }
             // The links carried the packets, both ways.
             for (who, peer) in [("a", &p.a), ("b", &p.b)] {
