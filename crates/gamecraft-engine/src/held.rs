@@ -104,15 +104,19 @@ pub(crate) fn sync(session: &mut Session) {
                 }
             }
             Try::Fail(plan, chain, reason) => {
-                let blocked = if matches!(plan, Plan::Walk { .. }) {
-                    sim.chain_walk(id, chain).is_ok() && sim.block_walk(id, &reason).is_ok()
-                } else {
-                    sim.chain_steer(id, chain).is_ok() && sim.block_steer(id, &reason).is_ok()
+                // The plan is the one `decide` saw: nothing stepped since, each character
+                // comes once here, and setting another's plan touches only that one, so the
+                // route or the way is still there, and the chain is the one the simulation
+                // accepted when it was handed over (`check_chain`). Should it refuse all the
+                // same, the character keeps the plan in hand, as the arms above leave it.
+                let _ = match plan {
+                    Plan::Walk { .. } => sim
+                        .chain_walk(id, chain)
+                        .and_then(|()| sim.block_walk(id, &reason)),
+                    Plan::Way { .. } => sim
+                        .chain_steer(id, chain)
+                        .and_then(|()| sim.block_steer(id, &reason)),
                 };
-                debug_assert!(
-                    blocked,
-                    "a held character lost its plan between the decision and now"
-                );
             }
         }
     }

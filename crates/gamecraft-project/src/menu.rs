@@ -1345,14 +1345,15 @@ impl Catalog {
     /// The engine's own menus: `start`, `pause` and `settings`, parsed from the files it
     /// ships (a unit test keeps them readable).
     pub fn engine() -> Catalog {
-        // Infallible: the files are the engine's own, compiled in, and a unit test parses them.
+        // Infallible: the files are the engine's own, compiled in, and a unit test parses them
+        // and reads each under the id it is listed by here
+        // (`the_engine_s_own_menus_read_and_the_pause_one_is_three_columns`).
         #[allow(clippy::expect_used)]
         let menus = BUILTIN_TEXTS
             .iter()
             .map(|(id, text)| {
                 let menu = Menu::parse(text, &format!("the engine's {id} menu"))
                     .expect("the engine's own menu files are parsed by a unit test");
-                debug_assert_eq!(menu.id, *id);
                 Entry {
                     menu: Arc::new(menu),
                     pack: None,

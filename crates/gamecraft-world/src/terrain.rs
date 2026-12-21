@@ -3,11 +3,11 @@
 use crate::error::Ctx;
 use crate::heightmap::{HEIGHTMAP_SIDE_MAX, HEIGHTMAP_SIDE_MIN};
 use crate::limits::{
-    GRID_SAMPLES_MAX, GRID_SIDE_MAX, GRID_SIDE_MIN, MAX_COORDINATE_M, NOISE_FEATURE_MAX_M,
-    NOISE_FEATURE_MIN_M, NOISE_OCTAVES_MAX, NOISE_OCTAVES_MIN, NOISE_RELIEF_MAX_M,
-    NOISE_RELIEF_MIN_M, NOISE_ROUGHNESS_MAX, NOISE_ROUGHNESS_MIN, TERRAIN_CELL_MAX_M,
-    TERRAIN_CELL_MIN_M, TERRAIN_MAX_SAMPLES_PER_SIDE, TERRAIN_MULTIPLE_TOLERANCE,
-    TERRAIN_SIZE_MAX_M, TERRAIN_SIZE_MIN_M,
+    GRID_SIDE_MAX, GRID_SIDE_MIN, MAX_COORDINATE_M, NOISE_FEATURE_MAX_M, NOISE_FEATURE_MIN_M,
+    NOISE_OCTAVES_MAX, NOISE_OCTAVES_MIN, NOISE_RELIEF_MAX_M, NOISE_RELIEF_MIN_M,
+    NOISE_ROUGHNESS_MAX, NOISE_ROUGHNESS_MIN, TERRAIN_CELL_MAX_M, TERRAIN_CELL_MIN_M,
+    TERRAIN_MAX_SAMPLES_PER_SIDE, TERRAIN_MULTIPLE_TOLERANCE, TERRAIN_SIZE_MAX_M,
+    TERRAIN_SIZE_MIN_M,
 };
 use crate::sculpt::{
     self, Grid, PaintRule, Rect, TerrainEdit, TerrainLayer, WEIGHT_SLOTS, eval_heights,
@@ -416,8 +416,9 @@ impl Terrain {
                         format!("it must be from {GRID_SIDE_MIN} to {GRID_SIDE_MAX}"),
                     ));
                 }
-                // Both sides are in range, so the product cannot overflow and stays within
-                // GRID_SAMPLES_MAX; check the length before looking at any height.
+                // Both sides are in range, so the product cannot overflow; and
+                // GRID_SAMPLES_MAX is GRID_SIDE_MAX squared (limits.rs), so it stays within
+                // that too. Check the length before looking at any height.
                 let count = *cols as usize * *rows as usize;
                 if heights.len() != count {
                     return Err(ctx.invalid(
@@ -426,7 +427,6 @@ impl Terrain {
                         format!("it must hold exactly {count} heights ({cols} x {rows})"),
                     ));
                 }
-                debug_assert!(count <= GRID_SAMPLES_MAX);
                 for (i, h) in heights.iter().enumerate() {
                     if !h.is_finite() || h.abs() > MAX_COORDINATE_M {
                         return Err(ctx.invalid(
@@ -1106,9 +1106,11 @@ pub(crate) fn rect_samples(rect: Rect) -> impl Iterator<Item = (usize, usize)> {
 /// The bilinear height at world `x`, `z` of a control grid of `cols` x `rows` `heights`
 /// (row-major) spanning the square of side `size_m` centred on the origin. Outside the square
 /// the nearest edge node's bilinear value holds; non-finite coordinates give the first height
-/// of a guard path rather than NaN (a validated document never meets this).
+/// of a guard path rather than NaN (a validated document never meets this). `heights` holds
+/// `cols * rows` samples, as a validated document guarantees (`validate` refuses another
+/// length); one beyond them reads as 0, so a document that skipped validation still gets a
+/// number and never a panic.
 fn grid_height(size_m: f64, cols: u32, rows: u32, heights: &[f64], x: f64, z: f64) -> f64 {
-    debug_assert_eq!(heights.len(), cols as usize * rows as usize);
     bilinear(size_m, cols as usize, rows as usize, x, z, |c, r| {
         heights.get(r * cols as usize + c).copied().unwrap_or(0.0)
     })
@@ -1116,7 +1118,10 @@ fn grid_height(size_m: f64, cols: u32, rows: u32, heights: &[f64], x: f64, z: f6
 
 /// The bilinear height at world `x`, `z` of the samples `at(c, r)` of `cols` by `rows`
 /// spanning the square of side `size_m` centred on the origin; the control grid and the
-/// heightmap share it.
+/// heightmap share it. A validated document gives a `size_m` that is finite and positive and
+/// sides of at least 2 (`Terrain::validate`: the terrain's size, the source's sides). A
+/// degenerate square, or a side under 2, still gives a height that is a number, never a panic:
+/// every place is the first node's, as a coordinate that is not a number is.
 fn bilinear(
     size_m: f64,
     cols: usize,
@@ -1125,17 +1130,17 @@ fn bilinear(
     z: f64,
     at: impl Fn(usize, usize) -> f64,
 ) -> f64 {
-    debug_assert!(size_m.is_finite() && size_m > 0.0);
-    debug_assert!(cols >= 2 && rows >= 2);
+    let square = size_m.is_finite() && size_m > 0.0;
     let half = size_m / 2.0;
+    let (across, down) = (cols.saturating_sub(1) as f64, rows.saturating_sub(1) as f64);
     // Fractional node coordinates, clamped to the square.
-    let u = if x.is_finite() {
-        ((x + half) / size_m * (cols - 1) as f64).clamp(0.0, (cols - 1) as f64)
+    let u = if square && x.is_finite() {
+        ((x + half) / size_m * across).clamp(0.0, across)
     } else {
         0.0
     };
-    let v = if z.is_finite() {
-        ((z + half) / size_m * (rows - 1) as f64).clamp(0.0, (rows - 1) as f64)
+    let v = if square && z.is_finite() {
+        ((z + half) / size_m * down).clamp(0.0, down)
     } else {
         0.0
     };
@@ -1168,5 +1173,41 @@ fn push_crossings(cuts: &mut Vec<f64>, w0: f64, dw: f64, t0: f64, t1: f64) {
         cuts.push(((k - w0) / dw).clamp(t0, t1));
         k += 1.0;
         n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A control grid with fewer samples than `cols x rows` still gives a height: the sample
+    /// beyond them reads as 0. A validated document never has one (`validate` refuses it), so
+    /// nothing may panic on it.
+    #[test]
+    fn a_short_control_grid_gives_a_finite_height() {
+        let h = grid_height(100.0, 4, 4, &[10.0; 5], 3.0, 7.0);
+        assert_eq!(h, 0.0, "every sample it reads lies beyond the five given");
+    }
+
+    /// A square of no size, one that is not a number, and a grid of one node: a height that
+    /// is a number, never a panic. A validated document never has either (`validate`).
+    #[test]
+    fn a_degenerate_bilinear_square_gives_a_finite_height() {
+        let squares = [
+            (0.0, 2_usize, 2_usize),
+            (f64::NAN, 2, 2),
+            (f64::INFINITY, 2, 2),
+            (-100.0, 2, 2),
+            (100.0, 1, 1),
+        ];
+        for (size_m, cols, rows) in squares {
+            for (x, z) in [(0.0, 0.0), (30.0, -70.0), (f64::NAN, 1.0)] {
+                let h = bilinear(size_m, cols, rows, x, z, |c, r| c as f64 + r as f64);
+                assert!(
+                    h.is_finite(),
+                    "size {size_m}, {cols} x {rows}, at ({x}, {z}): {h}"
+                );
+            }
+        }
     }
 }
