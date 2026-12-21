@@ -23,8 +23,8 @@ use std::sync::Arc;
 use gamecraft_math::StateHasher;
 use gamecraft_world::limits::RUNOFF_CELLS_MAX;
 use gamecraft_world::{
-    CHEZY_PER_MANNING, EntityId, HeightField, Runoff as Kept, RunoffCell, WaterArea, World,
-    surface_at,
+    CHEZY_PER_MANNING, EntityId, HeightField, MovedRect, Runoff as Kept, RunoffCell, WaterArea,
+    World, surface_at,
 };
 
 use crate::DT;
@@ -266,6 +266,10 @@ pub struct Runoff {
     ledger: Ledger,
     /// How many steps it stepped.
     steps: u64,
+    /// How many times the ground under a held cell was read again since the layer was made:
+    /// every cell on a take-over that refreshes or re-grids, the moved cells on a dig or a
+    /// fill. What proves a dig reads its cells only ([`Runoff::ground_rereads`]).
+    rereads: u64,
     /// How many times it changed: what a host compares to know whether to draw again.
     revision: u64,
     /// The work of the last step.
@@ -310,6 +314,7 @@ impl Runoff {
             order: Vec::new(),
             ledger: Ledger::default(),
             steps: 0,
+            rereads: 0,
             revision: 0,
             work: Work::default(),
         };
@@ -341,14 +346,17 @@ impl Runoff {
     /// world now gives them, its cells re-gridded where the size changed; the water the
     /// change puts on the ground (`runoff.cells` of the incoming world: what a `water.pour`
     /// wrote) given to the layer, after which the running world's document keeps no cell
-    /// again; the sources; and, when `refresh`, the ground under every cell read again (the
-    /// terrain, the painted layers, the surfaces or the waters changed).
+    /// again; the sources; and the ground read again: under every cell when `refresh` (the
+    /// terrain, the painted layers, the surfaces or the waters changed, or nothing is known
+    /// of where it moved), else under the cells over `moved` alone, the rectangles the ground
+    /// moved in ([`HeightField::moved_from`]; [`Runoff::ground_moved`]).
     pub fn take_over(
         &mut self,
         world: &mut World,
         heights: Option<&HeightField>,
         areas: &[WaterArea],
         refresh: bool,
+        moved: &[MovedRect],
     ) {
         let settings = world.runoff.clone().unwrap_or_default();
         if settings.cell_size() != self.cell_m {
@@ -362,6 +370,8 @@ impl Runoff {
         self.take_the_document(world, heights, areas);
         if refresh {
             self.refresh(world, heights, areas);
+        } else {
+            self.ground_moved(world, heights, areas, moved);
         }
         self.sources_of(world);
     }
@@ -430,6 +440,7 @@ impl Runoff {
                 }
             }
         }
+        self.rereads = self.rereads.saturating_add(landed.len() as u64);
         self.cells = landed
             .into_iter()
             .map(|(cell, (mut live, wetnesses, count))| {
@@ -444,28 +455,147 @@ impl Runoff {
     /// that left the terrain, or now lies under a water, spills what it holds.
     fn refresh(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
         let mut spilled = 0.0;
+        let mut read = 0u64;
         let (cell_m, half_m) = (self.cell_m, self.half_m);
-        let on_square = |x: f64, z: f64| x >= -half_m && x < half_m && z >= -half_m && z < half_m;
         self.cells.retain(|cell, live| {
-            let [x, z] = Kept::centre_of(*cell, cell_m);
-            let Some(ground) = heights
-                .and_then(|h| h.height_at(x, z))
-                .filter(|_| on_square(x, z))
-            else {
+            let Some(heights) = heights else {
                 spilled += live.volume_m3;
                 return false;
             };
-            if under_water(areas, x, z, ground) {
-                spilled += live.volume_m3;
-                return false;
+            match read_under(live, *cell, cell_m, half_m, world, heights, areas) {
+                Under::Gone => {
+                    spilled += live.volume_m3;
+                    false
+                }
+                Under::Same | Under::Moved => {
+                    read += 1;
+                    true
+                }
             }
-            let (soak_mps, manning_n) = ground_of(world, heights, x, z);
-            live.ground_m = ground;
-            live.soak_mps = soak_mps;
-            live.manning_n = manning_n;
-            true
         });
         self.ledger.spilled_m3 += spilled;
+        self.rereads = self.rereads.saturating_add(read);
+    }
+
+    /// The ground moved under `moved` and nowhere else, between two steps
+    /// ([`gamecraft_world::HeightField::moved_from`]): the cells over it read the ground
+    /// again as [`refresh`] does, and only those. A cell is looked up by its index over each
+    /// rectangle, so the work is the cells over the moved ground and not the cells the layer
+    /// holds; a rectangle over more cells than the layer holds is gone through in the
+    /// layer's own order instead. What left the terrain or came under a water is spilled; a
+    /// cell whose ground or material is another keeps its water and stands on it. Every cell
+    /// read is counted ([`Runoff::ground_rereads`]), and the revision moves when one changed.
+    pub fn ground_moved(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        areas: &[WaterArea],
+        moved: &[MovedRect],
+    ) {
+        let Some(heights) = heights else {
+            return;
+        };
+        if moved.is_empty() || self.cells.is_empty() {
+            return;
+        }
+        let (cell_m, half_m) = (self.cell_m, self.half_m);
+        // The cells to read, in the order of their index and once each: `order` between steps.
+        self.order.clear();
+        for rect in moved {
+            let (Some(first), Some(last)) = (
+                Kept::cell_of(cell_m, rect.min[0], rect.min[1]),
+                Kept::cell_of(cell_m, rect.max[0], rect.max[1]),
+            ) else {
+                continue;
+            };
+            // The cells whose centres lie in the rectangle: on an edge that is a cell's
+            // border the cell beyond starts there, and its centre is outside.
+            let [fx, fz] = Kept::centre_of(first, cell_m);
+            let [lx, lz] = Kept::centre_of(last, cell_m);
+            let first = [
+                if fx < rect.min[0] {
+                    first[0].saturating_add(1)
+                } else {
+                    first[0]
+                },
+                if fz < rect.min[1] {
+                    first[1].saturating_add(1)
+                } else {
+                    first[1]
+                },
+            ];
+            let last = [
+                if lx > rect.max[0] {
+                    last[0].saturating_sub(1)
+                } else {
+                    last[0]
+                },
+                if lz > rect.max[1] {
+                    last[1].saturating_sub(1)
+                } else {
+                    last[1]
+                },
+            ];
+            if first[0] > last[0] || first[1] > last[1] {
+                continue;
+            }
+            let across = u64::try_from(last[0].saturating_sub(first[0]).saturating_add(1))
+                .unwrap_or(u64::MAX);
+            let down = u64::try_from(last[1].saturating_sub(first[1]).saturating_add(1))
+                .unwrap_or(u64::MAX);
+            if across.saturating_mul(down) <= self.cells.len() as u64 {
+                for ix in first[0]..=last[0] {
+                    for iz in first[1]..=last[1] {
+                        self.order.push([ix, iz]);
+                    }
+                }
+            } else {
+                for (cell, _) in self.cells.range([first[0], i64::MIN]..=[last[0], i64::MAX]) {
+                    if cell[1] >= first[1] && cell[1] <= last[1] {
+                        self.order.push(*cell);
+                    }
+                }
+            }
+        }
+        self.order.sort_unstable();
+        self.order.dedup();
+        let order = std::mem::take(&mut self.order);
+        let mut spilled = 0.0;
+        let mut read = 0u64;
+        let mut changed = false;
+        let mut i = 0;
+        while let Some(cell) = order.get(i).copied() {
+            i += 1;
+            let Some(live) = self.cells.get_mut(&cell) else {
+                continue;
+            };
+            match read_under(live, cell, cell_m, half_m, world, heights, areas) {
+                Under::Gone => {
+                    if let Some(live) = self.cells.remove(&cell) {
+                        spilled += live.volume_m3;
+                    }
+                    changed = true;
+                }
+                Under::Same => read += 1,
+                Under::Moved => {
+                    read += 1;
+                    changed = true;
+                }
+            }
+        }
+        self.order = order;
+        self.ledger.spilled_m3 += spilled;
+        self.rereads = self.rereads.saturating_add(read);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// How many times the ground under a held cell was read again since the layer was made:
+    /// every cell on a take-over that reads them all, the moved cells alone when the ground
+    /// moved in places. The proof that a dig reads its cells only.
+    pub fn ground_rereads(&self) -> u64 {
+        self.rereads
     }
 
     /// Whether the point lies on the terrain's square.
@@ -990,6 +1120,51 @@ fn under_water(areas: &[WaterArea], x: f64, z: f64, ground: f64) -> bool {
     surface_at(areas, x, z).is_some_and(|surface| surface.level > ground)
 }
 
+/// What reading the ground under a cell again found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// The ground and the material the cell had: it stays as it is.
+    Same,
+    /// Another ground, or another material under it: the cell keeps its water and stands on
+    /// it.
+    Moved,
+    /// No ground there any more, or a water over it: the cell is let go and what it held is
+    /// spilt.
+    Gone,
+}
+
+/// Reads the ground under the centre of the cell again, and what its material does to water,
+/// into the cell: it keeps its water and stands on the ground as it is now.
+fn read_under(
+    live: &mut Live,
+    cell: [i64; 2],
+    cell_m: f64,
+    half_m: f64,
+    world: &World,
+    heights: &HeightField,
+    areas: &[WaterArea],
+) -> Under {
+    let [x, z] = Kept::centre_of(cell, cell_m);
+    let on_square = x >= -half_m && x < half_m && z >= -half_m && z < half_m;
+    let Some(ground) = heights.height_at(x, z).filter(|_| on_square) else {
+        return Under::Gone;
+    };
+    if under_water(areas, x, z, ground) {
+        return Under::Gone;
+    }
+    let (soak_mps, manning_n) = ground_of(world, Some(heights), x, z);
+    let under =
+        if live.ground_m == ground && live.soak_mps == soak_mps && live.manning_n == manning_n {
+            Under::Same
+        } else {
+            Under::Moved
+        };
+    live.ground_m = ground;
+    live.soak_mps = soak_mps;
+    live.manning_n = manning_n;
+    under
+}
+
 /// What the ground at the point is made of, as the layer needs it: its `soak_mps` and its
 /// Manning's `n`.
 fn ground_of(world: &World, heights: Option<&HeightField>, x: f64, z: f64) -> (f64, f64) {
@@ -1415,7 +1590,7 @@ mod tests {
             .position
             .copy_from_slice(&[14.0, 0.0, 14.0]);
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, false);
+        layer.take_over(&mut world, Some(&field), &waters, false, &[]);
         run(&mut layer, &world, &field, 10);
         assert!(layer.depth_at(14.0, 14.0) > 0.0);
         assert!(
@@ -1431,7 +1606,7 @@ mod tests {
             .position
             .copy_from_slice(&[26.0, 0.0, -26.0]);
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, true);
+        layer.take_over(&mut world, Some(&field), &waters, true, &[]);
         run(&mut layer, &world, &field, 10);
         let ledger = layer.ledger();
         assert!((ledger.spilled_m3 - 10.0).abs() < 1e-9, "{ledger:?}");
@@ -1633,7 +1808,7 @@ mod tests {
         pond(&mut world, [20.0, 0.0], 8.0, 0.1);
         let field = world.terrain.as_ref().unwrap().build().unwrap();
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, true);
+        layer.take_over(&mut world, Some(&field), &waters, true, &[]);
         assert_eq!(layer.depth_at(20.0, 0.0), 0.0, "under the pond: spilled");
         assert!((layer.ledger().spilled_m3 - 0.16).abs() < 1e-12);
         assert_eq!(layer.len(), 1);
@@ -1647,7 +1822,7 @@ mod tests {
             ..Kept::default()
         });
         let waters = areas(&world);
-        layer.take_over(&mut world, Some(&field), &waters, false);
+        layer.take_over(&mut world, Some(&field), &waters, false, &[]);
         assert!(world.runoff.as_ref().unwrap().cells.is_empty());
         assert!((layer.depth_at(6.0, 0.0) - 0.1).abs() < 1e-12);
         assert_eq!(layer.wetness_at(6.0, 0.0), 0.2);

@@ -7680,8 +7680,10 @@ impl Sim {
         // The world before the take-over.
         let running = self.world.clone();
         // Whether the water on the ground must read the ground under every cell again: a
-        // whole take-over, a deformation, or (set where the solids are renewed) a `water`
-        // that came, moved or left.
+        // whole take-over, or ground that moved all over or nobody knows where. Ground that
+        // moved in places under a listed change is named below instead, and the layer reads
+        // those cells only; so (set where the solids are renewed) a respaved ground or a
+        // `water` that came, moved or left is read all over.
         let mut runoff_refresh = true;
         // Notes of ruts are taken on the soil layer as it was: another layer, and they are
         // let go (a command that moves ground under a rut decides what is there).
@@ -7798,7 +7800,7 @@ impl Sim {
             // The entities the change touched or drove out, in id order: what was kept of
             // each comes out and goes back in as what it is now.
             Some(changes) => {
-                runoff_refresh = rebuilt.is_some();
+                runoff_refresh = false;
                 let touched = changes.touched();
                 // What else differs from the world the solids, the water and the index are
                 // as (the take-over before): the ticks move and hurt characters, and water
@@ -8057,19 +8059,42 @@ impl Sim {
         self.world = world;
         let touched_for_loads = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_loads(touched_for_loads.as_deref());
-        if let Some(ground) = rebuilt.flatten() {
+        // Where the ground moved, when ground is all that moved: with the terrain and the
+        // surfaces as they were, the new field is the old one with other heights or weights
+        // in the tiles computed again, and the water on the ground reads its cells over
+        // those rectangles alone, on the tick the change lands.
+        let ground_only = changes.is_some()
+            && self.world.terrain == running.terrain
+            && self.world.surfaces == running.surfaces
+            && self.heights.is_some()
+            && !self.runoff.is_empty();
+        let field_before = self.heights.clone();
+        let rebuilt = rebuilt.flatten();
+        let moved: Vec<gamecraft_world::MovedRect> = match (&rebuilt, field_before.as_deref()) {
+            (Some(ground), Some(before)) if ground_only => {
+                ground.field.moved_from(before, &ground.tiles)
+            }
+            _ => Vec::new(),
+        };
+        let rebuilt_ground = rebuilt.is_some();
+        if let Some(ground) = rebuilt {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
             self.firm = ground.firm;
         }
+        // Without those rectangles a rebuilt ground is read all over (a whole take-over, the
+        // terrain or the surfaces changed, no ground before to compare, no water to read for).
+        runoff_refresh |= rebuilt_ground && moved.is_empty() && !ground_only;
         // The water on the ground as the world now is: the cells the document names leave it,
-        // the layer reads the ground again where it was deformed, respaved or watered, and
-        // what left the terrain, came under a water or lost its ground is spilled.
+        // the layer reads the ground again where it was deformed, respaved or watered (all of
+        // it where nobody knows where it moved), and what left the terrain, came under a
+        // water or lost its ground is spilled.
         self.runoff.take_over(
             &mut self.world,
             self.heights.as_deref(),
             self.water.areas(),
             runoff_refresh,
+            &moved,
         );
         self.index = index;
         self.sync_kits();
