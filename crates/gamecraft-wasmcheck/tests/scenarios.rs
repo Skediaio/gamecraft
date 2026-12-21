@@ -115,6 +115,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-drivetrain",
             "vehicle-soft-ground",
             "vehicle-loose-soil",
+            "vehicle-compaction",
             "vehicle-damage",
             "vehicle-wear",
             "handbrake-turn",
@@ -3422,21 +3423,25 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
 const LOOSE_SOIL_HASHES: usize = 13;
 
 /// The native hashes of the loose-soil scene (`vehicle-loose-soil`), pinned 2026-12-21,
-/// the day the scene was written.
+/// the day the scene was written. Re-pinned the same day: a wheel packs the loose soil its
+/// rut goes through, and the ruts noted and not written are state of the running world, in
+/// its hash (`docs/design/soil.md`, *Fewer writes*). Tick 0, tick 60 and the order are those
+/// of before (the truck is on the road); from tick 120 it is in the heap, and what its wheels
+/// packed is in the hash. The scene's readings did not move.
 const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
     "bc0178509cf9d8cc",
     "fefa412bcddf677b",
     "493fe3848f312dbf",
-    "571bfe9bc16f4e7b",
-    "0dca3e709255de9d",
-    "5ee280e655db567c",
-    "b8eb333acb0e33f1",
-    "031c0d625829e12c",
-    "46bc23348bc90e5b",
-    "25711220608c502f",
-    "ffcc3bd6e4a37647",
-    "738bd2210b5ac4e9",
-    "8b4fd5fa33028eae",
+    "fd46bce3c3273371",
+    "eeb6540f004be664",
+    "4703fd47aac4d8bc",
+    "e711e385541a90de",
+    "b2465ddd14462174",
+    "67dfb27e227d7911",
+    "c8d60d290afa909d",
+    "e400cf9b6c19bd6e",
+    "54377a0f1d10b549",
+    "a7a93b11415d4710",
 ];
 
 /// The loose-soil scene (`vehicle-loose-soil`, `docs/design/soil.md`, *Loose soil under a
@@ -3519,6 +3524,92 @@ fn the_loose_soil_scene_hashes_are_pinned_and_the_truck_sinks_into_the_heap_and_
         .map(|(_, h)| h.as_str())
         .collect();
     if got != LOOSE_SOIL_PINS || LOOSE_SOIL_PINS[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
+}
+
+/// The compaction scene's (`vehicle-compaction`) hashes: tick 0 and the end of each of its
+/// ten passes.
+const COMPACTION_HASHES: usize = 11;
+
+/// The native hashes of the compaction scene (`vehicle-compaction`), pinned 2026-12-21,
+/// the day the scene was written.
+const COMPACTION_PINS: [&str; COMPACTION_HASHES] = [
+    "417c5493a0c9b072",
+    "844902d2a69c6f67",
+    "7b2b01e923c84127",
+    "1f0716414ff2abfa",
+    "db411f3020657c0e",
+    "8e6f71f67b66d028",
+    "abca7b0beb0d031c",
+    "2869a43cfdee43af",
+    "16970521c11c662f",
+    "43a71ae558fd01c7",
+    "17f0b6a59f8763cf",
+];
+
+/// The compaction scene (`vehicle-compaction`, `docs/design/soil.md`, *Compaction by
+/// wheels*): the first pass of the car packs the depth of its ruts, the second a small part
+/// of it, the tenth next to nothing; the run wrote its notes into the document and had no
+/// problems.
+#[test]
+fn the_compaction_scene_hashes_are_pinned_and_each_pass_packs_less_than_the_one_before() {
+    let o = outcome("vehicle-compaction");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(COMPACTION_HASHES);
+    let passes: Vec<String> = (1..=10)
+        .map(|pass| format!("how deep pass {pass} packed the heap's centre, micrometres"))
+        .collect();
+    let mut expected_readings = passes;
+    expected_readings.extend(
+        [
+            "the packed volume of the heap after ten passes, thousandths of a cubic metre",
+            "the writes the run made",
+            "the samples they changed",
+            "the ground they settled, thousandths of a cubic metre",
+            "problems",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(readings, expected_readings, "{readings:?}");
+    let expected: Vec<String> = ["tick 0"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=10).map(|pass| format!("pass {pass}")))
+        .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let values: Vec<&str> = o.hashes[COMPACTION_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // The first pass packs centimetres, the second at most a quarter of it and more than a
+    // tenth of a millimetre, the third less than the second, the tenth next to nothing; the
+    // document keeps a packed volume; no problems. (The scenario says so too, or it would
+    // have been an error: these are the numbers it read.)
+    let depth = |k: usize| values[k].parse::<i64>().unwrap();
+    assert!((30_000..=300_000).contains(&depth(0)), "{}", values[0]);
+    assert!(
+        depth(1) >= 100 && depth(1) * 4 <= depth(0),
+        "{} {}",
+        values[0],
+        values[1]
+    );
+    assert!(depth(2) < depth(1), "{} {}", values[1], values[2]);
+    assert!(depth(9) * 20 < depth(1), "{} {}", values[1], values[9]);
+    assert!(values[10].parse::<i64>().unwrap() > 1000, "{}", values[10]);
+    assert!(values[11].parse::<u64>().unwrap() >= 10, "{}", values[11]);
+    assert!(values[12].parse::<u64>().unwrap() >= 10, "{}", values[12]);
+    assert!(values[13].parse::<i64>().unwrap() > 100, "{}", values[13]);
+    assert_eq!(values[14], "", "{}", values[14]);
+    let got: Vec<&str> = o.hashes[..COMPACTION_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != COMPACTION_PINS || COMPACTION_PINS[0] == "0000000000000000" {
         let mut pins = String::new();
         for h in &got {
             writeln!(&mut pins, "    \"{h}\",").unwrap();
@@ -4332,19 +4423,24 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// the trench, the answers of the soil queries, the document and the document read back, the
 /// ground built in one go, and two crates that come to rest on the heap and in the trench in
 /// two sessions. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm. (A
-/// test that finds other values prints the pins to paste here.) The eighth, `query.ground_height`'s
-/// answer, was re-pinned on 2026-12-21 (batch25): run-water's `runoff_depth_m` and
-/// `runoff_wetness` joined every point of that answer; the other 22 are the branch's own.
+/// test that finds other values prints the pins to paste here.)
+/// Re-pinned 2026-12-21 for the compaction by wheels (`docs/design/soil.md`, *Compaction by
+/// wheels*): `query.soil` says of a sample its `packed_m`, `covered_m`, `compacted_m` and
+/// `unwritten_m`, and `soil.inspect` its `packed_m3`, so the text of those six answers
+/// changed; the ground, the document, the settle, the state hash at every tick and where the
+/// crates lie are what they were.
+/// The eighth, `query.ground_height`'s answer, was re-pinned the same day (batch25):
+/// run-water's `runoff_depth_m` and `runoff_wetness` joined every point of that answer.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
-    "0c858222f49a9799",
-    "44796d40c1b58d2d",
-    "3bf3f5960be9e1aa",
-    "6b95625919199562",
-    "737a2d3d3dab0ea7",
+    "6239f9ec0968d1ae",
+    "e2d1b9b82d5145fa",
+    "7e949a4548d13071",
+    "d67372222ce6e91d",
+    "6f27820e11ee90a8",
     "3902dcc78b220656",
-    "5e2e543bab30907a",
+    "ad3da2fe1266680f",
     "f885dc6454841b94",
     "4781d95430bf5e65",
     "4781d95430bf5e65",

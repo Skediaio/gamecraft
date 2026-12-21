@@ -2673,8 +2673,8 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              task_looks, cover_rays, cover_weighs, physics: {{awake_bodies, sleeping_bodies, \
              contact_pairs, touching_pairs, joints, wheel_casts}}}}, ruts: {{cells, cap, \
-             evicted}}, clock: {{date, time_of_day_h, time_scale}}, wetness?, turns?, \
-             move_pending?}}"
+             evicted}}, compaction?: {{pending, writes, samples, settled_m3}}, clock: {{date, \
+             time_of_day_h, time_scale}}, wetness?, turns?, move_pending?}}"
         ),
         json!({}),
     )
@@ -2737,6 +2737,22 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         map.insert("actuators".into(), Value::Array(loose_actuators));
     }
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
+        // The loose soil the wheels packed: how many samples wait to be written, and the
+        // writes made so far (`design/soil.md`, *Fewer writes*). Only once a wheel noted or
+        // wrote something, as `wetness` is: a world on firm ground, or one whose wheels are
+        // still on it, keeps the answer, and the hash of its text, that it always had.
+        let compaction = sim.compaction().work();
+        if compaction.pending > 0 || compaction.writes > 0 {
+            map.insert(
+                "compaction".into(),
+                json!({
+                    "pending": compaction.pending,
+                    "writes": compaction.writes,
+                    "samples": compaction.samples,
+                    "settled_m3": compaction.settled_m3,
+                }),
+            );
+        }
         // Only where the ground is not as wet as it rains: a world of steady rain keeps the
         // answer, and so the hash of its text, that it always had.
         if let Some(wetness) = sim.wetness_apart_from_rain() {

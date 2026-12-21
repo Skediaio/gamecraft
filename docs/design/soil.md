@@ -265,10 +265,119 @@ Everything the ground answers the wheel with is the two answers so shared:
 it, gets the surface's own softness by the same code path as before, to the bit (the pins of
 `vehicle-soft-ground`, `soil-dig-dump` and the playthroughs did not move).
 
-**Compaction by a pass is not here** (the brief's optional third item): a second pass sinks
-as much as the first. The rut the deformation layer keeps is the ground's memory of a wheel,
-and it already holds the first pass's sinkage, but the loose soil's softness does not change
-under it; it is open below.
+**Compaction by a pass** is the next section: since 2026-12-21 a wheel packs the loose soil
+its rut goes through and the next finds it firmer; before, a second pass sank as much as the
+first.
+
+## Compaction by wheels
+
+*Decided 2026-12-21 (the brief `compaction`, Spoilbank's haul road that firms up under its
+trucks): a wheel packs the loose soil its rut goes through, the sample lies lower and is
+denser with the same mass, and the next wheel finds it firmer. Everything is in the soil
+layer, so it is the document's truth, diffs and merges, and a run ends with it in the
+document (AGENTS.md rule 6).*
+
+**A sample keeps a packed depth, not a density.** A `SoilSample` has `packed_m`: how thick
+the packed soil at its top is, in metres as it lies (never more than `fill_m`), and
+`covered_m`: loose soil tipped over that bed since (a `soil.put`, a heap's slump). Both are
+written only where they are not 0, so a layer that was never wheeled reads and writes as it
+did. Why a depth and not a bulk density per sample: the layer's numbers are depths of one
+soil whose density is the soil's own (`Soil::density_kg_m3`), so the volume of a sample is
+its depths times the area it owns, its mass is the loose volume plus the packed depth over
+the share, and every sum the layer makes (a take, a put, the slump) stays a sum of depths. A
+density per sample would make each of those a product and would need a second number to say
+how deep the denser part goes, which is the number the wheel's rut asks for.
+
+**The share.** `SOIL_PACKED_VOLUME_SHARE` (0.8): loose soil keeps that share of its volume
+where a wheel packed it, and the rest is the settlement, so a packed sample lies lower by a
+fifth of the depth it lost and is denser by a quarter. It is a middle estimate for fill under
+a loaded wheel: a loose earth or spoil heap put down at 70 to 80 percent of its compacted
+density settles 15 to 25 percent under the first passes of heavy traffic (the earthwork
+handbooks' compaction of tipped earth by rubber-tyred plant). One number for every soil
+until a soil says its own.
+
+**The rule** (`compact_soil`, closed form). A wheel's rut reaches `d` below the ground at a
+sample whose bed is `P` thick under `C` of cover. The rut goes through the cover first (it is
+loose soil as any other), then through the loose soil under the bed, and it packs what it
+went through: `c = max(0, d - C - P)`. The cover goes down by `min(c, C)`, the bed grows by
+the rest, the sample lies lower by `(1 - share) c`, and its mass is what it was. Nothing new
+is asked of the soil's parameters: the sinkage `d` is Bekker's answer the vehicle model
+already gives under the wheel's load for the loose ground (*Loose soil under a wheel*), and
+the packed depth is where the rut's bottom is under the bed's. A second relation from the
+sinkage exponent was not taken: it would say how deep the pressure reaches, which is the
+one thing the rut itself shows.
+
+**Passes converge.** Once the note is written the ground lies lower with a bed `share × c`
+thick, and a wheel as deep as the first below that ground reaches `d - share × c` of loose
+soil: a fifth of the first where it was as deep (0.2 of it for `share` 0.8), a twenty-fifth
+on the third, and never past the rut's own depth: the bed of a wheel that sinks `d` is at
+most `d` thick, for a rut no deeper than the bed packs nothing. The ground stays above the
+firm ground it was tipped on, to the bit, for nothing is packed that was not loose.
+
+**A wheel answers the ground it came onto** (`soft_stand` in the physics adapter). The
+share of the loose soil is read when a wheel comes onto a cell of the ground's samples, and
+kept while it stays in it; the next wheel to come reads the soil as it is then, the ruts
+before it counted as written. For what a wheel packs is its own sinking: set down on loose
+soil, it sinks to what Bekker's relation gives under its load and does not rise the moment
+its rut is written; the ground gives way under it as its notes are written and it goes down
+with it, so a wheel that stands or rolls long enough over one sample ends in a rut as deep
+as the bed under it (a pass over a heap packs a little more than the depth its wheels first
+sank, a quarter at most, and a car parked on it keeps settling by that). The wheel that
+comes after, in a rut that sprang back or over a track whose bed is as thick as its rut,
+finds firmer ground: it sinks to the share of what is left, and packs a fifth of what the
+first did where its rut is deeper than the bed, nothing where it is not. A thick layer
+(a metre) stays all a wheel finds (`loose_m` far over `SOIL_LOOSE_DEPTH_M`), so there the
+second pass sinks as deep as the first and packs a fifth; a thin dressing (a tenth or two)
+is packed by the first pass and the second reads the share of what is left and hardly sinks.
+
+## Fewer writes
+
+*Decided 2026-12-21: what the wheels pack is written into the soil layer at a named cadence
+and only where it moved the ground by a named amount.*
+
+A write is a change of the running world's document: the height field of the tiles over the
+samples that moved is rebuilt, the terrain collider is made again whole (*In a running
+world*), and the chunks over them are redrawn. Per wheel and per tick that would be a
+collider per tick on a haul road. So:
+
+- **A note per sample** (`gamecraft_sim::Compaction`): the deepest a wheel's rut reached
+  below the ground at the sample since the layer was written there. A wheel notes the
+  samples of the triangle under it (`HeightField::triangle_at`) as the tick ends when it
+  sank further than the tick before or rolled at least `ROLLED_M` (0.1 mm, 6 mm/s) in its
+  rut: a wheel that stands still adds nothing, and nothing is noted on firm ground or
+  outside the terrain.
+- **The cadence**: every `COMPACTION_WRITE_EVERY_TICKS` (30, half a second) the notes are
+  written, through `Sim::replace_world` as a `soil.take` in play is, and only at a sample
+  where its note settles the ground by at least `SOIL_COMPACT_MIN_SETTLE_M` (1 mm): what
+  settles less stays noted until more comes over it. Half a second is the pace a picture
+  keeps up with (a truck at 10 m/s has gone five metres, a little over a cell, so the chunks
+  redrawn per write are those under the last of its track), and a millimetre is a fortieth
+  of what a loaded truck's wheels settle in a metre of loose earth on a first pass and less
+  than a picture of the ground can tell.
+- **The cap**: at most 65 536 samples are noted (a track three samples wide, 200 km long at
+  4 m cells). Past it the notes that settle their sample by less than the threshold go
+  first, then the least deep; what is written is never touched for room.
+- **The notes are state of the running world** (rule 6): in the state hash (behind
+  `HASH_MARK_COMPACTION`), read by the next wheel as if they were written
+  (`World::loose_soil_under`, `unwritten_m` in `query.soil`), counted in `sim.state`
+  (`compaction?`: `pending`, `writes`, `samples`, `settled_m3`; only while a wheel has noted
+  or written something, as `wetness` is, so a world without loose soil answers as it always
+  did), let go when a command changes the soil layer under them, and all written when a run
+  ends (`Sim::into_world`). A write the
+  take-over refuses is said in `problems` once.
+
+**Oracles** (`gamecraft-sim`'s `tests/it/compaction.rs`, `gamecraft-world`'s soil tests,
+the wasmcheck scene `vehicle-compaction`). One pass of the car over a metre of loose earth
+packs the ruts' depth at its track and nothing where no wheel went, and the ground lies
+lower; a second pass packs a small part of it (a tenth at most in the test, a fifth in the
+scene of `gamecraft-wasmcheck`, whose samples are 2 m apart), the third less again and a
+tenth pass less still, with the rut as deep as ever on every pass; the
+mass of every sample is what it was to 1e-9 relative and the layer's volume went down by
+what was packed; ten passes leave the metre well above the firm ground, and a dressing of
+12 cm of sand is packed a little at a time and never more than what lies there; a wheel at
+rest adds nothing; two runs agree to the bit and the notes are in the hash; a dig through
+compacted soil takes the compacted mass (`soil.take`); a document with a bed and a cover
+reads back as it was written and refuses a bed deeper than its fill or a cover over nothing.
 
 ## In a running world
 
@@ -383,8 +492,7 @@ between two ticks, as `terrain.sculpt` does.
   soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
   whatever was cut away above it.
-- **Compaction and wetting.** Soil that was dug is loose (the heap's bulk density is the
-  soil's); nothing settles under its own weight, rain or a wheel, and a pass of a wheel does
-  not make the loose soil firmer for the next one (*Loose soil under a wheel*; step 3 wets
-  the ground).
+- **Compaction and wetting.** A wheel packs the loose soil it goes through (*Compaction by
+  wheels*); nothing settles under its own weight or under rain, the share is one number for
+  every soil, and a soil does not wet (step 3 wets the ground).
 - **Water.** Step 3.

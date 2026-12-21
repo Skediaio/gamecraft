@@ -2934,6 +2934,12 @@ Later examples, each for what the first five do not test (the order follows the 
        border and the pinned hashes move (`design/soil.md`). Since 2026-12-21 a dig beside a
        building whose walls stand on the ground redraws the chunk and that building's item, not
        the scene, and its picture is a whole rebuild's to the pixel.
+       A tyre on the loose soil finds the soil's softness, not the surface's, since 2026-12-21,
+       and a wheel packs what its rut goes through: the sample lies lower and denser with the
+       same mass, the next pass sinks less and never below the firm ground, and the ruts are
+       written into the document every half second where they settled a millimetre
+       (`design/soil.md`, *Compaction by wheels*; the `vehicle-loose-soil` and
+       `vehicle-compaction` scenarios).
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and

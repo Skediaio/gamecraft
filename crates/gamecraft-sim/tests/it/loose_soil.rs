@@ -622,15 +622,23 @@ fn a_loaded_truck_sinks_into_a_heap_of_earth_and_crosses_it_but_bogs_down_in_cla
                 .iter()
                 .map(|wheel| wheel.sinkage_m)
                 .fold(f64::INFINITY, f64::min),
+            // How far the truck sat down in all, from where it was set down: its wheels'
+            // ruts, and the snow and the clay its wheels packed, which settled under it
+            // (`docs/design/soil.md`, *Compaction by wheels*).
+            truck_settled_y() + fill_m - sim.world().entity(truck).unwrap().position[1],
         )
     };
-    let (road, road_mps, road_sink) = drive("sand", 0.0);
-    let (earth, earth_mps, earth_sink) = drive("earth", 1.0);
-    let (clay, clay_mps, clay_sink) = drive("clay", 1.0);
-    let (snow, _, snow_sink) = drive("snow", 1.0);
+    let (road, road_mps, road_sink, road_drop) = drive("sand", 0.0);
+    let (earth, earth_mps, earth_sink, _) = drive("earth", 1.0);
+    let (clay, clay_mps, clay_sink, _) = drive("clay", 1.0);
+    let (snow, _, snow_sink, snow_drop) = drive("snow", 1.0);
     assert!(road > 20.0, "on the road the truck drove {road} m in 5 s");
     assert!(road_mps > 5.0, "{}", road_mps);
     assert_eq!(road_sink, 0.0);
+    assert!(
+        road_drop < 0.01,
+        "the truck sat down {road_drop} m on the road"
+    );
     // A heap of earth: every wheel in it to its tyre's bottom and more, and the truck
     // crosses it, slower than the road.
     assert!(
@@ -645,12 +653,15 @@ fn a_loaded_truck_sinks_into_a_heap_of_earth_and_crosses_it_but_bogs_down_in_cla
     // The softest soils: a saturated clay with no shear to speak of, and fresh snow, stop it
     // within its own length.
     assert!(
-        clay < 4.0 && clay_mps < 0.5,
+        clay < 4.0 && clay_mps < 0.5 && clay_sink > 0.05,
         "in a metre of clay the truck drove {clay} m at {clay_mps} m/s (sunk {clay_sink})"
     );
+    // In fresh snow the truck is in to its hubs: sat down over half a metre, its wheels
+    // packed what they went through and the snow settled under the body, so a wheel the
+    // body took the load of reads less than its tyre's height while the body lies in it.
     assert!(
-        snow < 4.0 && snow_sink > 0.5,
-        "in a metre of snow the truck drove {snow} m (sunk {snow_sink})"
+        snow < 4.0 && snow_sink > 0.05 && snow_drop > 0.5,
+        "in a metre of snow the truck drove {snow} m (sunk {snow_sink}, sat down {snow_drop})"
     );
 }
 

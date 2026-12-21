@@ -246,7 +246,7 @@ use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
 use gamecraft_world::layers::{LayerMasks, LayerTable};
-use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::limits::{MAX_COORDINATE_M, SOIL_COMPACT_MIN_SETTLE_M};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Deformation, Entity, EntityId, Factors, FireMode, Ground, HeightField, Launcher, LinkKind,
@@ -275,6 +275,7 @@ pub mod clips;
 mod clock;
 mod colliders;
 pub mod combat;
+pub mod compaction;
 pub mod cover;
 mod decompose;
 mod dive;
@@ -353,6 +354,10 @@ pub use clips::{
 };
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use compaction::{
+    Compaction, CompactionWork, HASH_MARK_COMPACTION,
+    WRITE_EVERY_TICKS as COMPACTION_WRITE_EVERY_TICKS,
+};
 pub use dive::{
     BREATH_RECOVER_S, DIVE_BUOYANCY_MPS, DIVE_SPEED_MPS, DROWN_DAMAGE_PER_S, DROWNED_FLOAT_DEPTH_M,
     Diving,
@@ -1454,6 +1459,11 @@ pub struct Sim {
     /// the document only by [`Sim::into_world`]. Made from the document's cells when the
     /// simulation starts, kept as it is by a take-over between ticks.
     runoff: runoff::Runoff,
+    /// The loose soil the wheels packed since the document's soil layer was last written
+    /// ([`compaction`]): per sample how deep the ruts reached, written into the layer at
+    /// [`COMPACTION_WRITE_EVERY_TICKS`] where it settles the ground enough. State of the
+    /// running world, hashed with it; let go when the layer changes under it.
+    compaction: Compaction,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -2032,6 +2042,7 @@ impl Sim {
             ruts: Ruts::EMPTY,
             ruts_view: None,
             runoff: Runoff::empty(),
+            compaction: Compaction::new(),
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2205,6 +2216,10 @@ impl Sim {
     /// run leaves in a seat gets `character.seated {vehicle, seat}`, the seat by its id, the
     /// characters in id order, and no character the run leaves on foot has the field.
     pub fn into_world(mut self) -> World {
+        if let Some(world) = self.compacted_world(0.0) {
+            self.world = world;
+        }
+        self.compaction.clear();
         self.world.deformation = self.ruts.document(self.tick);
         let Sim { physics, world, .. } = &mut self;
         for (id, damage, cards) in physics.with_zones() {
@@ -2240,6 +2255,60 @@ impl Sim {
                     seat: id,
                 });
             }
+        }
+    }
+
+    /// What the wheels packed and the document does not say yet: the ruts that reached the
+    /// loose soil since the soil layer was written, per sample ([`compaction`]).
+    pub fn compaction(&self) -> &Compaction {
+        &self.compaction
+    }
+
+    /// How deep the wheels' ruts reached at sample `at` of the terrain since the soil layer
+    /// was written there, metres; 0 where none did or it is written. A wheel that comes now
+    /// finds the sample as if it were written.
+    pub fn unwritten_at(&self, at: [u32; 2]) -> f64 {
+        self.compaction.depth_at(at)
+    }
+
+    /// The running world with the ruts' compaction written into its soil layer where it
+    /// settles the ground by at least `min_settle_m`, and the notes written taken out; the
+    /// world as it is when nothing is. What a write inside a tick and [`Sim::into_world`]
+    /// both use; the latter writes all of it, so a document a run ends on keeps everything
+    /// its wheels packed.
+    fn compacted_world(&mut self, min_settle_m: f64) -> Option<World> {
+        let field = self.heights.as_deref()?;
+        let layer = self.world.soil.as_ref().filter(|s| !s.is_empty())?;
+        let (after, _) = self.compaction.write(layer, min_settle_m, field)?;
+        let mut world = self.world.clone();
+        world.soil = (!after.is_empty()).then_some(after);
+        Some(world)
+    }
+
+    /// Writes the ruts' compaction into the document at the simulation's pace
+    /// ([`COMPACTION_WRITE_EVERY_TICKS`], and only where the ground settles by
+    /// [`gamecraft_world::limits::SOIL_COMPACT_MIN_SETTLE_M`]): a change of the running
+    /// world's soil layer as a `soil.take` is one, so the ground, its collider and the chunks
+    /// are rebuilt where the samples moved and nothing else is, and the notes that settled
+    /// too little to be written stay for the next one. A write the take-over refuses is said
+    /// in `problems` once and its notes are let go.
+    fn write_compaction(&mut self) {
+        if !self.tick.is_multiple_of(COMPACTION_WRITE_EVERY_TICKS) || self.compaction.is_empty() {
+            return;
+        }
+        let Some(world) = self.compacted_world(SOIL_COMPACT_MIN_SETTLE_M) else {
+            return;
+        };
+        // The take-over lets go of the notes when the layer changes under them; the ones it
+        // did not write are still true where they are (their samples did not move).
+        let rest = self.compaction.clone();
+        if let Err(why) = self.replace_world(world) {
+            self.problem(format!(
+                "the compaction of the wheels' ruts was not written into the soil layer: {why}"
+            ));
+            self.compaction.clear();
+        } else {
+            self.compaction = rest;
         }
     }
 
@@ -6317,6 +6386,8 @@ impl Sim {
                 self.runoff
                     .step(&self.world, self.heights.as_deref(), self.water.areas());
             }
+            // What the wheels packed is written into the document at its pace.
+            self.write_compaction();
             self.detect(&ids);
             for kind in transfers {
                 self.push_event(tick, kind);
@@ -7602,6 +7673,11 @@ impl Sim {
         // whole take-over, a deformation, or (set where the solids are renewed) a `water`
         // that came, moved or left.
         let mut runoff_refresh = true;
+        // Notes of ruts are taken on the soil layer as it was: another layer, and they are
+        // let go (a command that moves ground under a rut decides what is there).
+        if world.soil != running.soil {
+            self.compaction.clear();
+        }
         // The doors: where each panel is on its swing is kept, and written where the panel
         // stands into the world taken over, before anything below reads it.
         self.sync_doors(
@@ -8350,6 +8426,7 @@ impl Sim {
             self.heights.as_deref(),
             &mut self.ruts,
             &self.runoff,
+            &mut self.compaction,
             self.tick,
         );
         // The tyres that ran out of air in the step: said once, in this tick.
@@ -9551,6 +9628,12 @@ impl Sim {
             if !self.ruts.is_empty() {
                 hasher.write_u64(HASH_MARK_RUTS);
                 self.ruts.write_hash(&mut hasher);
+            }
+            // What the wheels packed and the document does not say yet, only while there is
+            // any: a world on firm ground, or one whose wheels wrote all, hashes as before.
+            if !self.compaction.is_empty() {
+                hasher.write_u64(HASH_MARK_COMPACTION);
+                self.compaction.write_hash(&mut hasher);
             }
         }
         // The water on the ground, under a mark of its own, only while it holds any: a

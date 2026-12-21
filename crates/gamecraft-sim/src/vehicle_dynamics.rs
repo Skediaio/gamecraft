@@ -1385,11 +1385,18 @@ pub struct SoftStand {
 /// The loose soil a wheel stands over ([`SoftStand::loose`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LooseStand {
-    /// How deep it lies, metres.
+    /// How deep it lies in all, metres: what wheels compacted with it; the most a wheel sinks
+    /// into it.
     pub depth_m: f64,
     /// How much of the ground under the wheel it is, 0 to 1
     /// (`gamecraft_world::loose_share`: all where it lies deep, fading to nothing at a
-    /// rut's depth, so that the edge of a heap does not jerk).
+    /// rut's depth, so that the edge of a heap does not jerk). Taken of the loose soil no
+    /// wheel compacted yet, ruts not written in the document included
+    /// (`docs/design/soil.md`, *Compaction by wheels*): a compacted track reads as firmer.
+    /// It is what the wheel found when it came onto the cell of the ground it is over, and
+    /// it keeps it while it stays there: what it packs under itself is its own sinking (a
+    /// wheel that stands on loose soil sinks to its rut's depth and not less the moment that
+    /// is written), and the wheel that comes after finds the soil firmed.
     pub share: f64,
 }
 

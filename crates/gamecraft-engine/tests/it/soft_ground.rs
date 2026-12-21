@@ -196,10 +196,11 @@ fn firm_ground_reads_no_sinkage_no_rut_and_no_soil() {
         }
         assert!(wheel["soil_friction"].is_null(), "{wheel}");
     }
-    assert_eq!(
-        run(&mut s, "sim.state", json!({}))["ruts"]["cells"],
-        json!(0)
-    );
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(state["ruts"]["cells"], json!(0));
+    // Nothing noted and nothing written: no `compaction` at all, so a world on firm ground
+    // keeps the answer, and the hash of its text, that it always had (as with `wetness`).
+    assert!(state.get("compaction").is_none(), "{state}");
     let ground = run(&mut s, "query.ground_height", json!({"x": 0.8, "z": 21.3}));
     assert_eq!(ground["rut_depth_m"].as_f64().unwrap(), 0.0);
     assert!(s.document().deformation.is_none());
@@ -335,5 +336,91 @@ fn a_wheel_on_a_heap_of_loose_soil_finds_the_soil_s_own_softness() {
     assert_eq!(
         run(&mut thin, "sim.state", json!({}))["ruts"]["cells"],
         json!(0)
+    );
+}
+
+#[test]
+fn a_wheel_packs_the_loose_soil_under_it_and_the_commands_say_so() {
+    // A metre of loose sand under the car (`docs/design/soil.md`, *Compaction by wheels*):
+    // set down on it, it sinks, and what its wheels sank is packed into the layer: the
+    // sample lies lower with a bed, `query.soil` says how deep, `soil.inspect` the volume,
+    // `sim.state` the work, and a kept run leaves it in the document, where `query.soil`
+    // says the same without a run.
+    let mut s = car_on_heap(256.0, None);
+    let before = run(&mut s, "query.soil", json!({"x": 0.8, "z": 18.7}));
+    let fill = before["fill_m"].as_f64().unwrap();
+    assert!(fill >= 0.3, "{before}");
+    for field in ["packed_m", "covered_m", "compacted_m", "unwritten_m"] {
+        assert_eq!(before[field], json!(0.0), "{before}");
+    }
+    run(&mut s, "sim.start", json!({}));
+    // Said only once there is something to say: at tick 0 nothing is noted.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(state.get("compaction").is_none(), "{state}");
+    seconds(&mut s, 2);
+    let under = run(&mut s, "query.soil", json!({"x": 0.8, "z": 18.7}));
+    let packed_m = under["packed_m"].as_f64().unwrap();
+    // About 8 cm of loose sand packed into a bed two thirds of that, and the ground lower
+    // by the rest.
+    assert!(packed_m > 0.03 && packed_m < 0.12, "{under}");
+    assert_eq!(under["covered_m"], json!(0.0), "{under}");
+    near(
+        under["compacted_m"].as_f64().unwrap(),
+        packed_m / gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE,
+        "compacted_m",
+    );
+    assert_eq!(under["unwritten_m"], json!(0.0), "{under}");
+    near(
+        under["fill_m"].as_f64().unwrap(),
+        fill - (packed_m / gamecraft_world::limits::SOIL_PACKED_VOLUME_SHARE - packed_m),
+        "the fill after the packing",
+    );
+    near(
+        under["height_m"].as_f64().unwrap(),
+        under["fill_m"].as_f64().unwrap(),
+        "the ground lies where the sand lies",
+    );
+    // In the heap's corner, over samples no wheel touched, nothing is packed.
+    let away = run(&mut s, "query.soil", json!({"x": 7.9, "z": 12.2}));
+    assert!(away["fill_m"].as_f64().unwrap() > 0.1, "{away}");
+    for field in ["packed_m", "compacted_m", "unwritten_m"] {
+        assert_eq!(away[field], json!(0.0), "{away}");
+    }
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    // Listed from the first write on, and after the last note is written too: a wheel wrote.
+    let compaction = &state["compaction"];
+    assert!(compaction["writes"].as_u64().unwrap() >= 1, "{compaction}");
+    assert!(compaction["samples"].as_u64().unwrap() >= 4, "{compaction}");
+    assert!(
+        compaction["settled_m3"].as_f64().unwrap() > 0.1,
+        "{compaction}"
+    );
+    let layer = run(&mut s, "soil.inspect", json!({}));
+    let packed_m3 = layer["packed_m3"].as_f64().unwrap();
+    assert!(packed_m3 > 1.0 && packed_m3 < 60.0, "{layer}");
+    // The run kept: the document has the bed, and a run that is not kept gives it back.
+    run(&mut s, "sim.stop", json!({"keep": true}));
+    let kept = run(&mut s, "query.soil", json!({"x": 0.8, "z": 18.7}));
+    near(
+        kept["packed_m"].as_f64().unwrap(),
+        packed_m,
+        "the kept document",
+    );
+    let document = s.document();
+    let sample = document
+        .soil
+        .as_ref()
+        .and_then(|l| l.iter().find(|s| s.packed_m > 0.0))
+        .unwrap();
+    assert!(sample.packed_m > 0.0 && sample.fill_m < fill, "{sample:?}");
+    let text = document.to_json().unwrap();
+    assert!(text.contains("packed_m"), "the document writes the bed");
+    let mut again = Session::new(gamecraft_world::World::from_json(&text).unwrap());
+    near(
+        run(&mut again, "query.soil", json!({"x": 0.8, "z": 18.7}))["packed_m"]
+            .as_f64()
+            .unwrap(),
+        packed_m,
+        "the document read again",
     );
 }

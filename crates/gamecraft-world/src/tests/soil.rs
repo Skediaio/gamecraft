@@ -5,7 +5,8 @@
 use crate::error::Ctx;
 use crate::limits::{SOIL_LOOSE_DEPTH_M, SOIL_LOOSE_FADE_M};
 use crate::soil::{
-    Amount, Footprint, LooseSoil, Soil, SoilEntry, SoilLayer, SoilSample, loose_share,
+    Amount, Compacted, Footprint, LooseSoil, Soil, SoilEntry, SoilLayer, SoilSample, compact_soil,
+    loose_share,
 };
 use crate::{Component, EntityDraft, EntityId, MassNotes, SoftGround, SoftGroundEntry, SoilLoad};
 use crate::{Terrain, TerrainLayer, TerrainSource, World, WorldError, limits};
@@ -858,21 +859,24 @@ fn the_loose_soil_under_a_point_follows_the_ground_s_triangle_and_names_its_main
         at(5.0, 8.0),
         Some(LooseSoil {
             soil: "sand",
-            depth_m: 1.0
+            depth_m: 1.0,
+            loose_m: 1.0
         })
     );
     assert_eq!(
         at(4.0, 9.0),
         Some(LooseSoil {
             soil: "clay",
-            depth_m: 0.5
+            depth_m: 0.5,
+            loose_m: 0.5
         })
     );
     assert_eq!(
         at(5.0, 9.0),
         Some(LooseSoil {
             soil: "clay",
-            depth_m: 0.5
+            depth_m: 0.5,
+            loose_m: 0.5
         })
     );
     // A cut holds no loose soil, and ground where nothing lies holds none.
@@ -937,4 +941,194 @@ fn the_share_of_loose_soil_eases_from_a_rut_s_depth_to_a_truck_s_rut() {
     }
     assert!(steepest <= 1.5 / band + 1e-6, "{steepest}");
     assert!(loose_share(SOIL_LOOSE_FADE_M + 0.01 * band) < 0.001);
+}
+
+/// A wheel's rut packs the loose soil it goes through (`compact_soil`,
+/// `docs/design/soil.md`, *Compaction by wheels*): the sample lies lower, its compacted part
+/// takes the share of its volume it kept, and its mass is what it was.
+#[test]
+fn a_rut_packs_the_loose_soil_it_goes_through_and_the_sample_lies_lower_with_the_same_mass() {
+    let share = limits::SOIL_PACKED_VOLUME_SHARE;
+    let after = compact_soil(0.13, 1.0, 0.0, 0.0);
+    assert!((after.fill_m - 0.974).abs() < 1e-12, "{after:?}");
+    assert!((after.packed_m - share * 0.13).abs() < 1e-12, "{after:?}");
+    assert_eq!(after.covered_m, 0.0);
+    // The mass: the loose soil left at its density, the compacted part as the loose soil it
+    // was (its thickness over the share it kept).
+    let mass = |fill: f64, packed: f64| 1600.0 * (fill - packed) + 1600.0 * packed / share;
+    assert!((mass(after.fill_m, after.packed_m) - mass(1.0, 0.0)).abs() < 1e-9);
+    // A second rut as deep as the first, from the lower ground: only what lies under the
+    // compacted part is packed, and the bed reaches to the bottom of the last rut.
+    let second = compact_soil(0.13, after.fill_m, after.packed_m, after.covered_m);
+    assert!(
+        (second.packed_m - share * 0.156).abs() < 1e-12,
+        "{second:?}"
+    );
+    assert!((second.fill_m - 0.9688).abs() < 1e-12, "{second:?}");
+    assert!((second.fill_m - second.packed_m - (after.fill_m - 0.13)).abs() < 1e-12);
+    assert!((mass(second.fill_m, second.packed_m) - mass(1.0, 0.0)).abs() < 1e-9);
+    // The third packs a fifth of what the second did.
+    let third = compact_soil(0.13, second.fill_m, second.packed_m, 0.0);
+    let step = |a: f64, b: f64| (b - a) / share;
+    assert!((step(after.packed_m, second.packed_m) - 0.026).abs() < 1e-12);
+    assert!((step(second.packed_m, third.packed_m) - 0.0052).abs() < 1e-12);
+    // A rut that reaches no further than what was packed changes nothing.
+    let same = compact_soil(0.05, second.fill_m, second.packed_m, 0.0);
+    assert_eq!(
+        same,
+        Compacted {
+            fill_m: second.fill_m,
+            packed_m: second.packed_m,
+            covered_m: 0.0
+        }
+    );
+    // A rut through the whole layer packs it all, and nothing below the ground.
+    let all = compact_soil(5.0, 0.2, 0.0, 0.0);
+    assert!(
+        (all.fill_m - share * 0.2).abs() < 1e-12 && all.packed_m > 0.0,
+        "{all:?}"
+    );
+    // Hostile numbers: the sample as it was.
+    let was = Compacted {
+        fill_m: 1.0,
+        packed_m: 0.1,
+        covered_m: 0.05,
+    };
+    for reach in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        assert_eq!(compact_soil(reach, 1.0, 0.1, 0.05), was, "reach {reach}");
+    }
+    assert_eq!(
+        compact_soil(0.2, f64::NAN, 0.1, 0.05),
+        Compacted {
+            fill_m: 0.0,
+            packed_m: 0.0,
+            covered_m: 0.0
+        }
+    );
+}
+
+/// Soil tipped over a compacted track is packed first, the bed under it after
+/// (`World::soil_put` keeps the compacted part under what comes).
+#[test]
+fn soil_tipped_over_a_compacted_track_is_packed_first_and_the_bed_under_it_after() {
+    let share = limits::SOIL_PACKED_VOLUME_SHARE;
+    let mut world = wedge_world();
+    // The track at (5, 8): a metre of sand a rut packed 13 cm into.
+    let settled = world.soil.as_mut().unwrap().compact([5, 8], 0.13).unwrap();
+    assert!((settled - 0.026).abs() < 1e-12, "{settled}");
+    // Ten centimetres of earth tipped over it: loose, over the compacted sand.
+    let put = world.soil_put(&disc(-3.0, 0.0, 0.4), 0.1, "earth").unwrap();
+    assert_eq!(put.samples, 1);
+    let sample = world.soil.as_ref().unwrap().get([5, 8]).unwrap().clone();
+    assert!((sample.fill_m - 1.074).abs() < 1e-12, "{sample:?}");
+    assert!((sample.covered_m - 0.1).abs() < 1e-12, "{sample:?}");
+    assert!((sample.packed_m - share * 0.13).abs() < 1e-12, "{sample:?}");
+    // A rut 4 cm into it packs 4 cm of the cover and none of the bed.
+    let after = sample.after_rut(0.04);
+    assert!((after.covered_m - 0.06).abs() < 1e-12, "{after:?}");
+    assert!((after.packed_m - share * 0.17).abs() < 1e-12, "{after:?}");
+    assert!(
+        (after.fill_m - (sample.fill_m - 0.2 * 0.04)).abs() < 1e-12,
+        "{after:?}"
+    );
+    // Deeper than the cover and the bed: the cover, then the bed's loose soil under it, 3.6 cm.
+    let deep = sample.after_rut(0.24);
+    assert_eq!(deep.covered_m, 0.0);
+    assert!((deep.packed_m - share * 0.266).abs() < 1e-12, "{deep:?}");
+    assert!(
+        (deep.fill_m - (sample.fill_m - 0.2 * 0.136)).abs() < 1e-12,
+        "{deep:?}"
+    );
+    // What a wheel finds: the loose soil left is less than what lies there in all.
+    let ground = world.build_ground().unwrap().unwrap();
+    let found = world.loose_soil_at(&ground.field, -3.0, 0.0).unwrap();
+    assert_eq!(
+        found.soil, "sand",
+        "the sand is still the most of the sample"
+    );
+    assert!((found.depth_m - sample.fill_m).abs() < 1e-12);
+    assert!((found.loose_m - (sample.fill_m - sample.packed_m)).abs() < 1e-12);
+    // With a rut not yet written counted as written.
+    let under = world
+        .loose_soil_under(&ground.field, -3.0, 0.0, &|_| 0.24)
+        .unwrap();
+    assert!((under.depth_m - sample.fill_m).abs() < 1e-12);
+    assert!(
+        (under.loose_m - (deep.fill_m - deep.packed_m)).abs() < 1e-12,
+        "{under:?}"
+    );
+}
+
+/// A take through a compacted track takes the compacted mass (`World::soil_take`).
+#[test]
+fn a_take_through_compacted_soil_takes_the_compacted_mass() {
+    let mut world = wedge_world();
+    world.soil.as_mut().unwrap().compact([5, 8], 0.13).unwrap();
+    let before = world.soil.as_ref().unwrap().get([5, 8]).unwrap().clone();
+    assert!((before.fill_m - 0.974).abs() < 1e-12);
+    // Half a metre off the top at that one sample (a disc of 0.4 m round it): the compacted
+    // part, 10.4 cm as it lies, and 39.6 cm of loose sand under it.
+    let taken = world
+        .soil_take(&disc(-3.0, 0.0, 0.4), Amount::Depth(0.5), None)
+        .unwrap();
+    assert_eq!(taken.samples, 1);
+    assert!((taken.volume_m3 - 0.5).abs() < 1e-9, "{}", taken.volume_m3);
+    let loose = Soil::SAND.mass_kg(0.396);
+    let packed = Soil::SAND.mass_kg(0.104 / limits::SOIL_PACKED_VOLUME_SHARE);
+    assert!(
+        (taken.mass_kg - loose - packed).abs() < 1e-6,
+        "{}",
+        taken.mass_kg
+    );
+    assert!(taken.mass_kg > Soil::SAND.mass_kg(0.5) + 40.0);
+    let left = world.soil.as_ref().unwrap().get([5, 8]).unwrap();
+    assert!((left.fill_m - 0.474).abs() < 1e-12 && left.packed_m == 0.0 && left.covered_m == 0.0);
+    assert_eq!(left.soil.as_deref(), Some("sand"));
+    // The same take out of ground no wheel went over weighs less.
+    let plain = world
+        .soil_take(&disc(-3.0, 0.0, 0.4), Amount::Depth(0.3), None)
+        .unwrap();
+    assert!(
+        (plain.mass_kg - Soil::SAND.mass_kg(0.3)).abs() < 1e-6,
+        "{}",
+        plain.mass_kg
+    );
+}
+
+/// The compacted part is in the document: written only where there is one, read back as it
+/// was, and checked against the loose soil it is part of.
+#[test]
+fn the_compacted_part_is_written_only_where_there_is_one_and_is_checked() {
+    let mut world = wedge_world();
+    let plain = world.to_json().unwrap();
+    assert!(!plain.contains("packed_m") && !plain.contains("covered_m"));
+    world.soil.as_mut().unwrap().compact([5, 8], 0.13).unwrap();
+    let text = world.to_json().unwrap();
+    assert!(text.contains("\"packed_m\": 0.104"), "{text}");
+    assert!(!text.contains("covered_m"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, world);
+    assert!((back.soil_volumes().unwrap().2 - 0.104).abs() < 1e-12);
+    assert_eq!(back.soil_volumes().unwrap().0, 2.0);
+    // ThickER than the loose soil, or a cover over nothing: refused, naming the field.
+    let too_thick = text.replace("\"packed_m\": 0.104", "\"packed_m\": 1.5");
+    let error = World::from_json(&too_thick).unwrap_err();
+    assert!(invalid(&error, "packed_m"), "{error}");
+    let covered = text.replace(
+        "\"packed_m\": 0.104",
+        "\"packed_m\": 0.104, \"covered_m\": 0.5",
+    );
+    assert!(World::from_json(&covered).is_ok());
+    let covered = text.replace(
+        "\"packed_m\": 0.104",
+        "\"packed_m\": 0.104, \"covered_m\": 0.9",
+    );
+    let error = World::from_json(&covered).unwrap_err();
+    assert!(invalid(&error, "covered_m"), "{error}");
+    let bare = text.replace("\"packed_m\": 0.104", "\"packed_m\": 0, \"covered_m\": 0.2");
+    let error = World::from_json(&bare).unwrap_err();
+    assert!(invalid(&error, "covered_m"), "{error}");
+    let negative = text.replace("\"packed_m\": 0.104", "\"packed_m\": -0.1");
+    let error = World::from_json(&negative).unwrap_err();
+    assert!(invalid(&error, "packed_m"), "{error}");
 }
