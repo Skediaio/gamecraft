@@ -526,7 +526,9 @@ for every body in id order (*Bodies that carry*):
     over `TOOL_DUMP_TICKS`, as fast as it lets go) where it has room, and a tenth of its
     capacity as a ridge (`TOOL_FULL_PUSH_SHARE`); a way that asks more is cut by that share
     of its depth. A full bucket whose way goes on into the ground and would push more is
-    held, as by rock: it cannot carry the ridge. One that rises out of the ground is cut to
+    held: it cannot carry the ridge, and cuts nothing. Its drives are not told to hold, as
+    they are against rock: the ground is not what stops it, and an actuator told to hold
+    against what it carries sprang back 11° in ten ticks. One that rises out of the ground is cut to
     the tenth and never held in its trench.
   - *Ground kept off other bodies.* A body that stands on its own (a dynamic body with a
     shape no joint holds: a chassis, an undercarriage, a vehicle on its wheels, a crate)
@@ -544,15 +546,16 @@ for every body in id order (*Bodies that carry*):
   - *A tick that sets nothing down* gives the bucket back what it held: before 2026-12-21
     the ground was restored and the load kept what it had taken.
 
-  The `dig-coarse` scene (`gamecraft-wasmcheck`) is the oracle: the tool dig's excavator on
-  2 m cells digs a bucket, swings and loads it into the dump body's truck parked beside it,
-  and every tick neither the undercarriage nor the truck moves 5 cm across the ground or
-  10 cm up or down, no joint travels faster than twice its drive in ten ticks, and the
-  layer's cut less its fill is what the bucket and the truck hold. Its bucket meets nothing
-  (on cells twice its width its cut is its contact with the ground). Five buckets, as asked,
-  are not yet: at the second, deeper bucket the tool dig's light machine sags and tips under
-  the full bucket at its reach (its stick drops 14° in ten ticks), a matter of the
-  actuators and the machine, not of the ground.
+  The `dig-coarse` scene (`gamecraft-wasmcheck`) is the oracle: the tool dig's excavator,
+  on an undercarriage of 14 t (the tool dig's 4 t tips over its front under a full bucket at
+  this reach), digs five buckets on 2 m cells, each four degrees deeper, swings and loads
+  them into the dump body's truck parked beside it. Every tick neither the undercarriage nor
+  the truck moves 8 cm across the ground or 10 cm up or down (the ring's swing with a load
+  creeps the undercarriage about a centimetre a bucket), no joint travels faster than twice
+  its drive in ten ticks, and the layer's cut less its fill is what the bucket and the truck
+  hold. Its bucket meets nothing: on cells twice its width its cut is its contact with the
+  ground. Before this, the scene threw the undercarriage 11 cm up in the first curl, with
+  the actuator's hold (`design/physics.md`, *Actuators*) or without it.
 - **Dumping.** A bucket tilted past its dump angle puts a thirtieth of its load down each
   tick for half a second, under its opening, as that tick's share of the cone of the whole
   dump at the soil's angle of repose (`World::soil_pour_heap`, *Bodies that carry*, since
