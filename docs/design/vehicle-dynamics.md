@@ -529,7 +529,9 @@ our own measurements, never from another engine's code, files or numbers.
   - **The soil is data.** A surface of a world takes a `soft` block (`gamecraft-world`'s
     `SoftGround`): Bekker's pressure–sinkage relation, `p = (k_c / b + k_phi) z^n`, by `n`,
     `k_c_pa` and `k_phi_pa`; the soil's shear by Mohr–Coulomb, `cohesion_pa` and
-    `friction_angle_deg`; `slip_sinkage_m` and `recovery_mps`. Every field has its default and
+    `friction_angle_deg`; `slip_sinkage_m` and `recovery_mps`; and since 2026-12-21
+    `softening`, the share of the ground's strength a soaked cell of the runoff layer takes
+    (`run-water.md`, *How much a soaked ground gives way*). Every field has its default and
     its range, validated by member path. The engine's rows are rows of the literature's table
     (`vehicle-dynamics-research.md`, *4.2*), chosen that the default car (1200 kg, its rear
     wheels driven, tyres at 220 kPa) drives on mud, sand, a ploughed field and a snow road and

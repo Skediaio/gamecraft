@@ -2929,8 +2929,11 @@ Later examples, each for what the first five do not test (the order follows the 
        the `run-water` scene is bit-equal natively and in wasm. The shoreline 2026-12-20
        (`design/run-water.md`, *The picture*): a pond's sheet ends where its level crosses the
        ground and runs into the dry bank beside it, so its outline is the ground's and not the
-       cells'; the soaked rim's bands end where the soak crosses their bounds. Not yet: the
-       picture of it where a host draws no water layer, a current in a puddle, water in a moved
+       cells'; the soaked rim's bands end where the soak crosses their bounds. Since 2026-12-21
+       how much a soaked soft ground gives way is the ground's own (`soft.softening`: sand 0.1,
+       a ploughed field 0.4, mud 0.5, a snow road 0.6, a world's per surface; no longer one
+       constant for all; `design/run-water.md`, *How much a soaked ground gives way*). Not yet:
+       the picture of it where a host draws no water layer, a current in a puddle, water in a moved
        terrain's new hollows following a deformation at once (it reads the ground again on a
        change).
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
