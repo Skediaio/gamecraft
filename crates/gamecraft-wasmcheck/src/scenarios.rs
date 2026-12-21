@@ -11632,6 +11632,307 @@ pub fn vehicle_soft_ground(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the loose-soil scene.
+const LOOSE_SOIL_SEED: u64 = 0x4c4f_4f53_4553_3032;
+/// Ticks of the loose-soil scene: a second standing, ten driving.
+const LOOSE_SOIL_TICKS: u64 = 660;
+
+/// The loose-soil scene (`docs/design/soil.md`, *Loose soil under a wheel*): a metre of
+/// loose earth tipped by `soil.put` over 120 m of a road, and a loaded dump truck (30 t on
+/// six tyres 0.6 m wide at 300 kPa) that stands a second on the road, where it sinks nothing,
+/// then drives at full throttle for ten: it reaches the heap after a second and a half,
+/// sinks into it to its tyres' bottoms and more, and goes on along it.
+/// The state hash is recorded every 60 ticks and after the throttle; the truck is read with
+/// `vehicle.inspect` after four seconds and at the end, the heap and the layer with the
+/// commands at the end, and the readings are recorded, with the problems.
+///
+/// This is the oracle that a wheel on loose soil gives the same bits on every target: the
+/// share of the loose soil under the wheel, Bekker's sinkage of the two grounds and the
+/// rut's compaction are portable powers stepped in a fixed order. `cargo xtask wasm-hash`
+/// and CI compare these hashes natively and in wasm; the native ones are pinned by the test
+/// of this crate.
+pub fn vehicle_loose_soil(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("loose-soil", LOOSE_SOIL_SEED);
+    // The ground's material is one of the world's (it stops projectiles too); the surface a
+    // tyre finds under that name is the engine's asphalt.
+    world.materials.insert(
+        "asphalt".into(),
+        gamecraft_world::Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 2.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(2200.0),
+            wear: None,
+        },
+    );
+    let mut session = Session::new(world);
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2, "height_m": 0, "material": "asphalt"}),
+    )?;
+    // A metre of loose earth over 24 x 120 m of the road (the 13 x 61 samples in it, 4 m2
+    // each), from 6 m ahead of the truck to 126 m on, tipped as a load is.
+    run(
+        &mut session,
+        "soil.put",
+        &json!({"at": [0, -6], "box_m": [24, 120], "volume_m3": 3172, "soil": "earth"}),
+    )?;
+    let heap = run(&mut session, "query.soil", &json!({"x": 0, "z": -6}))?;
+    let heap_fill_m = heap
+        .get("fill_m")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("the heap does not say how deep it is: {heap}"))?;
+    let heap_soil = heap
+        .get("soil")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the heap does not say what it is: {heap}"))?
+        .to_owned();
+    let heap_height_m = run(
+        &mut session,
+        "query.ground_height",
+        &json!({"x": 0, "z": -6}),
+    )?
+    .get("height_m")
+    .and_then(Value::as_f64)
+    .ok_or_else(|| "the ground does not say how high it is".to_owned())?;
+    let soft = run(&mut session, "soil.inspect", &json!({"soft": true}))?;
+    let earth_soft = soft
+        .get("soils")
+        .and_then(|soils| soils.get("earth"))
+        .and_then(|earth| earth.get("soft"))
+        .ok_or_else(|| format!("earth does not say how soft it is loose: {soft}"))?;
+    // The truck starts with its wheels just touching the road.
+    let tyre = |x: f64, z: f64, steer: bool| {
+        let mut wheel = serde_json::Map::new();
+        wheel.insert("position".to_owned(), json!([x, 0.0, z]));
+        wheel.insert("radius_m".to_owned(), json!(0.55));
+        wheel.insert("tyre_pressure_kpa".to_owned(), json!(300));
+        wheel.insert("tyre_width_m".to_owned(), json!(0.6));
+        wheel.insert("wheel_mass_kg".to_owned(), json!(150));
+        wheel.insert(
+            if steer { "steer" } else { "drive" }.to_owned(),
+            json!(true),
+        );
+        Value::Object(wheel)
+    };
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Truck", "at": [0, 60], "offset_m": 0.85, "components": [
+            {"type": "shape", "kind": "box", "size": [3.5, 1.6, 9.0]},
+            {"type": "body", "mass_kg": 30000},
+            {"type": "vehicle", "engine_force_n": 150000, "brake_force_n": 100000, "wheels": [
+                tyre(-1.4, -3.2, true), tyre(1.4, -3.2, true),
+                tyre(-1.4, 1.5, false), tyre(1.4, 1.5, false),
+                tyre(-1.4, 3.0, false), tyre(1.4, 3.0, false)
+            ]}
+        ]}),
+    )?;
+    struct Readings {
+        road_sinkage_m: f64,
+        four_s_sinkage_m: f64,
+        z_at_four_s: f64,
+        end_speed_mps: f64,
+        end_sinkage_m: f64,
+        end_z: f64,
+        rut_m: f64,
+        cells: u64,
+        problems: Vec<String>,
+    }
+    let readings = {
+        let mut play = Play::start(session.document().clone(), hashes)?;
+        let inspect = |play: &mut Play<'_>| -> Result<Value, String> {
+            run(
+                &mut play.session,
+                "vehicle.inspect",
+                &json!({"entity": "Truck"}),
+            )
+        };
+        let deepest = |play: &mut Play<'_>| -> Result<f64, String> {
+            let answer = inspect(play)?;
+            let wheels = answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("the truck does not say its wheels: {answer}"))?;
+            wheels
+                .iter()
+                .map(|wheel| {
+                    wheel
+                        .get("sinkage_m")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| format!("a wheel does not say its sinkage: {wheel}"))
+                })
+                .try_fold(0.0, |deepest: f64, sunk: Result<f64, String>| {
+                    sunk.map(|sunk| deepest.max(sunk))
+                })
+        };
+        let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+            inspect(play)?
+                .get("speed_mps")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| "the truck does not say how fast it goes".to_owned())
+        };
+        let z = |play: &mut Play<'_>| -> Result<f64, String> {
+            play.session
+                .live()
+                .and_then(|sim| {
+                    sim.world()
+                        .entities()
+                        .find(|e| e.name == "Truck")
+                        .map(|e| e.position)
+                })
+                .map(|at| at.get(2).copied().unwrap_or(f64::NAN))
+                .ok_or_else(|| "the truck is gone".to_owned())
+        };
+        play.step(60)?;
+        let road_sinkage_m = deepest(&mut play)?;
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Truck", "throttle": 1.0}),
+        )?;
+        play.mark("full throttle")?;
+        play.play_to(300)?;
+        let four_s_sinkage_m = deepest(&mut play)?;
+        let z_at_four_s = z(&mut play)?;
+        play.play_to(LOOSE_SOIL_TICKS)?;
+        let end_speed_mps = speed(&mut play)?;
+        let end_sinkage_m = deepest(&mut play)?;
+        let end_z = z(&mut play)?;
+        let rut_m = run(
+            &mut play.session,
+            "query.ground_height",
+            &json!({"x": 1.4, "z": 36.0}),
+        )?
+        .get("rut_depth_m")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "the ground does not say how deep its rut is".to_owned())?;
+        let cells = run(&mut play.session, "sim.state", &json!({"hash": false}))?
+            .get("ruts")
+            .and_then(|ruts| ruts.get("cells"))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "the state shows no ruts".to_owned())?;
+        let problems: Vec<String> = play
+            .session
+            .live()
+            .map(|sim| sim.problems().to_vec())
+            .unwrap_or_default();
+        Readings {
+            road_sinkage_m,
+            four_s_sinkage_m,
+            z_at_four_s,
+            end_speed_mps,
+            end_sinkage_m,
+            end_z,
+            rut_m,
+            cells,
+            problems,
+        }
+    };
+    let Readings {
+        road_sinkage_m,
+        four_s_sinkage_m,
+        z_at_four_s,
+        end_speed_mps,
+        end_sinkage_m,
+        end_z,
+        rut_m,
+        cells,
+        problems,
+    } = readings;
+    hashes.push((
+        "how deep the earth lies at the heap's centre, thousandths of a metre".to_owned(),
+        thousandths(heap_fill_m),
+    ));
+    hashes.push(("the soil of the heap".to_owned(), heap_soil.clone()));
+    hashes.push((
+        "the ground's height at the heap's centre before the run, thousandths of a metre"
+            .to_owned(),
+        thousandths(heap_height_m),
+    ));
+    hashes.push((
+        "how soft loose earth is, as soil.inspect says".to_owned(),
+        hash_text(&earth_soft.to_string()),
+    ));
+    hashes.push((
+        "the deepest sinkage of the truck's wheels on the road after a second, thousandths of a metre".to_owned(),
+        thousandths(road_sinkage_m),
+    ));
+    hashes.push((
+        "where the truck is after four seconds, north of its start, thousandths of a metre"
+            .to_owned(),
+        thousandths(60.0 - z_at_four_s),
+    ));
+    hashes.push((
+        "the deepest sinkage of the truck's wheels in the heap after four seconds, thousandths of a metre"
+            .to_owned(),
+        thousandths(four_s_sinkage_m),
+    ));
+    hashes.push((
+        "the truck's speed after ten seconds, thousandths of a metre per second".to_owned(),
+        thousandths(end_speed_mps),
+    ));
+    hashes.push((
+        "the deepest sinkage of the truck's wheels in the heap after ten seconds, thousandths of a metre".to_owned(),
+        thousandths(end_sinkage_m),
+    ));
+    hashes.push((
+        "how far the truck went in ten seconds, thousandths of a metre".to_owned(),
+        thousandths(60.0 - end_z),
+    ));
+    hashes.push((
+        "the rut the truck left in the heap 6 m in, thousandths of a metre".to_owned(),
+        thousandths(rut_m),
+    ));
+    hashes.push((
+        "the cells of the layer where the truck drove".to_owned(),
+        cells.to_string(),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    let read = format!(
+        "read: road {road_sinkage_m}, four seconds at {z_at_four_s} sunk {four_s_sinkage_m}, end \
+         {end_speed_mps} m/s, sunk {end_sinkage_m}, at {end_z}, rut {rut_m}, {cells} cells, \
+         {problems:?}"
+    );
+    // (The settle pass moves a little of the edges' earth inwards: 1.03 m at the centre.)
+    if !(0.95..=1.1).contains(&heap_fill_m) || heap_soil != "earth" {
+        return Err(format!(
+            "the heap is not a metre of earth: {heap_soil} {heap_fill_m} m"
+        ));
+    }
+    if road_sinkage_m != 0.0 {
+        return Err(format!("the truck sank {road_sinkage_m} m into the road"));
+    }
+    if !(0.05..=0.3).contains(&four_s_sinkage_m) || !(0.05..=0.3).contains(&end_sinkage_m) {
+        return Err(format!(
+            "the truck did not sink into the loose earth as Bekker says: {four_s_sinkage_m} after \
+             four seconds, {end_sinkage_m} at the end; {read}"
+        ));
+    }
+    if !(-66.0..=54.0).contains(&z_at_four_s) || !(-66.0..=54.0).contains(&end_z) {
+        return Err(format!("the truck is not on the heap: {read}"));
+    }
+    if end_speed_mps < 5.0 {
+        return Err(format!(
+            "the truck does not go on along the heap: {end_speed_mps} m/s; {read}"
+        ));
+    }
+    if rut_m < 0.02 || cells < 6 {
+        return Err(format!(
+            "the truck left no ruts in the heap: {rut_m} m in {cells} cells"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the loose-soil scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
 /// A prism keeps its footprint (`prism-footprint`): an L 3 m high with two characters walking
 /// into it, one over its missing quadrant up to the wall of its long arm and one along that
 /// wall that ends in its inner corner, a radius from each; a square with a courtyard, one

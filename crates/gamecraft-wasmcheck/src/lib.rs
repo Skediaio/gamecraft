@@ -415,6 +415,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicle_soft_ground,
     },
     Scenario {
+        name: "vehicle-loose-soil",
+        run: scenarios::vehicle_loose_soil,
+    },
+    Scenario {
         name: "vehicle-damage",
         run: scenarios::vehicle_damage,
     },

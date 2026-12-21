@@ -966,6 +966,29 @@ impl HeightField {
         self.facet(self.locate(x, z)?).map(|f| f.height)
     }
 
+    /// The three samples of the triangle under world `x`, `z`, the one [`Self::height_at`]
+    /// takes the height from, each with its share in the point (the shares sum to 1): what
+    /// another per-sample number of the ground, as the loose soil lying on it
+    /// (`crate::soil::World::loose_soil_at`), shares between them to follow the ground's own
+    /// surface. `None` outside the terrain or for non-finite input.
+    pub(crate) fn triangle_at(&self, x: f64, z: f64) -> Option<[([usize; 2], f64); 3]> {
+        let p = self.locate(x, z)?;
+        let (c, r) = (p.col, p.row);
+        if p.fu >= p.fv {
+            Some([
+                ([c, r], 1.0 - p.fu),
+                ([c + 1, r], p.fu - p.fv),
+                ([c + 1, r + 1], p.fv),
+            ])
+        } else {
+            Some([
+                ([c, r], 1.0 - p.fv),
+                ([c, r + 1], p.fv - p.fu),
+                ([c + 1, r + 1], p.fu),
+            ])
+        }
+    }
+
     /// The unit upward normal of the triangle under world `x`, `z` (see
     /// [`HeightField::height_at`] for the split; on the diagonal itself the triangle holding
     /// (col + 1, row) is used). `None` outside the terrain or for non-finite input.

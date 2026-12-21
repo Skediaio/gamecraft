@@ -2,9 +2,14 @@
 //! how it is checked, how much a take takes and a put sets down, and how the ground follows
 //! from it.
 
-use crate::soil::{Amount, Footprint, Soil, SoilEntry, SoilLayer, SoilSample};
-use crate::{Component, EntityDraft, EntityId, MassNotes, SoilLoad};
+use crate::error::Ctx;
+use crate::limits::{SOIL_LOOSE_DEPTH_M, SOIL_LOOSE_FADE_M};
+use crate::soil::{
+    Amount, Footprint, LooseSoil, Soil, SoilEntry, SoilLayer, SoilSample, loose_share,
+};
+use crate::{Component, EntityDraft, EntityId, MassNotes, SoftGround, SoftGroundEntry, SoilLoad};
 use crate::{Terrain, TerrainLayer, TerrainSource, World, WorldError, limits};
+use gamecraft_math::Portable;
 
 fn layer(name: &str, color: [f64; 3]) -> TerrainLayer {
     TerrainLayer {
@@ -73,6 +78,7 @@ fn the_engine_knows_six_soils_and_a_world_s_entry_replaces_its_fields() {
             density_kg_m3: Soil::TOPSOIL.density_kg_m3,
             repose_deg: 40.0,
             cut_resistance_mpa: Soil::TOPSOIL.cut_resistance_mpa,
+            soft: Soil::TOPSOIL.soft,
         })
     );
     assert_eq!(world.soil_of_layer("grass"), Some("topsoil"));
@@ -612,4 +618,323 @@ fn a_load_is_a_component_that_weighs_what_it_says_or_what_its_soil_makes_it() {
     let id = loaded(&mut own, "hopper", SoilLoad::new(1.0, "ballast", None));
     assert!(own.validate().is_ok());
     assert_eq!(own.carried_mass_kg(id, &mut MassNotes::default()), 1800.0);
+}
+
+/// The loose soil under a point (`World::loose_soil_at`): a world of 16 m at 1 m cells with
+/// sand lying in a wedge (a metre deep on the row of `z` = 0, half a metre on the next, clay
+/// on two samples beside) and a cut elsewhere.
+fn wedge_world() -> World {
+    let mut world = World::from_json(
+        r#"{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+            "terrain": {"size_m": 16, "cell_m": 1, "source": {"kind": "flat"}}}"#,
+    )
+    .unwrap();
+    let mut layer = SoilLayer::new();
+    for col in 4..=6 {
+        layer.put(SoilSample::new([col, 8], 0.0, 1.0, Some("sand")));
+    }
+    layer.put(SoilSample::new([4, 9], 0.0, 0.5, Some("clay")));
+    layer.put(SoilSample::new([5, 9], 0.0, 0.5, Some("clay")));
+    layer.put(SoilSample::new([12, 12], 2.0, 0.0, None));
+    world.soil = Some(layer);
+    world
+}
+
+#[test]
+fn each_engine_soil_says_how_soft_it_is_loose_and_an_entry_changes_it_field_by_field() {
+    // Wong's rows (`vehicle-dynamics-research.md`, 4.4), as loose soil.
+    let row = |n: f64, k_c: f64, k_phi: f64, c: f64, phi: f64| SoftGround {
+        n,
+        k_c_pa: k_c,
+        k_phi_pa: k_phi,
+        cohesion_pa: c,
+        friction_angle_deg: phi,
+        ..SoftGround::MUD
+    };
+    assert_eq!(Soil::EARTH.soft, SoftGround::MUD);
+    assert_eq!(Soil::TOPSOIL.soft, SoftGround::PLOUGHED_FIELD);
+    assert_eq!(Soil::SAND.soft, SoftGround::SAND);
+    assert_eq!(Soil::GRAVEL.soft, row(1.1, 0.0, 21.0e6, 0.0, 45.0));
+    assert_eq!(Soil::CLAY.soft, row(0.5, 13.19e3, 692.15e3, 4.14e3, 13.0));
+    assert_eq!(
+        Soil::SNOW.soft,
+        SoftGround {
+            recovery_mps: 0.001,
+            ..row(1.6, 4.37e3, 196.72e3, 1.03e3, 19.7)
+        }
+    );
+    // Every row is in range.
+    for name in Soil::NAMES {
+        assert!(
+            Soil::named(name)
+                .unwrap()
+                .soft
+                .validate(Ctx::WORLD, name)
+                .is_ok()
+        );
+    }
+    // Bekker's relation for a flat tyre at 220 kPa, z = (p / k)^(1 / n): the soils rank as
+    // the table says, gravel the firmest heap and fresh snow the softest (past the tyre's
+    // radius); a heap of fresh snow is far softer than the packed snow of a road.
+    let sank = |ground: SoftGround| (220.0e3 / ground.modulus_pa(0.205)).ppowf(1.0 / ground.n);
+    let ranks = [
+        (Soil::GRAVEL, 0.02),
+        (Soil::TOPSOIL, 0.05),
+        (Soil::EARTH, 0.08),
+        (Soil::CLAY, 0.12),
+        (Soil::SAND, 0.25),
+        (Soil::SNOW, f64::INFINITY),
+    ];
+    for pair in ranks.windows(2) {
+        assert!(
+            sank(pair[0].0.soft) < sank(pair[1].0.soft),
+            "{:?} {} vs {:?} {}",
+            pair[0].0,
+            sank(pair[0].0.soft),
+            pair[1].0,
+            sank(pair[1].0.soft)
+        );
+    }
+    for (soil, bound) in ranks {
+        assert!(sank(soil.soft) < bound, "{soil:?}: {}", sank(soil.soft));
+    }
+    assert!(
+        sank(Soil::SNOW.soft) > 2.0 * sank(SoftGround::SNOW),
+        "fresh snow {} vs a snow road {}",
+        sank(Soil::SNOW.soft),
+        sank(SoftGround::SNOW)
+    );
+    // A world's entry changes the fields it gives and leaves the others.
+    let mut world = field_world();
+    world.soils.insert(
+        "sand".to_owned(),
+        SoilEntry {
+            soft: SoftGroundEntry {
+                n: Some(1.0),
+                k_phi_pa: Some(3.0e6),
+                ..SoftGroundEntry::default()
+            },
+            ..SoilEntry::default()
+        },
+    );
+    assert_eq!(
+        world.soil("sand").unwrap().soft,
+        SoftGround {
+            n: 1.0,
+            k_phi_pa: 3.0e6,
+            ..SoftGround::SAND
+        }
+    );
+    // A soil the engine does not know is as soft loose as earth unless it says otherwise.
+    let mut ballast = SoilEntry {
+        density_kg_m3: Some(1800.0),
+        repose_deg: Some(30.0),
+        cut_resistance_mpa: Some(6.0),
+        ..SoilEntry::default()
+    };
+    world.soils.insert("ballast".to_owned(), ballast.clone());
+    assert!(world.validate().is_ok());
+    assert_eq!(world.soil("ballast").unwrap().soft, Soil::EARTH.soft);
+    ballast.soft.friction_angle_deg = Some(50.0);
+    world.soils.insert("ballast".to_owned(), ballast);
+    assert_eq!(world.soil("ballast").unwrap().soft.friction_angle_deg, 50.0);
+    assert_eq!(world.soil("ballast").unwrap().soft.n, Soil::EARTH.soft.n);
+}
+
+#[test]
+fn a_document_without_a_soil_s_softness_round_trips_unchanged_and_one_with_it_too() {
+    let old = r#"{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+        "terrain": {"size_m": 16, "cell_m": 1, "source": {"kind": "flat"}},
+        "soils": {"gravel": {"density_kg_m3": 1700, "repose_deg": 45, "cut_resistance_mpa": 5},
+                  "topsoil": {"repose_deg": 40}},
+        "soil": {"samples": [{"at": [0, 0], "cut_m": 1.5},
+            {"at": [1, 0], "cut_m": 0.25, "fill_m": 2.5, "soil": "gravel"}]}}"#;
+    let world = World::from_json(old).unwrap();
+    let text = world.to_json().unwrap();
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, world);
+    let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // Nothing was added: the old document reads with the defaults and writes as it did.
+    assert_eq!(
+        read["soils"],
+        serde_json::json!({"gravel": {"density_kg_m3": 1700.0, "repose_deg": 45.0, "cut_resistance_mpa": 5.0},
+                           "topsoil": {"repose_deg": 40.0}}),
+        "{text}"
+    );
+    assert!(!text.contains("soft"), "{text}");
+    // The gravel of the heap is the engine's own loose gravel.
+    assert_eq!(world.soil("gravel").unwrap().soft, Soil::GRAVEL.soft);
+    // A block that says something is written as it was given, read back the same, and an
+    // empty one is not written.
+    let with = r#"{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+        "terrain": {"size_m": 16, "cell_m": 1, "source": {"kind": "flat"}},
+        "soils": {"sand": {"repose_deg": 33, "soft": {"n": 1.0, "k_phi_pa": 3e6}},
+                  "clay": {"soft": {}}}}"#;
+    let world = World::from_json(with).unwrap();
+    assert!(world.validate().is_ok());
+    assert_eq!(
+        world.soil("sand").unwrap().soft,
+        SoftGround {
+            n: 1.0,
+            k_phi_pa: 3.0e6,
+            ..SoftGround::SAND
+        }
+    );
+    assert_eq!(world.soil("clay").unwrap().soft, Soil::CLAY.soft);
+    let text = world.to_json().unwrap();
+    let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        read["soils"],
+        serde_json::json!({"sand": {"repose_deg": 33.0, "soft": {"n": 1.0, "k_phi_pa": 3.0e6}},
+                           "clay": {}}),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), world);
+}
+
+#[test]
+fn a_softness_out_of_range_or_not_a_number_is_refused_naming_its_field() {
+    let with = |block: &str| {
+        World::from_json(&format!(
+            r#"{{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+                "terrain": {{"size_m": 16, "cell_m": 1, "source": {{"kind": "flat"}}}},
+                "soils": {{"sand": {{"soft": {block}}}}}}}"#
+        ))
+    };
+    for (block, field) in [
+        (r#"{"n": 0.0}"#, "soils.sand.soft.n"),
+        (r#"{"n": 3.5}"#, "soils.sand.soft.n"),
+        (r#"{"k_c_pa": -1.0}"#, "soils.sand.soft.k_c_pa"),
+        (r#"{"k_phi_pa": 0.5}"#, "soils.sand.soft.k_phi_pa"),
+        (r#"{"cohesion_pa": -5.0}"#, "soils.sand.soft.cohesion_pa"),
+        (
+            r#"{"friction_angle_deg": 85.0}"#,
+            "soils.sand.soft.friction_angle_deg",
+        ),
+        (
+            r#"{"slip_sinkage_m": 0.6}"#,
+            "soils.sand.soft.slip_sinkage_m",
+        ),
+        (r#"{"recovery_mps": 0.02}"#, "soils.sand.soft.recovery_mps"),
+    ] {
+        let error = with(block).unwrap_err();
+        assert!(invalid(&error, field), "{field}: {error}");
+    }
+    let error = with(r#"{"kc": 1.0}"#).unwrap_err();
+    assert!(error.to_string().contains("kc"), "{error}");
+    let error = with(r#"{"n": "one"}"#).unwrap_err();
+    assert!(error.to_string().contains("n"), "{error}");
+    // Not a number, set in code: the world is refused as it is validated, naming the field.
+    let mut world = field_world();
+    let mut sand = SoilEntry::default();
+    sand.soft.n = Some(f64::NAN);
+    world.soils.insert("sand".to_owned(), sand);
+    let error = world.validate().unwrap_err();
+    assert!(invalid(&error, "soils.sand.soft.n"), "{error}");
+    world.soils.get_mut("sand").unwrap().soft.n = Some(0.7);
+    world.soils.get_mut("sand").unwrap().soft.k_phi_pa = Some(f64::INFINITY);
+    let error = world.validate().unwrap_err();
+    assert!(invalid(&error, "soils.sand.soft.k_phi_pa"), "{error}");
+    // A surface's own block is checked by the same rule, and its sentences are as they were.
+    let error = World::from_json(
+        r#"{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+            "surfaces": {"mud": {"soft": {"n": 4.0}}}}"#,
+    )
+    .unwrap_err();
+    assert!(invalid(&error, "surfaces.mud.soft.n"), "{error}");
+    assert!(error.to_string().contains("from 0.05 to 3"), "{error}");
+}
+
+#[test]
+fn the_loose_soil_under_a_point_follows_the_ground_s_triangle_and_names_its_main_soil() {
+    let world = wedge_world();
+    assert!(world.validate().is_ok());
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = &ground.field;
+    let [mx, mz] = field.min();
+    let at = |x: f64, z: f64| world.loose_soil_at(field, mx + x, mz + z);
+    // On a sample: its own loose soil.
+    assert_eq!(
+        at(5.0, 8.0),
+        Some(LooseSoil {
+            soil: "sand",
+            depth_m: 1.0
+        })
+    );
+    assert_eq!(
+        at(4.0, 9.0),
+        Some(LooseSoil {
+            soil: "clay",
+            depth_m: 0.5
+        })
+    );
+    assert_eq!(
+        at(5.0, 9.0),
+        Some(LooseSoil {
+            soil: "clay",
+            depth_m: 0.5
+        })
+    );
+    // A cut holds no loose soil, and ground where nothing lies holds none.
+    assert_eq!(at(12.0, 12.0), None, "a cut is firm");
+    assert_eq!(at(0.0, 0.0), None);
+    assert_eq!(at(7.0, 8.0), None);
+    assert_eq!(at(5.5, 6.5), None, "off the wedge");
+    // In the lower triangle of the cell (5, 8), between (5, 8), (5, 9) and (6, 9): the shares
+    // are the ground's height's own ((1 - fv), (fv - fu), fu with fu = 0.2, fv = 0.6), so the
+    // sand and the clay under the point count by what each holds there.
+    let found = at(5.2, 8.6).unwrap();
+    assert!((found.depth_m - 0.6).abs() < 1e-12, "{found:?}");
+    assert_eq!(found.soil, "sand", "0.4 m3 of sand against 0.2 of clay");
+    // Mostly clay: the sample holding the most of it.
+    let found = at(5.1, 8.9).unwrap();
+    assert!((found.depth_m - 0.5).abs() < 1e-12, "{found:?}");
+    assert_eq!(found.soil, "clay");
+    // As much of one as of the other: the first of the triangle's order.
+    let found = at(5.25, 8.75).unwrap();
+    assert!((found.depth_m - 0.5).abs() < 1e-12, "{found:?}");
+    assert_eq!(found.soil, "sand", "the first of equal ones");
+    // In the upper triangle of the same cell, between (5, 8), (6, 8) and (6, 9).
+    let found = at(5.6, 8.2).unwrap();
+    // (1 - fu) * 1 + (fu - fv) * 1 + fv * 0 with fu = 0.6, fv = 0.2: 0.8.
+    assert!((found.depth_m - 0.8).abs() < 1e-12, "{found:?}");
+    assert_eq!(found.soil, "sand");
+    // The point's loose soil is what the ground says it stands on: the ground there is higher
+    // than the firm ground by the same depth.
+    let rise = field.height_at(mx + 5.6, mz + 8.2).unwrap();
+    assert!((rise - found.depth_m).abs() < 1e-5, "{rise}");
+    // Outside the terrain, or not a number: nothing.
+    assert_eq!(world.loose_soil_at(field, 100.0, 100.0), None);
+    assert_eq!(world.loose_soil_at(field, f64::NAN, 8.0), None);
+    // A world without a layer.
+    let plain = field_world();
+    let ground = plain.build_ground().unwrap().unwrap();
+    assert_eq!(plain.loose_soil_at(&ground.field, 0.0, 0.0), None);
+}
+
+#[test]
+fn the_share_of_loose_soil_eases_from_a_rut_s_depth_to_a_truck_s_rut() {
+    assert_eq!(loose_share(0.0), 0.0);
+    assert_eq!(loose_share(-1.0), 0.0);
+    assert_eq!(loose_share(f64::NAN), 0.0);
+    assert_eq!(loose_share(SOIL_LOOSE_FADE_M), 0.0);
+    assert_eq!(loose_share(SOIL_LOOSE_DEPTH_M), 1.0);
+    assert_eq!(loose_share(5.0), 1.0);
+    assert_eq!(loose_share(f64::INFINITY), 0.0, "not a depth");
+    let mid = loose_share(0.5 * (SOIL_LOOSE_FADE_M + SOIL_LOOSE_DEPTH_M));
+    assert!((mid - 0.5).abs() < 1e-12, "{mid}");
+    // Eased: flat at both ends, steepest in the middle, and never steeper than one and a
+    // half times the share per depth of the band.
+    let band = SOIL_LOOSE_DEPTH_M - SOIL_LOOSE_FADE_M;
+    let mut steepest: f64 = 0.0;
+    let mut before: f64 = 0.0;
+    for i in 1..=1000 {
+        let depth = SOIL_LOOSE_FADE_M + band * i as f64 / 1000.0;
+        let share = loose_share(depth);
+        let slope = (share - before) / (band / 1000.0);
+        steepest = steepest.max(slope);
+        before = share;
+    }
+    assert!(steepest <= 1.5 / band + 1e-6, "{steepest}");
+    assert!(loose_share(SOIL_LOOSE_FADE_M + 0.01 * band) < 0.001);
 }

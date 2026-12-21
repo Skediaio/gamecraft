@@ -73,6 +73,37 @@ fn car_world(material: Option<&str>) -> Session {
     s
 }
 
+/// [`car_world`] on a heap of `volume_m3` of loose `soil` tipped in a 16 m square under
+/// where the car stands, the sand of the heap being as `soft` says it is when given. Not
+/// started.
+fn car_on_heap(volume_m3: f64, soft: Option<Value>) -> Session {
+    let mut s = car_world(None);
+    run(&mut s, "entity.remove", json!({"id": "Car"}));
+    if let Some(soft) = soft {
+        run(&mut s, "soil.define", json!({"name": "sand", "soft": soft}));
+    }
+    run(
+        &mut s,
+        "soil.put",
+        json!({"at": [0, 20], "box_m": [16, 16], "volume_m3": volume_m3, "soil": "sand"}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body", "mass_kg": 1200},
+            {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "wheels": [
+                {"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 220},
+                {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 220},
+                {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 220},
+                {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 220}
+            ]}
+        ]}),
+    );
+    s
+}
+
 /// The car's wheels as `vehicle.inspect` reads them.
 fn wheels(s: &mut Session) -> Vec<Value> {
     run(s, "vehicle.inspect", json!({"entity": "Car"}))["wheels"]
@@ -250,6 +281,59 @@ fn the_example_world_hash_is_what_it_was_before_soft_ground() {
     seconds(&mut s, 1);
     assert_eq!(
         run(&mut s, "sim.state", json!({}))["ruts"]["cells"],
+        json!(0)
+    );
+}
+
+#[test]
+fn a_wheel_on_a_heap_of_loose_soil_finds_the_soil_s_own_softness() {
+    // A metre of loose sand tipped under the car before the run (`docs/design/soil.md`,
+    // *Loose soil under a wheel*): the ground rises by it, the car spawns on it, and its
+    // wheels sink into it as the soil is loose, though the ground under it is firm.
+    let heaped = |soft: Option<Value>| {
+        let mut s = car_on_heap(256.0, soft);
+        let point = run(&mut s, "query.soil", json!({"x": 0, "z": 20}));
+        assert!(
+            point["fill_m"].as_f64().unwrap() >= 0.3,
+            "a metre of sand, settled: {point}"
+        );
+        assert_eq!(point["soil"], "sand");
+        run(&mut s, "sim.start", json!({}));
+        seconds(&mut s, 4);
+        s
+    };
+    let mut s = heaped(None);
+    for wheel in wheels(&mut s) {
+        let sinkage = wheel["sinkage_m"].as_f64().unwrap();
+        // Loose sand: about 8 cm for the default car's tyre, and a third more at most.
+        assert!((0.05..=0.12).contains(&sinkage), "{wheel}");
+        near(wheel["rut_depth_m"].as_f64().unwrap(), sinkage, "rut");
+        assert!(wheel["soil_friction"].is_number(), "{wheel}");
+        assert!(
+            wheel["ground_pressure_pa"].as_f64().unwrap() > 1000.0,
+            "{wheel}"
+        );
+    }
+    assert_eq!(
+        run(&mut s, "sim.state", json!({}))["ruts"]["cells"],
+        json!(4)
+    );
+    // A world that says its sand is firmer loose: the wheels sink far less into the same heap.
+    let mut firm = heaped(Some(json!({"n": 1.3, "k_phi_pa": 1.0e8})));
+    for wheel in wheels(&mut firm) {
+        let sinkage = wheel["sinkage_m"].as_f64().unwrap();
+        assert!(sinkage < 0.02, "{wheel}");
+    }
+    // A dressing thinner than a rut: not felt.
+    let mut thin = car_on_heap(4.0, None);
+    run(&mut thin, "sim.start", json!({}));
+    seconds(&mut thin, 4);
+    for wheel in wheels(&mut thin) {
+        assert_eq!(wheel["sinkage_m"].as_f64().unwrap(), 0.0, "{wheel}");
+        assert!(wheel["soil_friction"].is_null(), "{wheel}");
+    }
+    assert_eq!(
+        run(&mut thin, "sim.state", json!({}))["ruts"]["cells"],
         json!(0)
     );
 }

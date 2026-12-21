@@ -621,6 +621,17 @@ our own measurements, never from another engine's code, files or numbers.
 62 scenarios, 2310 hashes, natively and in wasm bit-identical on the branch that merges
     this step (2026-12-07), 15 of them this scene's (`vehicle-soft-ground`, new); the pins of
     every other scene are those of before.
+  - **Loose soil (2026-12-21).** Soft ground is no longer only what a surface says: where the
+    soil layer of the document (`soil.md`) lies deep enough under a wheel on the ground, the
+    wheel stands in the soil's loose softness (`Soil::soft`, the same block) with a share
+    that eases from nothing at 5 cm to all at 30 cm, and in the surface's own softness under
+    it with the rest. A stand carries the two grounds (`SoftStand`: `ground`, `own`,
+    `loose`), and the plan blends what each answers: Bekker's sinkage and pressure, the grip
+    the soil leaves, the rut's compaction work, slip sinkage and recovery. A wheel over no
+    loose soil takes the old path to the bit. The scene `vehicle-loose-soil` (a heap made by
+    `soil.put`, a loaded truck that sinks 13 cm into it and goes on) pins it natively and in
+    wasm; its pins are the only ones it adds, and none moved (`soil.md`, *Loose soil under a
+    wheel*).
 
 ## Step 5: a game that shows it
 

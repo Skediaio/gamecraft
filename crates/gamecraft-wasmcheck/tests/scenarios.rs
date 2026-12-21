@@ -112,6 +112,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ring-mount",
             "vehicle-drivetrain",
             "vehicle-soft-ground",
+            "vehicle-loose-soil",
             "vehicle-damage",
             "handbrake-turn",
             "character-body-lanes",
@@ -3391,6 +3392,116 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
     assert_eq!(values[12], values[10], "the second run lost cells");
     assert_eq!(values[11], "30", "{}", values[11]);
     assert_eq!(values[13], "", "{}", values[13]);
+}
+
+/// The loose-soil scene's (`vehicle-loose-soil`) hashes: tick 0, tick 60, the throttle and
+/// every 60 of the drive to tick 660.
+const LOOSE_SOIL_HASHES: usize = 13;
+
+/// The native hashes of the loose-soil scene (`vehicle-loose-soil`), pinned 2026-12-21,
+/// the day the scene was written.
+const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
+    "bc0178509cf9d8cc",
+    "fefa412bcddf677b",
+    "493fe3848f312dbf",
+    "571bfe9bc16f4e7b",
+    "0dca3e709255de9d",
+    "5ee280e655db567c",
+    "b8eb333acb0e33f1",
+    "031c0d625829e12c",
+    "46bc23348bc90e5b",
+    "25711220608c502f",
+    "ffcc3bd6e4a37647",
+    "738bd2210b5ac4e9",
+    "8b4fd5fa33028eae",
+];
+
+/// The loose-soil scene (`vehicle-loose-soil`, `docs/design/soil.md`, *Loose soil under a
+/// wheel*): a metre of loose earth lies over 120 m of a road, a loaded dump truck sinks
+/// nothing into the road, reaches the heap, sinks into it to its tyres' bottoms and more,
+/// and goes on along it, leaving ruts.
+#[test]
+fn the_loose_soil_scene_hashes_are_pinned_and_the_truck_sinks_into_the_heap_and_crosses_it() {
+    let o = outcome("vehicle-loose-soil");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(LOOSE_SOIL_HASHES);
+    assert_eq!(
+        readings,
+        [
+            "how deep the earth lies at the heap's centre, thousandths of a metre",
+            "the soil of the heap",
+            "the ground's height at the heap's centre before the run, thousandths of a metre",
+            "how soft loose earth is, as soil.inspect says",
+            "the deepest sinkage of the truck's wheels on the road after a second, thousandths of a metre",
+            "where the truck is after four seconds, north of its start, thousandths of a metre",
+            "the deepest sinkage of the truck's wheels in the heap after four seconds, thousandths of a metre",
+            "the truck's speed after ten seconds, thousandths of a metre per second",
+            "the deepest sinkage of the truck's wheels in the heap after ten seconds, thousandths of a metre",
+            "how far the truck went in ten seconds, thousandths of a metre",
+            "the rut the truck left in the heap 6 m in, thousandths of a metre",
+            "the cells of the layer where the truck drove",
+            "problems",
+        ],
+        "{readings:?}"
+    );
+    let expected: Vec<String> = [
+        "tick 0",
+        "tick 60",
+        "full throttle",
+        "tick 120",
+        "tick 180",
+        "tick 240",
+        "tick 300",
+        "tick 360",
+        "tick 420",
+        "tick 480",
+        "tick 540",
+        "tick 600",
+        "tick 660",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(labels, expected, "{labels:?}");
+    let values: Vec<&str> = o.hashes[LOOSE_SOIL_HASHES..]
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .collect();
+    // A metre of earth, a metre high; nothing into the road; into the heap to the tyres'
+    // bottoms and more; across it; ruts; no problems. (The scenario says so too, or it would
+    // have been an error: these are the numbers it read.)
+    assert!(
+        (950..=1100).contains(&values[0].parse::<i64>().unwrap()),
+        "{}",
+        values[0]
+    );
+    assert_eq!(values[1], "earth", "{}", values[1]);
+    assert_eq!(
+        values[2], values[0],
+        "the ground is as high as the earth lies"
+    );
+    assert_eq!(values[4], "0", "{}", values[4]);
+    assert!(values[5].parse::<i64>().unwrap() > 6000, "{}", values[5]);
+    assert!(values[6].parse::<i64>().unwrap() >= 50, "{}", values[6]);
+    assert!(values[6].parse::<i64>().unwrap() <= 300, "{}", values[6]);
+    assert!(values[7].parse::<i64>().unwrap() > 5000, "{}", values[7]);
+    assert!(values[8].parse::<i64>().unwrap() >= 50, "{}", values[8]);
+    assert!(values[8].parse::<i64>().unwrap() <= 300, "{}", values[8]);
+    assert!(values[9].parse::<i64>().unwrap() > 60000, "{}", values[9]);
+    assert!(values[10].parse::<i64>().unwrap() >= 20, "{}", values[10]);
+    assert!(values[11].parse::<u64>().unwrap() >= 6, "{}", values[11]);
+    assert_eq!(values[12], "", "{}", values[12]);
+    let got: Vec<&str> = o.hashes[..LOOSE_SOIL_HASHES]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    if got != LOOSE_SOIL_PINS || LOOSE_SOIL_PINS[0] == "0000000000000000" {
+        let mut pins = String::new();
+        for h in &got {
+            writeln!(&mut pins, "    \"{h}\",").unwrap();
+        }
+        panic!("golden hash changed; pins: [\n{pins}]");
+    }
 }
 
 /// The drivetrain scene's (`vehicle-drivetrain`) checkpoints: each car's tick 0, tick 60,

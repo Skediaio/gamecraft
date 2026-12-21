@@ -51,7 +51,8 @@ neither is not in the list. The height of the ground at a sample is the firm gro
 
 The world's `soils` is a table by name; the engine knows six, and a world's entry replaces
 the engine's field by field (`gamecraft_world::Soil`, `World::soil`). An entry is
-`{density_kg_m3, repose_deg, cut_resistance_mpa, layer}`. The numbers are the
+`{density_kg_m3, repose_deg, cut_resistance_mpa, layer, soft}` (`soft` since 2026-12-21:
+below, *Loose soil under a wheel*). The numbers are the
 public tables', rounded: angles of repose as Wikipedia's *Angle of repose* lists them for dry
 sand, crushed stone, dry clay, soil and snow; dry bulk densities as Wikipedia's *Bulk density*
 gives the range of a mineral soil (1.0 to 1.6 g/cm³) and of one rich in organic matter (below
@@ -188,6 +189,87 @@ here would change.
 that moved every tick would write that text every tick. And a command that reports the pile
 it made must make the pile, not promise it.
 
+## Loose soil under a wheel
+
+*Decided 2026-12-21 (the brief `loosesoil`, Spoilbank's tyre on fresh spoil): where the soil
+layer lies deep enough under a wheel on the ground, the wheel finds the soil's loose
+softness, not the surface's own. It is the soft ground of `vehicle-dynamics.md`, *Step 4*,
+fed by the soil layer; nothing here is a Spoilbank special.*
+
+**A soil says how soft it is loose.** A `Soil` has a `soft` block with the names and units of
+a surface's `soft` (`SoftGround`): the sinkage exponent `n`, the moduli `k_c_pa` and
+`k_phi_pa`, the cohesion `cohesion_pa`, the angle of shear `friction_angle_deg`, the
+`slip_sinkage_m` and the `recovery_mps`. A world's entry changes the fields it gives
+(`soils.<name>.soft`, `soil.define`); a field left out is the engine's soil's own (`earth`'s
+for a soil the engine does not know). The block is written only where it says something, so
+an old document reads with the defaults and is written as it was. `soil.inspect` with `soft`
+true says every soil's; every number is checked as a surface's `soft` is (an error names
+`soils.sand.soft.n`). `slip_sinkage_m` (0.03) and `recovery_mps` (0.0005) are the engine's
+mud's everywhere, but the snow's (0.001, as the snow road's). The loose states, one source
+line per value:
+
+| Soil | Its loose state | `n` | `k_c_pa` | `k_phi_pa` | `cohesion_pa` | `friction_angle_deg` | Source |
+|---|---|---|---|---|---|---|---|
+| `earth` | a sandy loam at 15 % moisture, the engine's `mud` | 0.7 | 5 270 | 1 515 040 | 1 720 | 29 | Wong 2008, *Theory of Ground Vehicles*, the table of terrain values (sandy loam, 15 %), as `vehicle-dynamics-research.md` 4.4 quotes it: `k_c` 5.27 kN/m^(n+1), `k_φ` 1515.04 kN/m^(n+2), `c` 1.72 kPa |
+| `topsoil` | a sandy loam at 23 %, the engine's `ploughed_field` (tilled) | 0.4 | 11 420 | 808 960 | 9 650 | 35 | the same table, sandy loam 23 % (`k_c` 11.42, `k_φ` 808.96, `c` 9.65) |
+| `sand` | dry sand, the engine's `sand` | 1.1 | 990 | 1 528 430 | 1 040 | 28 | the same table, dry sand (`k_c` 0.99, `k_φ` 1528.43, `c` 1.04) |
+| `gravel` | an estimate: no row of the table is a gravel | 1.1 | 0 | 21 000 000 | 0 | 45 | `n` dry sand's, a granular material's (Wong 2008, the table's dry sand row); `phi` the soil's angle of repose (Wikipedia, *Angle of repose*: crushed stone 45 degrees); `k_c` and `c` 0, nothing holds it together; `k_phi_pa` chosen that Bekker's relation gives the default car's tyre (220 kPa, 0.205 m wide) a sinkage of 1.5 cm, as on a ploughed field |
+| `clay` | a clayey soil at 38 % moisture | 0.5 | 13 190 | 692 150 | 4 140 | 13 | the same table, clayey soil 38 % (`k_c` 13.19, `k_φ` 692.15, `c` 4.14) |
+| `snow` | fresh snow, unpacked by traffic (the engine's `snow` surface is a snow road) | 1.6 | 4 370 | 196 720 | 1 030 | 19.7 | the same table, its first snow row (`k_c` 4.37, `k_φ` 196.72, `c` 1.03) |
+
+- **Why `earth` is the 15 % row.** The table has no looser state of a soil: its rows of one
+  soil differ by moisture. Its drier row (11 %: `n` 0.9, `k_c` 52.53, `k_φ` 1127.97) was
+  tried first and let go: in this model the loaded truck of the tests (30 t on six tyres
+  0.6 m wide at 300 kPa) sank 22 cm into a metre of it and did not cross it, and Spoilbank
+  is a game of driving onto the heap just tipped. On the 15 % row the truck sinks 13 cm and
+  crosses; the default car crosses it slowly, as it crosses the `mud` surface (2.7 cm). The
+  wetter rows are `deep_mud`'s (22 %) and the clays' part: in a metre of `clay` or of fresh
+  `snow` the truck bogs down within its own length, and the car in a metre of `sand`.
+- **Clean room.** The values are the public table's, through the research document's own
+  transcription; no code, asset or format of a closed engine or game was consulted.
+
+**The depth from which a wheel feels it is a constant, not data of the document.** Loose
+soil lies from `SOIL_LOOSE_FADE_M` (0.05 m) to `SOIL_LOOSE_DEPTH_M` (0.3 m): at 5 cm a wheel
+crosses it as if it were not there, from 30 cm the loose soil is all it finds, and in between
+it counts more the deeper it lies (`loose_share`: a smoothstep, 0 to 1). Why constants: they
+are properties of a rut, not of a world. A car tyre's rut on ground it still crosses is two
+to five centimetres, a loaded truck's about thirty: a layer no deeper than the rut a wheel
+digs there is what the wheel itself packs, and a thicker layer is softer than the firm
+ground under it for any rut the wheel can dig. A world that wants its heaps firmer or softer
+changes its soils' `soft`, which is the data; the band is the rule. The smoothstep is what
+keeps a wheel from being jerked at the edge of a heap: its slope is at most 1.5 per band of
+depth, bounded by a test, where a step would change a wheel's ground from one tick to the
+next.
+
+**What the wheel finds** (`World::loose_soil_at`, and `soft_stand` in the physics adapter).
+A wheel that stands on the terrain (not on an entity's platform) asks the ground under its
+contact point. The triangle of the height field under the point shares the loose soil of its
+three samples as it shares their heights (`HeightField::triangle_at`), so a heap's flank is
+one slope to a wheel and to the ground alike; the depth is the shares times the samples'
+`fill_m`, and the soil is the sample that holds the most of it there. The stand the vehicle
+model receives has three parts: `ground`, the soil's softness; `own`, the softness of the
+surface under it (`None` on firm ground, `mud`'s over the `mud` surface); and the share.
+Everything the ground answers the wheel with is the two answers so shared:
+
+- **Sinkage and pressure**: Bekker's closed form (`sinkage`) under the wheel's load for each
+  ground; the loose soil's answer by the share over the surface's own (which is 0 on firm
+  ground). A wheel sinks no deeper than the loose soil lying there plus what the surface
+  under it gives: it does not fall through a 20 cm dressing to a metre-heap's sinkage.
+- **The grip the soil leaves** (`soil_friction`, Janosi and Hanamoto's `c + p tan phi`): the
+  loose soil's and the surface's own by the share; over firm ground the tyre's own peak is
+  what the rest of the ground leaves.
+- **The rut's compaction**: the work of the rut (`compaction_n`) in each ground, shared.
+- **Slip sinkage and the rut's recovery**: shared.
+
+**Firm ground stays as it is**, cut or not: a wheel over no loose soil, or under 5 cm of
+it, gets the surface's own softness by the same code path as before, to the bit (the pins of
+`vehicle-soft-ground`, `soil-dig-dump` and the playthroughs did not move).
+
+**Compaction by a pass is not here** (the brief's optional third item): a second pass sinks
+as much as the first. The rut the deformation layer keeps is the ground's memory of a wheel,
+and it already holds the first pass's sinkage, but the loose soil's softness does not change
+under it; it is open below.
+
 ## In a running world
 
 `soil.*` are World commands (rule 6): while the world plays they change the running world
@@ -266,8 +348,20 @@ between two ticks, as `terrain.sculpt` does.
   session and from the saved document (`gamecraft-wasmcheck`'s `soil-dig-dump`, its hashes pinned
   natively and compared with wasm by `cargo xtask wasm-hash`).
 - **Hostile input.** A point that is not a number, a radius of 0 or of a kilometre, a volume
-  the ground does not hold, a soil that is not, a sample past the cap: an error naming the
-  parameter; `panic_hunt` stays green.
+  the ground does not hold, a soil that is not, a sample past the cap, a soil's softness out
+  of range or not a number: an error naming the parameter; `panic_hunt` stays green.
+- **A tyre on loose soil** (`gamecraft-sim`'s `tests/it/loose_soil.rs`,
+  `gamecraft-engine`'s `tests/it/soft_ground.rs`). A car set down on a metre of loose sand
+  sinks, per wheel, to what Bekker's relation gives under its load for the soil's softness
+  (between that and the third more its settling digs), on firm grass and over mud alike; a
+  dressing of 4 cm is not felt (no sinkage, no rut); 20 cm counts for `loose_share` of it,
+  over grass and over mud; the rut of a heap springs back at the rate the soil's entry names;
+  a world's entry is what its heap has; two runs agree to the bit. A loaded truck at full
+  throttle crosses a road and a metre of loose earth, sunk 13 cm, and bogs down (less than
+  its own length in five seconds) in a metre of `clay` or of fresh `snow`; the default car is
+  held to a quarter of the road by a metre of `earth` and stopped by a metre of `sand`. The
+  wasmcheck scene `vehicle-loose-soil` (the heap made by `soil.put`) pins the same natively
+  and in wasm.
 
 ## What is not here yet
 
@@ -281,6 +375,7 @@ between two ticks, as `terrain.sculpt` does.
 - **Layers of ground.** Topsoil over clay over rock: a sample of the firm ground is one soil,
   whatever was cut away above it.
 - **Compaction and wetting.** Soil that was dug is loose (the heap's bulk density is the
-  soil's); nothing settles under its own weight, rain or a wheel, and the `surfaces` a tyre
-  finds do not follow a heap (step 3 wets the ground).
+  soil's); nothing settles under its own weight, rain or a wheel, and a pass of a wheel does
+  not make the loose soil firmer for the next one (*Loose soil under a wheel*; step 3 wets
+  the ground).
 - **Water.** Step 3.
