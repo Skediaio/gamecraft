@@ -2674,3 +2674,25 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that plays the example world.
+    fn playing() -> Session {
+        let mut session = Session::new(crate::example_world());
+        session.run("sim.start", &Value::Null).unwrap();
+        session
+    }
+
+    /// Nested in a command ([`Session::nested`]), as a late join's replay steps its ticks,
+    /// the same tick steps.
+    #[test]
+    fn a_tick_nested_in_a_command_steps() {
+        let mut session = playing();
+        let stepped = session.nested(|session| step_one_tick(session, true, &mut Vec::new()));
+        assert!(stepped.unwrap(), "the tick stepped");
+        assert_eq!(session.live().unwrap().tick(), 1);
+    }
+}

@@ -1440,3 +1440,29 @@ fn run_steps(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that plays the example world.
+    fn playing() -> Session {
+        let mut session = Session::new(crate::example_world());
+        session.run("sim.start", &Value::Null).unwrap();
+        session
+    }
+
+    /// Nested in a command ([`Session::nested`]) they fire as they do in a tick: the example's
+    /// `oak-found` marks its objective done.
+    #[test]
+    fn triggers_nested_in_a_command_fire_as_in_a_tick() {
+        let mut session = playing();
+        session.nested(|session| {
+            session
+                .run("var.set", &json!({"name": "score", "value": 3}))
+                .unwrap();
+            happen(session, 0, Happening::Var("score".to_owned()));
+        });
+        assert_eq!(session.play().fired_counts.get("oak-found"), Some(&1));
+    }
+}
