@@ -2887,8 +2887,10 @@ Later examples, each for what the first five do not test (the order follows the 
     haul gravel to a crusher), earn money and buy better machines: a wheel loader, a dumper, an
     excavator and a dozer. The ground stays as the players leave it. An original game of our own,
     its name, look, map and machines ours. Tests ground that is moved, machines with working
-    tools, water that runs and saving a changed world. The game is not built yet; the engine
-    work comes first, each step a capability in its general form with closed-form oracles:
+    tools, water that runs and saving a changed world. The game is not built yet: the pack is
+    built as far as the engine goes (step 5, part a, 2026-12-20: `examples/spoilbank`), and
+    the engine work comes first, each step a capability in its general form with closed-form
+    oracles:
     1. ~~**Ground that can be moved** (M3/M4): a tool takes a volume of soil out of the terrain,
        the volume is carried (in a bucket, a bed) and set down as a pile that settles to its
        angle of repose; the volume taken equals the volume set down (an oracle), the change is
@@ -2938,6 +2940,16 @@ Later examples, each for what the first five do not test (the order follows the 
        trunk of a tree that has `health` and the one that uses it up fells it, by the shooter
        (`decisions.md`).
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
+       *Part a done (2026-12-20)*: `examples/spoilbank`, one player: the site built by commands
+       (a pit 7 m deep with a ring road of a twelfth cut into its wall, a crusher, a yard, a
+       building pad, a hollow), the loader and the dumper as vehicles (the excavator and the
+       dozer drive, their tools wait for step 2), three jobs on a board (haul 6 m³ to the
+       crusher, level the pad within 12 cm, fill the hollow), money, a shop with a better
+       dumper, saving by slot, six menus, a HUD, `en` and `nl-BE`, eleven sounds, and an
+       agent's playthrough of the first job to a pinned hash natively and as wasm. The bucket's
+       work stands in with `terrain.sculpt` (marked in the rules) until the pack takes step 1,
+       which landed on 2026-12-20 (above). Open: steps 1 to 4 in the game, the co-op, two to
+       four players.
 
 Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
 maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and

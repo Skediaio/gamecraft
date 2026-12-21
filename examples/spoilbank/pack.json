@@ -1,0 +1,105 @@
+{
+  "gamecraft_pack": 1,
+  "id": "spoilbank",
+  "name": "Spoilbank",
+  "version": "0.1.0",
+  "worlds": [
+    "quarry"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/spoilbank.json"
+    ],
+    "default": "spoilbank"
+  },
+  "sounds": {
+    "events": {
+      "spoilbank.scoop": {
+        "loudness_db": 94.0,
+        "layers": [
+          {
+            "name": "scoop",
+            "files": [
+              "assets/audio/scoop.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "spoilbank.dump": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "dump",
+            "files": [
+              "assets/audio/dump.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "spoilbank.level": {
+        "loudness_db": 90.0,
+        "layers": [
+          {
+            "name": "level",
+            "files": [
+              "assets/audio/level.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "spoilbank.cash": {
+        "loudness_db": 98.0,
+        "layers": [
+          {
+            "name": "cash",
+            "files": [
+              "assets/audio/cash.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      },
+      "spoilbank.bought": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "bought",
+            "files": [
+              "assets/audio/bought.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              60,
+              90
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

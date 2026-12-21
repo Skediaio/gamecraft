@@ -493,18 +493,17 @@ pub fn value_text(value: &Value) -> String {
 }
 
 /// A number as a message writes it: whole without decimals, else with at most three,
-/// without trailing zeros; `-0` is `0`; a number that is not finite is `0`.
+/// without trailing zeros; a number that rounds to zero has no sign (`-0` is `0`); a number
+/// that is not finite is `0`.
 pub fn number_text(n: f64) -> String {
     if !n.is_finite() {
         return "0".to_string();
     }
-    let n = if n == 0.0 { 0.0 } else { n };
     if n.fract() == 0.0 && n.abs() < 1e15 {
-        return format!("{n:.0}");
+        return crate::hud::unsigned_zero(format!("{n:.0}"));
     }
     let text = format!("{n:.3}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    text.to_string()
+    crate::hud::unsigned_zero(text.trim_end_matches('0').trim_end_matches('.').to_string())
 }
 
 fn write_parts(
@@ -1682,6 +1681,10 @@ mod tests {
         );
         assert_eq!(number_text(3.0), "3");
         assert_eq!(number_text(-0.0), "0");
+        // A number that rounds to zero (three decimals) has no sign either.
+        assert_eq!(number_text(-0.0004), "0");
+        assert_eq!(number_text(-1e-12), "0");
+        assert_eq!(number_text(-0.001), "-0.001");
         assert_eq!(number_text(0.5), "0.5");
         assert_eq!(number_text(1.25), "1.25");
         assert_eq!(number_text(1000.0), "1000");

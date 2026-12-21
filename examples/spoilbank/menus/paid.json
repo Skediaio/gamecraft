@@ -1,0 +1,116 @@
+{
+  "gamecraft_menu": 1,
+  "id": "paid",
+  "pause": true,
+  "screens": [
+    {
+      "id": "paid",
+      "title": {
+        "key": "sb.paid_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "line",
+              "text": {
+                "key": "sb.paid_line",
+                "args": {
+                  "pay": {
+                    "bind": "var.last_pay"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "cash",
+              "text": {
+                "key": "sb.paid_cash",
+                "args": {
+                  "cash": {
+                    "bind": "var.cash"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "text",
+              "id": "left",
+              "text": {
+                "key": "sb.paid_jobs_left",
+                "args": {
+                  "n": {
+                    "bind": "var.jobs_done"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "card": true,
+      "tint": {
+        "bind": "var.paid_job",
+        "colors": {
+          "haul": [
+            0.95,
+            0.75,
+            0.25
+          ],
+          "level": [
+            0.55,
+            0.75,
+            0.45
+          ],
+          "fill": [
+            0.85,
+            0.5,
+            0.3
+          ]
+        }
+      },
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "jobs",
+            "text": {
+              "key": "sb.paid_jobs"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "open_jobs",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "work",
+            "text": {
+              "key": "sb.back_to_work"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 2
+  }
+}

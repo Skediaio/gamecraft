@@ -3547,7 +3547,10 @@ impl Host {
         self.sounds = Some(sounds);
         self.provided.clear();
         self.handed = None;
-        if self.pack.is_none() {
+        // A world without a pack forgets the pack layer; one with a pack keeps the layer its
+        // pack just gave (before 2026-12-21 the *previous* pack was asked, so a host's first
+        // file lost its keys and a file without a pack, opened after one with, kept them).
+        if pack_dir.is_none() {
             self.clear_pack_controls();
         }
         self.pack = pack_dir;

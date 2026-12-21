@@ -1,0 +1,675 @@
+{
+  "gamecraft_hud": 1,
+  "id": "spoilbank",
+  "name": "Spoilbank",
+  "inventory_rounds": false,
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.03,
+        0.04
+      ],
+      "size": 0.04,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        0.98,
+        0.8,
+        0.22,
+        1
+      ],
+      "format": {
+        "key": "sb.hud_cash",
+        "args": {
+          "cash": {
+            "bind": "var.cash"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.036,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_job1"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.036,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 2
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_job2"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.036,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 3
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_job3"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.04
+      ],
+      "size": 0.036,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 0
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_nojob"
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.085
+      ],
+      "size": 0.03,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hud_prog1",
+        "args": {
+          "n": {
+            "bind": "var.hauled_m3"
+          }
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.085
+      ],
+      "size": 0.03,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 2
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hud_prog2",
+        "args": {
+          "n": {
+            "bind": "var.level_ok"
+          }
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.085
+      ],
+      "size": 0.03,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.job",
+            "op": "==",
+            "value": 3
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hud_prog3",
+        "args": {
+          "n": {
+            "bind": "var.filled_m3"
+          }
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.04
+      ],
+      "size": 0.07,
+      "bind": "vehicle.speed_kmh",
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.machine",
+            "op": "!=",
+            "value": ""
+          }
+        ]
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "format": "{0} km/h",
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.115
+      ],
+      "size": 0.034,
+      "bind": "vehicle.gear",
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.machine",
+            "op": "!=",
+            "value": ""
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ],
+      "format": "{0}",
+      "bands": [
+        [
+          0.5,
+          {
+            "key": "hud.gear_forward",
+            "args": {
+              "gear": {
+                "bind": "vehicle.gear"
+              }
+            }
+          }
+        ],
+        [
+          -0.5,
+          {
+            "key": "hud.gear_neutral"
+          }
+        ],
+        [
+          -1.5,
+          {
+            "key": "hud.gear_reverse"
+          }
+        ]
+      ]
+    },
+    {
+      "kind": "bar",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.03,
+        -0.16
+      ],
+      "size": 0.012,
+      "bind": "vehicle.engine_rpm",
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.machine",
+            "op": "!=",
+            "value": ""
+          }
+        ]
+      },
+      "range": [
+        0,
+        2300
+      ],
+      "length": 0.2,
+      "color": [
+        0.95,
+        0.45,
+        0.12,
+        0.95
+      ],
+      "back_color": [
+        0.08,
+        0.09,
+        0.14,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.03,
+        -0.04
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.machine",
+            "op": "!=",
+            "value": ""
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hud_load",
+        "args": {
+          "m3": {
+            "bind": "var.load_m3"
+          }
+        }
+      },
+      "backing": [
+        0,
+        0,
+        0,
+        0.41
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.11
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 1
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint1"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.11
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 2
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint2"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.11
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 3
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint3"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.11
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 4
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ],
+      "format": {
+        "key": "sb.hint4"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.11
+      ],
+      "size": 0.034,
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.hint",
+            "op": "==",
+            "value": 5
+          }
+        ]
+      },
+      "color": [
+        1.0,
+        0.62,
+        0.18,
+        1
+      ],
+      "format": {
+        "key": "sb.hint5"
+      },
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.6
+      ]
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.145
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.55
+      ]
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "bucket",
+      "kind": "button",
+      "label": "Scoop, dump or level",
+      "group": "vehicles",
+      "bindings": [
+        {
+          "input": "KeyF"
+        },
+        {
+          "input": "PadNorth"
+        }
+      ]
+    },
+    {
+      "name": "jobs",
+      "kind": "button",
+      "label": "The job board",
+      "group": "interface",
+      "bindings": [
+        {
+          "input": "KeyJ"
+        },
+        {
+          "input": "PadEast"
+        }
+      ]
+    },
+    {
+      "name": "shop",
+      "kind": "button",
+      "label": "The shop",
+      "group": "interface",
+      "bindings": [
+        {
+          "input": "KeyK"
+        },
+        {
+          "input": "PadLeftThumb"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "move_forward": [],
+    "move_right": [],
+    "run": [],
+    "jump": [],
+    "vault": [],
+    "crouch": [],
+    "prone": [],
+    "stance_cycle": [],
+    "stance_up": [],
+    "stance_down": [],
+    "stance_adjust": [],
+    "pace_adjust": [],
+    "lean_left": [],
+    "lean_right": [],
+    "lean_adjust": [],
+    "fire": [],
+    "aim": [],
+    "focus": [],
+    "reload": [],
+    "fire_mode": [],
+    "zero_up": [],
+    "zero_down": [],
+    "hold_breath": [],
+    "flashlight": [],
+    "weapon_switch": [],
+    "weapon_previous": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "raise_held": [],
+    "toggle_view": [],
+    "gear_up": [],
+    "gear_down": [],
+    "clutch": [],
+    "inventory": [],
+    "inventory_take": [],
+    "inventory_take_all": [],
+    "inventory_drop": [],
+    "inventory_fold": [],
+    "inventory_split": [],
+    "map": [],
+    "map_tool": [],
+    "map_erase": [],
+    "game_master": [],
+    "throttle": [
+      {
+        "input": "KeyW",
+        "scale": 1
+      },
+      {
+        "input": "ArrowUp",
+        "scale": 1
+      },
+      {
+        "input": "KeyS",
+        "scale": -1
+      },
+      {
+        "input": "ArrowDown",
+        "scale": -1
+      },
+      {
+        "input": "PadLeftStickY",
+        "scale": 1
+      }
+    ],
+    "steer": [
+      {
+        "input": "KeyA",
+        "scale": 1
+      },
+      {
+        "input": "ArrowLeft",
+        "scale": 1
+      },
+      {
+        "input": "KeyD",
+        "scale": -1
+      },
+      {
+        "input": "ArrowRight",
+        "scale": -1
+      },
+      {
+        "input": "PadLeftStickX",
+        "scale": -1
+      }
+    ],
+    "brake": [
+      {
+        "input": "Space",
+        "scale": 1
+      },
+      {
+        "input": "PadSouth",
+        "scale": 1
+      }
+    ],
+    "handbrake": [
+      {
+        "input": "KeyH",
+        "scale": 1
+      },
+      {
+        "input": "ShiftLeft",
+        "scale": 1
+      },
+      {
+        "input": "PadRightThumb",
+        "scale": 1
+      }
+    ],
+    "interact": [
+      {
+        "input": "KeyE"
+      },
+      {
+        "input": "PadWest"
+      }
+    ]
+  }
+}

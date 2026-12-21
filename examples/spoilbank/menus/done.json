@@ -1,0 +1,109 @@
+{
+  "gamecraft_menu": 1,
+  "id": "done",
+  "pause": true,
+  "screens": [
+    {
+      "id": "done",
+      "title": {
+        "key": "sb.done_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "line",
+              "text": {
+                "key": "sb.done_line"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "cash",
+              "text": {
+                "key": "sb.done_cash",
+                "args": {
+                  "cash": {
+                    "bind": "var.cash"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "card": true,
+      "tint": {
+        "bind": "var.paid_job",
+        "colors": {
+          "haul": [
+            0.95,
+            0.75,
+            0.25
+          ],
+          "level": [
+            0.55,
+            0.75,
+            0.45
+          ],
+          "fill": [
+            0.85,
+            0.5,
+            0.3
+          ]
+        }
+      },
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "work",
+            "text": {
+              "key": "sb.keep_working"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "jobs",
+            "text": {
+              "key": "sb.to_jobs"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "open_jobs",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "again",
+            "text": {
+              "key": "sb.new_site"
+            },
+            "act": {
+              "op": "restart"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 3
+  }
+}

@@ -82,6 +82,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "lamplighter-crash",
             "ridgeback-run-playthrough",
             "ridgeback-run-roofed",
+            "spoilbank-haul",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -2063,6 +2064,22 @@ fn the_ridgeback_run_roofed_script_loses() {
     let (label, lost) = o.hashes.last().unwrap();
     assert_eq!(label, "objective course");
     assert_eq!(lost, "failed");
+}
+
+/// The state hash after Spoilbank's first job is hauled and paid (two loads of 3 m³ up the
+/// ring road) and 253 s in all, as the CLI test of the example pins the playthrough's end
+/// (`apps/gamecraft-cli/tests/spoilbank.rs`); its `haul.json` steps go on to tick 15170.
+const SPOILBANK_HAUL_HASH: &str = "3cc85d818be40263";
+
+#[test]
+fn the_spoilbank_haul_is_paid() {
+    let o = outcome("spoilbank-haul");
+    assert_eq!(o.hashes.len(), 253 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[253].0, "tick 15180");
+    assert_eq!(o.hashes[253].1, SPOILBANK_HAUL_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective haul");
+    assert_eq!(won, "done");
 }
 
 #[test]
