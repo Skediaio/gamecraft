@@ -281,7 +281,7 @@ impl Sim {
     /// The axis an actuator is given this tick: what the body it hangs from was last given
     /// ([`Sim::set_actuator_axes`]) and what each seat that controls it asks through its
     /// occupant's actions, summed and clamped to -1 to 1.
-    fn actuator_axis_of(&self, actuator: EntityId) -> f64 {
+    pub(crate) fn actuator_axis_of(&self, actuator: EntityId) -> f64 {
         let mut sum = self.actuator_axes.get(&actuator).copied().unwrap_or(0.0);
         for (who, body) in &self.bodies {
             let Some(seated) = body.seated else {

@@ -1099,6 +1099,108 @@ impl World {
         result
     }
 
+    /// Lowers the ground of the samples `ways` names to the height each gives, a tool's way
+    /// (`docs/design/soil.md`, *Tools*): the ground as it stands at a sample is `firm`, the
+    /// ground before the soil layer, plus what the layer has it rise, and it is brought down
+    /// to at most its way, taking the loose soil lying there first and then cutting into the
+    /// firm ground, as [`Self::soil_take`] does, the soil of the firm ground being that of the
+    /// painted layer covering most at the sample. A sample whose ground stands below its way
+    /// already, or that is not in the terrain, is left alone: loose soil is never added. The
+    /// layer is changed and what was taken is given back, soil by soil, by the layer's own
+    /// measure. An error when there is no terrain, when `firm` is a field of another grid, or
+    /// when the layer would pass [`SOIL_SAMPLES_MAX`].
+    pub fn soil_lower(
+        &mut self,
+        firm: &HeightField,
+        ways: &BTreeMap<[u32; 2], f64>,
+    ) -> Result<Take, WorldError> {
+        let ctx = Ctx::WORLD;
+        let Some(terrain) = &self.terrain else {
+            return Err(no_terrain(ctx));
+        };
+        let grid = terrain.grid()?;
+        if firm.cols() != grid.cols || firm.rows() != grid.rows {
+            return Err(ctx.invalid(
+                "firm",
+                format!("{} x {} samples", firm.cols(), firm.rows()),
+                format!(
+                    "the ground before the soil layer must be of the terrain's own grid, {} x {} \
+                     samples",
+                    grid.cols, grid.rows
+                ),
+            ));
+        }
+        let mut layer = self.soil.take().unwrap_or_default();
+        let mut by_soil: BTreeMap<String, f64> = BTreeMap::new();
+        let mut volume = 0.0;
+        let mut samples = 0usize;
+        let mut new = 0usize;
+        for (&at, &way) in ways {
+            let (col, row) = (at[0] as usize, at[1] as usize);
+            if col >= grid.cols || row >= grid.rows {
+                continue;
+            }
+            let Some(base) = firm.sample(col, row) else {
+                continue;
+            };
+            let sample = layer.get(at);
+            let cut = sample.map_or(0.0, |s| s.cut_m);
+            let fill = sample.map_or(0.0, |s| s.fill_m);
+            let soil = sample.and_then(|s| s.soil.clone());
+            let stands = f64::from(base) + fill - cut;
+            let depth = stands - way;
+            if !depth.is_finite() || depth <= 0.0 {
+                continue;
+            }
+            if sample.is_none() {
+                new += 1;
+                let held = layer.len();
+                if held + new > SOIL_SAMPLES_MAX {
+                    self.soil = (!layer.is_empty()).then_some(layer);
+                    return Err(ctx.invalid(
+                        "edge",
+                        format!("a way over {} samples", ways.len()),
+                        format!(
+                            "the soil layer keeps at most {SOIL_SAMPLES_MAX} samples and holds {held}; \
+                             this way adds {new}: a smaller edge, or a terrain with larger cells"
+                        ),
+                    ));
+                }
+            }
+            let area = SoilLayer::node_area(&grid, col, row);
+            let from_fill = depth.min(fill);
+            let from_cut = (depth - from_fill).min(SOIL_CUT_MAX_M - cut);
+            if from_fill > 0.0 {
+                let soil = soil.as_deref().unwrap_or("earth");
+                *by_soil.entry(soil.to_owned()).or_default() += area * from_fill;
+            }
+            if from_cut > 0.0 {
+                let base = self.ground_soil(firm, col, row);
+                *by_soil.entry(base.to_owned()).or_default() += area * from_cut;
+            }
+            layer.put(SoilSample::new(
+                at,
+                cut + from_cut,
+                fill - from_fill,
+                soil.as_deref(),
+            ));
+            volume += area * (from_fill + from_cut);
+            samples += 1;
+        }
+        self.soil = (!layer.is_empty()).then_some(layer);
+        let mass_kg = by_soil
+            .iter()
+            .map(|(soil, v)| self.soil(soil).map_or(0.0, |s| s.mass_kg(*v)))
+            .sum();
+        Ok(Take {
+            volume_m3: volume,
+            mass_kg,
+            soil: dominant(&by_soil),
+            by_soil: by_soil.into_iter().collect(),
+            samples,
+        })
+    }
+
     /// The `soils` table: at most [`MAX_SOILS`], every name a plain name, every number in
     /// range, and whole for a name the engine does not know.
     pub(crate) fn check_soils(&self) -> Result<(), WorldError> {

@@ -1032,6 +1032,25 @@ pub const ACTUATOR_RAMP_S: f64 = 0.5;
 pub const JOINT_ACTUATOR_ACCEL_MAX_DPS2: f64 = 60.0 * JOINT_MOTOR_SPEED_MAX_DPS;
 /// Most acceleration of a slider's actuator, metres per second squared: as the hinge's.
 pub const JOINT_ACTUATOR_ACCEL_MAX_MPS2: f64 = 60.0 * JOINT_ACTUATOR_SPEED_MAX_MPS;
+/// Least distance between the two ends of a tool's cutting edge, metres: a hand spade's
+/// edge is 0.2 m (`docs/design/soil.md`, *Tools*).
+pub const TOOL_EDGE_MIN_M: f64 = 0.05;
+/// Most distance between the two ends of a tool's cutting edge, metres: the bucket of the
+/// largest mining shovel is 5 m wide.
+pub const TOOL_EDGE_MAX_M: f64 = 16.0;
+/// What a bucket holds when its `capacity_m3` is left out, cubic metres: the bucket of a
+/// 20 t excavator, 1.2 m wide.
+pub const TOOL_CAPACITY_DEFAULT_M3: f64 = 1.0;
+/// Most a bucket holds, cubic metres.
+pub const TOOL_CAPACITY_MAX_M3: f64 = 1.0e4;
+/// The tilt a bucket dumps past when its `dump_deg` is left out: degrees from upright
+/// between the bucket's own up and the world's.
+pub const TOOL_DUMP_DEG_DEFAULT: f64 = 100.0;
+/// Largest tilt a bucket dumps past, degrees: a half turn, upside down.
+pub const TOOL_DUMP_DEG_MAX: f64 = 180.0;
+/// Most tools in one world: entities with a `tool` component. Each reads its chain of joints
+/// and the ground under its edge every tick it moves.
+pub const MAX_TOOLS: usize = 1_024;
 /// Most controls a seat lists (`Seat::controls`): one per actuator a hand reaches.
 pub const SEAT_CONTROLS_MAX: usize = 16;
 /// Most joints an actuator's chain of holders may count, from the actuator up to the body it

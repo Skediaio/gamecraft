@@ -61,6 +61,7 @@ mod task;
 mod team;
 mod terrain;
 mod text;
+mod tool;
 mod trimesh;
 mod validation;
 mod vehicle;

@@ -31,6 +31,7 @@ use crate::sprite::Sprite;
 use crate::task::{Task, Worker};
 use crate::team::Team;
 use crate::tilemap::TileMap;
+use crate::tool::Tool;
 use crate::treatment::Treatment;
 use crate::vehicle::Vehicle;
 use crate::water::Water;
@@ -137,11 +138,14 @@ pub enum Component {
     /// A load of soil the entity carries: how much, of which soil, and what it weighs
     /// (`load.rs`, `docs/design/soil.md`). Filled by `soil.take` and emptied by `soil.put`.
     Load(SoilLoad),
+    /// The cutting edge a rigid body digs ground with: a bucket's or a blade's (`tool.rs`,
+    /// `docs/design/soil.md`, *Tools*). Read by the simulation every tick the tool moves.
+    Tool(Tool),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 39] = [
+    pub const KINDS: [&'static str; 40] = [
         "shape",
         "plant",
         "character",
@@ -181,6 +185,7 @@ impl Component {
         "sprite",
         "tilemap",
         "load",
+        "tool",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
@@ -188,7 +193,7 @@ impl Component {
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
     /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite`,
-    /// `tilemap` or `load`),
+    /// `tilemap`, `load` or `tool`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -231,6 +236,7 @@ impl Component {
             Component::Sprite(_) => "sprite",
             Component::TileMap(_) => "tilemap",
             Component::Load(_) => "load",
+            Component::Tool(_) => "tool",
         }
     }
 
@@ -276,6 +282,7 @@ impl Component {
             Component::Sprite(s) => s.validate(ctx),
             Component::TileMap(t) => t.validate(ctx),
             Component::Load(l) => l.validate(ctx),
+            Component::Tool(t) => t.validate(ctx),
         }
     }
 }

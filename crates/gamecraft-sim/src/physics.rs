@@ -2718,6 +2718,9 @@ pub struct Physics {
     /// when it ended: where each body was, to be put back exactly by the wheel step of the
     /// tick ([`REST_SPEED_MPS`]).
     held: Vec<Held>,
+    /// The forces a tool's edge met in the ground this tick ([`Physics::push_at`]), on the
+    /// body and at the point given: over the next step only.
+    pushes: Vec<Push>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// The work of the last step ([`Physics::last_work`]): counted when the step is over.
@@ -2785,6 +2788,16 @@ struct Held {
     wheels: Vec<WheelDynamic>,
 }
 
+/// A force on a body at a point, over one step ([`Physics::push_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Push {
+    body: EntityId,
+    /// Newtons, on the world axes.
+    force: [f64; 3],
+    /// The world point it acts at.
+    at: [f64; 3],
+}
+
 /// A vector's squared length.
 fn squared(v: Vector) -> f64 {
     v.x * v.x + v.y * v.y + v.z * v.z
@@ -2836,6 +2849,7 @@ impl Clone for Physics {
             parked: self.parked.clone(),
             damage: self.damage.clone(),
             held: Vec::new(),
+            pushes: Vec::new(),
             dynamic: self.dynamic,
             work: self.work,
             terrain_samples: self.terrain_samples,
@@ -2867,6 +2881,7 @@ impl Physics {
             parked: BTreeMap::new(),
             damage: BTreeMap::new(),
             held: Vec::new(),
+            pushes: Vec::new(),
             dynamic: 0,
             work: Work::ZERO,
             terrain_samples: 0,
@@ -3847,6 +3862,13 @@ impl Physics {
                 })
             })
             .collect();
+        for push in &self.pushes {
+            if let Some(handle) = self.bodies.get(&push.body).copied()
+                && let Some(body) = self.world.bodies.get_mut(handle)
+            {
+                body.add_force_at_point(vector(push.force), vector(push.at), true);
+            }
+        }
         self.world.step();
         for vehicle in self.vehicles.values() {
             let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
@@ -3855,6 +3877,16 @@ impl Physics {
             body.reset_forces(false);
             body.reset_torques(false);
         }
+        // A tool's push was over this step alone.
+        for push in &self.pushes {
+            if let Some(handle) = self.bodies.get(&push.body).copied()
+                && let Some(body) = self.world.bodies.get_mut(handle)
+            {
+                body.reset_forces(false);
+                body.reset_torques(false);
+            }
+        }
+        self.pushes.clear();
         for (chassis, impulse, torque) in &lent {
             if let Some(body) = self.world.bodies.get_mut(*chassis) {
                 body.apply_impulse(-*impulse, false);
@@ -4350,6 +4382,52 @@ impl Physics {
     /// Where entity `id`'s body is and how it is turned.
     pub fn pose(&self, id: EntityId) -> Result<Pose, SimError> {
         Ok(pose_of(self.body(id)?))
+    }
+
+    /// A force, newtons on the world axes, at the world point `at` on the dynamic body of
+    /// entity `id`, over the next step alone ([`Physics::step`]): what a tool's edge meets
+    /// in the ground (`crate::tools`). Wakes the body. A force that is not finite, or a point
+    /// outside the world, is refused before anything changes.
+    pub fn push_at(&mut self, id: EntityId, force: [f64; 3], at: [f64; 3]) -> Result<(), SimError> {
+        if !force.iter().all(|v| v.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the force on entity {id} is {force:?}; give a finite force"
+            )));
+        }
+        within(
+            id,
+            "the point the force is given at",
+            "m",
+            at,
+            MAX_COORDINATE_M,
+            "give a point within the world",
+        )?;
+        self.dynamic_handle(id)?;
+        self.pushes.push(Push {
+            body: id,
+            force,
+            at,
+        });
+        Ok(())
+    }
+
+    /// Adds `mass_kg` to what the dynamic body of entity `id` weighs, on top of what its
+    /// colliders weigh: what it carries (a load of soil, `gamecraft_world::SoilLoad`). The
+    /// body's inertia is scaled with it by the library. `0` takes what was added off. Wakes
+    /// the body; what [`Physics::mass_properties`] and the step see is the sum.
+    pub fn weigh(&mut self, id: EntityId, mass_kg: f64) -> Result<(), SimError> {
+        if !(0.0..=BODY_MASS_MAX_KG).contains(&mass_kg) {
+            return Err(SimError::BadInput(format!(
+                "the mass added to entity {id} is {mass_kg}; give a finite mass from 0 to \
+                 {BODY_MASS_MAX_KG} kilograms"
+            )));
+        }
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        body.set_additional_mass(mass_kg, true);
+        Ok(())
     }
 
     /// How fast entity `id`'s body moves.
