@@ -1132,3 +1132,27 @@ fn the_compacted_part_is_written_only_where_there_is_one_and_is_checked() {
     let error = World::from_json(&negative).unwrap_err();
     assert!(invalid(&error, "packed_m"), "{error}");
 }
+
+/// A put over a compacted part adds the same depth to the loose soil and to what lies over
+/// the part; summed, the second came out a last bit deeper than the first less the part, and
+/// the world refused every command after (Spoilbank's dumper on its own loose gravel,
+/// 2026-12-21). The sample keeps its parts within its loose soil.
+#[test]
+fn a_compacted_sample_keeps_its_parts_within_its_loose_soil_past_a_rounding() {
+    let packed = 0.033_333_333_333_333_34;
+    let added = 0.044_444_444_444_444_446;
+    let fill = packed + added;
+    assert!(added > fill - packed, "the rounding this test is about");
+    let sample = SoilSample::compacted([3, 4], 0.0, fill, Some("earth"), packed, added);
+    assert_eq!(sample.fill_m, fill);
+    assert_eq!(sample.packed_m, packed);
+    assert!(sample.covered_m <= sample.fill_m - sample.packed_m, "{sample:?}");
+    assert!(sample.covered_m > 0.044, "{sample:?}");
+    let outgrown = SoilSample::compacted([3, 4], 0.0, 0.5, Some("earth"), 0.75, 0.25);
+    assert_eq!((outgrown.packed_m, outgrown.covered_m), (0.5, 0.0));
+    let mut world = field_world();
+    let mut layer = SoilLayer::default();
+    layer.put(sample);
+    world.soil = Some(layer);
+    world.validate().unwrap();
+}

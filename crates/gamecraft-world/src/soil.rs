@@ -386,10 +386,15 @@ impl SoilSample {
     }
 
     /// The same sample with `packed_m` of its loose soil compacted and `covered_m` lying
-    /// loose over it.
+    /// loose over it. Neither outgrows the loose soil: the compacted part is at most
+    /// `fill_m`, and what lies over it at most the rest. Sums of the same depths can round
+    /// a last bit past that (a put of 0.0444… m over a compacted part of 0.0333… m), and the
+    /// document would be refused from then on.
     pub fn with_compacted(mut self, packed_m: f64, covered_m: f64) -> Self {
-        self.packed_m = packed_m;
-        self.covered_m = covered_m;
+        let fill = self.fill_m.max(0.0);
+        self.packed_m = if packed_m > fill { fill } else { packed_m };
+        let over = (fill - self.packed_m).max(0.0);
+        self.covered_m = if covered_m > over { over } else { covered_m };
         self
     }
 
