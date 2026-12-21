@@ -2942,7 +2942,10 @@ Later examples, each for what the first five do not test (the order follows the 
        same mass, the next pass sinks less and never below the firm ground, and the ruts are
        written into the document every half second where they settled a millimetre
        (`design/soil.md`, *Compaction by wheels*; the `vehicle-loose-soil` and
-       `vehicle-compaction` scenarios).
+       `vehicle-compaction` scenarios). A soil says how much of its volume it keeps since
+       2026-12-21 (`packed_volume_share`, 0.8 for every soil the engine knows, a world's own
+       by `soil.define`; no pinned hash moved), and a compacted track is drawn a little darker
+       and smoother than the loose soil round it, read from the soil layer.
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
