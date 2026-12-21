@@ -669,6 +669,10 @@ impl Streamer {
                 memory.told(cell, bytes);
             }
         }
+        // `wanted` names each cell once (`each_within`) and none that was resident when it was
+        // filtered, and nothing became resident since: the cells of `later` wait in `pending`
+        // and none of them is resident (a cell is one or the other, never both;
+        // `a_cell_is_never_both_resident_and_pending`).
         let (now, later) = wanted.split_at(admitted);
         self.resident.extend(now.iter().map(|&(cell, _)| cell));
         self.pending = later.iter().map(|&(cell, _)| cell).collect();
@@ -677,13 +681,7 @@ impl Streamer {
         if frustum.is_some() {
             left = usize::from(before != self.resident);
         }
-        let changed = left > 0 || (frustum.is_none() && admitted > 0);
-        debug_assert!(
-            self.pending
-                .iter()
-                .all(|cell| !self.resident.contains(cell))
-        );
-        changed
+        left > 0 || (frustum.is_none() && admitted > 0)
     }
 }
 
@@ -2779,6 +2777,35 @@ mod tests {
         plain.update(EYE, None);
         assert_eq!(plain.resident(), round.resident());
         assert_eq!(plain.report().frustum, None);
+    }
+
+    /// No cell is both resident and pending, whatever the view does: `wanted` names each cell
+    /// once and none that is resident, so a wanted cell that does not come in this frame waits
+    /// in `pending` and never counts as resident (with a frustum a cell may leave for the
+    /// floor and come back in one update).
+    #[test]
+    fn a_cell_is_never_both_resident_and_pending() {
+        let mut streamer = Streamer::new(frustum_settings()).unwrap();
+        streamer.look(look_along([1.0, 0.0, 0.0])).unwrap();
+        for (x, z) in [
+            (EYE[0], EYE[2]),
+            (250.0, 50.0),
+            (250.0, 450.0),
+            (EYE[0], EYE[2]),
+            (1_000_000.0, 1_000_000.0),
+            (EYE[0], EYE[2]),
+        ] {
+            // A few frames of two cells: some cells of the view come in, the rest wait.
+            for _ in 0..8 {
+                streamer.update([x, EYE[1], z], Some(2));
+                for pending in streamer.pending() {
+                    assert!(
+                        !streamer.resident().contains(pending),
+                        "{pending} at ({x}, {z})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
