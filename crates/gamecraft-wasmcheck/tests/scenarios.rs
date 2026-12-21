@@ -3400,21 +3400,25 @@ fn the_soft_ground_scene_hashes_are_pinned_and_the_car_sinks_drives_and_keeps_it
 const LOOSE_SOIL_HASHES: usize = 13;
 
 /// The native hashes of the loose-soil scene (`vehicle-loose-soil`), pinned 2026-12-21,
-/// the day the scene was written.
+/// the day the scene was written. Re-pinned the same day: a wheel packs the loose soil its
+/// rut goes through, and the ruts noted and not written are state of the running world, in
+/// its hash (`docs/design/soil.md`, *Fewer writes*). Tick 0, tick 60 and the order are those
+/// of before (the truck is on the road); from tick 120 it is in the heap, and what its wheels
+/// packed is in the hash. The scene's readings did not move.
 const LOOSE_SOIL_PINS: [&str; LOOSE_SOIL_HASHES] = [
     "bc0178509cf9d8cc",
     "fefa412bcddf677b",
     "493fe3848f312dbf",
-    "571bfe9bc16f4e7b",
-    "0dca3e709255de9d",
-    "5ee280e655db567c",
-    "b8eb333acb0e33f1",
-    "031c0d625829e12c",
-    "46bc23348bc90e5b",
-    "25711220608c502f",
-    "ffcc3bd6e4a37647",
-    "738bd2210b5ac4e9",
-    "8b4fd5fa33028eae",
+    "fd46bce3c3273371",
+    "eeb6540f004be664",
+    "4703fd47aac4d8bc",
+    "e711e385541a90de",
+    "b2465ddd14462174",
+    "67dfb27e227d7911",
+    "c8d60d290afa909d",
+    "e400cf9b6c19bd6e",
+    "54377a0f1d10b549",
+    "a7a93b11415d4710",
 ];
 
 /// The loose-soil scene (`vehicle-loose-soil`, `docs/design/soil.md`, *Loose soil under a
