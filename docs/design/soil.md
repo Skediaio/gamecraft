@@ -225,9 +225,9 @@ between two ticks, as `terrain.sculpt` does.
   stopped before in two tests of `it/bodies.rs` (it has a contact pair per tile then, where
   it had one), and 18 of the 103 pinned scenario tests of `gamecraft-wasmcheck` move with it,
   with its test of resuming a long session: a body on a border has a contact pair per tile,
-  where it had one. Not taken: a different physics near a line nobody sees is a seam. It stays open below, with what would settle it: a terrain for the
-  characters' capsules apart from the tiles (a collision bit of its own), or a library that
-  fixes internal edges across shapes.
+  where it had one. Not taken: a different physics near a line nobody sees is a seam. Decided
+  against on 2026-12-21 (below): the one collider stays, rebuilt whole, until a profile of a
+  long Spoilbank session shows its rebuild among the top costs.
 - **The picture is redrawn per chunk** (`gamecraft-render`, since 2026-12-20). The scene's
   key holds the soil layer, so a change is never missed. A change of the soil layer alone,
   under the same terrain, is drawn by replacing what moved: `DirtyGround` finds the samples
@@ -271,10 +271,13 @@ between two ticks, as `terrain.sculpt` does.
 
 ## What is not here yet
 
-- **The terrain collider per tile** (above): tried and not taken on 2026-12-20, for
-  characters are pushed differently across a tile's border and the pinned hashes move. What
-  would settle it: a terrain for the capsules apart from the tiles, or internal edges fixed
-  across shapes in the library.
+- **The terrain collider per tile** (above): tried on 2026-12-20 and decided against on
+  2026-12-21, so it is not open. The one collider is rebuilt whole: a bite rebuilds 40,401
+  height samples on a 400 m site, which is cheap next to a physics step; a collider per tile
+  puts seams under the characters' capsules (a contact pair per tile where there was one) and
+  moves 18 pinned scenarios; a collision bit reserved for the characters' terrain would be a
+  protocol change for little gain. It is revisited only if a profile of a long Spoilbank
+  session shows the collider's rebuild among the top costs.
 - **A dig under a prism on the ground** builds the scene whole (above), walls and all.
 - **Cohesion.** A cut in clay stands as dug and a heap of wet sand is as loose as dry. A
   soil's `cut_resistance_mpa` is data for the tools of step 2; nothing reads it.
