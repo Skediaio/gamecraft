@@ -171,6 +171,17 @@
 //! order at a character 100 m ahead brings the ring back; and a burst fired as `query.aim` says
 //! hits the character. The hash at every second and after each order.
 //!
+//! The hydraulics (`hydraulics`, 2026-12-20; the ramp and the stick, 2026-12-21): an
+//! excavator's slewing ring, boom, stick and bucket, a dumper's bed, a loader's arms and
+//! shovel and a dozer's blade, each a joint with an actuator (ramping its speed) driven by
+//! `sim.input` through the commands; the excavator swings its arm round 30 degrees with a
+//! crate on the bucket, then lifts the crate in two stages, boom and bucket together and
+//! then stick and bucket, keeping the bucket level, the
+//! dumper's crate stays on the bed at 20 degrees and slides off at 40 (`tan phi = mu`), and a
+//! crane with 200 N·m under 981 stalls. The hash at every second, after each order and at
+//! each end; the scenario checks the positions, the stalls, the assemblies (`body.assembly`)
+//! and where the crate landed.
+//!
 //! Held back by what the mesh does not know (`held-back`, 2026-12-06): a crate dropped on a
 //! scout's way after the mesh was built holds it, it says so by that crate and is got round
 //! it; a guard in the only gate holds a second one and its order fails. Hashes every second,
@@ -416,6 +427,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ring-mount",
         run: scenarios::ring_mount,
+    },
+    Scenario {
+        name: "hydraulics",
+        run: scenarios::hydraulics,
     },
     Scenario {
         name: "vehicle-drivetrain",

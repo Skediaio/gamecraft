@@ -1,4 +1,5 @@
 mod actions;
+mod actuators;
 mod ai_cmds;
 mod aim;
 mod aiming;

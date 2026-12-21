@@ -1265,6 +1265,7 @@ fn every_listed_example_runs() {
                         axis: [0.0, 1.0, 0.0],
                         limits_deg: Some([0.0, 90.0]),
                         motor: None,
+                        actuator: None,
                     },
                 ))
             }));
@@ -1272,6 +1273,18 @@ fn every_listed_example_runs() {
             if id == "joint.inspect" {
                 ok(&mut fresh, "sim.start", json!({}));
             }
+        }
+        // `body.assembly`'s example needs that body (Crate, given one the same way) and a
+        // running simulation.
+        if id == "body.assembly" {
+            let mut world = fresh.session().document().clone();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.set_component(gamecraft_world::Component::Body(
+                gamecraft_world::Body::default(),
+            ));
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+            ok(&mut fresh, "sim.step", json!({"ticks": 1}));
         }
         // The seat commands' examples need that vehicle with seats, beside Scout, and
         // `vehicle.exit` and `ai.drive` Scout seated in it already; `vehicle.aim` a gunner's
@@ -1310,6 +1323,7 @@ fn every_listed_example_runs() {
                 cushion: None,
                 feet: None,
                 mount: None,
+                controls: Vec::new(),
             };
             crate_.set_component(gamecraft_world::Component::Vehicle(
                 gamecraft_world::Vehicle {
@@ -1353,6 +1367,7 @@ fn every_listed_example_runs() {
                         }))
                         .unwrap(),
                     ),
+                    controls: Vec::new(),
                 });
                 crate_.set_component(gamecraft_world::Component::Vehicle(
                     gamecraft_world::Vehicle { seats, ..vehicle },

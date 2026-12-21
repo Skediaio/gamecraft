@@ -330,6 +330,7 @@ pub(crate) fn hinge_spec(world: &World, trunk: EntityId, plant: EntityId) -> Opt
                 axis,
                 limits: None,
                 motor: None,
+                actuator: None,
             },
             anchor,
             other_anchor: Some(other_anchor),

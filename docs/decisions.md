@@ -45,6 +45,49 @@ Why: rule 3 (the pins move once, with the reason: a changed plant means a change
 race must be won, not the test), rule 16 (the mechanism is the engine's, the lap is the
 example's).
 
+### 2026-12-21: An actuator ramps its speed, half a second to it unless the joint gives an acceleration, up and down alike
+
+Hydraulics (Spoilbank's step 2, part a) first drove a joint by commanding its speed in one
+tick. The library's force-based motor then gave its whole torque until the joint was within a
+creep of that speed, so a light joint was at full speed in a tick and whatever lay loose on it
+was thrown: in the `hydraulics` scene a crate left a flat bucket whenever the arm's joints were
+ordered together, and a stick between the boom and the bucket swung the bucket 14 degrees at the
+boom's stop (measured 2026-12-20), which is why the scene had lost its stick. The orchestrator
+decided that actuators get an acceleration limit, as engines give theirs (`design/physics.md`,
+*Actuators*).
+
+- **The data.** `accel_dps2` on a hinge's actuator, `accel_mps2` on a slider's: optional, above
+  0 and at most the top speed in one tick (`JOINT_ACTUATOR_ACCEL_MAX_DPS2`,
+  `JOINT_ACTUATOR_ACCEL_MAX_MPS2` in `limits.rs`). Left out, the actuator ramps to its speed in
+  `ACTUATOR_RAMP_S` (half a second): twice its speed, in degrees (metres) per second squared.
+  Written to the document only when set.
+- **The law** (`gamecraft-sim`'s `actuators`). The speed asked of the joint moves from the last
+  one asked by at most the acceleration over a tick, up and down alike. What the ramp moves
+  toward is what closes on the target in six ticks, at most the actuator's speed, and no more
+  than it can stop from in the way left: from speed *v*, `v² / (2 a)` for an *a* that is the
+  lesser of the ramp and what the joint showed at its limit, a fifth held in reserve. The
+  braking bound of 2026-12-20 stays as the floor for a joint that cannot follow its ramp (a ring
+  of 1000 N·m under a 3 m boom: its test is unchanged). The speed last asked is kept from tick
+  to tick and is in the state hash. A joint is told whenever the ramp carried the speed asked:
+  told only outside the band, a ramp slower than the band never moved (found with 6 degrees a
+  second squared).
+- **Measured** (2026-12-21). A 300 kg boom with 6000 N·m under its load of 4414: 10 degrees a
+  second in its tenth tick, 30 in its thirtieth, 7.5 degrees of the way by then (15 before); it
+  reaches 40 degrees within half a degree at tick 98 to 114 (94 before). The `hydraulics` scene's
+  excavator has its stick back: with the boom and the bucket ordered together the bucket's tilt
+  is at most 0.7 degrees, with the stick and the bucket 0.5, and 2.8 for a moment as the arm
+  wakes at the ring's start; the crate stays on the bucket through the swing, the lift and the
+  curl. The scene's pins moved with it and were re-pinned in one commit; no merged pin moved,
+  actuators being on this branch only.
+- **The cost.** Every arrival is later by the ramp (half a second to the speed, and the slowing
+  down over the way left); the timing oracles say so, and a machine that must start more gently
+  gives its joints a smaller acceleration, as data.
+
+Why: rule 3 (the speed last asked is state and is hashed), rule 8 (the ramp time and the ceilings
+are named constants), rule 11 (the oracles: the closed-form arrival, the bucket's tilt read every
+tick), rule 16 (the mechanism is general and on any joint; the machines are data), rule 17 (the
+picture from beside the arm was looked at).
+
 ### 2026-12-20: A round meets the trunk of a plant that has a `health` component; every other plant stays as it was
 
 The felling events left it open whether a round should meet a standing tree's trunk: the

@@ -200,6 +200,7 @@ fn session_with_joint(playing: bool) -> Session {
                 axis: [0.0, 1.0, 0.0],
                 limits_deg: Some([0.0, 90.0]),
                 motor: None,
+                actuator: None,
             },
         ))
     }));
@@ -361,6 +362,7 @@ fn session_with_seats(playing: bool, seated: bool) -> Session {
         cushion: None,
         feet: None,
         mount: None,
+        controls: Vec::new(),
     };
     crate_.set_component(gamecraft_world::Component::Vehicle(
         gamecraft_world::Vehicle {

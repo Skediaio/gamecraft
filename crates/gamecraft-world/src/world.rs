@@ -10,8 +10,8 @@ use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::layers::{self, Layers};
 use crate::limits::{
-    MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS, MAX_PREFABS,
-    MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
+    ACTUATOR_CHAIN_MAX, MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS,
+    MAX_PREFABS, MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
 };
 use crate::material::{Material, MaterialUsers, unknown_material};
 use crate::mixer::Audio;
@@ -1856,6 +1856,24 @@ impl World {
             .collect()
     }
 
+    /// The vehicles whose seats' `controls` name one of `ids`, in id order: a change to the
+    /// entity an actuator is can leave a control naming what is no longer an actuator of that
+    /// vehicle, checked again as by [`World::validate_change`].
+    pub fn seats_controlling(&self, ids: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.vehicle().is_some_and(|vehicle| {
+                    vehicle
+                        .seats
+                        .iter()
+                        .any(|seat| seat.controls.iter().any(|c| ids.contains(&c.actuator)))
+                })
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// Clears the trunk of every felled plant that stays and names one of `gone`: the trunk
     /// was hauled away or removed, the stump stays felled (`Plant::felled`, `felling.rs`).
     fn untrunk(&mut self, gone: &BTreeSet<EntityId>) {
@@ -1883,6 +1901,44 @@ impl World {
             })
             .map(|e| e.id)
             .collect()
+    }
+
+    /// The body an actuator hangs from (`docs/design/physics.md`, *Actuators*): the entity at
+    /// the top of the chain of joints that hold it. The actuator is the entity `actuator`,
+    /// whose `joint` has an `actuator`; while the entity its joint's `other` names has a joint
+    /// of its own the chain goes on to that joint's `other`, and the first `other` without a
+    /// joint is the head: the vehicle, or any body. A joint to the world hangs from nobody but
+    /// itself: the actuator is its own head, and takes input by its own id. `None` when
+    /// `actuator` is not in the world, has no joint or no actuator, or when the chain is a
+    /// loop or longer than [`ACTUATOR_CHAIN_MAX`].
+    pub fn actuator_head(&self, actuator: EntityId) -> Option<EntityId> {
+        self.entities.get(actuator)?.joint()?.actuator()?;
+        self.joint_head(actuator)
+    }
+
+    /// The body a jointed entity hangs from: the entity at the top of the chain of joints
+    /// that hold it, as [`World::actuator_head`] follows it for any joint, an actuator's or
+    /// another's. A joint to the world hangs from nobody but itself. `None` when `entity` is
+    /// not in the world, has no joint, or when the chain is a loop or longer than
+    /// [`ACTUATOR_CHAIN_MAX`].
+    pub fn joint_head(&self, entity: EntityId) -> Option<EntityId> {
+        let mut id = entity;
+        for _ in 0..ACTUATOR_CHAIN_MAX {
+            let joint = self.entities.get(id)?.joint()?;
+            match joint.other {
+                Some(other)
+                    if self
+                        .entities
+                        .get(other)
+                        .is_some_and(|holder| holder.joint().is_some()) =>
+                {
+                    id = other;
+                }
+                Some(other) => return Some(other),
+                None => return Some(id),
+            }
+        }
+        None
     }
 
     /// The entities whose parent is `id`, in id order.
@@ -2772,9 +2828,26 @@ impl World {
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
                     keys = merged(keys, self.felled_to(&changes.removed));
+                    keys = merged(keys, self.seats_controlling(&changes.removed));
                 }
                 if vehicles.iter().any(|&id| is_vehicle(id)) {
                     keys = merged(keys, self.seated_in(&vehicles));
+                }
+                // A seat's control names an actuator: an entity of the change that has a joint
+                // (now or before: its actuator may have gone) takes the vehicles whose seats
+                // control it along into the check.
+                if let Some(was) = before {
+                    let jointed: Vec<EntityId> = keys
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            was.entities.get(*id).is_some_and(|e| e.joint().is_some())
+                                || self.entities.get(*id).is_some_and(|e| e.joint().is_some())
+                        })
+                        .collect();
+                    if !jointed.is_empty() {
+                        keys = merged(keys, self.seats_controlling(&jointed));
+                    }
                 }
                 // A terrain gained or lost: a prism on it is checked again, as it would
                 // stand on nothing (its rule asks only whether there is a terrain).
@@ -2817,6 +2890,7 @@ impl World {
                     keys.iter().filter_map(|key| self.entities.get(*key)),
                 )?;
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_seat_controls(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_seats(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_fellings(keys.iter().filter_map(|key| self.entities.get(*key)))?;
@@ -2838,6 +2912,7 @@ impl World {
                 self.check_bodies(self.entities.values())?;
                 self.check_below(Some(self), self.entities.values())?;
                 self.check_joints(self.entities.values())?;
+                self.check_seat_controls(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
                 self.check_seats(self.entities.values())?;
                 self.check_fellings(self.entities.values())?;
@@ -3306,6 +3381,82 @@ impl World {
                     ));
                 }
                 Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The `controls` of the seats of the vehicles `checked`: each names an entity that is in
+    /// the world, whose `joint` has an `actuator`, and that hangs from the vehicle
+    /// ([`World::actuator_head`]).
+    fn check_seat_controls<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(vehicle) = entity.vehicle() else {
+                continue;
+            };
+            for (index, seat) in vehicle.seats.iter().enumerate() {
+                for (place, control) in seat.controls.iter().enumerate() {
+                    let ctx = Ctx::entity(entity.id);
+                    let field = || format!("vehicle.seats[{index}].controls[{place}].actuator");
+                    let actuator = control.actuator;
+                    match self.entities.get(actuator) {
+                        None => {
+                            return Err(ctx.invalid(
+                                field(),
+                                actuator,
+                                "no entity of this world has that id; name an entity whose \
+                                 `joint` has an `actuator` and that hangs from this vehicle",
+                            ));
+                        }
+                        Some(named)
+                            if named.joint().and_then(|joint| joint.actuator()).is_none() =>
+                        {
+                            return Err(ctx.invalid(
+                                field(),
+                                format!("entity {actuator}"),
+                                "that entity's `joint` has no `actuator`; give it one \
+                                 (joint.set with `actuator`), or name another",
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                    match self.actuator_head(actuator) {
+                        Some(head) if head == entity.id => {}
+                        Some(head) if head == actuator => {
+                            return Err(ctx.invalid(
+                                field(),
+                                format!("entity {actuator}"),
+                                "its joint is to the world, so it hangs from no vehicle; a seat \
+                                 drives the actuators of its own vehicle (an agent drives this one \
+                                 with sim.input naming it)",
+                            ));
+                        }
+                        Some(head) => {
+                            return Err(ctx.invalid(
+                                field(),
+                                format!("entity {actuator}"),
+                                format!(
+                                    "it hangs from entity {head}, not from this vehicle; a seat \
+                                     drives the actuators of its own vehicle"
+                                ),
+                            ));
+                        }
+                        None => {
+                            return Err(ctx.invalid(
+                                field(),
+                                format!("entity {actuator}"),
+                                format!(
+                                    "the chain of joints holding it is a loop or longer than \
+                                     {ACTUATOR_CHAIN_MAX}; give it a `joint` whose `other` hangs \
+                                     from this vehicle"
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
         Ok(())

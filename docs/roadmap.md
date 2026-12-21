@@ -2917,7 +2917,17 @@ Later examples, each for what the first five do not test (the order follows the 
     2. **Machines with working tools** (M4): hydraulic joints driven by input (an excavator's
        boom, stick and bucket, a loader's arms, a dumper's tipping bed, a dozer's blade) on the
        joints and vehicles that exist, the tool's contact with the ground calling step 1, and
-       the load's mass on the vehicle's dynamics.
+       the load's mass on the vehicle's dynamics. **Part a done 2026-12-20**
+       (`design/physics.md`, *Actuators*): an actuator on a hinge or a slider
+       (`{speed_dps, max_torque_nm}`, `{speed_mps, max_force_n}`), driven toward its target by
+       `sim.input` (`targets`, `axes`) and by a seat's `controls`; it reaches its target at its
+       speed and stops there without swinging past, stops at its limits, holds under its load
+       and stalls above it, and what it carries is read back in `joint.inspect`,
+       `vehicle.inspect`, `sim.state` and `body.assembly` (a vehicle's mass and centre of mass
+       follow its tools). The `hydraulics` scenario (an excavator that swings its arm round and
+       lifts a crate, a dumper that tips one out at `tan phi = mu`, a loader, a dozer, a crane
+       that stalls) hashes alike natively and as wasm. **Part b**, after step 1: the tool's
+       contact with the ground.
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the
