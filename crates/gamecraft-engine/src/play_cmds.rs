@@ -804,7 +804,7 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     // The vehicles' engines at tick 0: one running from the first tick starts here.
     session.engines_tick();
     triggers::begin_report(session);
-    triggers::happen(session, 0, Happening::Start);
+    triggers::happen(session, 0, Happening::Start)?;
     let report = triggers::take_report(session);
     // The behaviours that walk the navigation mesh get their routes before the first tick.
     crate::walk::sync_walks(session);
@@ -1098,7 +1098,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::rollback::prepare(session, ticks, frame_ticks)?;
     }
     triggers::begin_report(session);
-    triggers::run_pending(session, start);
+    triggers::run_pending(session, start)?;
     let mut shots = Vec::new();
     if in_rollback {
         crate::rollback::frame(session, ticks, &mut shots)?;
@@ -1169,6 +1169,10 @@ pub(crate) fn step_one_tick(
     notes: bool,
     shots: &mut Vec<gamecraft_sim::Shots>,
 ) -> Result<bool, CommandError> {
+    // From outside any command nothing of the tick runs (`Session::require_nested`): a
+    // session of peers would refuse what its scripts emit and journal them as sent from
+    // outside.
+    session.require_nested("a tick stepped")?;
     let turn_based = session
         .live()
         .is_some_and(|sim| sim.world().view.turn_based);
@@ -1227,10 +1231,10 @@ pub(crate) fn step_one_tick(
         shots.extend(fired);
     }
     for event in events {
-        triggers::happen(session, event.tick, Happening::Sim(event.kind));
+        triggers::happen(session, event.tick, Happening::Sim(event.kind))?;
     }
-    triggers::run_pending(session, tick);
-    triggers::ticking(session, tick);
+    triggers::run_pending(session, tick)?;
+    triggers::ticking(session, tick)?;
     triggers::expire_messages(session, tick);
     // A character whose order is done takes the next one of its queue.
     crate::order_queue::sync(session, tick);
@@ -2684,6 +2688,35 @@ mod tests {
         let mut session = Session::new(crate::example_world());
         session.run("sim.start", &Value::Null).unwrap();
         session
+    }
+
+    /// A tick steps inside a command (2026-12-21, the audit of every path that steps a tick):
+    /// from outside one it is refused before anything of it runs, with a sentence that names
+    /// the path and the depth. Stepped from there, a session of peers would refuse what the
+    /// tick's scripts emit and the journal would keep their commands as sent from outside,
+    /// without the tick. An error in every build, not an assertion: nothing in the engine
+    /// panics (`AGENTS.md`).
+    #[test]
+    fn a_tick_that_steps_outside_a_command_is_refused() {
+        let mut session = playing();
+        let before = session.live().map(Sim::state_hash);
+        let err = step_one_tick(&mut session, true, &mut Vec::new())
+            .expect_err("a tick does not step from outside any command");
+        assert_eq!(
+            err.to_string(),
+            "a tick stepped from outside any command (depth 0): nest the call in a command \
+             (`Session::nested`), as a step's handler and a late join's replay are"
+        );
+        assert_eq!(
+            session.live().map(Sim::tick),
+            Some(0),
+            "nothing of the tick ran"
+        );
+        assert_eq!(
+            session.live().map(Sim::state_hash),
+            before,
+            "the world is as it was"
+        );
     }
 
     /// Nested in a command ([`Session::nested`]), as a late join's replay steps its ticks,

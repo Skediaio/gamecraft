@@ -2277,7 +2277,7 @@ pub(crate) fn prepare(
 /// what comes after a tick in the world.
 fn resimulate(session: &mut Session, from: u64, to: u64) -> Result<(), CommandError> {
     for tick in from..=to {
-        triggers::run_pending(session, tick.saturating_sub(1));
+        triggers::run_pending(session, tick.saturating_sub(1))?;
         session.play_mut().script_operations = None;
         let inputs = session
             .rollback
@@ -2497,7 +2497,8 @@ pub(crate) fn catch_up(
     // ticks while the ticks before them matched).
     session.nested(|session| -> Result<(), String> {
         for tick in 1..=head.tick {
-            triggers::run_pending(session, tick.saturating_sub(1));
+            triggers::run_pending(session, tick.saturating_sub(1))
+                .map_err(|e| format!("the `var` events before tick {tick} did not run: {e}"))?;
             session.play_mut().script_operations = None;
             let records = by_tick.get(&tick).cloned().unwrap_or_default();
             write_inputs(session, &records).map_err(|e| {
