@@ -267,6 +267,21 @@ impl Wheel {
             || self.wheel_mass_kg.is_some()
     }
 
+    /// The first of the fields that give the wheel a tyre, by name and value, as an error
+    /// about a tyre names it; `None` for a tyre-less wheel.
+    pub(crate) fn first_tyre_field(&self) -> Option<(&'static str, f64)> {
+        self.wheel_mass_kg
+            .map(|value| ("wheel_mass_kg", value))
+            .or(self
+                .tyre_pressure_kpa
+                .map(|value| ("tyre_pressure_kpa", value)))
+            .or(self.tyre_width_m.map(|value| ("tyre_width_m", value)))
+            .or(self.tyre_sidewall_m.map(|value| ("tyre_sidewall_m", value)))
+            .or(self
+                .tyre_damping_n_s_per_m
+                .map(|value| ("tyre_damping_n_s_per_m", value)))
+    }
+
     /// Its spring's travel from rest to fully compressed, metres: `travel_m`, else the rest
     /// length.
     pub fn travel_m_or_rest(&self) -> f64 {
@@ -1763,6 +1778,13 @@ pub struct Vehicle {
     /// once and keep it, as before. Written only when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<Steering>,
+    /// Its tracks (`docs/design/vehicle-dynamics.md`, *Tracks*): two bands, each on the road
+    /// wheels it names among `wheels`. A vehicle with the block stands on its bands: each
+    /// band is one sprocket, its road wheels turn together, and the `steer` of the input
+    /// brakes the band on the inside of the turn instead of turning wheels. Left out: every
+    /// wheel is its own, as before. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<crate::vehicle_tracks::Tracks>,
     /// Its hit zones, at most [`VEHICLE_ZONES_MAX`], in the order they are listed and
     /// inspected: the parts a round can meet, each with its armour and its health
     /// (`docs/design/physics.md`, *Vehicle damage*). A vehicle with zones is not a wall to a
@@ -1795,6 +1817,7 @@ impl Default for Vehicle {
             drivetrain: None,
             brakes: None,
             steering: None,
+            tracks: None,
             zones: Vec::new(),
             sound: None,
         }
@@ -1972,6 +1995,9 @@ impl Vehicle {
         }
         if let Some(brakes) = &self.brakes {
             brakes.validate(ctx, &self.wheels)?;
+        }
+        if let Some(tracks) = &self.tracks {
+            tracks.validate(ctx, &self.wheels)?;
         }
         if let Some(steering) = &self.steering {
             steering.validate(ctx)?;
