@@ -15,12 +15,13 @@
 use crate::error::Ctx;
 use crate::limits::{
     DEFORMATION_CELLS_MAX, RUT_CELL_INDEX_MAX, RUT_CELL_M, RUT_DEPTH_MAX_M, RUT_PRESSURE_MAX_PA,
+    SOFT_RECOVERY_MAX_MPS,
 };
 use crate::{World, WorldError};
 use serde::{Deserialize, Serialize};
 
-/// A cell of the ground that a wheel pressed: where, how deep the ground sank, and the
-/// pressure that sank it.
+/// A cell of the ground that a wheel pressed: where, how deep the ground sank, the pressure
+/// that sank it, and how fast it springs back.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RutCell {
@@ -33,6 +34,14 @@ pub struct RutCell {
     /// The ground pressure that sank it, pascals, above 0 and at most [`RUT_PRESSURE_MAX_PA`]:
     /// a wheel that presses less sinks no further.
     pub pressure_pa: f64,
+    /// How fast the rut springs back, metres a second (0 to
+    /// [`SOFT_RECOVERY_MAX_MPS`][crate::limits::SOFT_RECOVERY_MAX_MPS]): that of the ground
+    /// the wheel stood on. Left out where it is the engine's mud's, so a document that never
+    /// heard of it reads the same and its cells take the mud's, whatever ground the wheel
+    /// stood on (since 2026-12-21; before, a rut kept on snow or a ploughed field sprang
+    /// back at the mud's rate in the next run). Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_mps: Option<f64>,
 }
 
 /// The deformation layer as the document keeps it: its cells, in order of `cell`.
@@ -141,6 +150,15 @@ impl Deformation {
                 RUT_PRESSURE_MAX_PA,
                 "",
             )?;
+            if let Some(recovery) = kept.recovery_mps {
+                ctx.range(
+                    format!("{at}.cells[{i}].recovery_mps"),
+                    recovery,
+                    0.0,
+                    SOFT_RECOVERY_MAX_MPS,
+                    "",
+                )?;
+            }
         }
         Ok(())
     }
@@ -190,16 +208,19 @@ mod tests {
                     cell: [-1, 0],
                     depth_m: 0.05,
                     pressure_pa: 120_000.0,
+                    recovery_mps: None,
                 },
                 RutCell {
                     cell: [0, 0],
                     depth_m: 0.08,
                     pressure_pa: 130_000.0,
+                    recovery_mps: None,
                 },
                 RutCell {
                     cell: [7, 3],
                     depth_m: 0.02,
                     pressure_pa: 90_000.0,
+                    recovery_mps: None,
                 },
             ],
         };
@@ -292,5 +313,47 @@ mod tests {
         assert!(error.contains("pressure_pa"), "{error}");
         // An empty layer is a layer.
         assert_eq!(with("").unwrap().deformation, Some(Deformation::default()));
+    }
+
+    #[test]
+    fn a_cell_keeps_how_fast_it_springs_back_and_writes_it_only_where_given() {
+        // Since 2026-12-21 a rut says how fast it springs back where that is not the
+        // engine's mud's; a document of before, without it, reads the same as it did.
+        let with = |cells: &str| {
+            World::from_json(&format!(
+                r#"{{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 1,
+                    "deformation": {{"cells": [{cells}]}}}}"#
+            ))
+        };
+        let snow = with(
+            r#"{"cell": [0, 0], "depth_m": 0.1, "pressure_pa": 130000.0, "recovery_mps": 0.002}"#,
+        )
+        .unwrap();
+        let cells = &snow.deformation.as_ref().unwrap().cells;
+        assert_eq!(cells.first().unwrap().recovery_mps, Some(0.002));
+        let text = snow.to_json().unwrap();
+        let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            read["deformation"]["cells"][0]["recovery_mps"],
+            serde_json::json!(0.002)
+        );
+        assert_eq!(World::from_json(&text).unwrap(), snow);
+        let mud = with(r#"{"cell": [0, 0], "depth_m": 0.1, "pressure_pa": 130000.0}"#).unwrap();
+        let cells = &mud.deformation.as_ref().unwrap().cells;
+        assert_eq!(cells.first().unwrap().recovery_mps, None);
+        assert!(!mud.to_json().unwrap().contains("recovery_mps"));
+        // Out of range: refused by field, as a surface's own recovery is.
+        for recovery in ["1.0", "-0.001"] {
+            let error = with(&format!(
+                r#"{{"cell": [0, 0], "depth_m": 0.1, "pressure_pa": 130000.0,
+                    "recovery_mps": {recovery}}}"#
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("deformation.cells[0].recovery_mps"),
+                "{recovery}: {error}"
+            );
+        }
     }
 }
