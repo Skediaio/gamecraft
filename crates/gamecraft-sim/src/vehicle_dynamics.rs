@@ -946,7 +946,7 @@ fn locked_share(rim_mps: f64, floor_mps: f64, slide_speed_mps: f64) -> f64 {
 
 /// How much a tyre adheres at a slip: 1 up to `adhesion_slip`, 0 from `SLIDE_BLEND_SHARE`
 /// times it, a smooth step between.
-fn adhesion_weight(slip: f64, adhesion_slip: f64) -> f64 {
+pub(crate) fn adhesion_weight(slip: f64, adhesion_slip: f64) -> f64 {
     if !(adhesion_slip.is_finite() && adhesion_slip > 0.0) {
         return 0.0;
     }
@@ -1008,7 +1008,7 @@ pub struct TyreForce {
 
 impl TyreForce {
     /// What a tyre gives that stands on nothing.
-    const NOTHING: TyreForce = TyreForce {
+    pub(crate) const NOTHING: TyreForce = TyreForce {
         longitudinal_n: 0.0,
         lateral_n: 0.0,
         slip_ratio: 0.0,
@@ -1084,7 +1084,7 @@ impl GripModel {
     }
 
     /// The tyre's slip damping at a contact speed, newtons per metre per second.
-    fn slip_damping(speed_mps: f64) -> f64 {
+    pub(crate) fn slip_damping(speed_mps: f64) -> f64 {
         let fade = 1.0 + speed_mps.max(0.0) / SLIP_DAMPING_FADE_MPS;
         SLIP_DAMPING_N_S_PER_M / (fade * fade)
     }

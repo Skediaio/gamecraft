@@ -1337,10 +1337,7 @@ fn the_tracks_block_is_checked_by_name_with_the_nearest_valid_value() {
         (
             "vehicle.tracks.left.relaxation_length_m",
             "from 0.01 to 5",
-            both(
-                left(|t| t.relaxation_length_m = Some(0.001)),
-                right(|_| {}),
-            ),
+            both(left(|t| t.relaxation_length_m = Some(0.001)), right(|_| {})),
         ),
         (
             "vehicle.tracks.left.wheels",
