@@ -14605,9 +14605,11 @@ const TRUCK_BODY_CAPACITY_M3: f64 = 4.0;
 /// The ring's angle over the ground the first dig left untouched, degrees, and over the truck.
 const SECOND_DIG_DEG: f64 = -30.0;
 const OVER_THE_TRUCK_DEG: f64 = 90.0;
-/// How far the truck drives off, metres, within what; four seconds of full throttle first.
+/// How far the truck drives off, metres, within what; four and a quarter seconds of full
+/// throttle first (19.6 m with the load, before the brakes).
 const DRIVE_M: f64 = 20.0;
 const DRIVE_WITHIN_M: f64 = 3.0;
+const DRIVE_THROTTLE_TICKS: u64 = 255;
 /// The body's tip, degrees: past the body's 35 the load leaves through the tail.
 const TIP_DEG: f64 = 50.0;
 
@@ -14683,8 +14685,8 @@ fn truck(world: &mut World, at: [f64; 3]) -> Result<(EntityId, EntityId), String
 /// - The ring swings back to -30, over ground the first dig left untouched, and the arm digs
 ///   a second bucketful there the same way; it is dumped over the truck the same way. The
 ///   truck's assembly weighs both loads.
-/// - The ring returns home, the truck drives off at full throttle for four seconds and
-///   brakes: about 20 m, with its load.
+/// - The ring returns home, the truck drives off at full throttle for four and a quarter
+///   seconds and brakes: 19.6 m, with its load.
 /// - The body's hinge tips the body to 50 degrees: past 35 the load leaves through the tail
 ///   over a second, and the ground gains what the body held: the heap's volume is what was
 ///   loaded. The layer's cut and fill balance: nothing is held anywhere.
@@ -14977,7 +14979,7 @@ pub fn dump_body(hashes: &mut Hashes) -> Result<(), String> {
         &json!({"entity": truck, "throttle": 1.0, "brake": 0.0, "steer": 0.0}),
     )?;
     play.mark("driving")?;
-    play.step(4 * CHECKPOINT_TICKS)?;
+    play.step(DRIVE_THROTTLE_TICKS)?;
     run(
         &mut play.session,
         "sim.input",
