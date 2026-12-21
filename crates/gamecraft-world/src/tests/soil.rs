@@ -1146,7 +1146,10 @@ fn a_compacted_sample_keeps_its_parts_within_its_loose_soil_past_a_rounding() {
     let sample = SoilSample::compacted([3, 4], 0.0, fill, Some("earth"), packed, added);
     assert_eq!(sample.fill_m, fill);
     assert_eq!(sample.packed_m, packed);
-    assert!(sample.covered_m <= sample.fill_m - sample.packed_m, "{sample:?}");
+    assert!(
+        sample.covered_m <= sample.fill_m - sample.packed_m,
+        "{sample:?}"
+    );
     assert!(sample.covered_m > 0.044, "{sample:?}");
     let outgrown = SoilSample::compacted([3, 4], 0.0, 0.5, Some("earth"), 0.75, 0.25);
     assert_eq!((outgrown.packed_m, outgrown.covered_m), (0.5, 0.0));
