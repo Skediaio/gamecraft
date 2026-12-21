@@ -560,7 +560,17 @@ real relay:
   its script's records for a few ticks only: the engine keeps the last record for the ticks
   it gave none, and its character walks on with it, never turning. The same peer with
   `--pace 2` keeps the page never behind it, every record is given for its tick, and the
-  character ends where it does in a session of frames at sixty a second.
+  character ends where it does in a session of frames at sixty a second;
+- a page that reaches the tick it holds at stands on it, whatever the length of its frame
+  (`Game::hold_at`): after a quarter of a second in which it framed not at all, while the
+  native peer stepped on within the pace's reach of a page that sends nothing, one frame of
+  that time has four ticks due and ends on the hold, never over it; the page stands there
+  through one more such frame, and the native peer confirms the tick. The long frame's time
+  really passes and the other frames are given in real time, as a browser's are, since the
+  native peer runs in real time beside the page: a wait bounded by a count of frames is a
+  wall-clock bound in disguise (until 2026-12-21 the 120 frames after the long one were given
+  in 26 ms on a fast desktop, before the peer's next packets came, and the page stood on the
+  tick before the hold).
 
 `browser-smoke/relay-smoke.mjs` plays the same two scenes with the page itself in headless
 Chromium on WebGPU (`--software-gpu`: SwiftShader) over the scene files that test keeps in
@@ -706,7 +716,10 @@ the other for three hundred ticks ahead over a relay), and not ticks alone: a pe
 steps none, and would never see a silent one come further. A packet that shows the peer
 stepped less than half a tick per tick of this one's clock over three or more brings its
 rate to nought at once, so a peer that stopped (it steps none while it goes on sending) is
-not taken for one that keeps up while it stands. Until the peer saw a tick of this peer there
+not taken for one that keeps up while it stands. A host that says its frames passed faster
+than they did brings it about too: the page of the hold test, given 120 frames of a sixtieth
+in 26 ms, took its peer for stopped and stood at the pace's edge until the peer's packets said
+it stepped on (2026-12-21). Until the peer saw a tick of this peer there
 is no round trip, its packet's tick stands, and the pace does not hold for it: the window
 decides there, as it always did.
 

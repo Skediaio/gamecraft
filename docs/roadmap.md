@@ -207,7 +207,10 @@ share one clock, and a peer that steps a tick without input gives an empty recor
 (`design/rollback.md`, *As built: the session's pace and the empty record*). batch24 (2026-12-20)
 merged the pace with Kindle Isle's Host and Join screens (the players' names, the host's relay
 address), the seats a kept world keeps and a vehicle's wear and flat tyres (M4, below), and
-Spoilbank's roadmap item (12, under *Versatile engine*).
+Spoilbank's roadmap item (12, under *Versatile engine*). 2026-12-21: `relay_page`'s hold
+test gives its frames in real time; the 120 frames it gave after the long one stood for a frame
+or two and passed in 26 ms on a fast desktop, before the peer's packets it waited for came (5
+of 5 failed there, on main too).
 
 ## M0: Foundation (done 2026-11-18)
 
