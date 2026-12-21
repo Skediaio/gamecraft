@@ -45,6 +45,38 @@ Why: rule 3 (the pins move once, with the reason: a changed plant means a change
 race must be won, not the test), rule 16 (the mechanism is the engine's, the lap is the
 example's).
 
+### 2026-12-21: The trunk of every standing tree stops a round, health or no health
+
+The rule of 2026-11-27 (*A ray hits a plant as a trunk, and only when asked*: the simulation's
+own rays never hit plants, so the hashes stay) is lifted for **rounds in flight**, and the
+opt-in of 2026-12-20 below (a plant opts in by its `health`) with it; the question that entry
+left for the developer is answered: every trunk. Decided by the orchestrator (2026-12-21;
+`design/physics.md`, *Felling and breaking*; the card `alltrunks`):
+
+- **A trunk is cover.** A round stops at the trunk of every standing plant that has a trunk of
+  its own (`felling::trunk_of` gives one: a tree, a conifer, a palm), health or no health, the
+  column `query.raycast` reports with `plants: true` and the body a felling makes. Why:
+  realism; most engines and every realistic shooter do it, and Salvo's rule is realism first.
+- **The hit is against the plant; damage only where there is a `health`.** A plant without
+  `health` (every tree of every example) takes the hit and is not damaged: a `hit` event with
+  the plant as `target`, no material and no depth, and nothing else (no `down`, no
+  `plant_felled`; `Sim::at_stake` notes only what has a `health`). One with a `health` is as on
+  2026-12-20: the hit takes its health down, and the round that uses it up fells it, by the
+  shooter.
+- **Unchanged.** The crown above the trunk's top, leaves, shrubs, grass and hedges (no trunk of
+  their own) and a plant of a species the simulation was not handed let a round through; a
+  felled tree is hit as its stump's `shape` and as the body its trunk became. The rays of sight
+  and hearing pass through every plant as before (what a crown hides is the vegetation's), and
+  the queries still hit plants only with `plants: true`.
+- **No pinned hash moved, so none was re-pinned.** Every pin whose scene has rounds among trees
+  was checked for a round that ends on a trunk: none does. The Skirmish playthrough fires at
+  characters along lines no trunk crosses (0 `hit` events on a plant, 60 s), the directed
+  Skirmish journal and the gm-scenario journal likewise, and Lantern fires no round at all
+  (no launcher in its world). The wasmcheck scenes, the engine's and the sim's pins stand.
+  Why the hashes moved for 679db0e and not now: its trunks also blocked characters and sight
+  and entered the state hash; a trunk that stops a round changes nothing until a round meets
+  one.
+
 ### 2026-12-21: An actuator ramps its speed, half a second to it unless the joint gives an acceleration, up and down alike
 
 Hydraulics (Spoilbank's step 2, part a) first drove a joint by commanding its speed in one
@@ -109,7 +141,8 @@ a round passes through every trunk. Decided by the orchestrator (2026-12-20;
   so no pinned hash moved (no example and no wasmcheck scene gives a plant a `health`); and a
   tree that can be shot down and a tree that stops bullets are one opt-in, which a pack gives
   with a health a round can use up. A tree is felled by sustained fire only where the pack
-  gives it a low health: data, not an engine default.
+  gives it a low health: data, not an engine default. **Superseded 2026-12-21:** every trunk
+  stops a round, health or no health (*The trunk of every standing tree stops a round*, above).
 - **A trunk hit is a `hit` against the plant, not a new kind of event.** While the tree stands
   its trunk is not an entity but a column derived from its species and growth; the engine does
   the same for a breakable (a `hit` against the crate, then `entity_broken`).
@@ -7887,7 +7920,9 @@ by the engine into one mesh draped on the terrain (`gamecraft-world/src/road.rs`
   so that the rays that must pass through leaves (the sun on a facade, a shot through a
   canopy) keep doing so, and the simulation's own rays (projectiles, perception) never hit
   plants: the hashes stay. The crown is not hit: leaves are see-through to a ray, and a
-  bounding cylinder around a tree would be a wall.
+  bounding cylinder around a tree would be a wall. **Since 2026-12-21** a projectile stops at
+  the trunk of every standing tree (*The trunk of every standing tree stops a round*, at the
+  top); the rays of perception still never hit a plant.
 - **Drawn per terrain chunk and colour,** so thousands of roads are a few dozen items the renderer
   culls by chunk; roughness 0.85, puddles when wet. Roads cast and receive shadows like the
   ground: a 3 cm lift shades a strip a few centimetres wide beside the road's sunny edge.

@@ -4,8 +4,10 @@
 //! the time its own equation of motion gives, and lies along that way a trunk's length from
 //! the stump; from then on a character or a machine moves it; a saved world keeps it all; a
 //! plant a hit brought down falls the way it faces; what cannot be felled is refused by name;
-//! a round stops at the trunk of a tree with `health` and the one that reaches zero fells it,
-//! and passes through every other plant as it always did.
+//! a round stops at the trunk of every standing tree, health or no health (a tree without
+//! `health` takes the hit and nothing else, and the one that uses a `health` up fells it), at a
+//! felled tree's stump as at any shape, and passes through the crown, a shrub and a felled
+//! tree's trunk column that is no more.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -56,20 +58,27 @@ const SAPLING: Tree = Tree {
     length_m: 3.0,
     radius_m: 0.08,
 };
+/// A pine of 10 m of trunk 0.25 m wide: a conifer, evergreen.
+const PINE: Tree = Tree {
+    species: "test-pine",
+    length_m: 10.0,
+    radius_m: 0.25,
+};
 
-/// The species of these tests: the two trees, and a bush without a trunk.
+/// The species of these tests: the three trees, and a bush without a trunk.
 fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
-    let of = |tree: &Tree| PlantSpecies {
+    let of = |tree: &Tree, deciduous: bool| PlantSpecies {
         size_m: [tree.length_m * 0.8, tree.length_m + 2.0],
         crown_base_m: tree.length_m,
         trunk_radius_m: Some(tree.radius_m),
         density_per_m: 1.0,
-        deciduous: true,
+        deciduous,
         hedge: false,
     };
     Arc::new(BTreeMap::from([
-        (OAK.species.to_string(), of(&OAK)),
-        (SAPLING.species.to_string(), of(&SAPLING)),
+        (OAK.species.to_string(), of(&OAK, true)),
+        (SAPLING.species.to_string(), of(&SAPLING, true)),
+        (PINE.species.to_string(), of(&PINE, false)),
         (
             "test-bush".to_string(),
             PlantSpecies {
@@ -893,8 +902,8 @@ fn a_plant_a_round_brought_down_is_said_on_the_tick_of_the_hit_by_the_shooter() 
         .entity_mut(oak)
         .unwrap()
         .set_component(Component::Health(Health::default()));
-    // A round meets a standing plant only where the plant has a shape of its own (the
-    // projectile's cast passes the trunk column through): the oak's trunk is one here.
+    // The oak's trunk as a shape of its own, as this test gave it one before a round met any
+    // trunk column; the column is met too, at the same place, and the shape wins the tie.
     world
         .entity_mut(oak)
         .unwrap()
@@ -1196,72 +1205,170 @@ fn a_round_stopped_by_the_trunk_of_a_tree_with_health_takes_its_health_down_and_
 }
 
 #[test]
-fn a_round_passes_through_every_plant_it_always_passed_through() {
-    // A tree without `health` (every tree of every example), a shrub with `health` and no
-    // trunk, and the leaves above a trunk: none of them is met by a round.
-    let shoot = |with_plants: bool| {
+fn a_round_at_a_pine_without_health_ends_on_its_trunk_and_the_pine_takes_nothing() {
+    // Every tree of every example has no `health`, and its trunk is cover all the same
+    // (`decisions.md`, 2026-12-21). The pine stops the round and takes nothing: it has no
+    // health to take from, it is not felled and nothing is said of it. A shrub with a
+    // `health` and no trunk of its own still lets the round through, and keeps its health.
+    let fire_at = |pine: bool, bush: bool| {
         let mut world = field();
-        let (oak, bush) = if with_plants {
-            let oak = plant(&mut world, OAK.species, [0.0, GROUND, 0.0], 0.0);
-            let bush = plant(&mut world, "test-bush", [0.0, GROUND, -5.0], 0.0);
+        let mut pine_id = None;
+        if pine {
+            pine_id = Some(plant(&mut world, PINE.species, [0.0, GROUND, 0.0], 0.0));
+        }
+        let mut bush_id = None;
+        if bush {
+            let it = plant(&mut world, "test-bush", [0.0, GROUND, -5.0], 0.0);
             world
-                .entity_mut(bush)
+                .entity_mut(it)
                 .unwrap()
                 .set_component(Component::Health(Health::default()));
-            (Some(oak), Some(bush))
-        } else {
-            (None, None)
-        };
+            bush_id = Some(it);
+        }
         let wall = wall(&mut world);
         let rifle = rifle(&mut world, 0.0, 50.0, 1.5, 1.0);
         let mut sim = simulation(world);
-        sim.step(5);
-        sim.take_events();
-        sim.fire(rifle, Some(0.0), Some(0.0)).unwrap();
-        sim.step(30);
-        let events = sim.take_events();
-        (sim, oak, bush, wall, events)
+        let events = shoot(&mut sim, rifle, 0.0);
+        (sim, pine_id, bush_id, wall, events)
     };
-    let (sim, oak, bush, wall, events) = shoot(true);
-    let hits: Vec<&gamecraft_sim::Event> =
-        events.iter().filter(|e| e.kind.name() == "hit").collect();
-    assert_eq!(hits.len(), 1, "{events:?}");
-    // The round went through the oak's trunk and the shrub and stopped in the wall behind.
-    assert_eq!(target_of(hits[0]), Some(wall), "{:?}", hits[0]);
-    let point = |e: &gamecraft_sim::Event| match &e.kind {
-        gamecraft_sim::EventKind::Hit { point, .. } => *point,
-        _ => panic!("a hit: {e:?}"),
-    };
-    assert!((point(hits[0])[2] + 9.75).abs() < 1e-6, "{:?}", hits[0]);
-    // The same round in a world without the two plants ends at the same place, at the same
-    // speed: the plants changed nothing.
-    let (_bare, _, _, _, bare_events) = shoot(false);
-    let bare_hit = bare_events
+    let (sim, pine, bush, _wall, events) = fire_at(true, true);
+    let pine = pine.expect("the pine");
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, Some(pine), "{events:?}");
+    // The trunk's near side, a radius short of its axis, at the muzzle's height; in no
+    // material and at no depth, as in the ground.
+    // (Over 50 m the round drifts a hair east: the spin of the Earth.)
+    assert!((off_axis(point) - PINE.radius_m).abs() < 1e-6, "{point:?}");
+    assert!(point[1] > 1.45 && point[1] < 1.5, "{point:?}");
+    let hit = events
         .iter()
         .find(|e| e.kind.name() == "hit")
-        .expect("the round hit the wall");
-    assert_eq!(point(bare_hit), point(hits[0]), "{bare_events:?}");
-    assert_eq!(
-        said(&events, &["hit"]),
-        said(&bare_events, &["hit"]),
-        "a different tick"
+        .expect("the hit");
+    assert!(
+        matches!(
+            &hit.kind,
+            gamecraft_sim::EventKind::Hit {
+                material: None,
+                depth_m: None,
+                ..
+            }
+        ),
+        "{hit:?}"
     );
+    // The pine stands as it stood: no `health`, no felling, nothing said of it.
+    let tree = sim.world().entity(pine).unwrap();
+    assert!(tree.health().is_none());
+    assert!(tree.plant().unwrap().felled.is_none());
+    assert!(sim.fellings().is_empty());
+    assert!(
+        said(&events, &["plant_felled", "down"]).is_empty(),
+        "{events:?}"
+    );
+    // The shrub was passed through and keeps its health.
+    let bush = bush.expect("the bush");
     assert!(
         events
             .iter()
-            .all(|e| target_of(e).is_none_or(|t| t != oak.unwrap() && t != bush.unwrap())),
-        "an event names a plant: {events:?}"
+            .all(|e| target_of(e).is_none_or(|t| t != bush)),
+        "an event names the shrub: {events:?}"
+    );
+    let shrub = sim.world().entity(bush).unwrap();
+    assert_eq!(shrub.health().unwrap().current, 100.0);
+    assert!(shrub.plant().unwrap().felled.is_none());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    // With the pine gone and the shrub still there, the same round ends in the wall behind,
+    // where it always did: it was the pine's trunk that stopped it.
+    let (sim, _, bush, wall, events) = fire_at(false, true);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, Some(wall), "{events:?}");
+    assert!((point[2] + 9.75).abs() < 1e-6, "{point:?}");
+    let shrub = sim.world().entity(bush.expect("the bush")).unwrap();
+    assert_eq!(shrub.health().unwrap().current, 100.0);
+    assert!(shrub.plant().unwrap().felled.is_none());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_round_through_the_crown_above_a_trunks_top_passes() {
+    // The crown is no wall to a round, as it never was: the trunk ends where the crown
+    // begins, 10 m up for the pine. A round 9 m up stops in the trunk; one from 16 m up,
+    // 6 degrees down, passes over the trunk's top, over the wall behind and into the ground
+    // beyond, and names no plant.
+    let mut world = field();
+    let pine = plant(&mut world, PINE.species, [0.0, GROUND, 0.0], 0.0);
+    let low = rifle(&mut world, 0.0, 50.0, 9.0, 1.0);
+    let mut sim = simulation(world.clone());
+    let events = shoot(&mut sim, low, 0.0);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, Some(pine), "{events:?}");
+    assert!((off_axis(point) - PINE.radius_m).abs() < 1e-6, "{point:?}");
+    assert!((point[1] - 9.0).abs() < 0.05, "{point:?}");
+    let high = rifle(&mut world, 0.0, 50.0, 16.0, 1.0);
+    let mut sim = simulation(world);
+    let events = shoot(&mut sim, high, -6.0);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, None, "the terrain: {events:?}");
+    assert!(point[2] < -70.0 && point[2] > -125.0, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|e| target_of(e).is_none_or(|t| t != pine)),
+        "an event names the pine: {events:?}"
     );
     assert!(
-        events.len() == bare_events.len(),
-        "{events:?} against {bare_events:?}"
+        sim.world()
+            .entity(pine)
+            .unwrap()
+            .plant()
+            .unwrap()
+            .felled
+            .is_none()
     );
-    let oak = sim.world().entity(oak.unwrap()).unwrap();
-    assert!(oak.health().is_none() && oak.plant().unwrap().felled.is_none());
-    let bush = sim.world().entity(bush.unwrap()).unwrap();
-    assert_eq!(bush.health().unwrap().current, 100.0);
-    assert!(bush.plant().unwrap().felled.is_none());
-    assert!(sim.fellings().is_empty());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_felled_trees_stump_stops_a_round_as_its_shape_as_before() {
+    // Felled, the pine is a stump: a solid cylinder as wide as its trunk and 0.35 m high
+    // (`stump_height_m`), met as any shape, and no trunk column any more. Its trunk fell
+    // west and lies out of the way of rounds that come from the south.
+    let mut world = field();
+    let pine = plant(&mut world, PINE.species, [0.0, GROUND, 0.0], 0.0);
+    let wall = wall(&mut world);
+    let low = rifle(&mut world, 0.0, 50.0, 0.2, 1.0);
+    let high = rifle(&mut world, 0.0, 50.0, 1.5, 1.0);
+    let mut sim = simulation(world);
+    let trunk = sim.fell(pine, 90.0).unwrap();
+    until(&mut sim, |sim| sim.rigid_body(trunk).unwrap().sleeping, 900);
+    assert!(
+        sim.rigid_body(trunk).unwrap().sleeping,
+        "the trunk never lay"
+    );
+    sim.take_events();
+    assert_eq!(felled(&sim, pine).trunk, Some(trunk));
+    assert!(
+        (stump_height_m(PINE.radius_m) - 0.35).abs() < 1e-9,
+        "the stump of this test"
+    );
+    // Low: the stump's near side, at the muzzle's height.
+    let events = shoot(&mut sim, low, 0.0);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(target, Some(pine), "{events:?}");
+    assert!((off_axis(point) - PINE.radius_m).abs() < 1e-6, "{point:?}");
+    assert!((point[1] - 0.2).abs() < 0.05, "{point:?}");
+    // High, through where the trunk column stood: on into the wall behind.
+    let events = shoot(&mut sim, high, 0.0);
+    let (target, point, _) = the_hit(&events);
+    assert_eq!(
+        target,
+        Some(wall),
+        "a felled tree still has its trunk column: {events:?}"
+    );
+    assert!((point[2] + 9.75).abs() < 1e-6, "{point:?}");
+    assert!(
+        said(&events, &["plant_felled", "down"]).is_empty(),
+        "{events:?}"
+    );
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
@@ -1282,6 +1389,12 @@ fn shoot(sim: &mut Sim, rifle: EntityId, pitch_deg: f64) -> Vec<gamecraft_sim::E
         }
     }
     events
+}
+
+/// How far `point` is from a tree's axis at the origin, metres: the trunk's radius where a
+/// round met its side.
+fn off_axis(point: [f64; 3]) -> f64 {
+    (point[0] * point[0] + point[2] * point[2]).sqrt()
 }
 
 /// The one `hit` of `events`: whom it hit (`None` for the terrain), where, and with what

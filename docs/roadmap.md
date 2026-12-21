@@ -661,7 +661,9 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**A raycast can hit plants**~~: done 2026-11-27: `query.raycast` and
   `query.line_of_sight` take `plants: true`; a tree's, a conifer's or a palm's trunk (up to
   its crown, from the species' parameters), any other plant as the cylinder around it, sized by
-  growth and scale (`decisions.md`). Off by default; characters are not hit yet.
+  growth and scale (`decisions.md`). Off by default; characters are not hit yet. Since
+  2026-12-21 a round in flight stops at the trunk of every standing tree, health or no health
+  (`decisions.md`).
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
@@ -2961,9 +2963,9 @@ Later examples, each for what the first five do not test (the order follows the 
        the document, both act on a running world, and the `felling-and-breaking` scenario of
        `cargo xtask wasm-hash` pins them natively and in wasm. Since 2026-12-20 they are
        events too (`plant_felled`, `trunk_landed`, `entity_broken`; `decisions.md`), so a
-       trigger can wait for a tree to go down or a crate to break, and a round stops at the
-       trunk of a tree that has `health` and the one that uses it up fells it, by the shooter
-       (`decisions.md`).
+       trigger can wait for a tree to go down or a crate to break. Since 2026-12-21 a round
+       stops at the trunk of every standing tree, health or no health (a trunk is cover), and
+       the one that uses up a tree's `health` fells it, by the shooter (`decisions.md`).
     5. **The game** (a pack): jobs, money, a shop of machines, a menu and HUD, co-op over M9.
        *Part a done (2026-12-20)*: `examples/spoilbank`, one player: the site built by commands
        (a pit 7 m deep with a ring road of a twelfth cut into its wall, a crusher, a yard, a
