@@ -6,7 +6,7 @@
 //! (and the triangles of a `trimesh` collider, [`cut_mesh`]) and the surface of every `road`
 //! ([`gamecraft_world::raycast_roads`]); a plant only where the
 //! caller says what to hit ([`PlantCylinder`]: the engine's queries with `plants: true`; a
-//! round, at the trunk of a standing plant with a `health` component). The
+//! round, at the trunk of every standing plant that has one). The
 //! leaves are no wall to a ray: what they take away from a line of sight is
 //! [`crate::vegetation::visibility`], beside the hit. Pure
 //! `f64` functions,
@@ -1002,9 +1002,9 @@ pub fn cut_shape_on(
 /// metres, standing on the entity's position (world size: the species' own, sized by the
 /// plant's growth and the entity's scale). The engine's queries with `plants: true` give a
 /// trunk where the species has one and the cylinder around the whole plant otherwise; a round
-/// ([`strike_in_with_plants`], `combat::trunk_with_health`) gives the trunk of a
-/// standing plant with a `health` component, the tree that can be shot down, and nothing of
-/// any other plant; the simulation's other rays give none, so they pass through every plant.
+/// ([`strike_in_with_plants`], `combat::standing_trunk`) gives the trunk of every standing
+/// plant that has one, health or no health, and nothing of any other plant; the simulation's
+/// other rays give none, so they pass through every plant.
 /// What the leaves of a plant take away from sight is not a hit but [`crate::vegetation`].
 pub type PlantCylinder = (f64, f64);
 
@@ -1314,9 +1314,9 @@ pub fn strike_in<'w>(
 /// [`strike_in`] with the plants `plants` says hit too: for a plant entity, `plants` gives
 /// the cylinder it is hit as ([`PlantCylinder`]); `None` passes it through. What is met has
 /// no far side and names no material: the round stops there, as in the ground. The
-/// simulation's projectile cast gives the trunk of a standing plant with a `health` component
-/// (`combat::trunk_with_health`) and no other plant, so a round stops at a tree a
-/// pack made possible to shoot down and passes through every other plant, as it always did.
+/// simulation's projectile cast gives the trunk of every standing plant that has one
+/// (`combat::standing_trunk`) and no other plant, so a round stops at any tree, health or no
+/// health, and passes through the crown, a shrub, grass and a felled tree.
 #[allow(clippy::too_many_arguments)]
 pub fn strike_in_with_plants<'w>(
     world: &'w World,

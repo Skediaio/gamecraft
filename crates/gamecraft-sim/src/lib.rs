@@ -1390,9 +1390,9 @@ pub struct Sim {
     index: SpatialIndex,
     /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
     /// holds the plants by, the crowns that hide a character ([`vegetation`]) and the trunk a
-    /// round meets of a standing plant with a `health` component (`combat::trunk_with_health`);
-    /// empty for a simulation on its own, which then sees through every plant and shoots
-    /// through it.
+    /// round meets of a standing plant that has one, health or no health
+    /// (`combat::standing_trunk`]); empty for a simulation on its own, which then sees through
+    /// every plant and shoots through it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
@@ -3762,9 +3762,10 @@ impl Sim {
     /// Hands over the plant library's species (by id: their mature size, where their leaves
     /// begin and how thick these are), so that the index also holds the plants, a query with
     /// `plants: true` finds them while playing, and the crowns hide a character from another
-    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants, and
-    /// neither do rounds, but for the trunk of a standing plant with a `health` component
-    /// (`combat::trunk_with_health`, since 2026-12-20). What a character sees may
+    /// ([`vegetation`]). The index is built again. The rays of sight never hit plants; a round
+    /// stops at the trunk of every standing plant that has one, health or no health
+    /// (`combat::standing_trunk`; since 2026-12-20 for a plant with `health`, 2026-12-21 for
+    /// every tree). What a character sees may
     /// change from its next decision; nothing of the seeing is written into the state hash.
     pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
         self.plants = plants;
