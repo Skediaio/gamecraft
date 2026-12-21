@@ -5,8 +5,9 @@ car, the Ridgeback, drives one lap of a 1.2 km dirt course across a generated ri
 eight gates in order, before the four minutes are over. The course leaves the pit straight,
 drops into a hollow of mud, fords a stream, climbs the ridge and jumps a dip in the road, and
 comes back through a wood. Dry, a lap takes about a minute and a half. In the rain the same
-lap is slower: the ground is wet, the tyres find less of it. The name, the car, the course and
-the rules are this game's own: nothing is taken from an existing game.
+lap is slower: the ground is wet, the tyres find less of it, and the mud and the gravel
+that the water soaks let the wheels in deeper. The name, the car, the course and the
+rules are this game's own: nothing is taken from an existing game.
 
 The car is the engine's vehicle dynamics as they are (`docs/design/vehicle-dynamics.md`): one
 rigid body of 1350 kg on four wheels of the engine's tyre, spring and damper model, an
@@ -41,7 +42,7 @@ the HUD, the menus and the words are data.
   is kept per weather (`records.json`, beside the saves): the HUD shows the best of the
   weather the player drives in.
 
-A first lap takes two to four minutes. The planned laps take 94.0 s dry and 116.6 s in the
+A first lap takes two to four minutes. The planned laps take 94.0 s dry and 125.8 s in the
 rain.
 
 ## Controls
@@ -141,7 +142,14 @@ world over `gamecraft-cli serve`, reads the car's state and the road's samples, 
 `sim.input` and `sim.step` line by line: a pure-pursuit driver on a bicycle model that
 brakes for the corners from the curvature of the road ahead, holds the throttle back when a
 wheel slips, and reverses when it faces the wrong way. It wins in 94.0 s; `--wet` starts in
-the rain and wins in 116.6 s (`playthrough-wet.json`). `tools/plays.py` writes the scripts
+the rain and wins in 125.8 s (`playthrough-wet.json`). In the rain it also brakes for two
+places as for a corner: the mud of the hollow between gates 2 and 3, taken at 10 m/s, and
+the jump before gate 5, taken off at 6 m/s. The rain's water runs over the ground, stands
+in its hollows and soaks what is soft (the engine's runoff, `docs/design/run-water.md`): a
+wheel on soaked mud or gravel stands on ground half as strong. At the pace of the lap before
+the recorded car ran wide in the hollow, and from 7 m/s at the take-off the driver's car
+lands on its side or roof in the dip. The rain lap was recorded again for that on 2026-12-21
+(116.6 s until then). `tools/plays.py` writes the scripts
 that lose and the ones that test the rules: `lose-rolled.json` rolls the car and leaves it
 there (lost at 13 s), `lose-clock.json` never touches the throttle (lost at 242 s),
 `miss-gate.json` drives past a gate's radius and `reset.json` presses R. `tools/trace.py`

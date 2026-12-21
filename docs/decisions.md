@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-21: Ridgeback Run's rain race is driven again for run-water's soaked mud; the engine's rule stays
+
+The merge of feat/run-water (batch25) left two tests of `apps/gamecraft-cli/tests/prototypes.rs`
+red: the recorded lap in the rain was no longer won (`ridgeback_run_is_won_in_the_rain_by_its_own_playthrough`,
+`ridgeback_run_s_rules_are_a_penalty_a_reset_and_a_time_per_weather`). The cause is in the
+commits, not in the merge: run-water's `aa06106` makes every tyre read the runoff cell under
+it, and soft ground that the cell soaks is half as strong (`SoftGround::softened`: `k_c`,
+`k_phi` and the cohesion times `1 - SOIL_SOFTENING * wetness`, 0.5), where before the rain
+only lowered the friction and nothing sank deeper. It is what `design/run-water.md`, *Grip
+and footing*, says, and the README of the example always said the rain race is harder. The
+road of Ridgeback Run is gravel and the hollow between gates 2 and 3 mud, under a rain of 1.0:
+the recorded car, driven at the pace of the lap of 2026-12-10, ran wide out of the hollow and
+off the road, and the driver as it was then went off after the landing of the jump. Decided
+by the orchestrator (2026-12-21):
+
+- **The engine's rule stays; the example adapts.** `tools/drive.py --wet` brakes for the mud
+  of the hollow and for the jump before gate 5 as for a corner, at 10 m/s through the hollow
+  and 6 m/s at the take-off (`WET_HOLLOW_MPS`, `WET_JUMP_MPS`), and for nothing else. Measured
+  on the merged engine: through the hollow at 10 m/s the lap is won at every speed at the
+  take-off from 4.5 to 6.5 m/s, and from 7 m/s the car lands on its side or roof in the dip;
+  at 6 m/s there it is won at every speed through the hollow from 8 to 20 m/s.
+- **Recorded again, and re-pinned once.** `playthrough-wet.json` is driven with the real
+  engine in the loop, the same driver: won in 125.8 s with all eight gates and no penalty, for
+  116.6 s before. `RIDGEBACK_WET_HASH` is written by `tools/pin.py` and the play ends at 128 s.
+  The dry lap, the two lost races, the play from the project and the two wasmcheck scenarios
+  keep their hashes. Rain is still the slower lap: 125.8 s against 94.0 s dry.
+- **Chosen over** weakening the rule, changing the ground or the rain of the course, and
+  leaving the two tests red. A gravel road should drain and barely soften where mud and clay
+  do: that softening by ground type is a later card, not this one.
+- **Left for the developer:** whether a player's lap in the rain is fair at the jump, where
+  the driver now lands in the dip from 6 m/s at the take-off and rolls from 7 m/s.
+
+Why: rule 3 (the pins move once, with the reason: a changed plant means a changed lap, as on
+2026-12-10; nothing moved that the plant does not explain), rule 11 (nothing weakened: the
+race must be won, not the test), rule 16 (the mechanism is the engine's, the lap is the
+example's).
+
 ### 2026-12-20: A round meets the trunk of a plant that has a `health` component; every other plant stays as it was
 
 The felling events left it open whether a round should meet a standing tree's trunk: the
