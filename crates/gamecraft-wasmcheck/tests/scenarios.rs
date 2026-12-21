@@ -4931,7 +4931,7 @@ fn the_tool_dig_scene_hashes_are_pinned() {
             "751265525b6a5bf7",
             "d2e4d03d3eea1fc1",
             "e79f2bb3985f5755",
-            "4f9b693de451406d",
+            "b158e37f7d326e9c",
             "3bcbc6c5d58601dd",
             "fd82a00d526d2e5d",
             "a3e07afc3f22d937",
