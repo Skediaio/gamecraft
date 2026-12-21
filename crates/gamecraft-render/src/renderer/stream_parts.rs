@@ -10,9 +10,12 @@
 //!   models, ponds, plants, decals and glows. It is built over the cell's entities alone,
 //!   listed by [`CellIndex`], never by a walk of the world.
 //! - **What is whole over the view** is the scene's own build ([`WorldRenderer::built`]): the
-//!   entities that walk and what hangs on them (characters, the wheels of vehicles), the
-//!   cables, the sprites and the tile maps, and the far levels. They move between cells
-//!   without a rebuild, so they are not a cell's.
+//!   entities that walk and what hangs on them (characters, the wheels of vehicles), a
+//!   vehicle that has wheels and whatever has a cable, the cables, the sprites and the tile
+//!   maps, and the far levels. They move between cells without a rebuild, or show what does,
+//!   so they are not a cell's. Every look of their entities is drawn there ([`standing_looks`]): the same list
+//!   a cell's part draws, so none is lost between the two (2026-12-21: a shape-drawn vehicle
+//!   lost its body, and a walking character her lamp, until then).
 //! - **Terrain chunks** ([`ChunkPart`]) are kept while a resident cell touches them; a chunk
 //!   two cells share is uploaded once.
 //! - **The roads** ([`RoadScene`]) are planned over the whole view at each change and
@@ -130,7 +133,9 @@ pub(super) struct RoadScene {
 }
 
 /// Whether `e` is whole over the view rather than a cell's: it moves between cells without a
-/// rebuild, or hangs on what does, so its items cannot be dropped with a cell's part.
+/// rebuild, or hangs on what does, so its items cannot be dropped with a cell's part. Whatever
+/// else it shows goes with it: [`cell_items`] leaves it out whole, and
+/// [`WorldRenderer::rebuild_whole`] draws its every look ([`standing_looks`]).
 pub(super) fn whole_over_the_view(e: &Entity) -> bool {
     walks(e)
         || pictures_only(e)
@@ -358,7 +363,40 @@ impl Scene<'_> {
     }
 }
 
-/// The items of a cell's part: what stands still in the cell.
+/// Everything an entity shows in its own place, over `world`, as items with their instances:
+/// what stands. A cell's part holds it for the entities of its cell ([`cell_items`]) and what
+/// is whole over the view holds it for its own ([`WorldRenderer::rebuild_whole`]): one list for
+/// both, so that an entity whole over the view loses no look to the split (until 2026-12-21
+/// it drew no shape, prism, pond, plant, decal or glow: a vehicle drawn by a shape had
+/// wheels and no body in a streamed picture). The models are drawn by `models` where they come in
+/// the order, between the prisms and the ponds, as a whole build draws them: a cell's part
+/// shows them as the document has them, and what is whole follows the character each is
+/// drawn for.
+#[allow(clippy::too_many_arguments)]
+fn standing_looks(
+    scene: &mut Scene<'_>,
+    world: &World,
+    plan: &HlodPlan,
+    units: Option<UnitMeshes>,
+    field: Option<&HeightField>,
+    pond_material: vc::MaterialId,
+    decal_images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    rooms: &mut RoomAtlases,
+    models: impl FnOnce(&mut Scene<'_>),
+) {
+    if let Some(units) = units {
+        scene.shapes(world, units, plan);
+    }
+    scene.prisms(world, field, plan);
+    models(scene);
+    scene.ponds(world, pond_material);
+    scene.plants(world, plan);
+    scene.decals(world, decal_images);
+    scene.glows(world, rooms);
+}
+
+/// The items of a cell's part: what stands still in the cell, [`standing_looks`] and the
+/// models as the document has them.
 #[allow(clippy::too_many_arguments)]
 fn cell_items(
     scene: &mut Scene<'_>,
@@ -371,15 +409,17 @@ fn cell_items(
     field: Option<&HeightField>,
     rooms: &mut RoomAtlases,
 ) {
-    if let Some(units) = units {
-        scene.shapes(world, units, plan);
-    }
-    scene.prisms(world, field, plan);
-    scene.models(world, models, None, None, plan);
-    scene.ponds(world, pond_material);
-    scene.plants(world, plan);
-    scene.decals(world, decal_images);
-    scene.glows(world, rooms);
+    standing_looks(
+        scene,
+        world,
+        plan,
+        units,
+        field,
+        pond_material,
+        decal_images,
+        rooms,
+        |scene| scene.models(world, models, None, None, plan),
+    );
 }
 
 /// What `e` uploads as its cell comes in. A model, an image or a room's atlas whose file is
@@ -1030,8 +1070,9 @@ impl WorldRenderer {
     }
 
     /// Builds again what is whole over the view: the entities that walk and what hangs on
-    /// them, the cables, the pictures, the roads and the far levels. Says how many bytes they
-    /// uploaded.
+    /// them, a vehicle that has wheels and whatever has a cable, with every look of theirs
+    /// ([`standing_looks`]), the cables, the pictures, the roads and the far levels. Says how
+    /// many bytes they uploaded.
     fn rebuild_whole(
         &mut self,
         prepared: &Prepared<'_>,
@@ -1051,6 +1092,7 @@ impl WorldRenderer {
         let mut built = 0_usize;
         let mut far_bytes = 0_u64;
         let natural = self.natural.clone();
+        let (units, pond_material) = (self.units, self.pond_material);
         {
             let mut scene = Scene {
                 r: &mut self.renderer,
@@ -1075,12 +1117,19 @@ impl WorldRenderer {
             if let Some(wheel) = self.wheel_meshes {
                 scene.wheels(common, wheel);
             }
-            scene.models(
+            // Every look of the entities that are whole over the view, as a cell's part draws
+            // its entities': a vehicle's body, a decal, a lamp. An entity is one or the other
+            // ([`whole_over_the_view`]), so nothing of it is drawn twice.
+            standing_looks(
+                &mut scene,
                 common,
-                &self.models,
-                self.units,
-                self.followed,
                 &prepared.plan,
+                units,
+                prepared.field.as_deref(),
+                pond_material,
+                &self.decal_images,
+                &mut self.room_atlases,
+                |scene| scene.models(common, &self.models, units, self.followed, &prepared.plan),
             );
             scene.characters(common);
             scene.sheets(view, &self.sheet_images, old_maps);
@@ -1287,4 +1336,147 @@ pub(super) fn cell_cost_of(
         }
     }
     CellCost::Bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
+    use gamecraft_world::{Cable, Character, Component, EntityDraft, Glow, Shape, ShapeKind};
+
+    fn box_of(color: [f32; 3]) -> Component {
+        Component::Shape(Shape {
+            visible: true,
+            kind: ShapeKind::Box,
+            size: [1.0; 3],
+            color,
+            solid: true,
+            ..Shape::default()
+        })
+    }
+
+    /// A yard without a GPU: a cube and a far post that stand in their cells, and what is
+    /// whole over the view: a car with wheels and a box for its body, a walking character with
+    /// a lamp, and a post that has a cable to the far post.
+    fn yard() -> World {
+        let mut world = World::new("split", 9);
+        let mut add = |name: &str, at: [f64; 3], components: Vec<Component>| {
+            world
+                .add_entity(EntityDraft {
+                    name: name.into(),
+                    position: at,
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap()
+        };
+        add("Cube", [40.0, 0.0, 40.0], vec![box_of([0.9, 0.1, 0.1])]);
+        add(
+            "Car",
+            [48.0, 0.65, 48.0],
+            vec![
+                box_of([0.05, 0.1, 0.6]),
+                serde_json::from_value(serde_json::json!({"type": "body"})).unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "type": "vehicle",
+                    "wheels": [{"position": [1.0, 0.0, -1.0]}, {"position": [-1.0, 0.0, 1.0]}]
+                }))
+                .unwrap(),
+            ],
+        );
+        add(
+            "Walker",
+            [50.0, 0.0, 52.0],
+            vec![
+                Component::Character(Character::default()),
+                Component::Glow(Glow::default()),
+            ],
+        );
+        let far = add("Far post", [66.0, 0.0, 48.0], vec![box_of([0.9, 0.9, 0.1])]);
+        add(
+            "Post",
+            [60.0, 0.0, 48.0],
+            vec![
+                box_of([0.9, 0.9, 0.1]),
+                Component::Cable(Cable {
+                    from_entity: None,
+                    from: [0.0, 1.0, 0.0],
+                    to_entity: Some(far),
+                    to: [0.0, 1.0, 0.0],
+                    sag_m: 0.2,
+                    radius_m: 0.02,
+                    color: [0.05, 0.05, 0.05],
+                }),
+            ],
+        );
+        world
+    }
+
+    /// Every entity of the view is whole over it or its cell's: never both, so nothing is drawn
+    /// twice, and never neither, so nothing is left out between the parts. What is whole is the
+    /// car (a vehicle with wheels, its body with it), the walker (her lamp with her) and the
+    /// post with its cable (its box with it); the cube and the far post are their cells'.
+    #[test]
+    fn an_entity_is_whole_over_the_view_or_its_cells_never_both_and_never_neither() {
+        let world = yard();
+        let cell_m = 16.0;
+        let settings = StreamingSettings {
+            radius_m: 24.0,
+            band_m: 0.0,
+            cells_per_frame: 4,
+            budget_bytes: DEFAULT_BUDGET_BYTES,
+            cell_m,
+            memory_bytes: None,
+            frustum_far_m: None,
+        };
+        let mut streamer = Streamer::new(settings).unwrap();
+        streamer.update([54.0, 1.6, 41.0], None);
+        let view = crate::streaming_view::StreamView::make(&world, &streamer, [None, None]);
+        let v = view.view();
+        assert_eq!(
+            v.entity_count(),
+            5,
+            "every entity stands in a resident cell"
+        );
+
+        let mut whole: Vec<EntityId> = Vec::new();
+        let mut cells: BTreeMap<StreamCell, Vec<EntityId>> = BTreeMap::new();
+        for e in v.entities() {
+            if whole_over_the_view(e) {
+                whole.push(e.id);
+            } else {
+                cells.entry(cell_of(e, cell_m)).or_default().push(e.id);
+            }
+        }
+        // The filter a cell's part is built with ([`WorldRenderer::build_parts`]).
+        let of_a_cell: Vec<EntityId> = v
+            .entities()
+            .filter(|e| !whole_over_the_view(e))
+            .map(|e| e.id)
+            .collect();
+        assert!(
+            whole.iter().all(|id| !of_a_cell.contains(id)),
+            "nothing is whole over the view and of a cell both"
+        );
+        assert_eq!(
+            whole.len() + of_a_cell.len(),
+            v.entity_count(),
+            "nothing is left out between them"
+        );
+        let name = |id: EntityId| v.entity(id).map_or(String::new(), |e| e.name.clone());
+        let mut whole_names: Vec<String> = whole.iter().map(|&id| name(id)).collect();
+        whole_names.sort();
+        assert_eq!(whole_names, ["Car", "Post", "Walker"]);
+        assert_eq!(
+            cells
+                .values()
+                .map(|ids| ids.iter().map(|&id| name(id)).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            [["Cube"], ["Far post"]],
+            "the cube in its cell, the far post in its"
+        );
+        for cell in cells.keys() {
+            assert!(streamer.resident().contains(cell), "{cell:?} is resident");
+        }
+    }
 }

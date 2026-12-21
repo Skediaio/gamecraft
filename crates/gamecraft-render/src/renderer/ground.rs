@@ -524,9 +524,9 @@ impl WorldRenderer {
     /// terrain chunks the resident cells keep over `dirty` have their data replaced where they
     /// stand, so have the chunks of the roads the view keeps over them, and the apron when it
     /// is drawn and the change reached the border; what is whole over the view stands, as do
-    /// the cells' parts, but for the meshes of the prisms on the ground over the change
-    /// ([`Self::ground_change`]). Whether that was done; false when the parts were built whole
-    /// instead.
+    /// the cells' parts, but for the meshes of the prisms on the ground over the change, the
+    /// whole's as the cells' ([`Self::ground_change`]). Whether that was done; false when the
+    /// parts were built whole instead.
     pub(super) fn restream_ground(
         &mut self,
         source: &World,
@@ -565,6 +565,15 @@ impl WorldRenderer {
         };
         let plane = border_mean(h);
         let natural = self.natural.clone();
+        // The prisms of what is whole over the view whose walls stand on the ground over the
+        // change: made again below, as the cells' are.
+        let whole_again: Vec<(vc::MeshId, Vec<EntityId>)> = self
+            .built
+            .prisms
+            .iter()
+            .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
+            .map(|group| (group.mesh, group.entities.clone()))
+            .collect();
         // The number of the last change: what it made still shows, so nothing of it is stale.
         let build = self.rebuilds;
         let budgeted = self.stream_budgeted;
@@ -679,13 +688,15 @@ impl WorldRenderer {
             // The prisms of the resident cells whose walls stand on the ground over the
             // change: the mesh of each cell's item that holds one is made again from the
             // entities it merged, over the new ground, and replaced where it stands, as the
-            // whole world's is ([`WorldRenderer::replace_ground`]).
+            // whole world's is ([`WorldRenderer::replace_ground`]); and so is the mesh of an
+            // item of what is whole over the view that holds one (a cable's post, a vehicle).
             let again: Vec<(vc::MeshId, Vec<EntityId>)> = parts
                 .cells
                 .values()
                 .flat_map(|part| part.built.prisms.iter())
                 .filter(|group| group.entities.iter().any(|id| dirty.prisms.contains(id)))
                 .map(|group| (group.mesh, group.entities.clone()))
+                .chain(whole_again)
                 .collect();
             for (mesh, entities) in again {
                 let Some(data) = prism_group_mesh(view, &entities, h) else {
