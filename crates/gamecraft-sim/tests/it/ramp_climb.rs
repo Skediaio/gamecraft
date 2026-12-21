@@ -43,14 +43,14 @@ const ON_TOP_M: f64 = 8.0;
 /// `road_commands`).
 const ROAD_M: f64 = 8.0;
 /// The site's cell, metres: Spoilbank's (`quarry.py`: `CELL_M`).
-const CELL_M: f64 = 2.0;
+pub(crate) const CELL_M: f64 = 2.0;
 /// The site's side, metres.
-const SIZE_M: f64 = 512.0;
+pub(crate) const SIZE_M: f64 = 512.0;
 
 /// The firm ground: the engine's `gravel`, the material of Spoilbank's ground and of the
 /// paint along its roads (`quarry.py`: `terrain_command`, `paint_commands`). A tyre keeps
 /// 0.6 of its grip and pays 0.025 of its weight to roll.
-const GRAVEL: &str = "gravel";
+pub(crate) const GRAVEL: &str = "gravel";
 /// Loose soil 0.3 m deep: the earth's loose softness, in full. On the line that has soil
 /// under a wheel (`feat/loose-soil`), a layer as deep as `SOIL_LOOSE_DEPTH_M` (0.3 m) is all
 /// the soil's and none of the ground's, and the earth's loose row there is the engine's mud
@@ -59,37 +59,38 @@ const GRAVEL: &str = "gravel";
 /// cap on grip.
 const LOOSE_EARTH: &str = "loose_earth";
 /// The collision layer of a machine's parts, as the pack's (`machines.py`: `MACHINE_LAYER`).
-const MACHINE: &str = "machine";
+pub(crate) const MACHINE: &str = "machine";
 
 // ---------------------------------------------------------------- the dumper
 
 // Spoilbank's dumper, number for number from `examples/spoilbank/tools/machines.py` on
 // `feat/spoilbank-real` (d3eb404): `dumper()` for the small dumper, `machine()` for its
 // chassis and vehicle, `diesel()` for its drivetrain, `wheel()` and `mount()` for a wheel.
+// `joint_load.rs` builds the same dumper from them.
 /// `DUMPER_MASS_KG`: the machine with its body, empty.
-const MASS_KG: f64 = 12_000.0;
+pub(crate) const MASS_KG: f64 = 12_000.0;
 /// `body_kg` of the small dumper: its bed, which hangs on the chassis by a hinge.
-const BODY_KG: f64 = 1_500.0;
+pub(crate) const BODY_KG: f64 = 1_500.0;
 /// `DUMPER_CAPACITY_M3`: what the body holds.
-const CAPACITY_M3: f64 = 12.0;
+pub(crate) const CAPACITY_M3: f64 = 12.0;
 /// The density of the engine's earth, kilograms per cubic metre (`gamecraft-world`'s
 /// `Soil::EARTH`).
-const EARTH_KG_M3: f64 = 1500.0;
+pub(crate) const EARTH_KG_M3: f64 = 1500.0;
 /// The tyres' radii, the strut's rest length, the track and where the axles stand
 /// (`(front_r, rear_r, rest)`, `track`, `z_front`, `z_rear`).
-const FRONT_R_M: f64 = 0.7;
+pub(crate) const FRONT_R_M: f64 = 0.7;
 const REAR_R_M: f64 = 0.85;
-const REST_M: f64 = 0.5;
+pub(crate) const REST_M: f64 = 0.5;
 const TRACK_M: f64 = 1.3;
-const Z_FRONT_M: f64 = -2.1;
-const Z_REAR_M: f64 = 1.9;
+pub(crate) const Z_FRONT_M: f64 = -2.1;
+pub(crate) const Z_REAR_M: f64 = 1.9;
 /// `mount(front_r, rest, base)` and `mount(rear_r, rest, base)`, rounded as `r3` does.
-const MOUNT_FRONT_M: f64 = 0.58;
+pub(crate) const MOUNT_FRONT_M: f64 = 0.58;
 const MOUNT_REAR_M: f64 = 0.73;
 /// The chassis box `[x, y, z]`, and the body's: `[bed_w, floor, bed_len]` at `DUMPER_BODY_Z`.
-const CHASSIS: [f64; 3] = [2.6, 1.3, 6.4];
-const BED: [f64; 3] = [2.9, 0.25, 3.6];
-const BED_Z_M: f64 = 1.2;
+pub(crate) const CHASSIS: [f64; 3] = [2.6, 1.3, 6.4];
+pub(crate) const BED: [f64; 3] = [2.9, 0.25, 3.6];
+pub(crate) const BED_Z_M: f64 = 1.2;
 /// A spring and a damper for each kilogram of the chassis: `STIFFNESS x carries` and
 /// `DAMPING x carries`, with `carries = mass_kg / chassis_kg`.
 const STIFFNESS_PER_KG: f64 = 40.0;
@@ -126,8 +127,8 @@ const SUBSTEPS: u32 = 16;
 /// A wheel's tyre: 270 kg, 250 kPa, a width of 0.8 radii (0.56 and 0.68 m), a sidewall of
 /// 0.45 radii (0.315 and 0.383 m), a peak friction of 1.4, a reference load of a quarter of
 /// the weight (29 430 N) and 13 newtons per radian for each of it (382 590 N/rad).
-const WHEEL_KG: f64 = 270.0;
-const TYRE_KPA: f64 = 250.0;
+pub(crate) const WHEEL_KG: f64 = 270.0;
+pub(crate) const TYRE_KPA: f64 = 250.0;
 const PEAK_FRICTION: f64 = 1.4;
 const REFERENCE_LOAD_N: f64 = 29_430.0;
 const CORNERING_N_PER_RAD: f64 = 382_590.0;
@@ -143,9 +144,9 @@ const HINGE_TORQUE_NM: f64 = 40_000.0;
 
 /// What a case changes of the dumper's data: the pack's numbers unless said.
 #[derive(Clone, Copy, Default, Debug)]
-struct Tuning {
+pub(crate) struct Tuning {
     /// Another pressure in its tyres, kilopascals: the pack's own ([`TYRE_KPA`]) when `None`.
-    tyre_pressure_kpa: Option<f64>,
+    pub(crate) tyre_pressure_kpa: Option<f64>,
 }
 
 /// The ground under the wheels of the case: firm, or the ramp under loose soil.
@@ -156,7 +157,7 @@ enum Ground {
 }
 
 /// Names `material` in the world, as a material the ground and a solid may be made of.
-fn define_material(world: &mut World, name: &str) {
+pub(crate) fn define_material(world: &mut World, name: &str) {
     world.materials.insert(
         name.to_owned(),
         Material {
@@ -335,7 +336,12 @@ fn dumper_wheel(x: f64, front: bool, tuning: Tuning) -> Wheel {
 
 /// Spoilbank's dumper with its driver's seat, facing -z, its base at `at`: the chassis and
 /// the bed hinged at its tail, with `load_m3` of earth in the body. Its ids.
-fn dumper(world: &mut World, at: [f64; 3], load_m3: f64, tuning: Tuning) -> (EntityId, EntityId) {
+pub(crate) fn dumper(
+    world: &mut World,
+    at: [f64; 3],
+    load_m3: f64,
+    tuning: Tuning,
+) -> (EntityId, EntityId) {
     let mut seat = Seat::at("driver", SEAT_AT, SEAT_EXIT);
     seat.role = "driver".to_owned();
     let chassis = world
@@ -811,14 +817,16 @@ fn the_ramp_is_what_its_numbers_say() {
 }
 
 /// What holds the laden dumper on the ramp, newtons: the grade on its whole mass, the
-/// rolling resistance of the surface over the chassis (0.025 on gravel, 0.02 on loose
-/// earth), and the mean the rut took in a run.
+/// rolling resistance of the surface (0.025 on gravel, 0.02 on loose earth) over its whole
+/// mass too, as the engine scales it since it counts what a chassis carries (2026-12-21,
+/// `joint_load`; until then over the chassis body alone, 10.5 t of the 30), and the mean the
+/// rut took in a run.
 fn holding_n(rolling: f64, rut_mean_n: f64) -> f64 {
     let (sin, cos) = (
         GRADE / (1.0 + GRADE * GRADE).sqrt(),
         1.0 / (1.0 + GRADE * GRADE).sqrt(),
     );
-    LADEN_KG * 9.81 * sin + rolling * (MASS_KG - BODY_KG) * 9.81 * cos + rut_mean_n
+    LADEN_KG * 9.81 * (sin + rolling * cos) + rut_mean_n
 }
 
 /// Bekker's depth of the dumper's rear tyre in the ground of the engine's soft soil, metres:
@@ -833,7 +841,7 @@ fn bekker_depth_m(pressure_kpa: f64) -> f64 {
 /// rut is its width times its pressure times its depth, and Bekker's depth goes with the
 /// pressure to the power of 1/n (n 0.7 for the engine's mud), so at 120 kPa the dumper's
 /// rear tyre sinks 2.6 cm instead of 7.6, and its rut takes a third of what it took.
-const LET_DOWN_TYRE_KPA: f64 = 120.0;
+pub(crate) const LET_DOWN_TYRE_KPA: f64 = 120.0;
 
 #[test]
 fn the_laden_dumper_climbs_the_ramp_under_loose_soil_on_the_packs_tyres() {
@@ -883,7 +891,8 @@ fn tyres_let_down_to_120_kpa_take_most_of_the_rut_from_the_laden_dumper_on_loose
     );
     assert!(!climbed.on_rim, "a tyre came down on its rim");
     // The rut: a third of what the pack's own tyres take, and what holds the dumper is now
-    // a tenth under what its first gear pulls.
+    // under what its first gear pulls: 34 of its 36 kN, where it was 30 of 36 while the
+    // engine scaled the rolling resistance with the chassis body alone.
     let pack = the_pack_on_loose_earth();
     assert!(
         climbed.rut_mean_n < 0.4 * pack.rut_mean_n,
@@ -901,7 +910,7 @@ fn tyres_let_down_to_120_kpa_take_most_of_the_rut_from_the_laden_dumper_on_loose
         climbed.sinkage_m,
     );
     assert!(
-        holding < 0.9 * pull_n,
+        holding < 0.95 * pull_n,
         "the ramp holds it with {:.1} kN, it pulls {:.1} kN",
         holding / 1000.0,
         pull_n / 1000.0,

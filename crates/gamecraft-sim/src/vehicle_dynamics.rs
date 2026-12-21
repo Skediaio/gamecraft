@@ -47,6 +47,11 @@
 //! often the rim has landed, how fast each spins and the slip its tyre has stored) is the
 //! simulation's and is hashed; the copy of the chassis is
 //! read again at every tick, so a collision or a command that moves the body is seen at once.
+//! The copy is the chassis with every dynamic body a joint holds to it: the adapter gives it
+//! with the mass, the centre of mass and the inertia of all of them together, and
+//! [`Chassis::offset`] from the body's own centre of mass to that of the copy, from where the
+//! wheels hang. So the springs of a dumper whose bed hinges on it carry the bed and its load
+//! (`docs/design/vehicle-dynamics.md`, *A vehicle's jointed bodies*).
 
 use std::fmt;
 
@@ -345,6 +350,12 @@ pub struct Chassis {
     pub mass: f64,
     /// The inverse of its inertia about its centre of mass, in the world, as rows.
     pub inverse_inertia: [[f64; 3]; 3],
+    /// Where the body's own centre of mass is from the copy's, in the body's frame. The copy
+    /// is the chassis with every dynamic body a joint holds to it, so its centre of mass is
+    /// that of all of them together; the wheels hang from the body, and their places are
+    /// given from the body's own centre of mass. Nothing for a chassis that carries nothing
+    /// jointed to it.
+    pub offset: V3,
 }
 
 /// What a wheel keeps of soft ground from tick to tick (step 4): how far it has sunk, the
@@ -671,10 +682,16 @@ pub struct WheelFrame {
 }
 
 /// A wheel's frame in the world: `mount` is where its strut hangs from, from the centre of
-/// mass, in the frame of the chassis's body; the strut hangs along the
+/// mass of the chassis's own body, in its frame (to which [`Chassis::offset`] brings it when
+/// the copy carries more than that body); the strut hangs along the
 /// body's -y and the axle is its +x (so the wheel rolls towards -z, the facing), turned
 /// about the body's +y by `steer` radians: positive to the left, as for the entity's yaw.
 pub fn wheel_frame(chassis: &Chassis, mount: V3, steer: f64) -> WheelFrame {
+    let mount = if chassis.offset == [0.0; 3] {
+        mount
+    } else {
+        add(mount, chassis.offset)
+    };
     let mount = add(chassis.position, rotate(chassis.rotation, mount));
     let axis = rotate(chassis.rotation, DOWN);
     let turned = from_axis_angle(rotate(chassis.rotation, UP), steer)
@@ -2496,6 +2513,7 @@ impl VehicleModel {
             || !finite(chassis.position)
             || !finite(chassis.velocity)
             || !finite(chassis.angular)
+            || !finite(chassis.offset)
             || !finite(gravity)
             || !chassis
                 .inverse_inertia
@@ -2681,7 +2699,13 @@ impl VehicleModel {
             // Where each wheel stands, and how far its spring is compressed.
             let mut placing: Vec<Placing> = Vec::with_capacity(count);
             for (i, wheel) in self.wheels.iter().enumerate() {
-                let mount = add(p, rotate(q, wheel.position));
+                // The wheel hangs from the body: its place from the body's own centre of mass,
+                // which is `chassis.offset` from the copy's when the copy carries more.
+                let mount = if chassis.offset == [0.0; 3] {
+                    add(p, rotate(q, wheel.position))
+                } else {
+                    add(p, rotate(q, add(wheel.position, chassis.offset)))
+                };
                 let r = sub(mount, p);
                 let v_mount = add(v, cross(w, r));
                 let (n, cos, on_plane, point) = match ground.get(i).copied().flatten() {
@@ -3686,6 +3710,7 @@ mod tests {
                 [0.0, 1.0e-12, 0.0],
                 [0.0, 0.0, 1.0e-12],
             ],
+            offset: [0.0; 3],
         }
     }
 
@@ -4538,6 +4563,32 @@ mod tests {
         assert!((rolled.axis[0] - 1.0).abs() < 1.0e-12, "{:?}", rolled.axis);
         assert!(
             (rolled.mount[0] - 0.3).abs() < 1.0e-12 && (rolled.mount[1] - Y0 - 1.0).abs() < 1.0e-12
+        );
+    }
+
+    #[test]
+    fn a_wheel_hangs_from_the_body_s_own_centre_however_far_the_copy_s_centre_is() {
+        // The copy carries bodies whose centre is 2.25 m behind and 0.5 m above the body's
+        // own: `offset` is the body's centre from the copy's, and a wheel whose place is
+        // counted from the body's own centre hangs from the body still.
+        let mut body = chassis(Y0, 0.0);
+        body.offset = [0.0, -0.5, -2.25];
+        let frame = wheel_frame(&body, [1.0, -0.3, 0.05], 0.0);
+        assert_eq!(frame.mount, [1.0, Y0 - 0.8, -2.2]);
+        assert_eq!(frame.axis, DOWN);
+        // Turned a quarter about +y the offset turns with the body: z comes to -x and x to z.
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        body.rotation = [0.0, half, 0.0, half];
+        let turned = wheel_frame(&body, [1.0, -0.3, 0.05], 0.0);
+        for (got, want) in turned.mount.into_iter().zip([-2.2, Y0 - 0.8, -1.0]) {
+            assert!((got - want).abs() < 1.0e-12, "{:?}", turned.mount);
+        }
+        // Nothing carried beyond the body: no offset, and the frame is what it was.
+        let plain = chassis(Y0, 0.0);
+        assert_eq!(plain.offset, [0.0; 3]);
+        assert_eq!(
+            wheel_frame(&plain, [1.0, -0.3, 0.05], 0.0).mount,
+            [1.0, Y0 - 0.3, 0.05]
         );
     }
 
