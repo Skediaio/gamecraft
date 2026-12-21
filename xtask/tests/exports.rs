@@ -101,14 +101,22 @@ fn export(dir: &Path, args: &[&str]) -> Output {
 /// that holds a `gamecraft-cli` older than this tree (a build folder shared between checkouts
 /// holds the CLI of whichever tree built there last) the command refuses it, as a release
 /// must; the test then prints the reason and asks once more with a folder that holds no CLI:
-/// the games are checked without the engine, as with none built.
+/// the games are checked without the engine, as with none built. With
+/// `GAMECRAFT_REQUIRE_CLI=1` (the gate sets it, as it does `GAMECRAFT_REQUIRE_GPU`) neither is
+/// taken: a CLI missing or older than the tree fails the test, saying what to build first.
 fn the_list() -> Output {
     let out = export(workspace().as_path(), &["--list"]);
-    if out.status.success() {
-        return out;
-    }
     let stderr = said(&out);
-    if !stderr.contains("before the newest file it is built from") {
+    let none = stderr.contains("no `gamecraft-cli` is built in");
+    let stale = stderr.contains("before the newest file it is built from");
+    if std::env::var("GAMECRAFT_REQUIRE_CLI").as_deref() == Ok("1") && (none || stale) {
+        panic!(
+            "GAMECRAFT_REQUIRE_CLI=1 but the games were not opened with the engine of `{}`; build \
+             the command line first (`cargo build -p gamecraft-cli`):\n{stderr}",
+            target().display()
+        );
+    }
+    if out.status.success() || !stale {
         return out;
     }
     eprintln!(

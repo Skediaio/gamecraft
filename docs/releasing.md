@@ -302,9 +302,10 @@ the list, and when an entry does not open; CI's `check` job runs it. Its engine'
 the CLI of this tree in the target directory (`cargo build -p gamecraft-cli` first): with none
 built, or with one older than the tree (a build folder shared between checkouts holds the CLI
 of whichever tree built there last), that part is skipped, saying why, and the rest of the
-check runs all the same. A folder that only holds assets, or a single `.gamecraft` file
-(`examples/lantern`, `examples/sound-range`), is not a game: an export opens a project folder,
-and the window opens those files directly.
+check runs all the same, unless `GAMECRAFT_REQUIRE_CLI=1` says so; `cargo xtask ci` sets it,
+since the gate builds the CLI first: there it is a failure. A folder that only holds assets, or
+a single `.gamecraft` file (`examples/lantern`, `examples/sound-range`), is not a game: an
+export opens a project folder, and the window opens those files directly.
 
 ## Verifying a download
 

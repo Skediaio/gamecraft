@@ -134,7 +134,31 @@ fn cargo() -> String {
 
 /// Runs cargo with `args`, inheriting the output; `Err` when it fails or cannot start.
 fn run_cargo(args: &[&str]) -> Result<(), String> {
-    let status = Command::new(cargo()).args(args).status().map_err(|e| {
+    let mut command = Command::new(cargo());
+    command.args(args);
+    run_command(command, args)
+}
+
+/// [`run_cargo`] for the tests of the gate ([`run_ci`], with or without the GPU binaries, and
+/// `cargo nextest`): they run with `GAMECRAFT_REQUIRE_CLI=1`. Every path of the gate builds the
+/// debug `gamecraft-cli` before any test runs, and xtask's test of the export list opens the
+/// example games with it: a CLI missing there, or older than the tree, fails that test with
+/// what to build first instead of being skipped (AGENTS.md, rule 11), as
+/// `GAMECRAFT_REQUIRE_GPU=1` makes a missing adapter a failure.
+fn run_tests(args: &[&str]) -> Result<(), String> {
+    run_command(test_cargo(args), args)
+}
+
+/// The `cargo` of [`run_tests`]: with `args`, and `GAMECRAFT_REQUIRE_CLI=1` in its environment.
+fn test_cargo(args: &[&str]) -> Command {
+    let mut command = Command::new(cargo());
+    command.args(args).env("GAMECRAFT_REQUIRE_CLI", "1");
+    command
+}
+
+/// Runs `command`, started for `cargo args`; `Err` when it fails or cannot start.
+fn run_command(mut command: Command, args: &[&str]) -> Result<(), String> {
+    let status = command.status().map_err(|e| {
         format!(
             "Could not start `{} {}`: {e}. Check that cargo is installed and on PATH.",
             cargo(),
@@ -277,7 +301,7 @@ fn run_nextest(with_gpu: bool) -> Result<(), String> {
     if !with_gpu {
         args.extend(["-E", &filter]);
     }
-    run_cargo(&args)?;
+    run_tests(&args)?;
     run_cargo(&["test", "--workspace", "--doc"])
 }
 
@@ -317,7 +341,7 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
         )
     } else if flags.with_gpu {
         ("cargo test --workspace", || {
-            run_cargo(&["test", "--workspace"])
+            run_tests(&["test", "--workspace"])
         })
     } else {
         (
@@ -359,6 +383,7 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn xtask_alias_preserves_the_lockfile() {
@@ -400,5 +425,21 @@ mod tests {
     fn check_and_ci_fast_take_no_flags() {
         assert_eq!(no_extra(None), Ok(()));
         assert!(no_extra(Some("--unknown")).unwrap_err().contains(USAGE));
+    }
+
+    #[test]
+    fn the_tests_of_the_gate_require_the_command_line() {
+        // Every path of `cargo xtask ci` builds the debug CLI before any test runs, so its
+        // tests fail on a CLI missing or older than the tree and never skip (export::list).
+        let command = test_cargo(&["test", "--workspace"]);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["test", "--workspace"]
+        );
+        let environment = command.get_envs().collect::<Vec<_>>();
+        assert!(
+            environment.contains(&(OsStr::new("GAMECRAFT_REQUIRE_CLI"), Some(OsStr::new("1")))),
+            "{environment:?}"
+        );
     }
 }

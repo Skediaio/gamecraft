@@ -136,6 +136,9 @@ jobs:
         env:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1
+          # xtask's tests of the export list open the example games with the debug CLI the
+          # gate builds first: a CLI missing or older than the tree fails them, never a skip.
+          GAMECRAFT_REQUIRE_CLI: 1
 
   # The two programs and xtask for Windows (x86_64-pc-windows-msvc): checked, not linked, so
   # the runner's toolchain alone is enough. This is where a change that breaks Windows is seen:

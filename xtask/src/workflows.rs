@@ -428,6 +428,39 @@ fn a_pull_request_cancels_the_run_before_it_and_never_a_release() {
     assert!(!RELEASE.contains("\nconcurrency:"));
 }
 
+/// The full gate on GitHub (`check`) is `cargo xtask ci --no-gpu-tests`, which builds the
+/// command line before its tests, and it requires it: xtask's tests of the export list open the
+/// example games with the CLI, and skip, saying why, when the target directory holds none this
+/// tree can use (none, or one older than the tree, as a warm build folder shared between
+/// checkouts gives). A gate that forgot the build learns it loudly (AGENTS.md, rule 11):
+/// `GAMECRAFT_REQUIRE_CLI=1` turns that skip into a failure, as `GAMECRAFT_REQUIRE_GPU=1` does a
+/// missing adapter. The jobs of a pull request do not set it: `quick` builds no command line
+/// and its xtask tests skip, and `quick-tests` builds one only for the window's relay tests.
+#[test]
+fn the_gate_requires_the_command_line_and_a_pull_request_does_not() {
+    let check = block(CI, 2, "check");
+    assert!(check.contains("cargo xtask ci --no-gpu-tests"), "{check}");
+    let env = block(check, 8, "env");
+    for name in ["GAMECRAFT_REQUIRE_GPU", "GAMECRAFT_REQUIRE_CLI"] {
+        assert!(
+            env.contains(&format!("{name}: 1")),
+            "ci.yml: `check` does not set `{name}: 1`:\n{env}"
+        );
+    }
+    for name in ON_A_PULL_REQUEST {
+        let job = block(CI, 2, name);
+        assert!(
+            !job.contains("GAMECRAFT_REQUIRE_CLI"),
+            "ci.yml: `{name}` requires a command line its xtask tests may not have:\n{job}"
+        );
+    }
+    assert_eq!(
+        CI.matches("GAMECRAFT_REQUIRE_CLI").count(),
+        1,
+        "ci.yml: GAMECRAFT_REQUIRE_CLI is set outside the `check` job"
+    );
+}
+
 /// The step that builds the command line for the window's tests: `kindle_isle_peers` and
 /// `relay_page` (`apps/gamecraft/tests`) start `gamecraft-cli` beside the window's own binary.
 /// `cargo test --workspace` builds it for the command line's own tests; a job that tests the
