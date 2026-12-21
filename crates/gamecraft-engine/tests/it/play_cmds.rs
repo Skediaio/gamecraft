@@ -529,6 +529,15 @@ fn every_world_command_acts_on_the_running_world() {
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
                 .unwrap();
         }
+        if name == "entity.break" {
+            // Its example breaks the example world's crate, which is not breakable (giving
+            // it one would change its hash): it gets one first.
+            s.run(
+                "entity.set_component",
+                &json!({"id": "Crate", "component": {"type": "breakable"}}),
+            )
+            .unwrap();
+        }
         if name == "entity.detach" {
             // Its example makes the crate stand on its own; the example world's has no parent
             // (giving it one would change its hash): it gets one first.

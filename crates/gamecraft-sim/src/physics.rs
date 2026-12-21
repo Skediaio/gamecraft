@@ -108,7 +108,7 @@ use gamecraft_world::trimesh::MAX_MESH_TRIANGLES as MAX_FIXED_MESH_TRIANGLES;
 use gamecraft_world::trimesh::MAX_MODEL_TRIANGLES as MAX_FIXED_MODEL_TRIANGLES;
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
-    RigidBodyBuilder, RigidBodyHandle,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle,
 };
 use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
@@ -4317,6 +4317,24 @@ impl Physics {
         Ok(())
     }
 
+    /// Gives the dynamic body of entity `id` another velocity without waking it or setting
+    /// its sleep back: for what only slows a body (a damping), applied tick after tick. A
+    /// body that sleeps is left asleep as it is. A speed beyond what a body is given is
+    /// refused before anything changes.
+    pub fn slow_down(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        let velocity = check_velocity(id, velocity)?;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        if body.is_sleeping() {
+            return Ok(());
+        }
+        body.set_linvel(vector(velocity.linear), false);
+        body.set_angvel(vector(velocity.angular), false);
+        Ok(())
+    }
+
     /// Gives the dynamic body of entity `id` an impulse now: what it would make of it is
     /// worked out first, and an impulse that would make the body faster or turn it quicker
     /// than a body is given is refused before anything changes.
@@ -5317,6 +5335,26 @@ impl Physics {
         self.joints
             .get(&id)
             .is_some_and(|handle| self.world.impulse_joints.contains(*handle))
+    }
+
+    /// Whether the dynamic body of `id` may fall asleep. It may by default; kept awake, it
+    /// never sleeps until it may again, however still it lies: for a trunk the simulation
+    /// hinges to its stump while it falls ([`crate::felling`]), which starts slower than the
+    /// library's sleep threshold and would else lie asleep on its lean forever. The setting
+    /// is the body's, so a body made again may sleep until this is asked again. Wakes the
+    /// body. An entity without a dynamic body is [`SimError::NoBody`].
+    pub fn set_may_sleep(&mut self, id: EntityId, may_sleep: bool) -> Result<(), SimError> {
+        let handle = moved_handle(self, id, "a sleep setting")?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        *body.activation_mut() = if may_sleep {
+            RigidBodyActivation::default()
+        } else {
+            RigidBodyActivation::cannot_sleep()
+        };
+        body.wake_up(true);
+        Ok(())
     }
 
     /// The joint of entity `id` as the last substep left it: what it measures and what it

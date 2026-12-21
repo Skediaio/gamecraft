@@ -39,6 +39,7 @@ mod entity_cost;
 mod examples;
 mod expressions;
 mod falls;
+mod felling;
 mod flight_table_cmd;
 mod formats;
 mod fracture;

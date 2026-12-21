@@ -10,7 +10,8 @@
 //! did and keeps its hashes.
 
 use crate::error::Ctx;
-use crate::limits::MAX_MATERIAL_NAME_CHARS;
+use crate::felling::Felling;
+use crate::limits::{MAX_MATERIAL_NAME_CHARS, WOOD_DENSITY_DEFAULT_KG_M3};
 use crate::{Entity, World, WorldError};
 use serde::{Deserialize, Serialize};
 
@@ -41,13 +42,15 @@ pub const LOOSE_PASS_OVER_MAX_KG: f64 = 100.0;
 /// or a heavy bag is an obstacle.
 pub const LOOSE_PASS_OVER_DEFAULT_KG: f64 = 5.0;
 
-/// The `physics` of a world: its collision layers, in the order that gives each its bit, and
-/// what a loose item (an item with a `body`, as a drop or a throw leaves it) does to a
-/// character.
+/// The `physics` of a world: its collision layers, in the order that gives each its bit, what
+/// a loose item (an item with a `body`, as a drop or a throw leaves it) does to a character,
+/// and how a felled trunk is weighed.
 ///
-/// In JSON `{"physics": {"layers": ["props", "fx"], "loose_items": {"pass_over_kg": 5}}}`;
-/// `default` is always a layer and is listed first or left out. Absent: only `default`, and
-/// loose items are passed over up to [`LOOSE_PASS_OVER_DEFAULT_KG`].
+/// In JSON `{"physics": {"layers": ["props", "fx"], "loose_items": {"pass_over_kg": 5},
+/// "felling": {"wood_density_kg_m3": 700}}}`; `default` is always a layer and is listed first
+/// or left out. Absent: only `default`, loose items are passed over up to
+/// [`LOOSE_PASS_OVER_DEFAULT_KG`] and a trunk weighs [`WOOD_DENSITY_DEFAULT_KG_M3`] a cubic
+/// metre.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layers {
@@ -58,6 +61,10 @@ pub struct Layers {
     /// What a loose item does to a character; left out: the defaults. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loose_items: Option<LooseItems>,
+    /// How a felled trunk is weighed (`felling.rs`); left out: the default density. Written
+    /// only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub felling: Option<Felling>,
 }
 
 /// How characters meet a loose item: an item with a `body` component (`docs/design/inventory.md`,
@@ -105,6 +112,7 @@ impl Layers {
         Layers {
             layers: names.iter().map(|n| (*n).to_owned()).collect(),
             loose_items: None,
+            felling: None,
         }
     }
 
@@ -114,6 +122,14 @@ impl Layers {
         self.loose_items
             .as_ref()
             .map_or(LOOSE_PASS_OVER_DEFAULT_KG, |l| l.pass_over_kg)
+    }
+
+    /// The density a felled trunk's wood is weighed at, kilograms per cubic metre: what
+    /// `felling` says, else [`WOOD_DENSITY_DEFAULT_KG_M3`].
+    pub fn wood_density_kg_m3(&self) -> f64 {
+        self.felling
+            .as_ref()
+            .map_or(WOOD_DENSITY_DEFAULT_KG_M3, Felling::density_kg_m3)
     }
 
     /// Its own rules: at most [`MAX_LAYERS`] with `default` counted, every name a plain
@@ -160,6 +176,9 @@ impl Layers {
         }
         if let Some(loose) = &self.loose_items {
             loose.validate(ctx)?;
+        }
+        if let Some(felling) = &self.felling {
+            felling.validate(ctx)?;
         }
         Ok(())
     }
@@ -414,5 +433,14 @@ impl World {
         self.physics
             .as_ref()
             .map_or(LOOSE_PASS_OVER_DEFAULT_KG, Layers::pass_over_kg)
+    }
+
+    /// The density a felled trunk's wood is weighed at, kilograms per cubic metre: what the
+    /// world's `physics.felling.wood_density_kg_m3` says, else [`WOOD_DENSITY_DEFAULT_KG_M3`]
+    /// (`docs/design/physics.md`, *Felling and breaking*).
+    pub fn wood_density_kg_m3(&self) -> f64 {
+        self.physics
+            .as_ref()
+            .map_or(WOOD_DENSITY_DEFAULT_KG_M3, Layers::wood_density_kg_m3)
     }
 }

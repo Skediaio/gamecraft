@@ -247,6 +247,17 @@ const PLANT_FIELDS: &[Field] = &[
          bush): the visibility left after d metres in its crown is exp(-leaf_density_per_m * \
          d); 0 hides nothing. Default null (written only when set): the species' own.",
     ),
+    field(
+        "felled",
+        "{direction_deg, trunk, hinged?}|null",
+        None,
+        "The felling of the plant, once its trunk was cut (design/physics.md, Felling and \
+         breaking): `direction_deg`, the way the trunk was felled to fall (its top's); `trunk`, \
+         the id of the entity the trunk became, or null once the trunk is gone; `hinged`, \
+         whether the trunk still hangs on the stump (the simulation sets it false once the \
+         trunk lies; written only when false). plant.fell writes it. Default null (written only \
+         when set): the plant stands whole.",
+    ),
 ];
 
 const CHARACTER_FIELDS: &[Field] = &[
@@ -2252,6 +2263,30 @@ const RUNOFF_SOURCE_FIELDS: &[Field] = &[field(
          and dries (design/run-water.md).",
 )];
 
+const BREAKABLE_FIELDS: &[Field] = &[
+    field(
+        "count",
+        "integer",
+        None,
+        "How many pieces it breaks into, 1 to 64. Default 8.",
+    ),
+    field(
+        "seed",
+        "integer",
+        None,
+        "The seed the pieces are laid out and their volumes shared out from: the same seed \
+         gives the same pieces, to the bit. Default 0.",
+    ),
+    field(
+        "material",
+        "text",
+        None,
+        "The name of a material of the world's `materials` the pieces are made of: each \
+         piece gets it as its `material` and weighs its density. Left out, or a material the \
+         world does not have: the pieces weigh 500 kg/m3 and name none. Written only when set.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -2267,7 +2302,7 @@ const KINDS: &[Kind] = &[
                   seed.",
         fields: PLANT_FIELDS,
         minimal: || json!({"type": "plant", "species": EXAMPLE_SPECIES}),
-        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0}),
+        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0, "felled": {"direction_deg": 90, "trunk": null, "hinged": false}}),
     },
     Kind {
         kind: "character",
@@ -2785,6 +2820,20 @@ const KINDS: &[Kind] = &[
         fields: RUNOFF_SOURCE_FIELDS,
         minimal: || json!({"type": "runoff_source", "rate_m3_per_s": 20.0}),
         example: || json!({"type": "runoff_source", "rate_m3_per_s": 0.05}),
+    },
+    Kind {
+        kind: "breakable",
+        summary: "What the entity breaks into (design/physics.md, Felling and breaking): when \
+                  `entity.break` breaks it, or a hit takes its `health` to 0, the simulation \
+                  takes it out of the world and puts `count` cubes in its place as rigid \
+                  bodies, laid out and their volumes shared out from `seed` (the same seed gives \
+                  the same pieces, to the bit, on every platform), whose volumes add up to the \
+                  entity's. The pieces take its colour, and `material` when it is given (each \
+                  piece is made of it and weighs its density). The entity needs a `shape` that is \
+                  a box, a sphere or a cylinder; not on a character.",
+        fields: BREAKABLE_FIELDS,
+        minimal: || json!({"type": "breakable"}),
+        example: || json!({"type": "breakable", "count": 12, "seed": 4, "material": "granite"}),
     },
 ];
 

@@ -334,6 +334,7 @@ fn the_weight_a_character_passes_an_item_under_is_data() {
         w.physics = Some(Layers {
             layers: Vec::new(),
             loose_items: Some(LooseItems { pass_over_kg: good }),
+            felling: None,
         });
         w.validate().unwrap();
         assert_eq!(w.pass_over_kg(), good);
@@ -342,6 +343,7 @@ fn the_weight_a_character_passes_an_item_under_is_data() {
     w.physics = Some(Layers {
         layers: vec!["props".to_owned()],
         loose_items: Some(LooseItems { pass_over_kg: 20.0 }),
+        felling: None,
     });
     w.validate().unwrap();
     let text = w.to_json_unchecked().unwrap();
@@ -351,6 +353,7 @@ fn the_weight_a_character_passes_an_item_under_is_data() {
         w.physics = Some(Layers {
             layers: Vec::new(),
             loose_items: Some(LooseItems { pass_over_kg: bad }),
+            felling: None,
         });
         let e = w.validate().unwrap_err().to_string();
         assert!(e.contains("physics.loose_items.pass_over_kg"), "{bad}: {e}");

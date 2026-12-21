@@ -1000,6 +1000,13 @@ pub const MAX_PHYSICS_JOINTS: usize = 4_096;
 /// wheel and steps its wheel model eight times in every tick, awake or not: a few hundred is
 /// every vehicle of a large battle.
 pub const MAX_VEHICLES: usize = 256;
+/// Most pieces a `breakable` entity breaks into (`breakable.count`): a body each, and a
+/// world holds at most [`MAX_RIGID_BODIES`] of them.
+pub const BREAK_PIECES_MAX: u32 = 64;
+/// The density a felled trunk's wood is weighed at when its world's `physics.felling` says
+/// nothing, kilograms per cubic metre: green softwood (a pine 500 to 600, a birch 650, an
+/// oak about 1000, all wet; half that dry).
+pub const WOOD_DENSITY_DEFAULT_KG_M3: f64 = 700.0;
 
 /// Least mass a rigid body has, kilograms: a gram.
 pub const BODY_MASS_MIN_KG: f64 = 0.001;

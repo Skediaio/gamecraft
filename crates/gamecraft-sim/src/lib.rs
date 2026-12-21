@@ -265,6 +265,8 @@ pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 mod bleed;
+/// Breaking: an entity with a `breakable` component replaced by its pieces as bodies.
+pub mod breaking;
 pub mod carry;
 pub mod cells;
 pub mod climb;
@@ -280,6 +282,8 @@ pub mod drive;
 pub mod drivetrain;
 mod events;
 pub mod falls;
+/// Felling: a tree that is cut falls as a body, hinged to its stump while it falls.
+pub mod felling;
 pub mod held_back;
 mod hierarchy;
 mod incapacity;
@@ -336,6 +340,7 @@ pub use behaviour::{
     HASH_MARK_GRAPHS, Rhythm,
 };
 pub use bleed::{Blood, TICKS_PER_MINUTE};
+pub use breaking::{Broken, Piece, Planned, break_entity, plan, shares_out, volume_of};
 pub use carry::Reload;
 pub use clips::{
     ClipEnd, ClipError, ClipLayer, ClipPhase, ClipPlay, ClipPlaying, DEFAULT_BLEND_S, MAX_BLEND_S,
@@ -355,6 +360,10 @@ pub use events::{Again, Cause, Event, EventKind, ItemPlace, VehicleOutcome};
 pub use falls::{
     FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS, WATER_FATAL_ENTRY_MPS,
     WATER_SAFE_ENTRY_MPS,
+};
+pub use felling::{
+    BASE_CLEARANCE_M, FelledTrunk, Trunk, Trunkless, fell, lean_deg, stump_height_m, stump_top,
+    trunk_of,
 };
 pub use held_back::{
     Chain, HASH_MARK_CHAIN, HELD_MIN_SPEED_MPS, HELD_SHARE, HELD_TOUCH_M, HeldBack,
@@ -1804,6 +1813,20 @@ pub struct Sim {
     /// The items a character dropped or threw and that are still moving, by item ([`loose`]
     /// docs): part of the state hash while there is any.
     loose_items: BTreeMap<EntityId, loose::Loose>,
+    /// The trunks still hinged to their stumps with their plants, by trunk, in id order
+    /// ([`felling`] docs): derived from the document, the hinge itself lives in the physics.
+    fellings: Vec<(EntityId, EntityId)>,
+    /// The trunks released from their stumps and not yet at rest, with the ticks since their
+    /// release, in id order ([`felling`] docs): their roll is damped until they lie still.
+    settling: Vec<(EntityId, u32)>,
+    /// The way the rounds that hit a standing plant this tick were going, by plant, for the
+    /// felling damage brings about ([`Sim::fell_damaged`]); spent within the tick.
+    fell_directions: BTreeMap<EntityId, f64>,
+    /// The entities a round hit this tick, or a change taken over brought to no health, that
+    /// a `breakable` or a standing plant with a `health` component is ([`Sim::at_stake`]):
+    /// what a tick breaks or fells is chosen from these, never from a walk of the world.
+    /// Spent within the tick.
+    at_stake: Vec<EntityId>,
     /// The bodies in somebody's hands that a take-over made again, in id order: let go of
     /// once the physics is brought up to date ([`Sim::take_over`]).
     unheld: Vec<EntityId>,
@@ -2109,6 +2132,10 @@ impl Sim {
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
             loose_items: BTreeMap::new(),
+            fellings: Vec::new(),
+            settling: Vec::new(),
+            fell_directions: BTreeMap::new(),
+            at_stake: Vec::new(),
             unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
@@ -5371,6 +5398,38 @@ impl Sim {
             events.extend(mine);
             flies
         });
+        // What a round hit, for the break or the felling damage brings about
+        // ([`Sim::what_damage_brought_about`]): a breakable or a standing plant with a
+        // `health` component is noted here, from the hit, and a plant the way the round was
+        // going, from the hit and the shooter's place.
+        for kind in &events {
+            if let EventKind::Hit {
+                shooter,
+                target: Some(target),
+                point,
+                ..
+            } = kind
+                && self.world.entity(*target).is_some_and(|e| {
+                    e.health().is_some()
+                        && (e.breakable().is_some()
+                            || e.plant().is_some_and(|plant| plant.felled.is_none()))
+                })
+            {
+                self.at_stake.push(*target);
+                let from = self.world.entity(*shooter).map(|e| e.position);
+                if let Some(from) = from
+                    && self
+                        .world
+                        .entity(*target)
+                        .is_some_and(|e| e.plant().is_some_and(|p| p.felled.is_none()))
+                {
+                    self.note_felling_direction(
+                        *target,
+                        [point[0] - from[0], 0.0, point[2] - from[2]],
+                    );
+                }
+            }
+        }
         self.projectiles = flying;
         self.character_tests = self.character_tests.saturating_add(tests);
         self.cracks = stretches;
@@ -6175,6 +6234,9 @@ impl Sim {
             let held_events = self.note_held_back(&walked, &progresses, crowd.as_ref(), stepping);
             let ran_out = self.step_rigids();
             self.contact_hits();
+            // The felled trunks that have fallen past horizontal are released from their
+            // stumps and go on as free bodies.
+            self.settle_fellings();
             // The loose items that came to rest in the step lie still from now on.
             let landed = self.settle_loose();
             // The landings hurt, in id order of the characters that landed; then the shots.
@@ -6193,6 +6255,8 @@ impl Sim {
             self.carry_children();
             let shots = self.shoot();
             let hits = self.fly();
+            // What a hit broke or brought down: a breakable at no health, a tree used up.
+            self.what_damage_brought_about();
             // Who a round hit or a fall hurt in this tick, before the events go their way:
             // it interrupts whoever treats among them.
             let hurt = hurt_of(&hits, &falls);
@@ -8581,6 +8645,8 @@ impl Sim {
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
+        self.sync_fellings(touched);
+        self.note_brought_down(touched);
         self.sync_vehicles(touched);
         self.keep_seats(before);
         self.keep_mounts(before);
@@ -8939,15 +9005,23 @@ impl Sim {
         self.joints = kept;
         self.joint_frames
             .retain(|id, _| sorted_has(&self.joints, *id));
-        // Out what is a joint in the physics but no longer one of the world.
+        // Out what is a joint in the physics but no longer one of the world, but for the
+        // hinge of a felled trunk, which is the simulation's own ([`Sim::sync_fellings`]).
         let stray: Vec<EntityId> = self
             .physics
             .joint_ids()
-            .filter(|id| !sorted_has(&self.joints, *id))
+            .filter(|id| !sorted_has(&self.joints, *id) && !self.hinged(*id))
             .collect();
         for id in stray {
             self.physics.remove_joint(id);
         }
+    }
+
+    /// Whether the trunk `id` hangs on its stump: it is among the felled trunks ([`felling`]).
+    fn hinged(&self, id: EntityId) -> bool {
+        self.fellings
+            .binary_search_by(|&(trunk, _)| trunk.cmp(&id))
+            .is_ok()
     }
 
     /// The vehicles of the world, after the bodies ([`Sim::sync_rigids`]): each entity with

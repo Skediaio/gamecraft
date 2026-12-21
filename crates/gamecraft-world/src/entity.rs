@@ -6,10 +6,10 @@ use crate::inventory::{Container, Item, Magazine, item_collider};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M, PRISM_BODY_POINTS_MAX};
 use crate::treatment::Treatment;
 use crate::{
-    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
-    Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink,
-    Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, SoilLoad, Sprite, Task, Team,
-    TileMap, Vehicle, Water, Weapons, Worker, WorldError, Zone,
+    AudioZone, Behaviour, Body, Breakable, Cable, Camera, Character, Collision, Component, Decal,
+    Effect, Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model,
+    NavLink, Plant, Plates, Road, RunoffSource, Scale, Shape, ShapeCollider, ShapeKind, SoilLoad,
+    Sprite, Task, Team, TileMap, Vehicle, Water, Weapons, Worker, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -415,6 +415,14 @@ impl Entity {
         })
     }
 
+    /// The plant of a plant that still stands whole: `None` for an entity without a plant and
+    /// for a felled one ([`crate::Felled`]), whose trunk lies or falls elsewhere and whose
+    /// `shape` is its stump. What draws, what a ray with plants meets and what hides a
+    /// character of a felled plant is its stump's alone.
+    pub fn standing_plant(&self) -> Option<&Plant> {
+        self.plant().filter(|plant| plant.felled.is_none())
+    }
+
     /// The character component, if any.
     pub fn character(&self) -> Option<&Character> {
         self.components.iter().find_map(|c| match c {
@@ -784,6 +792,30 @@ impl Entity {
         })
     }
 
+    /// The plant component, if any, to change.
+    pub fn plant_mut(&mut self) -> Option<&mut Plant> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Plant(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    /// The `breakable` component, if any: what the entity breaks into.
+    pub fn breakable(&self) -> Option<&Breakable> {
+        self.components.iter().find_map(|c| match c {
+            Component::Breakable(b) => Some(b),
+            _ => None,
+        })
+    }
+
+    /// The `breakable` component, if any, to change.
+    pub fn breakable_mut(&mut self) -> Option<&mut Breakable> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Breakable(b) => Some(b),
+            _ => None,
+        })
+    }
+
     /// The `nav_link` component, if any: a ladder or a vault of the navigation mesh.
     pub fn nav_link(&self) -> Option<&NavLink> {
         self.components.iter().find_map(|c| match c {
@@ -1112,6 +1144,30 @@ impl Entity {
         Ok(())
     }
 
+    /// The rules of a `breakable` (`breaking.rs`): the pieces are cubes that share the volume
+    /// of the entity's `shape`, so there must be one of a box, a sphere or a cylinder, and a
+    /// character never breaks into pieces.
+    fn check_breakable(&self, _breakable: &Breakable) -> Result<(), String> {
+        if self.character().is_some() {
+            return Err(
+                "a character does not break into pieces; take the `breakable` off it".to_owned(),
+            );
+        }
+        match self.shape().map(|shape| shape.kind) {
+            Some(ShapeKind::Box | ShapeKind::Sphere | ShapeKind::Cylinder) => Ok(()),
+            Some(ShapeKind::Prism) => Err(
+                "the pieces share the volume of the entity's `shape`, and a prism's outline \
+                 has no volume to share; give the entity a box, a sphere or a cylinder instead"
+                    .to_owned(),
+            ),
+            None => Err(
+                "the pieces share the volume of the entity's `shape`; add a `shape` (a box, a \
+                 sphere or a cylinder) first, or remove the `breakable`"
+                    .to_owned(),
+            ),
+        }
+    }
+
     /// Checks every rule of the entity on its own: name length, finite position within
     /// 1e6 m per axis, finite rotation, pitch and roll within -180 to 180 degrees (both 0 on
     /// a character, which stands upright), the range
@@ -1212,6 +1268,26 @@ impl Entity {
                 "a vehicle is the entity's rigid body on wheels that are data; add a `body` \
                  component first (body.add) or remove the `vehicle`",
             ));
+        }
+        // A felled plant records the trunk that fell: the stump and the trunk are two
+        // entities, so it is never the plant itself (the world checks that the trunk is in
+        // it: `World::check_fellings`).
+        if self
+            .plant()
+            .and_then(|plant| plant.felled.as_ref())
+            .is_some_and(|felled| felled.trunk == Some(self.id))
+        {
+            return Err(ctx.invalid(
+                "plant.felled.trunk",
+                self.id,
+                "a felled plant's trunk is another entity: name the entity the felling made \
+                 (plant.fell makes it), or leave it out (`null`) when the trunk is gone",
+            ));
+        }
+        if let Some(breakable) = self.breakable()
+            && let Err(why) = self.check_breakable(breakable)
+        {
+            return Err(ctx.invalid("components.breakable", "set", why));
         }
         if self.door().is_some()
             && let Err(why) = self.check_door()

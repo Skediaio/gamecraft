@@ -1733,6 +1733,92 @@ loose, so the walk steps over it instead of meeting it. The passed-over loose it
 solids once around each pass over the characters in a tick and come back after it, never once a
 character: 200 characters that each dropped one cost 3.9 ms a tick while they fall.
 
+### Felling and breaking (2026-12-20)
+
+A tree that is cut falls as a body, and a crate that breaks is cubes that fly: two document
+edits (`plant.fell`, `entity.break`), each of which the running world takes over at once, and
+the rest follows from the physics. Spoilbank's step 4 (`roadmap.md`).
+
+**The felling is a record.** `plant.fell` changes the plant and adds its trunk: the plant keeps
+its recipe and records `felled: {direction_deg, trunk, hinged}` in its `plant` component, its
+`shape` becomes a stump (a solid cylinder as wide as the trunk, at least 0.3 m high, or its
+radius and 0.1 m when that is more), and the trunk is a new entity, a cylinder as long and as
+wide as the trunk was (the species' `crown_base_m`, growth and scale applied), with a `body` of
+its volume at the world's wood density (`physics.felling.wood_density_kg_m3`, 700 kg/m3), in
+the plant's layer, named `<plant> trunk`. Nothing else is stored: the fall follows from the
+document, so a saved world keeps a felled tree and a simulation of it hinges the trunk again
+where it stands. A felled plant has no crown and no trunk column any more: it hides nobody,
+gives no cover and is hit as its stump only (`Entity::standing_plant`).
+
+**The hinge.** While `hinged` is true the simulation keeps the trunk on its stump: after every
+take-over a revolute joint to the world is made satisfied where the trunk stands, its axis
+horizontal and at right angles to the fall direction, through the rim of the trunk's base on
+the side it falls to (where the notch of a face cut closes). The trunk is made a finger's width
+(`BASE_CLEARANCE_M`, 1 cm) clear of the stump's top: a rim exactly on it met the stump as it
+tipped and the fall went wrong. The trunk is kept from falling asleep while it hangs (one
+leaning a few degrees starts slower than the library's sleep threshold). After every step the
+trunk's lean from upright is read off its pose; once it is past 90 degrees the felling is
+released: `hinged` is set false in one change taken over, the hinge goes and the trunk flies on
+as a free body. `sim.state`'s `fellings` lists the ones still hanging, with their lean.
+
+**The oracle.** A solid cylinder of length `L` and radius `r` turning about a transverse axis
+through a point of its base's rim: `theta'' = g ((L/2) sin theta - r cos theta) / (L^2/3 + 5
+r^2/4)`, `theta` the lean from upright; in balance up to `atan(2 r / L)`, so the trunk is made
+leaning `start_lean_deg` = 5 degrees, or 1 degree past its balance when that is more (the
+example world's oak has a trunk 3 m long and 1.4 m wide, and starts at 25.6 degrees). The time
+to horizontal is the integral of its energy; the tests of `gamecraft-sim` work it out and the
+simulation's fall is within 5 % of it: a 10 m trunk 0.3 m wide takes 3.92 s from 5 degrees, 235
+ticks, for three directions of fall, and a trunk twice as long takes the longer time the
+equation says. (A first hinge on the rim away from the fall was tried:
+its base then dipped into the stump as it tipped, which is also why a real tree pivots on the
+notch, not on the hinge wood.)
+
+**It lies still.** A perfect cylinder on the ground's mesh creeps at a roll faster than the
+library lets a body sleep, and one that lands off its plane rolls on forever (a 2 t oak rolled
+across the valley at 1.25 m/s). So for at most 300 ticks after its release, until it sleeps, a
+trunk's spin about its own axis and the speed it rolls with are damped at `ROLL_DAMPING_PER_S`
+(4 per second), and stopped outright under `ROLL_STICK_RADPS` (0.1 rad/s): the bark and the
+branch stubs a real trunk has. The ground's grip turns a slide back into a roll, so both go
+together. `Physics::slow_down` sets a body's velocity without waking it or setting its sleep
+back, as `set_velocity` would. A trunk a machine pushes later is a cylinder like any other.
+
+**Breaking.** A `breakable` component (`count` 1 to 64, default 8; `seed`, default 0;
+`material`, optional) on an entity with a `shape` that is a box, a sphere or a cylinder, never
+on a character. `entity.break`, or a hit that brings its `health` to 0, replaces it: the
+entity goes and its pieces stand in its place, each a cube with a `body`, in its layer, its
+colour and its turn, laid out biggest first over the cells of a grid with as many cells per
+axis as it takes, shuffled by the seed, with 2 cm between cells. The volumes are shared out by
+weights of 0.5 to 1.5 from the seed, biggest first, and the smallest is last as the rest: so
+the volumes added up one by one are the volume of what broke to the bit (Sterbenz: what comes
+before the last piece is between half the volume and all of it, over which the subtraction is
+exact). A unit test checks it for every count and 400 seeds; the oracle an agent can ask for is
+`sum(pieces.volume_m3) == volume_m3`. A piece weighs its volume at the density of its
+`material` when the world has it, else as a body without a mass (500 kg/m3). In play the
+pieces are thrown from the middle of what broke, outwards at 1.5 m/s and up at 1 m/s, with a
+spin of at most 90 degrees per second; the engine's `entity.break` throws them in the `after`
+of its take-over (`Sim::throw_pieces`), as `Sim::break_entity` does in one.
+
+**What a tick looks for.** A tick never walks the world for what damage brought about: a hit
+notes the entity it hit, when that is a `breakable` or a standing plant with a `health`
+component, and a change taken over notes the same among the entities it touched; the tick
+breaks and fells among those, in the order of their ids, and the list is spent. A world command
+on a running world costs what it changed.
+
+**The hash.** Both are text of the document (a record, a stump, a trunk, pieces) and the bodies
+they become: a world without a felled tree or a broken crate hashes as before, and every
+pinned hash stayed. The scene `felling-and-breaking` of `gamecraft-wasmcheck` (an oak cut with
+`plant.fell` towards -x and read tick by tick while it hangs; a boulder broken with
+`entity.break` twelve seconds later) is the oracle that the fall, the release, the settling and
+the layout from the seed give the same bits natively and in wasm; its checkpoints are saved and
+resumed in the middle of the pieces' flight to the same hash (`save-resume`, as every long
+scene's). The take-over of a felling is the whole take-over to the bit. A released trunk's
+settling is not state of its own: the replay of the commands brings its list back, and what is
+damped is the bodies' velocities.
+
+**Open.** A trunk is a smooth cylinder between its release and its rest, without a crown's
+drag or a real trunk's taper; a breaking's pieces are cubes; the damage a tree takes before it
+falls is the `health` component a pack puts on it (no species gives one).
+
 ### Performance and limits (2026-12-06)
 
 **What a tick did is counted, as `Sim::solid_tests` counts pushes**, and `sim.state` reports it

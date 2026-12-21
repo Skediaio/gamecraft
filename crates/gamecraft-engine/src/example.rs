@@ -100,6 +100,7 @@ fn build() -> Result<World, WorldError> {
             seed: 1,
             growth: 1.0,
             leaf_density_per_m: None,
+            felled: None,
         })],
         ..EntityDraft::default()
     })?;

@@ -66,6 +66,7 @@ mod error;
 mod example;
 mod expr;
 mod expr_cmds;
+mod felling_cmds;
 mod find_cmds;
 mod geometry_cmds;
 mod gm_cmds;

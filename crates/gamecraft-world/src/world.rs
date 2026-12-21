@@ -1735,6 +1735,7 @@ impl World {
         let mut doomed = gone.clone();
         doomed.extend(children.iter().copied());
         self.unjoint(&doomed);
+        self.untrunk(&doomed);
         self.unkey(&doomed);
         self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
@@ -1775,6 +1776,7 @@ impl World {
         let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
         doomed.extend(held);
         self.unjoint(&doomed);
+        self.untrunk(&doomed);
         self.unkey(&doomed);
         self.unlist_all(&doomed);
         let count = doomed.len();
@@ -1849,6 +1851,35 @@ impl World {
                 e.character()
                     .and_then(|c| c.seated.as_ref())
                     .is_some_and(|seated| vehicles.binary_search(&seated.vehicle).is_ok())
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Clears the trunk of every felled plant that stays and names one of `gone`: the trunk
+    /// was hauled away or removed, the stump stays felled (`Plant::felled`, `felling.rs`).
+    fn untrunk(&mut self, gone: &BTreeSet<EntityId>) {
+        let gone: Vec<EntityId> = gone.iter().copied().collect();
+        for id in self.felled_to(&gone) {
+            if let Some(felled) = self
+                .entities
+                .get_mut(id)
+                .and_then(Entity::plant_mut)
+                .and_then(|plant| plant.felled.as_mut())
+            {
+                felled.trunk = None;
+            }
+        }
+    }
+
+    /// The felled plants whose trunk is one of `gone`, in id order.
+    pub fn felled_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.plant()
+                    .and_then(|plant| plant.felled.as_ref())
+                    .is_some_and(|felled| felled.trunk.is_some_and(|t| gone.contains(&t)))
             })
             .map(|e| e.id)
             .collect()
@@ -2740,6 +2771,7 @@ impl World {
                     keys = merged(keys, self.referring_to(&changes.removed));
                     keys = merged(keys, self.jointed_to(&changes.removed));
                     keys = merged(keys, self.keyed_to(&changes.removed));
+                    keys = merged(keys, self.felled_to(&changes.removed));
                 }
                 if vehicles.iter().any(|&id| is_vehicle(id)) {
                     keys = merged(keys, self.seated_in(&vehicles));
@@ -2787,6 +2819,7 @@ impl World {
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_seats(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_fellings(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -2807,6 +2840,7 @@ impl World {
                 self.check_joints(self.entities.values())?;
                 self.check_doors(self.entities.values())?;
                 self.check_seats(self.entities.values())?;
+                self.check_fellings(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.check_physics_counts(None, None)?;
                 self.entities.len()
@@ -3416,6 +3450,32 @@ impl World {
                     ),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// The felled plants among the entities `checked`: each names, when it names a trunk, an
+    /// entity that is in the world (the entity's own rule refuses the plant itself).
+    fn check_fellings<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(felled) = entity.plant().and_then(|plant| plant.felled.as_ref()) else {
+                continue;
+            };
+            let Some(trunk) = felled.trunk else {
+                continue;
+            };
+            if self.entities.contains_key(trunk) {
+                continue;
+            }
+            return Err(Ctx::entity(entity.id).invalid(
+                "plant.felled.trunk",
+                trunk,
+                "no entity of this world has that id; name the entity the felling made \
+                 (plant.fell makes it), or set it to null when the trunk is gone",
+            ));
         }
         Ok(())
     }
