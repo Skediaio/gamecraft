@@ -495,6 +495,25 @@ the walkers' late joins never showed it, as nothing changes their world (`apps/g
 kindle_late.rs` through two windows, `apps/gamecraft-cli/tests/kindle_isle_late.rs` through the
 command line).
 
+**Every tick steps inside a command** (2026-12-21, the audit of every path that steps a tick
+or fires a trigger). In the engine a tick steps through one function,
+`play_cmds::step_one_tick`, and every trigger and script fires through `triggers::happen`,
+which the `var` events of a tick (`run_pending`) and its due scripts (`ticking`) call. Their
+callers are the handlers of `sim.start` and `sim.step` (the frame, and the rollback:
+`rollback::prepare` runs in the handler of `sim.step`, so the ticks it steps again are nested
+by construction) and the late join's replay, nested as above; every host, the window, the
+page, the CLI, the server model and the scenario runner, steps through `sim.step`. From
+outside any command, at the host's level, both refuse before anything runs, with a sentence
+that names the path and the depth: `a tick stepped from outside any command (depth 0): nest
+the call in a command (`Session::nested`), as a step's handler and a late join's replay are`.
+An error, in every build, not an assertion: nothing in the engine panics, and a host that
+steps between its own commands gets a sentence it can act on; a peer whose rollback would
+step from there loses its session as any failed rollback does. The audit found no path wrong
+but the late join's replay: two peers with the input delay 0, one of them rolling back five
+times in a world whose judge sets its clock every sixth tick, end on the hash and the clock of
+one session that stepped the same records (`crates/gamecraft-engine/src/rollback.rs`, tests;
+the guard's tests are in `play_cmds.rs` and `triggers.rs`).
+
 **The commands.** `net.open {relay, name}` and `net.join {url, seat, peers, name}` make a
 relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` and
 `net.peer.*` are refused, since the relay carries the packets and says who joined.

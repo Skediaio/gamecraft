@@ -1030,6 +1030,29 @@ impl Session {
         out
     }
 
+    /// Refuses what would run from outside any command, at the host's level (depth 0); `what`
+    /// names it, a tick stepped or triggers fired. Every tick steps through
+    /// `crate::play_cmds::step_one_tick` and every trigger and script fires through
+    /// `crate::triggers::happen`: inside the handler of `sim.step` or `sim.start` (a rollback
+    /// too, which runs in `sim.step`'s handler), or nested in a command ([`Self::nested`])
+    /// when a host steps between its own commands, as a late join's replay does. From outside,
+    /// a session of peers refuses every world command a tick's script emits
+    /// ([`crate::rollback::gate`]) and the journal keeps those commands as sent from outside,
+    /// without the tick. Refused before anything of the tick runs, in every build: an error
+    /// stops the path where an assertion would panic in one build and be nothing in another
+    /// (2026-12-21, the audit of every path that steps a tick: none was wrong but the late
+    /// join's replay, and this keeps it so).
+    pub(crate) fn require_nested(&self, what: &str) -> Result<(), CommandError> {
+        if self.depth == 0 {
+            return Err(CommandError::Failed(format!(
+                "{what} from outside any command (depth {}): nest the call in a command \
+                 (`Session::nested`), as a step's handler and a late join's replay are",
+                self.depth
+            )));
+        }
+        Ok(())
+    }
+
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.

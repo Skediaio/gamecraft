@@ -47,7 +47,10 @@ milestone below has a *Done when*. The order:
    `net.state`. A window tells the first warning of each session of peers it is in, also
    after one that ended with its warning on (2026-12-21). A late joiner of a round whose
    scripts change the world reaches the opener's hash since 2026-12-21 (the replay steps its
-   ticks nested, as a step's do).
+   ticks nested, as a step's do), and since the same day the engine refuses a tick or a
+   trigger that would run from outside any command, naming the path and the depth: the audit
+   of every path that steps a tick found none wrong but that replay, and the refusal keeps
+   it so (`design/rollback.md`, *Every tick steps inside a command*).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
@@ -216,7 +219,10 @@ first warning of each session of peers it is in, also after one that ended with 
 whose scripts change the world late replays to the opener's hash: the replay steps its ticks
 nested, as a step's do, so the gate of the session does not refuse what a tick's scripts emit
 (`design/rollback.md`, *A late join*; Kindle Isle's late join stood on another hash from the
-first tick its judge was due, `apps/gamecraft/tests/kindle_late.rs`).
+first tick its judge was due, `apps/gamecraft/tests/kindle_late.rs`). The same day's audit of
+every path that steps a tick found no other one outside a command, and both funnels of the
+engine, a tick stepped and triggers fired, refuse to run there with a sentence that names the
+path and the depth (`design/rollback.md`, *Every tick steps inside a command*).
 
 ## M0: Foundation (done 2026-11-18)
 

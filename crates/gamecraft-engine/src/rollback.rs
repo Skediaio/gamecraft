@@ -2277,7 +2277,7 @@ pub(crate) fn prepare(
 /// what comes after a tick in the world.
 fn resimulate(session: &mut Session, from: u64, to: u64) -> Result<(), CommandError> {
     for tick in from..=to {
-        triggers::run_pending(session, tick.saturating_sub(1));
+        triggers::run_pending(session, tick.saturating_sub(1))?;
         session.play_mut().script_operations = None;
         let inputs = session
             .rollback
@@ -2497,7 +2497,8 @@ pub(crate) fn catch_up(
     // ticks while the ticks before them matched).
     session.nested(|session| -> Result<(), String> {
         for tick in 1..=head.tick {
-            triggers::run_pending(session, tick.saturating_sub(1));
+            triggers::run_pending(session, tick.saturating_sub(1))
+                .map_err(|e| format!("the `var` events before tick {tick} did not run: {e}"))?;
             session.play_mut().script_operations = None;
             let records = by_tick.get(&tick).cloned().unwrap_or_default();
             write_inputs(session, &records).map_err(|e| {
@@ -2632,11 +2633,16 @@ mod tests {
     }
 
     fn peers(settings: RollbackSettings) -> Peers {
-        let mut a = Session::new(two_characters());
+        peers_in(two_characters(), settings)
+    }
+
+    /// [`peers`] over `world`.
+    fn peers_in(world: World, settings: RollbackSettings) -> Peers {
+        let mut a = Session::new(world.clone());
         a.run("sim.start", &Value::Null).unwrap();
         a.open_rollback(settings, None).unwrap();
         a.rollback_peer_joined(1, None).unwrap();
-        let mut b = Session::new(two_characters());
+        let mut b = Session::new(world);
         b.run("sim.start", &Value::Null).unwrap();
         b.join_rollback(settings, 1, None).unwrap();
         b.rollback_peer_joined(0, None).unwrap();
@@ -3946,6 +3952,98 @@ mod tests {
         );
         assert_eq!(c.live().unwrap().state_hash(), head.hash);
         assert_eq!(c.rollback().unwrap().tick(), head.tick);
+    }
+
+    /// The example world with a second character and a judge's clock: a script due every
+    /// sixth tick adds 6 to `count` with `var.set`, a command of the game master's, which the
+    /// gate of a session of peers refuses when it reaches the session from outside a command.
+    fn clocked_world() -> World {
+        let mut world = two_characters();
+        world.vars.insert("count".to_owned(), VarValue::Number(0.0));
+        world.scripts.push(Script {
+            id: "clock".to_owned(),
+            when: ScriptWhen::Tick {
+                event: TickEvent::Tick,
+                period_ticks: 6,
+            },
+            source: "emit(\"var.set\", #{name: \"count\", value: variable(\"count\") + 6.0});"
+                .to_owned(),
+        });
+        world.validate().unwrap();
+        world
+    }
+
+    /// The value of the clock's variable in what `session` runs.
+    fn count_of(session: &Session) -> Option<&VarValue> {
+        session.live().unwrap().world().vars.get("count")
+    }
+
+    /// A late record makes a peer step its ticks again, and the scripts of those ticks run as
+    /// they did on the first pass: the rollback is prepared inside the handler of `sim.step`
+    /// (`rollback::prepare`), so its ticks are nested in a command as the frame's own are, and
+    /// the gate of the session does not refuse what they emit (2026-12-21, the audit of every
+    /// path that steps a tick). With the input delay 0, `a` hears of `b` a frame late, steps
+    /// every tick on a prediction and again from a snapshot when the real record comes; five
+    /// of the thirty ticks are the clock's. Both peers end on the hash of one session, the
+    /// clock included.
+    #[test]
+    fn a_rollback_runs_the_scripts_of_its_ticks_again_as_the_first_pass_did() {
+        let mut p = peers_in(clocked_world(), settings(0));
+        for at in 1..=30 {
+            let (a, b) = records(at);
+            frame(&mut p, Some(a), b).unwrap();
+        }
+        assert!(counted(&p.a, "rollbacks") > 0, "`a` rolled back");
+        assert!(
+            counted(&p.a, "resimulated_ticks") >= 5,
+            "`a` stepped ticks with the clock due again: {}",
+            counted(&p.a, "resimulated_ticks")
+        );
+        for (who, s) in [("a", &p.a), ("b", &p.b)] {
+            assert_eq!(
+                count_of(s),
+                Some(&VarValue::Number(30.0)),
+                "the clock of peer {who} counted ticks 6, 12, 18, 24 and 30"
+            );
+            assert!(s.rollback().unwrap().desync().is_none(), "peer {who}");
+        }
+        let mut expected = reference_in(clocked_world(), &script(30, 5), 30, 0);
+        assert_eq!(count_of(&expected), Some(&VarValue::Number(30.0)));
+        let hash = hash_of(&mut expected);
+        assert_eq!(
+            hash_of(&mut p.a),
+            hash,
+            "peer a, which stepped its ticks again"
+        );
+        assert_eq!(hash_of(&mut p.b), hash, "peer b");
+    }
+
+    /// What [`Session::nested`] does, on its own: a command run inside it is a tick's. In a
+    /// session of peers the gate refuses the same command sent from outside, and the journal
+    /// keeps what passes from outside only.
+    #[test]
+    fn nested_in_a_command_a_command_passes_the_gate_of_the_peers_and_is_not_journaled() {
+        let mut a = Session::new(two_characters());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(RollbackSettings::default(), None).unwrap();
+        a.rollback_peer_joined(1, None).unwrap();
+        let set = json!({"name": "count", "value": 1});
+        let refused = a.run("var.set", &set).unwrap_err().to_string();
+        assert!(refused.contains("session of peers"), "{refused}");
+        let entries = |s: &Session| s.journal().map_or(0, |journal| journal.entries.len());
+        let before = entries(&a);
+        a.nested(|s| s.run("var.set", &set)).unwrap();
+        assert_eq!(
+            a.live().unwrap().world().vars.get("count"),
+            Some(&VarValue::Number(1.0)),
+            "nested, the command ran"
+        );
+        assert_eq!(entries(&a), before, "a nested command is not journaled");
+        // From outside, once the session of peers ended, the same command is kept: it is the
+        // host's.
+        assert!(a.leave_rollback());
+        a.run("var.set", &set).unwrap();
+        assert_eq!(entries(&a), before + 1, "the host's command is journaled");
     }
 
     /// A peer that joins late over a link of three frames, while the others are some ticks

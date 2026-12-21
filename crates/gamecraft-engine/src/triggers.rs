@@ -27,6 +27,7 @@
 //! is that entity's id, and the `text` of a `message.show` that is exactly `$report`, in a
 //! trigger on a `report` event, is the report's words by key ([`crate::report_cmds`]).
 
+use crate::error::CommandError;
 use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
@@ -551,32 +552,43 @@ pub(crate) fn take_report(session: &mut Session) -> Report {
 }
 
 /// Runs the `var` events of variables changed by commands since the last step, at `tick`.
-pub(crate) fn run_pending(session: &mut Session, tick: u64) {
+/// From outside any command they are refused, as [`happen`] is.
+pub(crate) fn run_pending(session: &mut Session, tick: u64) -> Result<(), CommandError> {
     let names = std::mem::take(&mut session.play_mut().pending_vars);
     let mut seen = BTreeSet::new();
     for name in names {
         if seen.insert(name.clone()) {
-            happen(session, tick, Happening::Var(name));
+            happen(session, tick, Happening::Var(name))?;
         }
     }
+    Ok(())
 }
 
-/// Records `happening` in the answer and runs the triggers that wait for it.
-pub(crate) fn happen(session: &mut Session, tick: u64, happening: Happening) {
+/// Records `happening` in the answer and runs the triggers that wait for it. Every trigger and
+/// every script of the engine fires through here: from outside any command, at the host's
+/// level, it is refused before anything runs ([`Session::require_nested`]).
+pub(crate) fn happen(
+    session: &mut Session,
+    tick: u64,
+    happening: Happening,
+) -> Result<(), CommandError> {
+    session.require_nested("triggers fired")?;
     let mut chain = Vec::new();
     run_triggers(session, tick, &happening, 0, &mut chain);
+    Ok(())
 }
 
 /// Fires one tick event when there are scripts due after this tick.
-pub(crate) fn ticking(session: &mut Session, tick: u64) {
+pub(crate) fn ticking(session: &mut Session, tick: u64) -> Result<(), CommandError> {
     if session.live().is_some_and(|sim| {
         sim.world()
             .scripts
             .iter()
             .any(|script| script_due(&script.when, &Happening::Tick, tick))
     }) {
-        happen(session, tick, Happening::Tick);
+        happen(session, tick, Happening::Tick)?;
     }
+    Ok(())
 }
 
 fn script_due(when: &ScriptWhen, event: &Happening, tick: u64) -> bool {
@@ -1484,4 +1496,51 @@ fn run_steps(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that plays the example world.
+    fn playing() -> Session {
+        let mut session = Session::new(crate::example_world());
+        session.run("sim.start", &Value::Null).unwrap();
+        session
+    }
+
+    /// Triggers fire inside a command (2026-12-21, the audit of every path that steps a tick):
+    /// from outside one they are refused before anything fires, with a sentence that names the
+    /// path and the depth. Fired from there, a session of peers would refuse what they run and
+    /// the journal would keep it as sent from outside. An error in every build, not an
+    /// assertion: nothing in the engine panics (`AGENTS.md`).
+    #[test]
+    fn triggers_that_fire_outside_a_command_are_refused() {
+        let mut session = playing();
+        let before = session.play().fired_counts.clone();
+        let recent = session.play().recent.clone();
+        let err = happen(&mut session, 0, Happening::Start)
+            .expect_err("triggers do not fire from outside any command");
+        assert_eq!(
+            err.to_string(),
+            "triggers fired from outside any command (depth 0): nest the call in a command \
+             (`Session::nested`), as a step's handler and a late join's replay are"
+        );
+        assert_eq!(session.play().fired_counts, before, "nothing fired");
+        assert_eq!(session.play().recent, recent, "no event was recorded");
+    }
+
+    /// Nested in a command ([`Session::nested`]) they fire as they do in a tick: the example's
+    /// `oak-found` marks its objective done.
+    #[test]
+    fn triggers_nested_in_a_command_fire_as_in_a_tick() {
+        let mut session = playing();
+        session.nested(|session| {
+            session
+                .run("var.set", &json!({"name": "score", "value": 3}))
+                .unwrap();
+            happen(session, 0, Happening::Var("score".to_owned())).unwrap();
+        });
+        assert_eq!(session.play().fired_counts.get("oak-found"), Some(&1));
+    }
 }
