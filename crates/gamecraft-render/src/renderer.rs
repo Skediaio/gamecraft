@@ -4361,9 +4361,13 @@ impl WorldRenderer {
         ) {
             after.remember(before);
         }
-        // Where the camera looks is the camera's, not the settings'.
+        // Where the camera looks is the camera's, not the settings', and where the lowest
+        // ground lies is the scene's.
         if let Some(look) = self.streaming.as_ref().and_then(Streamer::looking) {
             let _ = streamer.look(Some(look));
+        }
+        if streamer.ground(self.lowest_ground()).is_err() {
+            let _ = streamer.ground(None);
         }
         if let Some(point) = point {
             streamer.update(point, None);
@@ -4439,6 +4443,15 @@ impl WorldRenderer {
             .map_or(bytes, |apron| bytes.saturating_add(apron.bytes))
     }
 
+    /// The height of the lowest ground of the last build, metres: the bottom of the scene's
+    /// box, which holds the terrain's lowest sample and every entity's base; `None` before
+    /// any. What the streamer takes the footprint of a camera that looks steeply down against
+    /// ([`Streamer::ground`]).
+    fn lowest_ground(&self) -> Option<f64> {
+        self.scene
+            .and_then(|(lo, _)| lo.y.is_finite().then_some(lo.y))
+    }
+
     /// Whether the scene is not the resident cells' as the streamer has them now: streaming
     /// is on and no view was made for its cells and the followed and the hidden character
     /// ([`Self::stream_view`]).
@@ -4469,10 +4482,17 @@ impl WorldRenderer {
         settled: bool,
         field: Option<&HeightField>,
     ) -> bool {
+        // The lowest ground of the last build, for the footprint of a camera that looks
+        // steeply down ([`Self::lowest_ground`]).
+        let ground = self.lowest_ground();
         if let Some(streamer) = self.streaming.as_mut() {
             // A look that is not whole is no look: the round alone.
             if streamer.look(look).is_err() {
                 let _ = streamer.look(None);
+            }
+            // The ground is finite whenever there is a scene; without one nothing is said.
+            if streamer.ground(ground).is_err() {
+                let _ = streamer.ground(None);
             }
             if settled {
                 if streamer.update(eye, None) {
