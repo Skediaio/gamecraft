@@ -17,11 +17,10 @@ use crate::error::Ctx;
 use crate::limits::{
     MAX_MATERIAL_NAME_CHARS, SOFT_COHESION_MAX_PA, SOFT_FRICTION_ANGLE_MAX_DEG, SOFT_K_C_MIN_PA,
     SOFT_K_PHI_MIN_PA, SOFT_MODULUS_MAX_PA, SOFT_RECOVERY_MAX_MPS, SOFT_SINKAGE_EXPONENT_MAX,
-    SOFT_SINKAGE_EXPONENT_MIN, SOFT_SLIP_SINKAGE_MAX_M, SURFACE_FRICTION_MAX,
+    SOFT_SINKAGE_EXPONENT_MIN, SOFT_SLIP_SINKAGE_MAX_M, SOFT_SOFTENING_MAX, SURFACE_FRICTION_MAX,
     SURFACE_MANNING_MAX_N, SURFACE_MANNING_MIN_N, SURFACE_ROLLING_RESISTANCE_MAX,
     SURFACE_SOAK_MAX_MPS,
 };
-use crate::runoff::SOIL_SOFTENING;
 use crate::{World, WorldError, material::is_material_name};
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +138,17 @@ pub struct SoftGround {
         skip_serializing_if = "is_default_recovery"
     )]
     pub recovery_mps: f64,
+    /// How much of its strength the ground loses when a cell of the runoff layer soaks it
+    /// (`docs/design/run-water.md`, *Grip and footing*): `k_c`, `k_phi` and the cohesion
+    /// times `1 - softening * wetness`, so `softening` is the share lost soaked. 0 to
+    /// [`SOFT_SOFTENING_MAX`]. Sand 0.1 (its strength is its friction, which water barely
+    /// touches); a ploughed field 0.4; mud and deep mud 0.5; a snow road 0.6 (wet snow is on
+    /// its way to slush). Default 0.5. Not written when left out.
+    #[serde(
+        default = "default_softening",
+        skip_serializing_if = "is_default_softening"
+    )]
+    pub softening: f64,
 }
 
 const DEFAULT_N: f64 = 0.7;
@@ -148,6 +158,11 @@ const DEFAULT_COHESION_PA: f64 = 1.72e3;
 const DEFAULT_FRICTION_ANGLE_DEG: f64 = 29.0;
 const DEFAULT_SLIP_SINKAGE_M: f64 = 0.03;
 const DEFAULT_RECOVERY_MPS: f64 = 0.0005;
+
+/// How much of its strength soft ground loses when soaked where neither it nor the engine's
+/// row says ([`SoftGround::softening`]): the engine's damp loam's, half, as every ground lost
+/// before the ground said so itself (2026-12-21).
+pub const DEFAULT_SOFTENING: f64 = 0.5;
 
 fn default_n() -> f64 {
     DEFAULT_N
@@ -170,6 +185,9 @@ fn default_slip_sinkage() -> f64 {
 fn default_recovery() -> f64 {
     DEFAULT_RECOVERY_MPS
 }
+fn default_softening() -> f64 {
+    DEFAULT_SOFTENING
+}
 fn is_default_n(v: &f64) -> bool {
     *v == DEFAULT_N
 }
@@ -191,6 +209,9 @@ fn is_default_slip_sinkage(v: &f64) -> bool {
 fn is_default_recovery(v: &f64) -> bool {
     *v == DEFAULT_RECOVERY_MPS
 }
+fn is_default_softening(v: &f64) -> bool {
+    *v == DEFAULT_SOFTENING
+}
 
 impl SoftGround {
     /// The engine's `mud`, which every field left out takes: a damp loam (Wong's sandy loam
@@ -206,9 +227,11 @@ impl SoftGround {
         friction_angle_deg: DEFAULT_FRICTION_ANGLE_DEG,
         slip_sinkage_m: DEFAULT_SLIP_SINKAGE_M,
         recovery_mps: DEFAULT_RECOVERY_MPS,
+        softening: DEFAULT_SOFTENING,
     };
 
-    /// Dry sand (Wong's row): near 1 in `n`, a high angle of shear, little cohesion.
+    /// Dry sand (Wong's row): near 1 in `n`, a high angle of shear, little cohesion. It
+    /// drains: soaked, it keeps nine tenths of its strength.
     pub const SAND: SoftGround = SoftGround {
         n: 1.1,
         k_c_pa: 0.99e3,
@@ -217,6 +240,7 @@ impl SoftGround {
         friction_angle_deg: 28.0,
         slip_sinkage_m: DEFAULT_SLIP_SINKAGE_M,
         recovery_mps: DEFAULT_RECOVERY_MPS,
+        softening: 0.1,
     };
 
     /// A saturated loam a car sinks into to its axles (Wong's sandy loam at 22 % moisture).
@@ -228,10 +252,11 @@ impl SoftGround {
         friction_angle_deg: 38.0,
         slip_sinkage_m: DEFAULT_SLIP_SINKAGE_M,
         recovery_mps: DEFAULT_RECOVERY_MPS,
+        softening: DEFAULT_SOFTENING,
     };
 
     /// A firm loam, tilled (Wong's sandy loam at 23 % moisture): a rut of 1.5 cm, and the
-    /// ground on which a lower tyre pressure shows most.
+    /// ground on which a lower tyre pressure shows most. Soaked, it keeps three fifths.
     pub const PLOUGHED_FIELD: SoftGround = SoftGround {
         n: 0.4,
         k_c_pa: 11.42e3,
@@ -240,12 +265,14 @@ impl SoftGround {
         friction_angle_deg: 35.0,
         slip_sinkage_m: DEFAULT_SLIP_SINKAGE_M,
         recovery_mps: DEFAULT_RECOVERY_MPS,
+        softening: 0.4,
     };
 
     /// A snow road: snow packed by traffic, in which a car tyre sinks a couple of
     /// centimetres. No row of the literature's table fits: in natural snow cover this tyre
     /// sinks 40 cm. The exponent and the cohesion are the table's first snow row; the
     /// frictional modulus is an estimate for 2.3 cm at 220 kPa under the default car's wheel.
+    /// Water standing on it means it is melting: soaked, it keeps two fifths.
     pub const SNOW: SoftGround = SoftGround {
         n: 1.6,
         k_c_pa: 4.37e3,
@@ -254,6 +281,7 @@ impl SoftGround {
         friction_angle_deg: 19.7,
         slip_sinkage_m: DEFAULT_SLIP_SINKAGE_M,
         recovery_mps: 0.001,
+        softening: 0.6,
     };
 
     /// `k_c / b + k_phi`, the modulus a tyre of width `b` sinks by, pascals per metre to the
@@ -320,22 +348,36 @@ impl SoftGround {
             SOFT_RECOVERY_MAX_MPS,
             "",
         )?;
+        ctx.range(
+            format!("{at}.softening"),
+            self.softening,
+            0.0,
+            SOFT_SOFTENING_MAX,
+            "",
+        )?;
         Ok(())
     }
 
     /// The same ground wetted to `wetness` (0 to 1) by a cell of the runoff layer
     /// (`docs/design/run-water.md`, *Grip and footing*): its two moduli and its cohesion times
-    /// `1 - SOIL_SOFTENING * wetness`, half as strong soaked, as wet soil is. The sinkage
-    /// exponent, the angle of internal friction, the slip sinkage and the recovery are the
-    /// same: a wet clay lets a wheel in deeper and holds it less. A wetness that is not
-    /// finite or is negative weakens nothing; one past 1 soaks it.
+    /// `1 - softening * wetness`, as wet soil is, by the ground's own
+    /// [`softening`](Self::softening): sand keeps nine tenths soaked, mud half, a snow road two
+    /// fifths. The sinkage exponent, the angle of internal friction, the slip sinkage, the
+    /// recovery and the softening are the same: a wet clay lets a wheel in deeper and holds
+    /// it less. A wetness that is not finite or is negative weakens nothing; one past 1 soaks
+    /// it. A softening that is not finite weakens nothing either.
     pub fn softened(self, wetness: f64) -> SoftGround {
         let wetness = if wetness.is_finite() {
             wetness.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let share = 1.0 - SOIL_SOFTENING * wetness;
+        let softening = if self.softening.is_finite() {
+            self.softening.clamp(0.0, SOFT_SOFTENING_MAX)
+        } else {
+            0.0
+        };
+        let share = 1.0 - softening * wetness;
         SoftGround {
             n: self.n,
             k_c_pa: self.k_c_pa * share,
@@ -344,6 +386,7 @@ impl SoftGround {
             friction_angle_deg: self.friction_angle_deg,
             slip_sinkage_m: self.slip_sinkage_m,
             recovery_mps: self.recovery_mps,
+            softening: self.softening,
         }
     }
 }

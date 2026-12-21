@@ -298,3 +298,74 @@ fn runoff_set_changes_the_numbers_and_null_takes_the_defaults_back() {
     assert!((state["runoff"]["on_grid_m3"].as_f64().unwrap() - 4.0).abs() < 1e-9);
     assert!(s.document().runoff.is_none(), "the document is untouched");
 }
+
+#[test]
+fn a_surface_s_soft_block_says_how_much_its_ground_gives_way_when_soaked() {
+    let mut s = example();
+    // A pack's soft gravel that drains: soaked, it keeps nine tenths of its strength. The rest
+    // of the block is the engine's damp loam's.
+    let r = run(
+        &mut s,
+        "surface.set",
+        json!({"material": "gravel", "friction": 0.6, "rolling_resistance": 0.025,
+               "soft": {"softening": 0.1}}),
+    );
+    assert_eq!(r["surface"]["soft"]["softening"], json!(0.1));
+    let gravel = s.document().surface(Some("gravel")).soft.unwrap();
+    assert_eq!(gravel.softening, 0.1);
+    assert_eq!(
+        (gravel.n, gravel.k_phi_pa),
+        (
+            gamecraft_world::SoftGround::MUD.n,
+            gamecraft_world::SoftGround::MUD.k_phi_pa
+        )
+    );
+    let listed = run(&mut s, "material.list", json!({}));
+    assert_eq!(
+        listed["surfaces"]["gravel"]["soft"],
+        json!({"softening": 0.1})
+    );
+    // Left out: half, the engine's damp loam's; written nowhere.
+    run(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {}}),
+    );
+    assert_eq!(
+        s.document().surface(Some("clay")).soft.unwrap().softening,
+        0.5
+    );
+    let listed = run(&mut s, "material.list", json!({}));
+    assert_eq!(listed["surfaces"]["clay"]["soft"], json!({}));
+    // Out of range, or not a number: refused, naming the field, and the world is as it was.
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": 1.5}}),
+        &["soft.softening", "1.5"],
+    );
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": -0.1}}),
+        &["soft.softening", "-0.1"],
+    );
+    refuse(
+        &mut s,
+        "surface.set",
+        json!({"material": "clay", "friction": 0.5, "soft": {"softening": "a tenth"}}),
+        &["`soft`", "softening"],
+    );
+    assert_eq!(
+        s.document().surface(Some("clay")).soft.unwrap().softening,
+        0.5
+    );
+    // The document keeps it only where said, and undo takes the two entries back.
+    let document: Value = serde_json::from_str(&s.document().to_json().unwrap()).unwrap();
+    assert_eq!(
+        document["surfaces"]["gravel"]["soft"],
+        json!({"softening": 0.1})
+    );
+    assert_eq!(document["surfaces"]["clay"]["soft"], json!({}));
+    assert_eq!(undo_depth(&s), 2);
+}

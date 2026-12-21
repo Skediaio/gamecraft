@@ -363,7 +363,7 @@ pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use stock::{Landed, STOCK_COPY_MAX_ENTITIES, Taken};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
-pub use surface::{RAIN_GRIP_LOSS, SoftGround, Surface};
+pub use surface::{DEFAULT_SOFTENING, RAIN_GRIP_LOSS, SoftGround, Surface};
 pub use sway::Sway;
 pub use swim::{SWIM_BREATH_DEFAULT_S, SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use task::{Task, Worker};

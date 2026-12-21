@@ -43,7 +43,7 @@ fn inspect_spec() -> CommandSpec {
          world's table, when it has one, every field, the wear only for a material that \
          declares it; \
          design/ballistics.md), surfaces?: {name: {friction, rolling_resistance?, soft?: {n, \
-         k_c_pa, k_phi_pa, cohesion_pa, friction_angle_deg, slip_sinkage_m, recovery_mps}}} \
+         k_c_pa, k_phi_pa, cohesion_pa, friction_angle_deg, slip_sinkage_m, recovery_mps, softening}}} \
          (the world's own, when it defines any: what a tyre finds on a surface of that material, \
          and the ground a wheel sinks into where it is soft; the engine's named ones, asphalt \
          to snow, are not listed; design/vehicle-dynamics.md), deformation?: {cells, \

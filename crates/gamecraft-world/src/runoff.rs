@@ -373,9 +373,6 @@ pub const STANDING_GRIP_DEPTH_M: f64 = 0.02;
 pub const STANDING_ROLLING: f64 = 0.02;
 /// The depth of standing water that adds [`STANDING_ROLLING`] to the rolling resistance, metres.
 pub const STANDING_ROLLING_DEPTH_M: f64 = 0.1;
-/// How much of its strength soft ground loses when soaked: `k_c`, `k_phi` and the cohesion of
-/// the ground times `1 - SOIL_SOFTENING * wetness`.
-pub const SOIL_SOFTENING: f64 = 0.5;
 /// Chézy's coefficient, in metres to the half power per second, of a sheet
 /// [`MANNING_REFERENCE_M`] deep of Manning's `n` 1: `C = h^(1/6) / n` there. The flow uses it in
 /// place of Manning's own `h^(5/3)`, which needs a power whose last bits differ by platform
