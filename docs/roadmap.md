@@ -2972,7 +2972,15 @@ Later examples, each for what the first five do not test (the order follows the 
        holds what a bucket dumps over it and tips it out through its tail past its angle, and
        weighs it, so a laden truck sits lower and accelerates less; the `dump-body` scene loads
        a truck with two bucketfuls, drives it 20 m off and tips a heap, hashed alike natively
-       and as wasm.
+       and as wasm. **Coarse cells 2026-12-21** (`design/soil.md`, *Tools*, *Coarse cells, and
+       the bodies round a tool*): on Spoilbank's 2 m cells a digging excavator is no longer
+       thrown: a tool narrower than a cell takes a share of a sample, a tick takes at most a
+       bucket's fill rate and a tenth of it as a ridge (a full bucket that cannot carry its
+       ridge is held), ridges, dumps and the slump pass keep off the bodies that stand on
+       their own, and the capacity's moment arm has a floor of 0.2 m; the `dig-coarse`
+       scene digs and loads a bucket with nothing parked moving and the volume kept every
+       tick. Not yet: its five buckets (the second tips the scene's light machine under a
+       full bucket at reach: the actuators' and the machine's).
     3. ~~**Water that runs** (M3): water that flows downhill over the terrain into puddles and
        ponds and wets the ground, which changes grip (the surfaces table) and how soil
        behaves.~~ Done 2026-12-20 (`design/run-water.md`): a layer of storage cells over the
