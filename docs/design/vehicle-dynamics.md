@@ -114,7 +114,14 @@ our own measurements, never from another engine's code, files or numbers.
   after the library steps the body: the hit is a plane for the whole tick. Without tyre fields a
   wheel is a ray of its rest length and its radius, as before, and its sag is read from the
   ground each tick; with them it is a cylinder of the tyre's width, and its contact is the
-  cast's normal and witness point.
+  cast's normal and witness point, except for a tyre that already rests on the ground: its
+  tread then meets several triangles of it at once, and its cast answers with the normal of an
+  edge between two, so the wheel reads the face under its centre instead, by a ray down the
+  strut (2026-12-21). Until then a tyre squashed by a third of its radius read flat ground
+  tilted by up to 16 degrees, lost and regained its load at every seam of the ground, and a
+  laden dumper stopped on a loose ramp it has the pull to climb. The cast's normal stands
+  where the two lie more than 30 degrees apart (an edge or a wall the centre is not over) and
+  where they lie within half a degree: the cast read that face, and keeps it to the bit.
 - **Today's fields, mapped.** A spring left out is `stiffness x` the body's mass (today's 30 per
   kilogram: 36 000 N/m for 1200 kg), a damper left out is `damping x` the body's mass each way
   (today's 5: 6000 N·s/m), the travel is the rest length, the bump stop 5 cm, a wheel 35 kg, a
