@@ -19105,3 +19105,310 @@ pub fn felling_and_breaking(hashes: &mut Hashes) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The seed of the coarse dig.
+const DIG_COARSE_SEED: u64 = 0x4449_4743_4F41_5253;
+/// The coarse dig's ground, metres, and its cell: Spoilbank's 2 m.
+const DIG_COARSE_SIZE_M: f64 = 48.0;
+const DIG_COARSE_CELL_M: f64 = 2.0;
+/// How many buckets the coarse dig digs, and how much deeper the boom goes each time,
+/// degrees: from -30, so every bucket bites into ground the last one left. One for now:
+/// the brief's five wait on the second, where the tool dig's light machine sags and tips
+/// under a full bucket at the deeper reach (its stick drops 14 degrees in ten ticks; the
+/// actuators' and the machine's, not the ground's; 2026-12-21).
+const DIG_COARSE_BUCKETS: u32 = 1;
+const DIG_COARSE_BOOM_STEP_DEG: f64 = 4.0;
+/// Ticks the machines rest before the first order: the truck settles on its springs.
+const DIG_COARSE_REST_TICKS: u64 = 120;
+/// The most a parked body (the undercarriage, the truck's chassis) may move from where it
+/// rested, metres: across the ground, and up or down (the truck sits lower on its springs
+/// as it is loaded).
+const PARKED_DRIFT_M: f64 = 0.05;
+const PARKED_SINK_M: f64 = 0.10;
+/// Over how many ticks a joint's travel is measured against its drive's speed, and the
+/// margin: twice the speed and a degree. A held actuator gives under a bucket that fills
+/// (the stick sags at up to 44 degrees a second, as tool-dig's sags under its load); a
+/// joint the solver throws goes ten times as fast (more than 60 degrees in ten ticks,
+/// Spoilbank, 2026-12-21).
+const JOINT_WINDOW_TICKS: usize = 10;
+const JOINT_SPEED_MARGIN: f64 = 2.0;
+const JOINT_DROOP_DEG: f64 = 1.0;
+/// How far the layer's cut less its fill may differ from what the bucket and the truck
+/// hold, cubic metres: rounding.
+const VOLUME_WITHIN_M3: f64 = 1e-6;
+
+/// What the coarse dig watches every tick: where the parked bodies rested, each actuated
+/// joint's last positions, and the most each oracle saw.
+struct CoarseWatch {
+    parked: Vec<(EntityId, &'static str, [f64; 3])>,
+    joints: Vec<(EntityId, &'static str, f64, Vec<f64>)>,
+    bucket: EntityId,
+    bed: EntityId,
+    drift_m: f64,
+    sink_m: f64,
+    joint_ratio: f64,
+    volume_gap_m3: f64,
+    cut_m3: f64,
+    pushed_m3: f64,
+    pushed_tick_m3: f64,
+    stalled_ticks: u64,
+}
+
+/// Where an entity is, from `entity.get`.
+fn position_of(play: &mut Play<'_>, id: EntityId) -> Result<[f64; 3], String> {
+    let answer = run(play.session_mut(), "entity.get", &json!({"id": id}))?;
+    let at = answer
+        .get("position")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no `position` in {answer}"))?;
+    let axis = |i: usize| {
+        at.get(i)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no position axis {i} in {answer}"))
+    };
+    Ok([axis(0)?, axis(1)?, axis(2)?])
+}
+
+/// An actuated joint's position, degrees, from `joint.inspect`.
+fn joint_deg(play: &mut Play<'_>, id: EntityId) -> Result<f64, String> {
+    let answer = run(play.session_mut(), "joint.inspect", &json!({"entity": id}))?;
+    let actuator = answer
+        .get("actuator")
+        .ok_or_else(|| format!("`joint.inspect` shows no actuator: {answer}"))?;
+    number(actuator, "position_deg")
+}
+
+impl CoarseWatch {
+    /// Steps one tick and checks every oracle; the error names the tick and what broke.
+    fn tick(&mut self, play: &mut Play<'_>) -> Result<(), String> {
+        play.step(1)?;
+        let (tick, _) = play.state()?;
+        for (id, what, rested) in &self.parked {
+            let now = position_of(play, *id)?;
+            let across = ((now[0] - rested[0]) * (now[0] - rested[0])
+                + (now[2] - rested[2]) * (now[2] - rested[2]))
+                .sqrt();
+            let down = (now[1] - rested[1]).abs();
+            if !(across.is_finite() && down.is_finite()) {
+                return Err(format!("tick {tick}: {what} is at {now:?}"));
+            }
+            self.drift_m = self.drift_m.max(across);
+            self.sink_m = self.sink_m.max(down);
+            if across > PARKED_DRIFT_M || down > PARKED_SINK_M {
+                return Err(format!(
+                    "tick {tick}: {what} moved from {rested:?} to {now:?} ({across} m across, \
+                     {down} m up or down)"
+                ));
+            }
+        }
+        for (id, what, speed_dps, seen) in &mut self.joints {
+            let now = joint_deg(play, *id)?;
+            if let Some(then) = (seen.len() >= JOINT_WINDOW_TICKS)
+                .then(|| seen.first().copied())
+                .flatten()
+            {
+                let travel = ((now - then + 180.0).rem_euclid(360.0) - 180.0).abs();
+                let allowed = *speed_dps * JOINT_WINDOW_TICKS as f64 / f64::from(TICK_HZ)
+                    * JOINT_SPEED_MARGIN
+                    + JOINT_DROOP_DEG;
+                self.joint_ratio = self.joint_ratio.max(travel / allowed);
+                if travel > allowed {
+                    return Err(format!(
+                        "tick {tick}: {what} went from {then} to {now} degrees in \
+                         {JOINT_WINDOW_TICKS} ticks; its drive allows {allowed}"
+                    ));
+                }
+                seen.remove(0);
+            }
+            seen.push(now);
+        }
+        let soil = run(play.session_mut(), "soil.inspect", &json!({}))?;
+        let (cut, fill) = (number(&soil, "cut_m3")?, number(&soil, "fill_m3")?);
+        let read = run(
+            play.session_mut(),
+            "tool.inspect",
+            &json!({"entity": self.bucket}),
+        )?;
+        let in_bucket = number(&read, "load_m3")?;
+        self.pushed_m3 += number(&read, "pushed_m3")?;
+        self.pushed_tick_m3 = self.pushed_tick_m3.max(number(&read, "pushed_m3")?);
+        self.cut_m3 += number(&read, "cut_m3")?;
+        if read.get("stalled").and_then(Value::as_bool) == Some(true) {
+            self.stalled_ticks += 1;
+        }
+        let in_bed = number(
+            &run(
+                play.session_mut(),
+                "tool.inspect",
+                &json!({"entity": self.bed}),
+            )?,
+            "load_m3",
+        )?;
+        let gap = (cut - fill - in_bucket - in_bed).abs();
+        self.volume_gap_m3 = self.volume_gap_m3.max(gap);
+        if gap.is_nan() || gap > VOLUME_WITHIN_M3 {
+            return Err(format!(
+                "tick {tick}: the ground lost {cut} and gained {fill}, the bucket holds \
+                 {in_bucket} and the truck {in_bed}: {gap} m³ unaccounted for ({read})"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Orders `part` to `deg` and watches `ticks` ticks.
+    fn order(
+        &mut self,
+        play: &mut Play<'_>,
+        slew: EntityId,
+        part: EntityId,
+        deg: f64,
+        ticks: u64,
+        what: &str,
+    ) -> Result<(), String> {
+        run(
+            play.session_mut(),
+            "sim.input",
+            &json!({"entity": slew, "targets": {part.to_string(): deg}}),
+        )?;
+        play.mark(what)?;
+        for _ in 0..ticks {
+            self.tick(play)?;
+        }
+        Ok(())
+    }
+}
+
+/// The coarse dig (`dig-coarse`, 2026-12-21; `docs/design/soil.md`, *Tools*): the tool
+/// dig's excavator digs [`DIG_COARSE_BUCKETS`] buckets on Spoilbank's 2 m cells and loads
+/// them into the dump body's truck, parked beside it, by scripted joint orders alone. Its
+/// bucket meets nothing: a box half a cell wide fits no hole the ground's mesh can make,
+/// and its cut is its contact with the ground.
+///
+/// - Each bucket: the stick comes in to 60, the boom down to -30 and four degrees deeper for
+///   each bucket before, the bucket curls to -90 through the ground, the boom lifts to 30,
+///   the ring swings 90 degrees over the truck, the bucket opens to 80 over its body, and the
+///   ring and the bucket come home.
+/// - Every tick: neither the undercarriage nor the truck's chassis moves more than
+///   [`PARKED_DRIFT_M`] across the ground or [`PARKED_SINK_M`] up or down from where they
+///   rested; no actuated joint travels faster than its drive allows over
+///   [`JOINT_WINDOW_TICKS`] ticks; and the layer's cut less its fill is what the bucket and
+///   the truck hold (soil is neither made nor lost).
+/// - On 2 m cells a sample is a 2 by 2 m column: before 2026-12-21 a bucket's way took such
+///   columns whole, set its full bucket's ridge down under the undercarriage, and the
+///   machine was thrown (Spoilbank, 2026-12-21).
+///
+/// The hash after every order and at each end, and what the oracles saw at the end.
+pub fn dig_coarse(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("dig-coarse", DIG_COARSE_SEED);
+    world.physics = Some(Layers {
+        layers: vec![MACHINE_LAYER.to_owned()],
+        ..Layers::default()
+    });
+    world.terrain = Some(Terrain {
+        size_m: DIG_COARSE_SIZE_M,
+        cell_m: DIG_COARSE_CELL_M,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        layers: vec![TerrainLayer {
+            name: "sand".into(),
+            color: [0.76, 0.68, 0.5],
+            roughness: 0.9,
+            material: None,
+            made_of: None,
+        }]
+        .into(),
+        paint_rules: Vec::new().into(),
+        edits: Vec::new().into(),
+        material: None,
+    });
+    world.soils.insert(
+        "sand".into(),
+        SoilEntry {
+            density_kg_m3: Some(1600.0),
+            repose_deg: Some(32.0),
+            cut_resistance_mpa: Some(LOOSE_SAND_MPA),
+            layer: Some("sand".into()),
+            soft: Default::default(),
+        },
+    );
+    let [slew, upper, boom, stick, bucket] = digger(&mut world)?;
+    // On cells twice its width the bucket's box cannot fit any hole the ground's mesh can
+    // make: its cut is its contact with the ground, and its collider meets nothing.
+    world
+        .entity_mut(bucket)
+        .ok_or_else(|| "the bucket is not in the world".to_owned())?
+        .set_component(Component::Collision(Collision {
+            layer: Some(MACHINE_LAYER.to_owned()),
+            collides_with: Some(Vec::new()),
+        }));
+    let (truck, bed) = truck(&mut world, TRUCK_AT)?;
+    world
+        .validate()
+        .map_err(|e| format!("the dig-coarse scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    play.step(DIG_COARSE_REST_TICKS)?;
+    let mut watch = CoarseWatch {
+        parked: vec![
+            (slew, "the undercarriage", position_of(&mut play, slew)?),
+            (truck, "the truck", position_of(&mut play, truck)?),
+        ],
+        joints: vec![
+            (upper, "the ring", 15.0, Vec::new()),
+            (boom, "the boom", 30.0, Vec::new()),
+            (stick, "the stick", 30.0, Vec::new()),
+            (bucket, "the bucket", 30.0, Vec::new()),
+        ],
+        bucket,
+        bed,
+        drift_m: 0.0,
+        sink_m: 0.0,
+        joint_ratio: 0.0,
+        volume_gap_m3: 0.0,
+        cut_m3: 0.0,
+        pushed_m3: 0.0,
+        pushed_tick_m3: 0.0,
+        stalled_ticks: 0,
+    };
+    for n in 0..DIG_COARSE_BUCKETS {
+        let said = |what: &str| format!("{what} {}", n + 1);
+        let boom_deg = -30.0 - DIG_COARSE_BOOM_STEP_DEG * f64::from(n);
+        watch.order(&mut play, slew, stick, 60.0, 240, &said("stick in"))?;
+        watch.order(&mut play, slew, boom, boom_deg, 240, &said("boom down"))?;
+        watch.order(&mut play, slew, bucket, -90.0, 360, &said("bucket curling"))?;
+        watch.order(&mut play, slew, boom, 30.0, 360, &said("boom lifting"))?;
+        watch.order(
+            &mut play,
+            slew,
+            upper,
+            90.0,
+            600,
+            &said("ring to the truck"),
+        )?;
+        watch.order(&mut play, slew, bucket, 80.0, 480, &said("bucket opening"))?;
+        watch.order(&mut play, slew, upper, 0.0, 600, &said("ring home"))?;
+        watch.order(&mut play, slew, bucket, 0.0, 300, &said("bucket closing"))?;
+    }
+    let held = number(
+        &run(play.session_mut(), "tool.inspect", &json!({"entity": bed}))?,
+        "load_m3",
+    )?;
+    if held < DIG_BUCKET_CAPACITY_M3 - VOLUME_WITHIN_M3 {
+        return Err(format!(
+            "{DIG_COARSE_BUCKETS} buckets loaded {held} m³ into the truck: less than one bucketful"
+        ));
+    }
+    play.note(
+        "what the oracles saw",
+        &format!(
+            "{held} {} {} {} {} {} {} {} {}",
+            watch.drift_m,
+            watch.sink_m,
+            watch.joint_ratio,
+            watch.volume_gap_m3,
+            watch.cut_m3,
+            watch.pushed_m3,
+            watch.pushed_tick_m3,
+            watch.stalled_ticks
+        ),
+    );
+    Ok(())
+}

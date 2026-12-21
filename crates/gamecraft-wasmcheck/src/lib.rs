@@ -672,6 +672,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "dump-body",
         run: scenarios::dump_body,
     },
+    Scenario {
+        name: "dig-coarse",
+        run: scenarios::dig_coarse,
+    },
 ];
 
 /// Plays one scenario.
