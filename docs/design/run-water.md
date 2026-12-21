@@ -5,10 +5,10 @@ downhill over the height field, gathers in puddles and ponds, soaks into the gro
 and wets the ground, which changes what a tyre finds there (`surfaces`) and how soft ground
 gives way, and it follows the ground a dig moves (*The ground moves*). Status: built
 2026-12-20 (roadmap item 12, Spoilbank, step 3); the moved ground read again in place since
-2026-12-21. Decisions in
+2026-12-21; the flow over every face, both ways, since 2026-12-21. Decisions in
 `decisions.md` (*Water that runs is a layer of cells over the height field, stepped as storage
 cells*, *Rain ponds where the ground cannot take it, and a running world's document keeps no
-puddle*).
+puddle*, *The water on the ground runs downhill in every direction*).
 
 It is not the water of `water.md`: that is a surface at a level, placed by hand over an
 outline or along a course, and it never moves. This is the water nobody placed. The two meet
@@ -72,7 +72,9 @@ to a side, counted from the origin as the ruts' cells are (`deformation.md`'s ru
 `floor(x / cell_m)`), over the terrain's square and nowhere else. A cell holds a volume of
 water standing on the ground at its centre, and a wetness: how full the store of the soil under
 it is. Water moves between neighbours because the **water surface** (ground plus water) of one
-cell is higher than its neighbour's.
+cell is higher than its neighbour's. Over the face between two cells the water goes from the
+higher surface to the lower, whichever side of the face it is on, so water runs downhill in
+every direction and a world turned or mirrored gives the same water.
 
 Three families of model were considered, all from the public literature:
 
@@ -119,9 +121,10 @@ order:
    the step to the cell under its position. A source over a lake, a river or off the terrain
    gives to the lake or to nothing (*Lakes, rivers and the sea*).
 2. **Rain.** *Rain.*
-3. **Flow.** Every cell the layer holds, in the order of its index `[ix, iz]`, gives to the
-   cell east of it and then to the cell south of it, in place (what a cell received from the
-   west and the north is already in it when it gives).
+3. **Flow.** Over every face between two neighbouring cells, from the state as it stands at
+   the start of the step: the water goes from the higher water surface to the lower, whichever
+   side of the face it is on, and no cell gives more than it holds. Every transfer is found
+   before any is made, so nothing a cell receives in the step is given on in that step.
 4. **Soak and dry.** Every cell, in the same order: the ground under standing water takes some,
    the store keeps it or it drains; standing water and soaked ground dry.
 5. Cells left with neither water nor wetness leave the layer.
@@ -129,23 +132,41 @@ order:
 All of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
 
 **The flow.** A cell `A` with `volume_A` of water over ground `ground_A`, and its neighbour
-`B` in the direction of the edge, known or dry:
+`B` over one of its four faces, held by the layer or not:
 
 - `depth_A = volume_A / area`, `head_A = ground_A + depth_A`. For `B` held by the layer the
   same; for `B` on the terrain and dry `head_B = ground_B`; for `B` off the terrain or under a
   water, `head_B = ground_A - LIP_DROP_M` (the edge is a drop a metre deep the water runs
   over, with no ground of its own: as down a steep bank, not over a level lip).
-- Nothing flows when `depth_A` is under [`FILM_M`] (a film 2 mm deep is held by the ground
-  and only soaks or dries), when `head_A - head_B` is not above 0, or when the ground's
-  roughness is not above 0.
-- Otherwise `Q = cell_m * C * h * sqrt(h * (head_A - head_B) / cell_m)` cubic metres a second,
-  with `h` the mean depth, `C = CHEZY_PER_MANNING / manning_n` of the ground under `A`
-  (`CHEZY_PER_MANNING` is `MANNING_REFERENCE_M^(1/6)`, 0.607 0: Chézy's coefficient of a sheet
-  5 cm deep of Manning's `n`, as `C = h^(1/6) / n`), and over the step
-  `V = Q * dt`, never more than half of what would level the two (`(head_A - head_B) / 2 *
-  area`) and never more than `A` holds.
-- `A` loses `V`. `B` gains it, or, off the terrain or under a water, it is **spilled**: the
-  ledger counts it and the water is gone.
+- **The higher surface gives**, whichever side of the face it is on: `A` when `head_A` is above
+  `head_B`, `B` when `head_B` is above `head_A`, and neither when they are equal. Water whose
+  way downhill lies west or north runs as it does east and south, and the same world turned or
+  mirrored gives the same water. (Until 2026-12-21 a cell gave to its east and to its south
+  neighbour only, from its own surface only: water behind a wall that lay west or north of it
+  never moved, and a pit shaped like an L never levelled. *decisions.md*, 2026-12-21.)
+- Nothing flows when the giver is less deep than [`FILM_M`] (a film 2 mm deep is held by the
+  ground and only soaks or dries), or when the ground under it has a roughness that is not
+  above 0.
+- Otherwise `Q = cell_m * C * h * sqrt(h * d / cell_m)` cubic metres a second, with `d` the
+  higher surface less the lower, `h` the mean of the two depths, `C = CHEZY_PER_MANNING /
+  manning_n` of the ground under the giver (`CHEZY_PER_MANNING` is `MANNING_REFERENCE_M^(1/6)`,
+  0.607 0: Chézy's coefficient of a sheet 5 cm deep of Manning's `n`, as `C = h^(1/6) / n`),
+  and over the step `V = Q * dt`, never more than half of what would level the two
+  (`d / 2 * area`).
+- **No cell gives more than it holds.** What a cell would give over its faces is added up;
+  where that is more than `volume_A`, each face carries its share of `volume_A`, alike. A
+  puddle on a post splits its water four ways and a deep one by a drop does not pour the same
+  water into the drop and over its other sides.
+- **Every transfer is found before any is made**, from the state at the start of the step. So
+  nothing a cell receives in the step is given on in that step (water moves at most one cell a
+  step), and the order the cells are gone through changes no number: each transfer depends on
+  the state at the start of the step alone. The cells are gone through in the order of their
+  index and the faces of a cell from west round by east and north to south, so every sum is
+  made in one order on every run. A face between two held cells is looked at once, by the cell
+  with the lower index; a face to ground the layer holds no cell of, by the cell beside it.
+- The giver loses `V`. `B` gains it: a cell the layer did not hold is made on the ground found
+  for it, unless the layer is at its cap, when that face carries nothing; or, off the terrain
+  or under a water, it is **spilled**: the ledger counts it and the water is gone.
 
 **Soak and dry.** The ground under a cell takes water at the rate `K_s * (1 + (1 - wetness))`,
 `K_s` the material's `soak_mps` (0.000015 m/s a loam, on the game's clock: 0.0001 sand and
@@ -210,8 +231,9 @@ the terrain or came under a water, as on a take-over.
 - **Cells:** at most [`RUNOFF_CELLS_MAX`] (32 768: a square of 724 m at 4 m, 1.4 km at 8 m).
   Past it a new cell is refused: a pour is an error that says so, a source's or the rain's water
   is counted in `refused_m3` and not given. A cell that dries whole makes room again. The cap is
-  the bound on the work: a step is at most `RUNOFF_CELLS_MAX` cells, each with two edges, a
-  soak and a dry.
+  the bound on the work: a step is at most `RUNOFF_CELLS_MAX` cells, each with its four faces
+  looked at (a face between two held cells once), a soak and a dry, with lists kept from step
+  to step, so a step allocates nothing.
 - **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*).
 - **Sources:** entities, so at most `MAX_ENTITIES`, each one lookup a step.
 - **The cell size:** data, 1 to 64 m. The work grows with the square of the resolution, and a
@@ -400,9 +422,12 @@ runs: a cell wholly under the surface is still one quad.
 - **Conservation** (`gamecraft-sim`, `runoff`): sources, pours, rain on soaked ground, a slope
   off the edge and a lake next door, stepped for minutes: the ledger's identity to one part in
   10^9, at every hundred steps and at the end.
-- **A bowl fills flat:** a flat-floored bowl of 5 x 5 cells, a volume poured into one cell:
-  after 30 s every cell's level is within a millimetre of every other's.
-- **Closed form:** the same bowl after 60 s: every level is `floor + volume / (25 * area)`
+- **A bowl fills flat:** a flat-floored bowl of 4 x 4 cells two metres deep, 16 m³ poured
+  into one corner cell: after 30 s every cell's level is within a millimetre of every
+  other's, and nothing came over the rim. (The bowl was half a metre deep until 2026-12-21:
+  the pour stands a metre deep in the cell it lands on, and once the flow looked west and
+  north too it slopped over that rim on those sides as well.)
+- **Closed form:** the same bowl after 60 s: every level is `floor + volume / (16 * area)`
   within 2 mm, as no water left and none soaked (asphalt).
 - **A slope drains:** 32 m³ of water on a uniform 5 % slope: within 60 s every cell holds no
   more than the film, and the ledger's `spilled_m3` is more than 80 % of what was poured (the
@@ -419,7 +444,10 @@ runs: a cell wholly under the surface is still one quad.
   removed, a pour, the cells re-gridded, five seconds of rain over 256 cells, the run kept and
   the next taking the cells over), pinned natively and equal as wasm; its ledger closes to a
   thousandth and the kept volume to a billionth. No other pin moved but `surface-dries`,
-  re-pinned because its shower now ponds on the asphalt (*decisions.md*).
+  re-pinned because its shower now ponds on the asphalt (*decisions.md*). The three scenes
+  with water on the ground (`run-water`, `surface-dries`, `wet-dig`) and the rain lap of
+  Ridgeback Run were pinned again on 2026-12-21 for the flow over every face
+  (*decisions.md*).
 - **The picture** (`gamecraft-render`, GPU): a puddle with a soaked rim and a film is drawn,
   stays through a rebuild, is made again on another revision and goes when the layer is
   emptied; the document's cells are drawn where no running world is handed.
@@ -433,8 +461,26 @@ runs: a cell wholly under the surface is still one quad.
   pond's edge, a film on its own draws no water. The bands of the soaked rim nest and end
   where the soak crosses their bounds; the stack of bands is as dark as `DAMP_ALPHAS` says.
   A cell is at most 8 x 8 sub-cells of four triangles, a dry cell beside a wet one the same.
-- **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 2` edges and
+- **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 4` faces and
   `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
+- **Downhill in every direction** (`gamecraft-sim`, `it/runoff_dirs`; the unit tests of
+  `runoff`). A plane tilted 5 % down to the west, to the north, to the east and to the south,
+  with a rim 5 m high along its high edge and its two side edges, takes a pour of 16 m³ two
+  cells from the high edge to its low edge: on every plane within 600 steps of the layer (a
+  kinematic wave of the law runs at `1.5 * C * sqrt(S) * sqrt(h)`, 2.7 m/s at 2.5 cm of
+  water, 52 m in 19 s), the four within one step of their mean; one volume has run off the low
+  edge and one is left on the ground after a minute, each within a part in 10^6 of the others'
+  mean; the same sheet stands on the cells of one plane as on the cells they mirror to on the
+  others, within a micron where either holds the film; and no water ever stood on the three
+  rimmed edges, so what ran off ran off the low edge. An L-shaped pit (a row of three cells
+  and an arm turning north) filled at its west end with 4 m³ levels to a millimetre in a
+  bounded time: four times what the law takes to level one face from 25 cm of difference to a
+  millimetre over 5 cm of water (the square root of the difference falls by
+  `2 * C * h * sqrt(h / cell_m) * dt / cell_m` a step), and it stays level, the rim dry. The
+  ledger closes at every tick of both. A cell on level ground gives alike to its four sides,
+  to the bit; 3 m of water on a pillar a metre up, which the law would drain four times over
+  in a step, give exactly what it holds, a fourth to a side; and in a step the water moves
+  one cell.
 - **The ground moves** (`gamecraft-sim`, `it/wet_dig`; `gamecraft-engine`, `it/runoff`;
   `gamecraft-world`, `terrain`). A puddle beside a pit a dig cuts between two ticks runs
   into it within the steps the flow law allows (named from the cell and the law: the inverse

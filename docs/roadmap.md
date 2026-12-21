@@ -2985,8 +2985,14 @@ Later examples, each for what the first five do not test (the order follows the 
        (`HeightField::moved_from`), the layer reads its cells over them again and no others
        (`Runoff::ground_rereads` counts them), and water over a dug hollow runs into it, over
        a filled one rides up and runs off, never buried; the `wet-dig` scene is bit-equal
-       natively and in wasm. Not yet: the picture of it where a host draws no water layer, a
-       current in a puddle.
+       natively and in wasm. Since 2026-12-21 the water runs downhill in every direction
+       (`design/run-water.md`, *The flow*): over every face it goes from the higher surface to
+       the lower, whichever side it is on, and a step is found before it is made, so a plane
+       tilted down to the west, the north, the east or the south takes a pour to its low edge
+       in one time and one volume (until then water ran east and south only, and an L-shaped
+       pit never levelled); the `run-water` and `wet-dig` scenes are pinned again for it, as
+       wasm too. Not yet: the picture of it where a host draws no water layer, a current in a
+       puddle.
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
        breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
        body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into
