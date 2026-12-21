@@ -2264,12 +2264,15 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 /// what it was. Repinned 2026-12-11: `work` in `sim.state` counts the cover queries of the
 /// tick (`cover_rays`, `cover_weighs`), so the text of the answer changed once more; the state
 /// hash at every second is what it was, and of the 92 scenarios of before this is the only
-/// hash that moved.
+/// hash that moved. Repinned 2026-12-21: `sim.state` says what the wheels' compaction still
+/// has to write (`compaction`: `pending`, `writes`, `samples`, `settled_m3`), so the text of
+/// the answer changed once more; the state hash at the failure below is what it was (this
+/// world has no loose soil, so no wheel notes anything).
 /// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
 /// and the state hash when the second one's order failed at the gate: the finding, the tries
 /// and the failure are the same on every target (the browser's half is `cargo xtask
 /// wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "f4d760dfcd9938cf";
+const HELD_BACK_ARRIVED: &str = "e4dbc60a59f7422a";
 const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
 
 #[test]
@@ -4274,16 +4277,21 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
 /// ground built in one go, and two crates that come to rest on the heap and in the trench in
 /// two sessions. `cargo xtask wasm-hash` and CI's `wasm-hash` job compare them with wasm. (A
 /// test that finds other values prints the pins to paste here.)
+/// Re-pinned 2026-12-21 for the compaction by wheels (`docs/design/soil.md`, *Compaction by
+/// wheels*): `query.soil` says of a sample its `packed_m`, `covered_m`, `compacted_m` and
+/// `unwritten_m`, and `soil.inspect` its `packed_m3`, so the text of those six answers
+/// changed; the ground, the document, the settle, the state hash at every tick and where the
+/// crates lie are what they were.
 const SOIL_DIG_DUMP_HASHES: [&str; 23] = [
     "b0a232df6e302635",
     "ca6a8b16c4f699df",
-    "0c858222f49a9799",
-    "44796d40c1b58d2d",
-    "3bf3f5960be9e1aa",
-    "6b95625919199562",
-    "737a2d3d3dab0ea7",
+    "6239f9ec0968d1ae",
+    "e2d1b9b82d5145fa",
+    "7e949a4548d13071",
+    "d67372222ce6e91d",
+    "6f27820e11ee90a8",
     "4455ce8ae7383fe2",
-    "5e2e543bab30907a",
+    "ad3da2fe1266680f",
     "f885dc6454841b94",
     "4781d95430bf5e65",
     "4781d95430bf5e65",
